@@ -1171,9 +1171,13 @@
     // another device — and a recorded decision stands: the store wrote no
     // swipe this time and left the one on record as it was. The deck
     // announced this swipe before it could know, so it says what stands
-    // instead, and the history keeps what stands too. Nor is this swipe
-    // counted, or taught to the learning map: both belong to the swipe that
-    // was recorded, and the page that recorded it took them then.
+    // instead. Nor is this swipe counted, or taught to the learning map: both
+    // belong to the swipe that was recorded, and the page that recorded it
+    // took them then. And it leaves nothing to rewind, because it recorded
+    // nothing: rewinding it deleted the decision on record, which after an
+    // unmatch put the person back in the deck the unmatch had promised to
+    // keep them out of (data-store.js unmatch leaves a pass where the like
+    // was). The page that recorded the decision has its own history.
     //
     // Unless the page that recorded it is this one. When a write this deck
     // was told had failed landed after all, the deck put the card back itself
@@ -1195,10 +1199,19 @@
     const stood = decided && decided.existing ? decided.action : null;
     const earlier = stood && !(stood === tried && stood === entry.action) ? stood : null;
     if (earlier) {
-      const said = 'You had already ' + ACTION_VERB[earlier].toLowerCase() + ' ' +
-        nameOf(entry.result.profile) + ' — that decision stands' +
-        (entry.field ? ', and this one was not counted.' : '.');
+      // A pass on record is said as a no: it is a pass made in another tab or
+      // on another device, or what an unmatch leaves, and the store cannot
+      // tell them apart (swipeOk allows no field that would). "Passed on" was
+      // false of somebody who had liked, matched and then ended it.
+      const did = earlier === 'pass' ? 'said no to' : ACTION_VERB[earlier].toLowerCase();
+      const said = 'You had already ' + did + ' ' + nameOf(entry.result.profile) +
+        ' — that decision stands' + (entry.field ? ', and this one was not counted.' : '.');
       entry.action = earlier;
+      const at = state.history.indexOf(entry);
+      if (at !== -1) {
+        state.history.splice(at, 1);
+        updateControls();
+      }
       toast(said, 'warn');
       // When the decision on record made a match and the burst below opens,
       // its sentence replaces this one in the deck's live region. The toast
