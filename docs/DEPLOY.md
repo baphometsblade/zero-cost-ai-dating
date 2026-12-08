@@ -33,7 +33,10 @@ Five things to know about it:
   requests with happen here.
 - **Preview deployments are private.** The project uses Vercel's default Standard Protection,
   which puts every URL except the production domain behind a Vercel login, so only members
-  of the Vercel team can open a branch's preview or a deployment's own generated URL.
+  of the Vercel team can open a branch's preview or a deployment's own generated URL. On a
+  preview, Vercel also injects its toolbar script from `vercel.live`, and the CSP refuses it,
+  so the console shows that refusal. That is expected, and the production URL never gets
+  the script.
 - **The free plan is for non-commercial use.** Vercel's terms limit its Hobby plan to
   personal or non-commercial use. A demo fits that; charging for the app would mean a paid
   Vercel plan or one of the other hosts.
