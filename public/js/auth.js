@@ -581,6 +581,18 @@
    * Read the signed-in account's document again, in place of an unread
    * stand-in, and publish what it finds. Joins a read already out, and reads
    * nothing when the published doc is not an unread stand-in.
+   *
+   * The read is out, and joined, from the call on, but asked of the store
+   * only a task later. The browser runs its 'online' listeners in the order
+   * they were added: this file adds its own as it loads, the Firestore SDK
+   * its own only later, once it is first used, so the listener below runs
+   * first. Asked for there, the read reached an SDK that had not yet heard
+   * the connection was back and was still offline from its last failed
+   * stream, and failed without waiting for the connection ("the client is
+   * offline"); requireProfile, with the browser online and no read out, then
+   * rejected a profile there was a connection to read. A task later every
+   * listener has run, the SDK's too, which queues a restart of its
+   * connection ahead of the read, and the read waits for that.
    * @returns {Promise<Object|null>} the published doc, once the read settles
    */
   function readAgain() {
@@ -592,7 +604,9 @@
       rereading = null;
       return api.doc;
     };
-    rereading = adopt(account, undefined, standIn).then(done, done);
+    rereading = new Promise(function (resolve) { window.setTimeout(resolve, 0); })
+      .then(function () { return adopt(account, undefined, standIn); })
+      .then(done, done);
     return rereading;
   }
 

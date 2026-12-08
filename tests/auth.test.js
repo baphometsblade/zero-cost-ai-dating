@@ -1434,6 +1434,76 @@ test('a second read that fails too fails the guard, and still does not send it t
   }
 });
 
+/**
+ * Dispatch an event on window the way a browser does: each listener in turn,
+ * and every microtask it queued before the next one. The shim's dispatchEvent
+ * calls them back to back. A hundred rounds is far more than any chain here
+ * takes, and a timer never runs inside them.
+ * @param {Event} event what to dispatch
+ * @returns {Promise<void>}
+ */
+async function dispatchAsABrowserDoes(event) {
+  const listeners = (windowListeners[event.type] || []).slice();
+  for (let i = 0; i < listeners.length; i += 1) {
+    listeners[i](event);
+    for (let round = 0; round < 100; round += 1) await null;
+  }
+}
+
+// The Firestore SDK adds its own 'online' listener once it is first used,
+// after auth.js added its own as it loaded, so auth.js hears the connection
+// come back first. A read asked of an SDK that has not heard yet is answered
+// from the offline state it is still in, "the client is offline", and that
+// answer comes a task later, so the guard had already joined the read. With
+// the browser online and no read out, it rejected a profile there was a
+// connection to read. The Firebase e2e spec holds the real SDK in that state.
+test('the read coming back online is asked of the store only once the store has heard the connection is back', async function () {
+  await resetWorld();
+  await store.createUser('fb-gil', { email: 'gil@example.com', displayName: 'Gil' });
+  await store.updateUser('fb-gil', { profileComplete: true });
+
+  const real = store.getUser;
+  const sdk = { heard: false, asked: [] };
+  // Whether a read can work is settled when it is asked, from what the SDK
+  // has heard by then; the answer comes a task later.
+  store.getUser = function (uid) {
+    const online = sdk.heard;
+    sdk.asked.push(online);
+    return tick(0).then(function () {
+      if (online) return real.call(store, uid);
+      const err = new Error('Failed to get document because the client is offline.');
+      err.code = 'unavailable';
+      throw err;
+    });
+  };
+  navigatorShim.onLine = false;
+  try {
+    const auth = await quiet(function () {
+      return bootFirebase({ uid: 'fb-gil', email: 'gil@example.com', displayName: 'Gil' });
+    });
+    window.addEventListener('online', function () { sdk.heard = true; });
+    locationShim.pathname = '/matches.html';
+    locationShim.replaced.length = 0;
+    const guard = auth.requireProfile();
+    assert.equal(await outcomeOf(guard), 'pending', 'the page waits for a connection');
+
+    const before = sdk.asked.length;
+    navigatorShim.onLine = true;
+    const doc = await quiet(async function () {
+      await dispatchAsABrowserDoes(new Event('online'));
+      return Promise.race([
+        guard.catch(function (err) { return err; }),
+        tick(200).then(function () { return 'still waiting'; })
+      ]);
+    });
+    assert.deepEqual(sdk.asked.slice(before), [true], 'one read, asked once the store had heard');
+    assert.equal(doc && doc.profileComplete, true, 'and the guard lets the finished profile through: ' + doc);
+    assert.deepEqual(locationShim.replaced, []);
+  } finally {
+    store.getUser = real;
+  }
+});
+
 // The other way to the stand-in: the read worked, found no document, and the
 // create was refused. That account really has no profile, so onboarding is
 // the right place for it, and still where the guard sends it.

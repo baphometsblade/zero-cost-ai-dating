@@ -1586,15 +1586,16 @@ module.exports = {
       // The guard waits from the failed read until the connection is back, and
       // the page used to show its skeleton all that time with nothing to say
       // why. What the page says is recorded in the page as it says it, so that
-      // the connection can come back the moment the read has failed: the check
-      // this flow ends in needs the read that coming back online starts to
-      // find the profile, and whether it does is a race. Measured in the page over 58
-      // loads of this list and the deck, that read found the profile every
-      // time the connection came back within 9 ms of the failed read, and
-      // never when it came back 11 ms or more after it: it failed again within
-      // 2 ms, and the guard rejected. Brought back at once, as here, the
-      // connection came back 3 to 13 ms after the failed read, and the read
-      // lost once in 30 loads. The deck, below, is kept out of the race.
+      // the connection can come back the moment the read has failed. The
+      // check this flow ends in needs the read that coming back online starts
+      // to find the profile. That read used to race the SDK's own 'online'
+      // listener: measured over 58 loads of this list and the deck, it lost
+      // every time the connection came back 11 ms or more after the failed
+      // read, and the guard rejected. auth.js now asks for it only once the
+      // SDK has heard the connection is back (readAgain; the last step of this
+      // spec), and it found the profile with the connection back anywhere
+      // from 0 to 3000 ms after the failed read. The deck, below, is made to
+      // fail that read on purpose.
       await page.addInitScript(recordOfflineNotices);
       let failedOffline = false;
       let openedAt = '';
@@ -1660,7 +1661,7 @@ module.exports = {
         page.on('console', deckHeard);
       });
       page.on('framenavigated', deckCommitted);
-      // Unlike the list above, the deck is not left to the race: Firestore is
+      // Unlike the list above, the deck's read is made to fail: Firestore is
       // refused at the network while the connection comes back, so the read
       // that coming back online starts fails every time and the guard rejects,
       // as it does whenever the profile cannot be read with the browser
@@ -1791,6 +1792,81 @@ module.exports = {
         return { said: window.__zcOfflineSaid || [], now: still.length ? still[0].textContent.trim() : '' };
       }
 
+      /* ---- the same, with the SDK the last to hear the connection is back ---- */
+
+      // auth.js listens for 'online' from the moment it loads, the SDK only
+      // from the moment it is first used, so on this page auth.js hears the
+      // connection come back first. A read asked for in that listener reached
+      // an SDK still in the offline state its last failed stream had left it
+      // in, and failed without waiting for the connection ("Failed to get
+      // document because the client is offline"). The guard was then left
+      // with a fresh unread stand-in, a browser saying it was online and no
+      // read out, and rejected, and the page showed its error. The list's
+      // offline step above brings the connection back the moment the read
+      // fails, and there the read mostly waited: it failed in one run of this
+      // spec out of four, and in none of 44 runs of a probe repeating that
+      // step alone. With the connection back 30, 100, 300, 1000 or 3000 ms
+      // after the failed read, the probe's read failed in 20 runs out of 20:
+      // offline, the SDK starts another stream as soon as the first fails,
+      // and in each of those runs that one had failed too, 1 to 9 ms after
+      // the read, before the connection came back. Here the SDK is taken
+      // offline with its own switch and let go by a listener added after
+      // auth.js's, in the same 'online' event: the order the SDK's own
+      // listener runs in, every time.
+      await ctx.session.context.route('**://www.gstatic.com/**', sdkRoute);
+      let reopened = false;
+      const recommitted = function (frame) { if (frame === page.mainFrame()) reopened = true; };
+      let heardAgain = null;
+      const readFailedAgain = new Promise(function (resolve) {
+        heardAgain = function (msg) {
+          if (reopened && msg.text().indexOf('Could not reach the profile store') !== -1) resolve(true);
+        };
+        page.on('console', heardAgain);
+      });
+      page.on('framenavigated', recommitted);
+      let failedAgain = false;
+      let reopenedAt = '';
+      let reopenedAs = null;
+      ctx.session.expectNetworkErrors(true);
+      ctx.session.expectConsoleError(/Could not reach Cloud Firestore backend/);
+      try {
+        await ctx.session.context.setOffline(true);
+        await page.goto(base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        failedAgain = await Promise.race([readFailedAgain, new Promise(function (resolve) {
+          setTimeout(resolve, 20000, false).unref();
+        })]);
+        await page.evaluate(async function () {
+          const db = window.ZC.firebase.db;
+          await db.disableNetwork();
+          window.addEventListener('online', function () { db.enableNetwork(); }, { once: true });
+        });
+        await ctx.session.context.setOffline(false);
+        await page.waitForSelector('#match-list:not(.hidden), #list-empty:not(.hidden), #list-error:not(.hidden), ' +
+          '#profile-main:not(.hidden), #profile-error:not(.hidden)');
+        reopenedAt = page.url();
+        reopenedAs = await page.evaluate(function () {
+          const shown = function (id) {
+            const node = document.getElementById(id);
+            return !!node && !node.classList.contains('hidden');
+          };
+          return {
+            list: shown('match-list') || shown('list-empty'),
+            complete: !!(window.ZC.auth.doc && window.ZC.auth.doc.profileComplete)
+          };
+        });
+      } finally {
+        page.off('console', heardAgain);
+        page.off('framenavigated', recommitted);
+        await ctx.session.context.setOffline(false);
+        await ctx.session.context.unroute('**://www.gstatic.com/**', sdkRoute);
+        ctx.session.expectConsoleError(null);
+        ctx.session.expectNetworkErrors(false);
+      }
+      t.check('a profile read as the connection comes back waits for the SDK to hear it too, and the page opens',
+        failedAgain && h.pageUrl('matches').test(reopenedAt) && !!reopenedAs && reopenedAs.list && reopenedAs.complete,
+        (failedAgain ? 'read failed offline' : 'the offline read never failed') + ' · ' +
+          reopenedAt.replace(base, '') + ' ' + JSON.stringify(reopenedAs));
+
       /**
        * Sign in through auth.html as an account made in the Auth emulator.
        * @param {string} address its email; the password is the spec's own
@@ -1805,6 +1881,24 @@ module.exports = {
         await page.waitForURL(function (url) { return !h.pageUrl('auth').test(url.href); });
       }
     } finally {
+      // Every page here talks to the emulators through this server, and one
+      // left on /matches holds a Firestore Listen channel open through it.
+      // Stopped under that page, the server cut the channel mid-request, and
+      // Chromium logged the requests it cut as failed resources after this
+      // spec had returned, 4 to 18 ms after, in four runs out of four: a race
+      // with the runner's closing no-errors check, since e2e/run.js closes the
+      // context only after that check. So every page still on this server
+      // leaves it before the server goes.
+      for (const open of ctx.session.context.pages()) {
+        if (open.url().indexOf(base + '/') !== 0) continue;
+        // Caught, so that a navigation failing here cannot replace whatever
+        // error brought the spec to this finally.
+        await open.goto('about:blank').catch(function () {});
+      }
+      const left = ctx.session.context.pages().map(function (open) { return open.url(); })
+        .filter(function (url) { return url.indexOf(base + '/') === 0; });
+      t.check('no page is left on this spec\'s server when it stops, to be cut off mid-request',
+        left.length === 0, left.map(function (url) { return url.replace(base, ''); }).join(' '));
       await server.stop();
     }
   }
