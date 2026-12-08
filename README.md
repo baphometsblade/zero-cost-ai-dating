@@ -13,14 +13,15 @@ Authentication. No Cloud Functions, no Cloud Storage, no server of any kind. And
 no Firebase project at all, it still runs — the whole app falls back to `localStorage` with a
 bundled cast of 32 profiles, so you can try it in about thirty seconds.
 
-**A hosted demo** is set up to publish from `main` to
-**<https://baphometsblade.github.io/zero-cost-ai-dating/>** by
-[`.github/workflows/pages.yml`](.github/workflows/pages.yml), once CI has passed on the commit.
+**A hosted demo** runs at **<https://zero-cost-ai-dating.vercel.app/>**, which Vercel deploys
+from `main` on every push ([docs/DEPLOY.md](docs/DEPLOY.md#vercel-the-live-demo) explains the setup).
 It is exactly that demo mode, so everything you do there stays in your own browser's
-`localStorage`: no account, no server, nothing uploaded anywhere. *(It is not live yet. GitHub
-Pages has to be switched on once for the repository before the first deploy can land, and
-until then the URL returns 404.
-[docs/DEPLOY.md](docs/DEPLOY.md#github-pages-the-live-demo--and-why-it-is-not-this-guide)
+`localStorage`: no account, no server, nothing uploaded anywhere. A second copy is set up to
+publish to **<https://baphometsblade.github.io/zero-cost-ai-dating/>** by
+[`.github/workflows/pages.yml`](.github/workflows/pages.yml), once CI has passed on the commit.
+*(That one is not live yet. GitHub Pages has to be switched on once for the repository before
+the first deploy can land, and until then the URL returns 404.
+[docs/DEPLOY.md](docs/DEPLOY.md#github-pages-a-second-demo--and-why-it-is-not-this-guide)
 has the one setting.)*
 
 ---
@@ -274,12 +275,12 @@ npm run check:seed # fails if public/js/seed-data.js drifted from seed/profiles.
 
 ### Unit suites
 
-Fourteen suites on Node's built-in runner — **319 checks**, no install, no browser, seconds:
+Fourteen suites on Node's built-in runner — **321 checks**, no install, no browser, seconds:
 
 | Suite | What it pins down |
 | --- | --- |
 | `tests/auth.test.js` | The real `public/js/auth.js` on the demo backend, nothing mocked but the browser globals it reaches for: the salted credential vault (including the documented weak fallback when `crypto.subtle` is absent), sign-up and sign-in, the session record, `onChange`, and the three route guards. The guards' `?next=` is held to this site against every trick it has met: protocol-relative, absolute, `javascript:`, backslashes, and a tab, newline or carriage return after the first slash, which the URL parser deletes and which once turned `/\t/evil.example` into `//evil.example` — an open redirect that fired on opening the link. Addresses on internationalised domains sign up as typed and as a browser's email field punycodes them. |
-| `tests/csp-sync.test.js` | The `<meta http-equiv>` copy of the Content-Security-Policy on every page equals the `firebase.json` header minus `frame-ancestors`, and sits before the first `<link>` and `<script>` — two copies of a policy drift apart unless something forces them together. And `connect-src`, the directive an injected script would send your data out through, may hold only the page's own origin and hosts under `googleapis.com`, where the three Firebase SDKs the pages load were measured to connect and nowhere else, each source listed in the test with its reason, so widening it is a deliberate edit rather than a quiet one. |
+| `tests/csp-sync.test.js` | The `<meta http-equiv>` copy of the Content-Security-Policy on every page equals the `firebase.json` header minus `frame-ancestors`, and sits before the first `<link>` and `<script>` — two copies of a policy drift apart unless something forces them together. And `connect-src`, the directive an injected script would send your data out through, may hold only the page's own origin and hosts under `googleapis.com`, where the three Firebase SDKs the pages load were measured to connect and nowhere else, each source listed in the test with its reason, so widening it is a deliberate edit rather than a quiet one. And `vercel.json`, a third copy that Vercel serves the site with because it never reads `firebase.json`, has to send the same headers as `firebase.json` on every path the site serves (the CSP with its `frame-ancestors`, the other three security headers and the `Cache-Control` tiers), with neither file giving one path two values for a header. |
 | `tests/contrast.test.js` | Reads the three palette blocks out of `style.css` and holds the flat fill/ink pairs — and body text on each neutral surface — to WCAG AA in light and in both darks, and the deck's four action glyphs to the threshold their size calls for, at rest and on hover. A label on a two-stop gradient — the primary and send buttons, your own chat bubbles, the "how it works" numerals, the plan ribbon, the premium badge — has no single background but does have a worst one, so every rule in either stylesheet that declares such a fill as its background and a text colour beside it is found and held to AA at the lowest point along the whole line, not just at its two stops, because the darkest point of a gradient need not be a stop. Those six must keep being found, so a sweep that stopped finding rules fails rather than passing, and the heart in the wordmark is exempt by name, as WCAG exempts a logo; the lowest label today is 5.07:1. Glass over photos, `color-mix` and text clipped to its own gradient have no second flat colour to measure against, so they are left out and said so rather than measured badly. It found white text on dark's `--danger` at 2.85:1, on the button that deletes your account. |
 | `tests/data-store.test.js` | The demo storage adapter, loaded for real in Node against a `localStorage` shim: seeding (32 profiles, inbound likes, both conversations, idempotency, force re-seed), user create/update deep-merge semantics with wholesale `interestAffinity` replacement, swipe/match/undo idempotency, messaging with unread counters and the 1000-char cap, daily usage limits per plan, the reports lifecycle (file, list, retract, purge on account deletion), a pass aimed at a deleted account staying with its author as it must in firebase mode, a paused profile's face shown only to the accounts the rules show it to, a reset that keeps the accounts made in this browser, and export/import/reset round-trips. A store that cannot be read is a failure rather than an empty answer wherever a page would show the empty answer as a fact: your filed reports, retracting one (which would otherwise say it had already been removed), and the swipes, matches and messages the data export writes out as your whole record. And `getMatches` and `getMatch` hand over the same public projection of the other person that the live list does, as the Firestore adapter's do — never their address, birthdate or block list. |
 | `tests/docs.test.js` | The claims this README makes about itself: that every `**N checks**` total is one `scripts/claims.js` stands behind, that every path and `npm run` incantation in the docs resolves, and that no spec exists without a line describing it. And two that the configuration makes: that CI's `verify` job runs the unit suite on the oldest Node `package.json` admits — it said 18 while nothing ran 18, and four tests fail there — and that `npm run check:claims` can read the summary of the runner it starts, which from Node 23 it could not until it named the TAP reporter. Documentation is the one part of this project that fails silently; this is the cheapest check there is, so it runs on every push. |
@@ -467,7 +468,8 @@ suite through the compat SDK the pages load (firebase@10.12.2, installed apart f
 testing library and passed in as `ZC_STORE_SDK`), and `npm test` fails if that pin and the
 pages' script tags disagree. There are no secrets and no deploy step — deploying stays a
 deliberate local `npm run deploy`. The GitHub Pages demo has its own workflow, which
-publishes main's tip only after CI has passed on it.
+publishes main's tip only after CI has passed on it. The Vercel demo is deployed by Vercel's
+own Git integration, outside CI, and does not wait for it.
 
 ---
 
