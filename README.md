@@ -308,8 +308,8 @@ Playwright drives them, and it is deliberately **not** a dependency: the promise
 repo installs nothing holds, so you install the browser yourself and point Node at it.
 
 ```sh
-npm install --prefix /tmp/pw playwright@1.56.0
-npx --yes playwright@1.56.0 install --with-deps chromium
+npm install --prefix /tmp/pw playwright@1.63.0
+npx --yes playwright@1.63.0 install --with-deps chromium
 
 NODE_PATH=/tmp/pw/node_modules npm run test:e2e
 ```

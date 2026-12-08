@@ -15,8 +15,8 @@ Playwright is **not** a dependency of this repo and must not become one — `dep
 and `devDependencies` stay empty. Install it somewhere else and point Node at it:
 
 ```sh
-npm install --prefix /tmp/pw playwright@1.56.0
-npx --yes playwright@1.56.0 install --with-deps chromium
+npm install --prefix /tmp/pw playwright@1.63.0
+npx --yes playwright@1.63.0 install --with-deps chromium
 
 NODE_PATH=/tmp/pw/node_modules npm run test:e2e
 ```

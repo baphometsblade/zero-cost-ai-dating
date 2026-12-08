@@ -26,7 +26,7 @@ const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 // `npx playwright` install in CI ends up visible).
 const INSTALL_HINT =
   'Playwright not found. Install it outside the repo, then point the suite at it, e.g. ' +
-  '`npx --yes playwright@1.56.0 install --with-deps chromium` and run with ' +
+  '`npx --yes playwright@1.63.0 install --with-deps chromium` and run with ' +
   'NODE_PATH=<dir containing playwright> npm run test:e2e (or set E2E_PLAYWRIGHT=<path to the playwright package>).';
 
 /**
