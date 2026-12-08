@@ -546,6 +546,7 @@ module.exports = {
           });
         };
         const olderCopyBefore = await olderCopy();
+        const olderSwitchOnBefore = await olderSettings.isChecked('#switch-notifications');
         await page.click('label.switch:has(#switch-notifications)');
         await awaitDoc('users/' + uid, function (doc) {
           return doc.preferences && doc.preferences.notifications === false;
@@ -557,6 +558,16 @@ module.exports = {
         t.check('and switching notifications off in one tab reaches the copy of users/{uid} the other tab holds',
           olderCopyBefore === true && olderCopyAfter === false,
           'other tab\'s copy before ' + olderCopyBefore + ', after ' + olderCopyAfter);
+        // Settings there kept painting from the copy it loaded with, so its
+        // own switch went on reading "on" after its copy said off. Bounded,
+        // and the answer is the check.
+        const olderSwitchOff = await olderSettings.waitForFunction(function () {
+          return document.getElementById('switch-notifications').checked === false;
+        }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        t.check('and that tab\'s own notifications switch shows it off',
+          olderSwitchOnBefore === true && olderSwitchOff,
+          'other tab\'s switch before ' + (olderSwitchOnBefore ? 'on' : 'off') + ', after ' +
+            (olderSwitchOff ? 'off' : 'still on'));
       } finally {
         await olderSettings.close();
       }

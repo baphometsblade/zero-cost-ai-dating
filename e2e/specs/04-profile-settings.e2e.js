@@ -685,6 +685,15 @@ module.exports = {
     await badgeTab.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
     await badgeTab.waitForSelector('#deck-stack .swipe-card');
     const badgeTabBefore = await unreadAgainstBadge(badgeTab);
+    // And a second Settings tab, for the checks after that one. It re-read its
+    // copy of the document on the save too, but its own switch went on showing
+    // the copy it was painted from, and read "on".
+    const switchTab = ctx.session.watch(await ctx.session.context.newPage());
+    await switchTab.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+    await switchTab.waitForFunction(function () {
+      return document.getElementById('input-name').value !== '';
+    });
+    const switchTabBefore = await switchTab.isChecked('#switch-notifications');
     ctx.session.expectConsoleError(/Could not save the notification preference/);
     await page.evaluate(function () {
       window.__zcRealUpdateUser = window.ZC.store.updateUser;
@@ -748,6 +757,79 @@ module.exports = {
         badgeTabBefore.badge === String(badgeTabBefore.unread) &&
         badgeTabCleared && badgeTabAfter.unread > 0 && badgeTabAfter.badge === '',
       JSON.stringify({ before: badgeTabBefore, after: badgeTabAfter }));
+
+    // Bounded, and the answer is the check. Its status line is read with it,
+    // and has to say the switch is off: the change was not made from this
+    // tab, so the line is empty until something here announces it.
+    const switchShown = function () {
+      return switchTab.evaluate(function () {
+        return {
+          checked: document.getElementById('switch-notifications').checked,
+          status: document.getElementById('appearance-status').textContent.trim()
+        };
+      });
+    };
+    await switchTab.waitForFunction(function () {
+      return document.getElementById('switch-notifications').checked === false;
+    }, null, { timeout: 5000 }).catch(function () {});
+    const switchTabAfter = await switchShown();
+    t.check('and a second Settings tab shows the switch as stored, off, and says so',
+      switchTabBefore === true && notifyStored === false && switchTabAfter.checked === false &&
+        switchTabAfter.status === 'In-app notifications off.',
+      'switch before ' + (switchTabBefore ? 'on' : 'off') + ', after ' + JSON.stringify(switchTabAfter));
+
+    // Turned back on there, with that save held in the store, while a copy of
+    // the document read before it lands: the first tab announces a change,
+    // so the second re-reads its copy and finds "off". Painting that would
+    // put the switch back under a click that is still being saved. Every
+    // copy the tab is handed is counted, so the check knows the stale one
+    // arrived.
+    await switchTab.evaluate(function () {
+      window.__e2eCopies = 0;
+      window.ZC.auth.onChange(function () { window.__e2eCopies += 1; });
+      const store = window.ZC.store;
+      const real = store.updateUser;
+      const gate = new Promise(function (resolve) { window.__e2eReleaseSave = resolve; });
+      store.updateUser = function () {
+        const args = arguments;
+        store.updateUser = real;
+        window.__e2eSaveHeld = true;
+        return gate.then(function () { return real.apply(store, args); });
+      };
+    });
+    await switchTab.waitForFunction(function () { return window.__e2eCopies > 0; });
+    const copiesBefore = await switchTab.evaluate(function () { return window.__e2eCopies; });
+    await switchTab.click('label.switch:has(#switch-notifications)');
+    const switchHeld = await switchTab.waitForFunction(function () { return window.__e2eSaveHeld === true; },
+      null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    await page.evaluate(function () { window.ZC.app.accountChanged(); });
+    const staleLanded = await switchTab.waitForFunction(function (seen) { return window.__e2eCopies > seen; },
+      copiesBefore, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const switchMidSave = await switchShown();
+    const copiesMidSave = await switchTab.evaluate(function () { return window.__e2eCopies; });
+    await switchTab.evaluate(function () { window.__e2eReleaseSave(); });
+    // The save re-reads the document once its write is in and hands that copy
+    // out too; what is left of it after that runs before the next task, so
+    // the switch read after it is the switch the save settled on.
+    const switchSaved = await switchTab.waitForFunction(function (seen) { return window.__e2eCopies > seen; },
+      copiesMidSave, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const switchSettled = Object.assign(await switchShown(), {
+      stored: await switchTab.evaluate(async function () {
+        const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+        return !(doc && doc.preferences && doc.preferences.notifications === false);
+      })
+    });
+    await switchTab.close();
+    t.check('but a copy that lands while its own switch is still saving leaves the switch as it was clicked',
+      switchHeld && staleLanded && switchMidSave.checked === true && switchSaved &&
+        switchSettled.stored === true && switchSettled.checked === true &&
+        switchSettled.status === 'In-app notifications on.',
+      (switchHeld && staleLanded ? '' : 'the save was not held or no copy landed, so this tested nothing — ') +
+        JSON.stringify({ midSave: switchMidSave, saved: switchSaved, settled: switchSettled }));
+    // Back to off, as the checks below were written against.
+    await page.evaluate(async function () {
+      await window.ZC.store.updateUser(window.ZC.auth.current.uid, { preferences: { notifications: false } });
+    });
 
     /* ---- a reports list that could not be read is not an empty one ---- */
 

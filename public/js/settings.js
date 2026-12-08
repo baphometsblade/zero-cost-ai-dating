@@ -112,8 +112,11 @@
     deleteButton: document.getElementById('delete-account')
   };
 
-  /** The signed-in user document, refreshed after every successful save. */
+  /** The signed-in user document: the copy most recently handed to this page. */
   let me = null;
+
+  /** Notification saves this page has started and not yet seen settle. */
+  let notificationsSaving = 0;
 
   // The discovery preferences as the form last showed them stored, field by
   // field, as discoveryFields() writes them: painted from the document on
@@ -221,6 +224,15 @@
   function fillAccount(doc) {
     dom.email.value = doc.email || '';
     dom.nameInput.value = doc.displayName || '';
+    fillPlanBadge(doc);
+  }
+
+  /**
+   * Name the account's plan on the account card.
+   * @param {Object} doc UserDoc
+   * @returns {void}
+   */
+  function fillPlanBadge(doc) {
     const premium = doc.plan === 'premium';
     dom.accountBadge.textContent = premium ? 'Premium (simulated)' : 'Free';
     dom.accountBadge.classList.toggle('badge-premium', premium);
@@ -513,12 +525,23 @@
   }
 
   /**
+   * Whether a user document has in-app notifications on, which is the
+   * default: only a stored `false` turns them off.
+   * @param {Object} doc UserDoc
+   * @returns {boolean}
+   */
+  function notificationsOn(doc) {
+    return !(doc.preferences && doc.preferences.notifications === false);
+  }
+
+  /**
    * Persist the notifications toggle.
    * @param {boolean} enabled new state
    * @returns {Promise<void>}
    */
   async function onNotificationsChange(enabled) {
     setStatus(dom.appearanceStatus, enabled ? 'In-app notifications on.' : 'In-app notifications off.');
+    notificationsSaving += 1;
     try {
       await saveUser({ preferences: { notifications: !!enabled } });
       // saveUser re-read the document for this tab's own badge; this has the
@@ -534,7 +557,40 @@
       setStatus(dom.appearanceStatus,
         'Could not save that, so in-app notifications are still ' + (enabled ? 'off' : 'on') + '.');
       toast('Could not save that preference. Please try again.', 'error');
+    } finally {
+      notificationsSaving -= 1;
     }
+  }
+
+  /**
+   * Take up each copy of the account's document handed to this page: the one
+   * it painted with (handed over again as this subscribes, which changes
+   * nothing), the re-read after a save here, or the one after another tab of
+   * this browser announced a change (app.js `accountChanged`).
+   * Settings painted from the copy it loaded with and kept it, so after the
+   * notifications switch went off in another tab, the switch here still read
+   * "on", and the account card kept the plan the page loaded with after a
+   * switch on the plans page. Only those two are repainted. The name and the
+   * discovery filters have a Save button and may hold an edit not saved yet,
+   * and their own saves take up what is stored.
+   * @param {Object|null} doc UserDoc, or null once signed out
+   * @returns {void}
+   */
+  function onAccountDoc(doc) {
+    if (!doc || !me || doc.uid !== me.uid) return;
+    me = doc;
+    fillPlanBadge(doc);
+    // A copy read while this tab's own switch is still saving can be from
+    // before that save, and painting it would put the switch back under the
+    // click that is being saved. When the save settles, the switch shows what
+    // was clicked, or, if it failed, what it had before.
+    if (notificationsSaving > 0) return;
+    const on = notificationsOn(doc);
+    if (dom.notifications.checked === on) return;
+    dom.notifications.checked = on;
+    // And the line beside it says so, as it does after a change made here:
+    // left alone, it could go on announcing the state the switch has left.
+    setStatus(dom.appearanceStatus, on ? 'In-app notifications on.' : 'In-app notifications off.');
   }
 
   /* ------------------------------------------------------------------------
@@ -1238,7 +1294,7 @@
     fillAccount(doc);
     fillDiscovery(doc);
     markThemeChoice((doc.preferences && doc.preferences.theme) || 'system');
-    dom.notifications.checked = !(doc.preferences && doc.preferences.notifications === false);
+    dom.notifications.checked = notificationsOn(doc);
     renderFirebaseState();
 
     // Mode-specific affordances: the demo reset only exists in demo mode, and
@@ -1267,6 +1323,7 @@
       me = doc;
       render(me);
       wire();
+      if (typeof ZC.auth.onChange === 'function') ZC.auth.onChange(onAccountDoc);
       // Back and Forward. Chromium puts this page's form controls back the way
       // they were left (all but those marked autocomplete=off, such as the
       // delete confirmation), after the `load` event and before `pageshow`, and
