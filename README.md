@@ -234,7 +234,7 @@ rather than only for producing this table.
 | --- | --- |
 | Firebase **Spark (free)** plan only | **No Cloud Functions.** All logic is client-side. |
 | No paid LLM/embedding API | Matching is a local, deterministic engine (TF‑IDF + cosine + vector compatibility). There is no `fetch` to any AI provider, ever. |
-| No Cloud Storage (needs Blaze on new projects) | Photos are deterministic generated SVG avatars plus optional user-supplied external image URLs. No uploads. |
+| No Cloud Storage (needs Blaze on new projects) | Photos are optional user-supplied external image URLs; without one, a demo profile shows its bundled illustrated portrait and anyone else a deterministic generated SVG avatar. No uploads. |
 | No build step at runtime | Plain classic `<script>` tags. No bundler, no npm runtime deps. Node is dev-only, for tests and the seed export. |
 | Must be demoable with zero setup | **Demo mode**: if Firebase is not configured or not reachable, the entire app runs off `localStorage`, seeded from bundled profiles. |
 
@@ -275,7 +275,7 @@ npm run check:seed # fails if public/js/seed-data.js drifted from seed/profiles.
 
 ### Unit suites
 
-Fourteen suites on Node's built-in runner — **321 checks**, no install, no browser, seconds:
+Fourteen suites on Node's built-in runner — **325 checks**, no install, no browser, seconds:
 
 | Suite | What it pins down |
 | --- | --- |
@@ -292,7 +292,7 @@ Fourteen suites on Node's built-in runner — **321 checks**, no install, no bro
 | `tests/seed.test.js` | The shape of all 32 seeded profiles against the data model, unique uids and emails, valid interest slugs, ages consistent with birthdates, and `seed-data.js` being in sync with `seed/profiles.json`. |
 | `tests/static.test.js` | Parses every HTML page: no dead local `src`/`href`, correct script load order (plus the one script every page but 404's loads in its `<head>`, the stored theme, held to the key and themes `app.js` uses), no inline script whose hash the CSP does not list and no `style=` attribute or `on*=` handler (the CSP would block them), no class token that the CSS does not define, and `lang` + `title` + viewport + description on every page. Then two things the pages depend on without naming them. The service worker's precache list names every file Hosting deploys, in any folder — the worker itself aside — and nothing that does not exist, so a file added in a folder of its own cannot ship uncached and missing offline. And every glyph the stylesheets generate carries alternative text, because generated content is read aloud: a decorative one is given `''`, and the plan rows' ✓ and ✕, the only thing separating an included feature from a missing one, are announced as *Included:* and *Not included:*. Last, the plans page's placeholder usage rows are the rows `subscription.js` draws, label for label: they hold the plan cards where they will stay while today's counters load, and one short would move the cards by its height on every visit. And the matches page ships its conversation card visible, leaving the loading state to the stylesheet: a page and its scripts can come from two deploys, and a card shipped hidden for this deploy's `matches.js` to reveal stayed hidden, conversations and all, under the previous deploy's. And three promises the two workflows make: CI's `emulator` job drives the store suite through the compat SDK the pages load, CI's `emulators:exec` run of the browser suite fails the Firebase spec rather than letting it skip, and the Pages deploy waits for CI and publishes only a commit CI passed. |
 | `tests/usage.test.js` | The daily counter's decision, `nextUsage(current, field, amount, today)`, as a pure function: same-day increment, a stale day resetting to zeros *before* the amount lands, an unknown field, a missing or corrupt record, the clamp at zero. Then the same decision through the demo adapter, so it is proven to persist and `canSpend` is proven to agree with it. |
-| `tests/utils.test.js` | The pure half of `ZC.util` — numbers, timing on a hand-rolled fake clock, dates, geo, hashing, avatars, URL parsing. The DOM half needs a live document and belongs to the browser suite. |
+| `tests/utils.test.js` | The pure half of `ZC.util` — numbers, timing on a hand-rolled fake clock, dates, geo, hashing, avatars, URL parsing. Also holds the demo cast's portraits to the seed: every profile but the visitor's own has one in both shapes, nothing else ships in `img/people/`, each file is a self-contained SVG that fetches nothing, and a photo the person linked still beats the illustration. The DOM half needs a live document and belongs to the browser suite. |
 
 ### Browser tests
 
@@ -486,6 +486,7 @@ own Git integration, outside CI, and does not wait for it.
 │   ├── settings.html        # preferences, Firebase config, danger zone
 │   ├── subscription.html    # plan comparison (simulated premium)
 │   ├── 404.html
+│   ├── img/people/          # generated: the demo cast's illustrated portraits
 │   ├── css/
 │   │   ├── style.css        # design tokens, layout, forms, buttons
 │   │   └── components.css   # deck, chat, plans, overlays
@@ -500,8 +501,10 @@ own Git integration, outside CI, and does not wait for it.
 │       ├── app.js               # ZC.app — nav, theme, toasts, badges
 │       └── <page>.js            # one controller per page
 ├── seed/profiles.json       # source of truth for the demo cast
+├── seed/portraits.json      # how each of them is drawn
 ├── scripts/
 │   ├── build-seed.js        # regenerates public/js/seed-data.js
+│   ├── build-portraits.js   # regenerates public/img/people/ (DiceBear, not a dep)
 │   ├── bench-matching.js    # times buildCorpus + rankCandidates (npm run bench)
 │   ├── claims.js            # the check totals this README quotes, in one place
 │   └── check-claims.js      # holds `npm test`'s own total to that file (check:claims)
@@ -881,7 +884,8 @@ These are real, and worth knowing before you show this to anyone:
   It is a way to try the app without a backend, nothing more. Real security starts when you
   connect Firebase Authentication.
 - **No photo uploads.** Cloud Storage requires the Blaze plan on new projects, so profiles use
-  deterministic generated SVG avatars, or `https://` URLs you paste yourself. Those URLs are
+  `https://` URLs you paste yourself, or else a deterministic generated SVG avatar. The demo
+  cast ships illustrated portraits instead (see *Demo portraits* below). Those URLs are
   not proxied, scanned or moderated.
 - **In firebase mode, a message sent with no connection waits in the page.** Offline
   persistence is not enabled, so the SDK holds the write in that page's memory until the
@@ -959,3 +963,27 @@ These are real, and worth knowing before you show this to anyone:
 ## License
 
 MIT — see [LICENSE](LICENSE). The profiles in `seed/profiles.json` are fictional.
+
+### Demo portraits
+
+Every demo profile except your own shows an illustrated portrait from `public/img/people/`,
+never a photo: the cast is fictional, and a photo-real face on a dating card would read as a
+real member. The faces are the [Lorelei](https://www.figma.com/community/file/1198749693280469639)
+style by Lisa Wischofsky, released under CC0 1.0, rendered with [DiceBear](https://www.dicebear.com)
+(MIT); the backdrops and shoulders are drawn by `scripts/build-portraits.js`. Each person gets a
+square picture for round avatars and a tall one for the swipe card, where the face sits in the
+top band the card's text leaves clear. The files are committed, so the site never calls an
+avatar service. To change a face, edit `seed/portraits.json` and rebuild with DiceBear
+installed outside the repo, the same way Playwright is:
+
+```sh
+npm install --prefix /tmp/dicebear @dicebear/core@9.4.3 @dicebear/collection@9.4.2
+NODE_PATH=/tmp/dicebear/node_modules node scripts/build-portraits.js
+```
+
+A new seeded profile also needs its uid in `PORTRAIT_UIDS` in `public/js/utils.js` and its two
+files in the `CORE` list in `public/sw.js`; `npm test` fails until all three agree.
+
+Both hosts serve `.svg` as `immutable` for a year (`firebase.json`, `vercel.json`), and these
+names carry no hash, so a face redrawn under the same name stays the old one in a returning
+visitor's cache. Rename the files, and the path `portraitOf` builds, if a redraw has to reach them.

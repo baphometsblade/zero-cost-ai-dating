@@ -41,7 +41,7 @@
  */
 const CLAIMS = {
   unit: {
-    total: 321,
+    total: 325,
     how: 'npm test',
     note: 'Node\'s built-in runner, no install'
   },
