@@ -8,13 +8,46 @@ Budget about fifteen minutes, most of which is waiting for Firestore indexes to 
 
 ---
 
-## GitHub Pages (the live demo) — and why it is not this guide
+## Vercel (the live demo)
+
+The demo is live at **<https://zero-cost-ai-dating.vercel.app/>**. The Vercel project is linked
+to this repository, so every push to `main` deploys `public/` there, and every other branch
+gets a preview URL of its own. Nothing is built: `vercel.json` names `public/` as the output
+directory and the project uses Vercel's "Other" preset. No Firebase project is attached, so
+like the Pages copy below it is demo mode only, with every visitor getting the seeded cast in
+their own browser's `localStorage`. To set up the same thing on another Vercel account, import
+the repository at vercel.com/new and keep the "Other" preset; `vercel.json` supplies the rest.
+
+Five things to know about it:
+
+- **Vercel does not wait for CI.** It deploys main's tip as soon as it is pushed, whether or
+  not CI passes on that commit. The Pages workflow below is the one with a CI gate.
+- **The headers come from `vercel.json`.** Vercel never reads `firebase.json`, so
+  `vercel.json` carries its own copy of the header set: the `Content-Security-Policy` with
+  `frame-ancestors`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` and the
+  `Cache-Control` tiers. `tests/csp-sync.test.js` runs both files' rules against every path
+  the site serves and fails if any path would get different headers from the two.
+- **There are no clean URLs.** `vercel.json` leaves `cleanUrls` off, so a page is served at
+  its file name (`/matches.html`), as on Pages, and `/matches` is a 404. Every link in the app
+  already uses the file names, and none of the redirects Firebase Hosting answers `.html`
+  requests with happen here.
+- **Preview deployments are private.** The project uses Vercel's default Standard Protection,
+  which puts every URL except the production domain behind a Vercel login, so only members
+  of the Vercel team can open a branch's preview or a deployment's own generated URL. On a
+  preview, Vercel also injects its toolbar script from `vercel.live`, and the CSP refuses it,
+  so the console shows that refusal. That is expected; the production URL does not load the
+  toolbar unless it is switched on for production in the project's settings.
+- **The free plan is for non-commercial use.** Vercel's terms limit its Hobby plan to
+  personal or non-commercial use. A demo fits that; charging for the app would mean a paid
+  Vercel plan or one of the other hosts.
+
+## GitHub Pages (a second demo) — and why it is not this guide
 
 The repository also publishes itself to GitHub Pages: `.github/workflows/pages.yml` uploads
 `public/` once the CI workflow has passed on a push to `main`. CI finishing wakes it, and
 its gate job checks that CI passed on main's tip before anything is published. That is what
-will serve the [live demo](https://baphometsblade.github.io/zero-cost-ai-dating/) once Pages
-is switched on (below); until then the URL returns 404. That deploy is demo mode only — no
+will serve a [second copy of the demo](https://baphometsblade.github.io/zero-cost-ai-dating/)
+once Pages is switched on (below); until then the URL returns 404. That deploy is demo mode only — no
 Firebase project is attached, so there are no accounts and no shared database; every visitor
 gets the seeded cast in their own browser's `localStorage`.
 
@@ -42,7 +75,7 @@ Two further Pages constraints are worth knowing because they shaped the code:
   every page, and `tests/csp-sync.test.js` fails the suite if the two ever drift. The other
   headers — `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, and the
   `Cache-Control` tiers — cannot be expressed as meta tags and exist only on Firebase
-  Hosting. A policy in the markup applies wherever the file is served, your own machine
+  Hosting and on Vercel, which sends them from `vercel.json`. A policy in the markup applies wherever the file is served, your own machine
   included, which is why a browser cannot reach a local emulator without help — section 12.
   Pages sends `max-age=600` on every file instead, so for ten minutes after a deploy a
   returning visitor can mix a page and a script from either side of it; the most the app
@@ -297,7 +330,7 @@ firebase use --add          # pick your project, alias it "default"
 Then:
 
 ```bash
-npm test                    # 14 suites, 323 checks, no install required
+npm test                    # 14 suites, 325 checks, no install required
 npm run deploy              # firebase deploy --only hosting,firestore
 ```
 
@@ -494,9 +527,10 @@ the suite still fails: *connect-src allows only what the three Firebase SDKs the
 can contact*, in the same file, holds every source in that directive to a list of the
 sources the shipped code actually connects to, each with its reason, and names both
 loopback origins as sources nothing in this app connects to. Be clear about what that does
-**not** catch — add them to that list as well and the suite goes quiet again, all 323
-checks passing, and the weakened policy deploys to everyone. Change the meta copy only, and
-change it back.
+**not** catch — add them to that list as well, copy the relaxed header into `vercel.json`
+(which the same file holds to `firebase.json`), and the suite goes quiet again, all 325
+checks passing, and the weakened policy deploys to everyone: on Vercel, at the next push to
+`main`. Change the meta copy only, and change it back.
 
 **Or stop crossing the origin.** Serve the emulator's paths *from the page's own origin* and
 every request is `'self'`, with the shipped policy untouched. That is what the browser suite
