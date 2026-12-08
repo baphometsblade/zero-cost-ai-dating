@@ -1977,3 +1977,97 @@ test('coming back online does not write back the profile of an account deleted e
     delete window.ZC.firebase;
   }
 });
+
+// An answer that is neither "live" nor "gone" (the Auth service out of
+// reach, say) is no licence to create: a deleted account's stale session is
+// exactly what would be written back on it. The profile is published as
+// unread instead, so the guard waits offline or fails online with its error.
+test('a missing profile is not created when Firebase cannot say whether the account still exists', async function () {
+  await resetWorld();
+  const creates = countCreates();
+  const priorMode = window.ZC.config.mode;
+  window.ZC.config.mode = 'firebase';
+  const user = {
+    uid: 'fb-unsure', email: 'unsure@example.com', displayName: 'Unsure',
+    reload: async function () {
+      const err = new Error('Firebase: Error (auth/network-request-failed).');
+      err.code = 'auth/network-request-failed';
+      throw err;
+    }
+  };
+  const handle = {
+    currentUser: user,
+    signOuts: 0,
+    signOut: async function () { handle.signOuts += 1; },
+    onAuthStateChanged: function (next) { authStateChanged = next; next(user); return function () {}; }
+  };
+  window.ZC.firebase = { auth: handle };
+  try {
+    const auth = await quiet(function () { const a = loadAuth(); return a.ready.then(function () { return a; }); });
+    assert.equal(creates.count, 0, 'no profile was created on a guess');
+    assert.equal(await store.getUser('fb-unsure'), null);
+    assert.equal(auth.current && auth.current.uid, 'fb-unsure', 'and the session is left as it is');
+    assert.equal(handle.signOuts, 0);
+    locationShim.pathname = '/matches.html';
+    locationShim.replaced.length = 0;
+    navigatorShim.onLine = true;
+    const outcome = await quiet(function () { return outcomeOf(auth.requireProfile()); });
+    assert.ok(outcome instanceof Error, 'online, the guard fails for the page to show its error: ' + String(outcome));
+    assert.ok(!locationShim.replaced.some(function (url) { return /profile\.html/.test(url); }),
+      'rather than sending it to onboarding: ' + JSON.stringify(locationShim.replaced));
+  } finally {
+    creates.restore();
+    window.ZC.config.mode = priorMode;
+    delete window.ZC.firebase;
+  }
+});
+
+// The Auth instance is shared by every tab. If another tab signs somebody
+// else in while this page's reload is out, an "account gone" answer about the
+// first account must not sign the second one out.
+test('an account found gone signs out only itself, not an account another tab signed in meanwhile', async function () {
+  await resetWorld();
+  const creates = countCreates();
+  const priorMode = window.ZC.config.mode;
+  window.ZC.config.mode = 'firebase';
+  let release = null;
+  const held = new Promise(function (resolve) { release = resolve; });
+  const handle = { currentUser: null, signOuts: 0 };
+  const gone = {
+    uid: 'fb-gone', email: 'gone@example.com', displayName: 'Gone',
+    reload: async function () {
+      await held;
+      // Like the SDK: it signs out an invalidated user only while that user
+      // is still the current one.
+      if (handle.currentUser === gone) handle.currentUser = null;
+      const err = new Error('Firebase: Error (auth/user-token-expired).');
+      err.code = 'auth/user-token-expired';
+      throw err;
+    }
+  };
+  handle.currentUser = gone;
+  handle.signOut = async function () { handle.signOuts += 1; handle.currentUser = null; };
+  handle.onAuthStateChanged = function (next) { authStateChanged = next; next(gone); return function () {}; };
+  window.ZC.firebase = { auth: handle };
+  try {
+    const auth = await quiet(async function () {
+      const a = loadAuth();
+      await tick(10);
+      // Another tab signs a different account in while the reload is out.
+      handle.currentUser = { uid: 'fb-other', email: 'other@example.com', displayName: 'Other' };
+      release();
+      await a.ready;
+      await tick(10);
+      return a;
+    });
+    assert.equal(handle.signOuts, 0, 'the account another tab signed in is not signed out');
+    assert.equal(handle.currentUser && handle.currentUser.uid, 'fb-other');
+    assert.equal(creates.count, 0, 'and nothing was created for the account that is gone');
+    assert.equal(await store.getUser('fb-gone'), null);
+    assert.ok(!auth.current || auth.current.uid !== 'fb-gone', 'nor is that account published here');
+  } finally {
+    creates.restore();
+    window.ZC.config.mode = priorMode;
+    delete window.ZC.firebase;
+  }
+});

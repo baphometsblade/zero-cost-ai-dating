@@ -497,10 +497,11 @@
   const GONE = 'zc/account-gone';
 
   /**
-   * Whether Firebase says the signed-in account `uid` no longer exists, and if
-   * so, end the session here too. Asked only before a missing profile would be
-   * created, so it costs one Auth call (no Firestore read) on an account's
-   * first sign-in, and nothing after.
+   * What Firebase says of the signed-in account `uid`, asked before a missing
+   * profile would be created for it: 'live', 'gone' (and then the session is
+   * ended here too), or 'unknown' when Firebase could not say. It costs one
+   * Auth call (no Firestore read) on an account's first sign-in, and nothing
+   * after.
    *
    * A device can still hold a session for an account deleted on another one:
    * its ID token stays good for up to an hour, and the rules let it write its
@@ -509,21 +510,32 @@
    * did so whenever it read the profile afresh: on a page load, or on coming
    * back online in place of a profile it could not read offline (readAgain).
    * @param {string} uid the account whose profile is missing
-   * @returns {Promise<boolean>}
+   * @returns {Promise<'live'|'gone'|'unknown'>}
    */
-  async function accountGone(uid) {
+  async function accountState(uid) {
     const auth = MODE === 'firebase' ? fbAuth() : null;
     const user = auth && auth.currentUser;
-    if (!user || user.uid !== uid || typeof user.reload !== 'function') return false;
+    // Nothing to ask in demo mode. Nor of a session that is not this account's
+    // any more, and the rules judge that create: only the signed-in account
+    // may create its own users/{uid}.
+    if (!user || user.uid !== uid || typeof user.reload !== 'function') return 'live';
     try {
       await user.reload();
-      return false;
+      return 'live';
     } catch (err) {
-      if (ACCOUNT_GONE.indexOf(err && err.code) === -1) return false;
-      // The SDK has signed out already for an expired token; not for every
-      // code, so make sure. Signing out of a session that has ended is harmless.
-      try { await auth.signOut(); } catch (signOutErr) { /* the session is ending either way */ }
-      return true;
+      // Not an answer about the account, such as the Auth service out of
+      // reach. A deleted account's stale session is exactly what would be
+      // written back on such a failure, so nothing is created on it.
+      if (ACCOUNT_GONE.indexOf(err && err.code) === -1) return 'unknown';
+      // The SDK signs the session out itself for an expired token, but only
+      // while that account is still the one signed in, and not for every code.
+      // So sign out here too, and on the same condition: the Auth instance is
+      // shared, and another tab may have signed somebody else in while the
+      // reload was out.
+      if (auth.currentUser && auth.currentUser.uid === uid) {
+        try { await auth.signOut(); } catch (signOutErr) { /* the session is ending either way */ }
+      }
+      return 'gone';
     }
   }
 
@@ -531,7 +543,8 @@
    * Load the UserDoc for an account, creating it on first sign-in and keeping
    * its identity fields in step with the auth record. An account Firebase says
    * is gone gets no document: that rejects with code 'zc/account-gone' rather
-   * than falling back to a stand-in, and the session is ended (accountGone).
+   * than falling back to a stand-in, and the session is ended; one Firebase
+   * cannot answer for gets an unread stand-in and no document (accountState).
    * @param {string} uid account id
    * @param {Object} [seed] { email, displayName } to write on create
    * @returns {Promise<Object>} the UserDoc
@@ -543,10 +556,20 @@
       const existing = await ZC.store.getUser(uid);
       read = true;
       if (!existing) {
-        if (await accountGone(uid)) {
+        const account = await accountState(uid);
+        if (account === 'gone') {
           const gone = new Error('This account no longer exists.');
           gone.code = GONE;
           throw gone;
+        }
+        if (account === 'unknown') {
+          // Neither a profile nor an answer about the account: what a read
+          // that failed would publish, so the guard waits offline, or shows
+          // its error with a Retry online, rather than creating on a guess.
+          console.warn('[zc.auth] Firebase could not say whether this account still exists; its profile is not created on a guess.');
+          const standIn = fallbackDoc(uid, fields);
+          unread.add(standIn);
+          return standIn;
         }
         return await ZC.store.createUser(uid, {
           email: fields.email || '',
