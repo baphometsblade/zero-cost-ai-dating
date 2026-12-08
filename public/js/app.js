@@ -253,11 +253,16 @@
     }, NAV_ITEMS.map(function (item) { return tabItem(item, active); }));
   }
 
+  // The header and tab bar the last mount put on the page, and what they were
+  // drawn for (see mountNav).
+  let mounted = null;
+
   /**
    * Render (or re-render) the shared navigation. The header goes into the
    * page's `[data-nav]` slot when there is one, otherwise at the top of the
    * body; the tab bar is always a direct child of the body because it is
-   * position-fixed. Calling this again replaces what was there.
+   * position-fixed. Calling this again replaces what was there, unless that
+   * is what it would draw again.
    * @param {string} [activeKey] page key to mark active; defaults to currentPage()
    * @returns {HTMLElement|null} the mounted header, or null before the body exists
    */
@@ -278,6 +283,20 @@
     // header replaces this one before the next frame is drawn.
     const unknown = !signedIn && !authHeard;
 
+    // What the last mount drew, still on the page and the same as this would
+    // draw: kept. applyAuthState mounts on every auth change, and some change
+    // nothing shown here, such as the copy of the account that another tab's
+    // accountChanged() has this one re-read. Drawn again, the header and the
+    // tab bar took the keyboard focus off a link in either of them and left
+    // it on <body>, so Enter no longer followed the link. They are built from
+    // these three values alone, and setBadge keeps the counts on the ones
+    // already there.
+    const drawn = active + '|' + signedIn + '|' + unknown;
+    if (mounted && mounted.drawn === drawn && mounted.header.isConnected &&
+        (!mounted.tabbar || mounted.tabbar.isConnected)) {
+      return mounted.header;
+    }
+
     // Drop anything a previous mount left behind.
     $$('[data-zc-nav], [data-zc-tabbar]').forEach(function (node) {
       if (node.parentNode) node.parentNode.removeChild(node);
@@ -293,12 +312,15 @@
     }
 
     // Only signed-in pages need the tab bar — and the room it takes up.
+    let tabbar = null;
     if (signedIn) {
-      document.body.appendChild(buildTabbar(active));
+      tabbar = buildTabbar(active);
+      document.body.appendChild(tabbar);
       document.body.classList.add('has-tabbar');
     } else {
       document.body.classList.remove('has-tabbar');
     }
+    mounted = { drawn: drawn, header: header, tabbar: tabbar };
 
     // Re-paint the counts we already know about onto the fresh markup.
     setBadge('matches', lastCounts.matches);

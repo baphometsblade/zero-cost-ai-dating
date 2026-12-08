@@ -666,6 +666,133 @@ module.exports = {
     t.check('choosing light applies the theme immediately', await themed('light'),
       'data-theme=' + (await page.getAttribute('html', 'data-theme')));
 
+    /* ---- a theme chosen in one tab, on the radios of another ---- */
+
+    // A theme save tells no other tab, but the next save that does (the
+    // notifications switch, a plan switch) has each of them re-read the
+    // account, and app.js there applies the theme of every copy it hears.
+    // Settings painted its radios once, from the copy it loaded with, so a
+    // second Settings tab turned dark beside a Light radio still ticked, and
+    // picking Light there did nothing: a radio already ticked fires no
+    // change. The ping here is the one those saves send.
+
+    // A loop in the page rather than waitForFunction, whose wait an async
+    // predicate ends at once: the promise it returns is truthy. Bounded at
+    // five seconds, and the answer is whether the store got there.
+    const themeStored = function (tab, want) {
+      return tab.evaluate(async function (value) {
+        const uid = window.ZC.auth.current.uid;
+        for (let i = 0; i < 50; i += 1) {
+          const doc = await window.ZC.store.getUser(uid);
+          if (doc && doc.preferences && doc.preferences.theme === value) return true;
+          await new Promise(function (resolve) { setTimeout(resolve, 100); });
+        }
+        return false;
+      }, want);
+    };
+    const storedTheme = function (tab) {
+      return tab.evaluate(async function () {
+        const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+        return doc && doc.preferences ? doc.preferences.theme : null;
+      });
+    };
+    const themeShown = function (tab) {
+      return tab.evaluate(function () {
+        const ticked = document.querySelector('#theme-group input[name="theme"]:checked');
+        return {
+          page: document.documentElement.getAttribute('data-theme') || 'system',
+          radio: ticked ? ticked.value : null,
+          chips: Array.prototype.map.call(document.querySelectorAll('#theme-group .is-selected input'),
+            function (input) { return input.value; }).join(','),
+          status: document.getElementById('appearance-status').textContent.trim()
+        };
+      });
+    };
+    await themeStored(page, 'light');
+    const themeTab = ctx.session.watch(await ctx.session.context.newPage());
+    await themeTab.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+    await themeTab.waitForFunction(function () {
+      return document.getElementById('input-name').value !== '';
+    });
+    const themeTabBefore = await themeShown(themeTab);
+    await page.click('label.chip[for="theme-dark"]');
+    const darkStored = await themeStored(page, 'dark');
+    await page.evaluate(function () { window.ZC.app.accountChanged(); });
+    // Bounded, and the radios read once the page there has the theme are the
+    // check: app.js applies it from the same copy that Settings is handed.
+    const themeTabDark = await themeTab.waitForFunction(function () {
+      return document.documentElement.getAttribute('data-theme') === 'dark';
+    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const themeTabAfter = await themeShown(themeTab);
+    t.check('a second Settings tab shows a theme chosen in another on its radios, as its page applies it',
+      themeTabBefore.page === 'light' && themeTabBefore.radio === 'light' && darkStored && themeTabDark &&
+        themeTabAfter.radio === 'dark' && themeTabAfter.chips === 'dark' && themeTabAfter.status === 'Theme set to dark.',
+      JSON.stringify({ before: themeTabBefore, after: themeTabAfter }));
+
+    await themeTab.click('label.chip[for="theme-light"]');
+    const lightApplied = await themeTab.waitForFunction(function () {
+      return document.documentElement.getAttribute('data-theme') === 'light';
+    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const lightSaved = await themeStored(themeTab, 'light');
+    const themeTabPicked = Object.assign(await themeShown(themeTab), { stored: await storedTheme(themeTab) });
+    t.check('and picking the theme it showed before applies it there and saves it',
+      lightApplied && lightSaved && themeTabPicked.radio === 'light', JSON.stringify(themeTabPicked));
+
+    // Dark again there, with that save held in the store, while a copy read
+    // before it lands: this tab announces a change, so that one re-reads the
+    // account and finds light. app.js applies the copy's theme, and Settings
+    // painting it as well would put the radios back under a click that is
+    // still being saved. Light is put in the store here first, so the copy
+    // is stale whatever the steps above left; the theme of every copy that
+    // tab is handed is recorded, so the check knows the stale one arrived.
+    await themeTab.evaluate(function () {
+      window.__e2eThemeCopies = [];
+      window.ZC.auth.onChange(function (doc) {
+        window.__e2eThemeCopies.push(doc && doc.preferences ? doc.preferences.theme : null);
+      });
+      const store = window.ZC.store;
+      const real = store.updateUser;
+      const gate = new Promise(function (resolve) { window.__e2eReleaseTheme = resolve; });
+      store.updateUser = function () {
+        const args = arguments;
+        store.updateUser = real;
+        window.__e2eThemeHeld = true;
+        return gate.then(function () { return real.apply(store, args); });
+      };
+    });
+    await themeTab.waitForFunction(function () { return window.__e2eThemeCopies.length > 0; });
+    const themeCopiesBefore = await themeTab.evaluate(function () { return window.__e2eThemeCopies.length; });
+    await page.evaluate(async function () {
+      await window.ZC.store.updateUser(window.ZC.auth.current.uid, { preferences: { theme: 'light' } });
+    });
+    await themeTab.click('label.chip[for="theme-dark"]');
+    const themeHeld = await themeTab.waitForFunction(function () { return window.__e2eThemeHeld === true; },
+      null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    await page.evaluate(function () { window.ZC.app.accountChanged(); });
+    const themeStaleLanded = await themeTab.waitForFunction(function (seen) {
+      return window.__e2eThemeCopies.length > seen;
+    }, themeCopiesBefore, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const themeMidSave = await themeShown(themeTab);
+    const themeCopiesMidSave = await themeTab.evaluate(function () { return window.__e2eThemeCopies.slice(); });
+    await themeTab.evaluate(function () { window.__e2eReleaseTheme(); });
+    // The save re-reads the account once its write is in and hands that copy
+    // out too, so what is shown after it is what the save settled on.
+    const themeSaved = await themeTab.waitForFunction(function (seen) {
+      return window.__e2eThemeCopies.length > seen;
+    }, themeCopiesMidSave.length, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const themeSettled = Object.assign(await themeShown(themeTab), { stored: await storedTheme(themeTab) });
+    await themeTab.close();
+    const themeStale = themeStaleLanded && themeCopiesMidSave[themeCopiesBefore] === 'light';
+    t.check('but a copy that lands while its own theme is still saving leaves that theme on the page and its radios',
+      themeHeld && themeStale && themeMidSave.page === 'dark' && themeMidSave.radio === 'dark' &&
+        themeSaved && themeSettled.page === 'dark' && themeSettled.radio === 'dark' && themeSettled.stored === 'dark',
+      (themeHeld && themeStale ? '' : 'the save was not held or no stale copy landed, so this tested nothing — ') +
+        JSON.stringify({ midSave: themeMidSave, saved: themeSaved, settled: themeSettled }));
+    // Back to light, from this tab, as the checks below were written against.
+    await page.click('label.chip[for="theme-light"]');
+    await themed('light');
+    await themeStored(page, 'light');
+
     /* ---- a notifications change that did not save is not announced as made ---- */
 
     // `#appearance-status` is a live region, and unlike the toast it stays on the
@@ -685,6 +812,19 @@ module.exports = {
     await badgeTab.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
     await badgeTab.waitForSelector('#deck-stack .swipe-card');
     const badgeTabBefore = await unreadAgainstBadge(badgeTab);
+    // With the keyboard focus on its Matches link, in the header on a desktop
+    // and the tab bar on a phone, for the check after that one. Every auth
+    // change built both bars again, and the copy of the account this tab
+    // re-reads when the switch is saved is one: the focus fell off the link
+    // to <body>, and Enter left the tab where it was.
+    const navMatches = ctx.viewport.key === 'mobile'
+      ? '[data-zc-tabbar] a[href$="matches.html"]'
+      : '[data-zc-nav] .nav-links a[href$="matches.html"]';
+    await badgeTab.focus(navMatches);
+    const navFocusBefore = await badgeTab.evaluate(function (selector) {
+      window.__e2eFocused = document.querySelector(selector);
+      return document.activeElement === window.__e2eFocused;
+    }, navMatches);
     // And a second Settings tab, for the checks after that one. It re-read its
     // copy of the document on the save too, but its own switch went on showing
     // the copy it was painted from, and read "on".
@@ -750,6 +890,20 @@ module.exports = {
       return !!node && node.textContent.trim() === '';
     }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
     const badgeTabAfter = await unreadAgainstBadge(badgeTab);
+    // The badge is empty once that tab has taken the copy up, so the focus
+    // read now is the focus after it. Enter is bounded, and where it took the
+    // tab is part of the answer.
+    const navFocusAfter = await badgeTab.evaluate(function () {
+      const node = document.activeElement;
+      return {
+        kept: !!node && node === window.__e2eFocused && node.isConnected,
+        on: node ? node.tagName + (node.getAttribute('href') ? ' ' + node.getAttribute('href') : '') : null
+      };
+    });
+    await badgeTab.keyboard.press('Enter');
+    const navEntered = await badgeTab.waitForURL(h.pageUrl('matches'), { timeout: 5000 })
+      .then(function () { return true; }, function () { return false; });
+    const navEnteredAt = badgeTab.url();
     await badgeTab.close();
     await page.bringToFront();
     t.check('a tab already open when the switch goes off stops showing the count as well',
@@ -757,6 +911,10 @@ module.exports = {
         badgeTabBefore.badge === String(badgeTabBefore.unread) &&
         badgeTabCleared && badgeTabAfter.unread > 0 && badgeTabAfter.badge === '',
       JSON.stringify({ before: badgeTabBefore, after: badgeTabAfter }));
+    t.check('and keyboard focus on its Matches link stays there while it does, so Enter goes to Matches',
+      navFocusBefore && badgeTabCleared && navFocusAfter.kept && navEntered,
+      'focus before ' + (navFocusBefore ? 'on the link' : 'not on the link') + ', after on ' + navFocusAfter.on +
+        '; Enter left the tab at ' + navEnteredAt);
 
     // Bounded, and the answer is the check. Its status line is read with it,
     // and has to say the switch is off: the change was not made from this

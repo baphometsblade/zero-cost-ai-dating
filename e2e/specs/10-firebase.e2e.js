@@ -547,6 +547,32 @@ module.exports = {
         };
         const olderCopyBefore = await olderCopy();
         const olderSwitchOnBefore = await olderSettings.isChecked('#switch-notifications');
+        // A theme saved in this tab first, which tells the other tab nothing
+        // by itself: the notifications switch's re-read carries it there, and
+        // app.js applies it, while Settings kept the radios it was painted
+        // with. And the keyboard focus on a link in the other tab's tab bar,
+        // which every auth change used to build again, dropping the focus.
+        const olderTheme = function () {
+          return olderSettings.evaluate(function () {
+            const ticked = document.querySelector('#theme-group input[name="theme"]:checked');
+            return {
+              page: document.documentElement.getAttribute('data-theme') || 'system',
+              radio: ticked ? ticked.value : null
+            };
+          });
+        };
+        const olderThemeBefore = await olderTheme();
+        const themeWant = olderThemeBefore.radio === 'dark' ? 'light' : 'dark';
+        await page.click('label.chip[for="theme-' + themeWant + '"]');
+        const themeSaved = await awaitDoc('users/' + uid, function (doc) {
+          return doc.preferences && doc.preferences.theme === themeWant;
+        });
+        const tabMatches = '[data-zc-tabbar] a[href$="matches.html"]';
+        await olderSettings.focus(tabMatches);
+        const olderFocusBefore = await olderSettings.evaluate(function (selector) {
+          window.__e2eFocused = document.querySelector(selector);
+          return document.activeElement === window.__e2eFocused;
+        }, tabMatches);
         await page.click('label.switch:has(#switch-notifications)');
         await awaitDoc('users/' + uid, function (doc) {
           return doc.preferences && doc.preferences.notifications === false;
@@ -568,13 +594,43 @@ module.exports = {
           olderSwitchOnBefore === true && olderSwitchOff,
           'other tab\'s switch before ' + (olderSwitchOnBefore ? 'on' : 'off') + ', after ' +
             (olderSwitchOff ? 'off' : 'still on'));
+        // Read once that tab's copy says off: the copy is taken up whole, in
+        // the task that hands it out, so the theme and the focus are as that
+        // copy left them.
+        const olderThemeAfter = await olderTheme();
+        const olderFocusAfter = await olderSettings.evaluate(function () {
+          const node = document.activeElement;
+          return {
+            kept: !!node && node === window.__e2eFocused && node.isConnected,
+            on: node ? node.tagName + (node.getAttribute('href') ? ' ' + node.getAttribute('href') : '') : null
+          };
+        });
+        t.check('and that tab\'s theme radios show the theme saved in this one, as its page applies it',
+          !!themeSaved && themeSaved.preferences.theme === themeWant && olderThemeBefore.radio !== themeWant &&
+            olderThemeAfter.page === themeWant && olderThemeAfter.radio === themeWant,
+          JSON.stringify({ saved: themeWant, before: olderThemeBefore, after: olderThemeAfter }));
+        t.check('and keyboard focus on a link in that tab\'s tab bar stays there through it',
+          olderFocusBefore && olderCopyAfter === false && olderFocusAfter.kept,
+          'focus before ' + (olderFocusBefore ? 'on the link' : 'not on the link') + ', after on ' + olderFocusAfter.on);
+        // Picking there the theme it showed before has to apply and save it.
+        // With the radios left as painted, that radio was still ticked, and a
+        // click on it fired nothing.
+        await olderSettings.click('label.chip[for="theme-' + olderThemeBefore.radio + '"]');
+        const themeBack = await awaitDoc('users/' + uid, function (doc) {
+          return doc.preferences && doc.preferences.theme === olderThemeBefore.radio;
+        }, 5000);
+        const olderThemePicked = await olderTheme();
+        t.check('and picking the theme it showed before applies it there and saves it to users/{uid}',
+          !!themeBack && themeBack.preferences.theme === olderThemeBefore.radio &&
+            olderThemePicked.page === olderThemeBefore.radio && olderThemePicked.radio === olderThemeBefore.radio,
+          JSON.stringify({ stored: themeBack && themeBack.preferences.theme, shown: olderThemePicked }));
       } finally {
         await olderSettings.close();
       }
       // Back to the preferences the rest of the spec was written against.
       await page.evaluate(async function (id) {
         await window.ZC.store.updateUser(id, {
-          preferences: { discoverable: true, maxDistanceKm: 500, notifications: true }
+          preferences: { discoverable: true, maxDistanceKm: 500, notifications: true, theme: 'system' }
         });
       }, uid);
 

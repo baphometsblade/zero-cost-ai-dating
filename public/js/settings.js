@@ -118,6 +118,9 @@
   /** Notification saves this page has started and not yet seen settle. */
   let notificationsSaving = 0;
 
+  /** Theme saves this page has started and not yet seen settle. */
+  let themeSaving = 0;
+
   // The discovery preferences as the form last showed them stored, field by
   // field, as discoveryFields() writes them: painted from the document on
   // load and after Back or Forward, and taken up again after every discovery
@@ -505,6 +508,25 @@
   }
 
   /**
+   * The theme a user document holds, as the radios show it.
+   * @param {Object} doc UserDoc
+   * @returns {'system'|'light'|'dark'} theme preference
+   */
+  function themeOf(doc) {
+    return (doc.preferences && doc.preferences.theme) || 'system';
+  }
+
+  /**
+   * The theme whose radio is ticked.
+   * @returns {'system'|'light'|'dark'|null} its value, or null when none is
+   *   ticked
+   */
+  function chosenTheme() {
+    const ticked = themeRadios().filter(function (radio) { return radio.checked; })[0];
+    return ticked ? ticked.value : null;
+  }
+
+  /**
    * Apply a theme immediately, then persist it to the profile.
    * @param {'system'|'light'|'dark'} value theme preference
    * @returns {Promise<void>}
@@ -516,12 +538,49 @@
       : value;
     markThemeChoice(applied);
     setStatus(dom.appearanceStatus, 'Theme set to ' + applied + '.');
+    themeSaving += 1;
     try {
       await saveUser({ preferences: { theme: applied } });
     } catch (err) {
       console.warn('[zc] Theme applied but not saved to the profile.', err);
       setStatus(dom.appearanceStatus, 'Theme applied in this browser, but it could not be saved to your profile.');
+    } finally {
+      themeSaving -= 1;
     }
+  }
+
+  /**
+   * Show the theme a copy of the account handed to this page holds, which
+   * app.js puts on the page from the same copy (applyAuthState). It does
+   * nothing when the radios already show it. The radios were painted
+   * once, from the copy the page loaded with: after a re-read that another
+   * tab's change had asked for, the page turned dark beside a Light radio
+   * still ticked, and picking Light did nothing, because a radio already
+   * ticked fires no change.
+   * @param {Object} doc UserDoc
+   * @returns {void}
+   */
+  function fillTheme(doc) {
+    // A copy read while one of this page's own theme saves is out can be
+    // from before that save, and painting it would put the radios back under
+    // the click being saved. app.js puts the copy's theme on the page all
+    // the same, and in demo mode it hears each copy after this page does, so
+    // the theme being saved goes back on once every listener has had this
+    // one: in a microtask, which runs before anything is drawn. When the save
+    // settles, the page and its radios show the theme that was clicked:
+    // saved, or applied in this browser only.
+    if (themeSaving > 0) {
+      Promise.resolve().then(function () {
+        const chosen = chosenTheme();
+        if (chosen && ZC.app && typeof ZC.app.applyTheme === 'function') ZC.app.applyTheme(chosen);
+      });
+      return;
+    }
+    const theme = themeOf(doc);
+    if (chosenTheme() === theme) return;
+    markThemeChoice(theme);
+    // And the line beside them says so, as it does after a change made here.
+    setStatus(dom.appearanceStatus, 'Theme set to ' + theme + '.');
   }
 
   /**
@@ -569,10 +628,11 @@
    * this browser announced a change (app.js `accountChanged`).
    * Settings painted from the copy it loaded with and kept it, so after the
    * notifications switch went off in another tab, the switch here still read
-   * "on", and the account card kept the plan the page loaded with after a
-   * switch on the plans page. Only those two are repainted. The name and the
-   * discovery filters have a Save button and may hold an edit not saved yet,
-   * and their own saves take up what is stored.
+   * "on", the account card kept the plan the page loaded with after a switch
+   * on the plans page, and the theme radios kept the theme it loaded with
+   * after app.js had applied another (fillTheme). Those three are repainted.
+   * The name and the discovery filters have a Save button and may hold an
+   * edit not saved yet, and their own saves take up what is stored.
    * @param {Object|null} doc UserDoc, or null once signed out
    * @returns {void}
    */
@@ -580,6 +640,7 @@
     if (!doc || !me || doc.uid !== me.uid) return;
     me = doc;
     fillPlanBadge(doc);
+    fillTheme(doc);
     // A copy read while this tab's own switch is still saving can be from
     // before that save, and painting it would put the switch back under the
     // click that is being saved. When the save settles, the switch shows what
@@ -1293,7 +1354,7 @@
   function render(doc) {
     fillAccount(doc);
     fillDiscovery(doc);
-    markThemeChoice((doc.preferences && doc.preferences.theme) || 'system');
+    markThemeChoice(themeOf(doc));
     dom.notifications.checked = notificationsOn(doc);
     renderFirebaseState();
 
