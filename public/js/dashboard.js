@@ -234,11 +234,12 @@
     });
     if (index > 0) card.setAttribute('aria-hidden', 'true');
 
-    // Photo (a generated avatar when they have not linked one) and the scrim
+    // Photo (a demo profile's bundled portrait, or a generated avatar, when
+    // they have not linked one) and the scrim
     // that keeps the text on top of it readable.
     card.appendChild(el('img', {
       class: 'swipe-photo',
-      attrs: { src: ZC.util.photoOf(doc), alt: '', draggable: 'false', decoding: 'async' }
+      attrs: { src: ZC.util.photoOf(doc, 'card'), alt: '', draggable: 'false', decoding: 'async' }
     }));
     card.appendChild(el('div', { class: 'swipe-gradient', attrs: { 'aria-hidden': 'true' } }));
 

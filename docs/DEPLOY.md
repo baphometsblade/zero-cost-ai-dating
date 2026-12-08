@@ -332,7 +332,7 @@ firebase use --add          # pick your project, alias it "default"
 Then:
 
 ```bash
-npm test                    # 14 suites, 340 checks, no install required
+npm test                    # 14 suites, 344 checks, no install required
 npm run deploy              # firebase deploy --only hosting,firestore
 ```
 
@@ -530,7 +530,7 @@ can contact*, in the same file, holds every source in that directive to a list o
 sources the shipped code actually connects to, each with its reason, and names both
 loopback origins as sources nothing in this app connects to. Be clear about what that does
 **not** catch — add them to that list as well, copy the relaxed header into `vercel.json`
-(which the same file holds to `firebase.json`), and the suite goes quiet again, all 340
+(which the same file holds to `firebase.json`), and the suite goes quiet again, all 344
 checks passing, and the weakened policy deploys to everyone: on Vercel, at the next push to
 `main`. Change the meta copy only, and change it back.
 

@@ -481,12 +481,46 @@
   }
 
   /**
-   * The image to show for a profile: their first https photo, else a generated
-   * avatar. Accepts a whole UserDoc or a bare `profile` object.
-   * @param {Object} profile UserDoc or UserDoc.profile
-   * @returns {string} image URL or data URI
+   * The demo profiles that ship an illustrated portrait in img/people/, drawn
+   * by scripts/build-portraits.js from seed/portraits.json. Every one is a
+   * fictional person and an illustration, never a photo. demo-you is left out
+   * on purpose: it is the visitor's own profile, and keeps its monogram until
+   * they link a photo of their own. tests/portraits.test.js holds this list,
+   * the table and the files on disk to each other.
    */
-  function photoOf(profile) {
+  const PORTRAIT_UIDS = Object.freeze([
+    'adaeze-nwosu', 'amara-osei', 'bea-ferreira', 'bram-de-vries', 'camille-rousseau',
+    'devin-alvarez', 'diego-salcedo', 'elliot-vance', 'fatima-bennani', 'gil-abernathy',
+    'grace-tanaka-boyd', 'hana-bergstrom', 'isaiah-brooks', 'jonah-kimball', 'kofi-mensah',
+    'lucia-moreno', 'marcus-deleon', 'maya-okonkwo', 'nadia-haddad', 'noor-rahimi',
+    'oliver-nakamura', 'priya-raghunathan', 'rin-matsuda', 'sam-whitfield', 'simone-beaulieu',
+    'solveig-ramirez', 'terrence-wu', 'tess-kowalczyk', 'theo-lindqvist', 'wren-alsop',
+    'yuki-sorensen'
+  ]);
+
+  /**
+   * The bundled portrait for a demo profile, or null when it has none. The
+   * path is relative, so it resolves under a subpath deployment too.
+   * @param {string} uid profile id
+   * @param {string} [shape] 'card' for the tall swipe-card picture; anything
+   *   else for the square one round avatars use
+   * @returns {string|null} e.g. 'img/people/maya-okonkwo.svg'
+   */
+  function portraitOf(uid, shape) {
+    if (typeof uid !== 'string' || PORTRAIT_UIDS.indexOf(uid) === -1) return null;
+    return 'img/people/' + uid + (shape === 'card' ? '-card' : '') + '.svg';
+  }
+
+  /**
+   * The image to show for a profile: their first https photo, else the
+   * bundled portrait a demo profile ships with, else a generated avatar.
+   * Accepts a whole UserDoc or a bare `profile` object.
+   * @param {Object} profile UserDoc or UserDoc.profile
+   * @param {string} [shape] 'card' on the swipe card, whose text covers the
+   *   lower part of the picture; a linked photo is the same either way
+   * @returns {string} image URL, relative path or data URI
+   */
+  function photoOf(profile, shape) {
     if (!profile) return avatarDataUri('anonymous', '');
     const inner = (profile.profile && typeof profile.profile === 'object') ? profile.profile : profile;
     const photos = Array.isArray(inner.photos) ? inner.photos : [];
@@ -495,6 +529,8 @@
       // https only — http images would be blocked and are a privacy leak anyway.
       if (/^https:\/\//i.test(url)) return url;
     }
+    const portrait = portraitOf(profile.uid || inner.uid, shape);
+    if (portrait) return portrait;
     const seed = profile.uid || inner.uid || profile.displayName || 'zc';
     return avatarDataUri(seed, profile.displayName || inner.displayName || '');
   }
@@ -538,6 +574,7 @@
     hashString: hashString,
     initials: initials,
     avatarDataUri: avatarDataUri,
+    portraitOf: portraitOf,
     photoOf: photoOf,
     qs: qs
   };

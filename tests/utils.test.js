@@ -717,6 +717,81 @@ test('photoOf falls back to a stable generated avatar seeded by uid, then displa
 });
 
 /* ------------------------------------------------------------------------
+   14b. The demo profiles' bundled portraits
+   Every seeded profile showed a monogram on a gradient, under the card's
+   text, because not one of them had a photo: the deck had no faces at all.
+   They now ship illustrated portraits (scripts/build-portraits.js), and these
+   hold the list utils.js serves, the table they are drawn from, the files on
+   disk and the seed itself to each other.
+   ------------------------------------------------------------------------ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const PEOPLE_DIR = path.join(__dirname, '..', 'public', 'img', 'people');
+const SEED = require('../seed/profiles.json');
+const PORTRAIT_TABLE = require('../seed/portraits.json').portraits;
+const SEEDED_UIDS = SEED.profiles.map(function (p) { return p.uid; });
+
+/** The uids util.portraitOf answers for, found by asking it about every seeded uid. */
+function servedUids() {
+  return SEEDED_UIDS.filter(function (uid) { return util.portraitOf(uid) !== null; }).sort();
+}
+
+test('every seeded profile but the visitor\'s own has a portrait, and nothing else does', function () {
+  const expected = SEEDED_UIDS.filter(function (uid) { return uid !== 'demo-you'; }).sort();
+  assert.equal(expected.length, 31, 'the seed has the 31 other people this was written for');
+  assert.deepEqual(servedUids(), expected, 'utils.js serves a portrait for exactly these');
+  assert.deepEqual(Object.keys(PORTRAIT_TABLE).sort(), expected, 'seed/portraits.json draws exactly these');
+  assert.equal(util.portraitOf('demo-you'), null,
+    'the demo account is the visitor themselves, so it keeps its monogram');
+  assert.ok(util.photoOf({ uid: 'demo-you', displayName: 'You', profile: { photos: [] } }).startsWith(AVATAR_PREFIX));
+});
+
+test('each portrait is on disk in both shapes, and no stray file ships beside them', function () {
+  const onDisk = fs.readdirSync(PEOPLE_DIR).sort();
+  const expected = [];
+  servedUids().forEach(function (uid) { expected.push(uid + '-card.svg', uid + '.svg'); });
+  assert.deepEqual(onDisk, expected.sort());
+  servedUids().forEach(function (uid) {
+    assert.equal(util.portraitOf(uid), 'img/people/' + uid + '.svg');
+    assert.equal(util.portraitOf(uid, 'card'), 'img/people/' + uid + '-card.svg');
+  });
+});
+
+test('each portrait is a self-contained SVG: no script, no handler, nothing fetched', function () {
+  fs.readdirSync(PEOPLE_DIR).forEach(function (name) {
+    const svg = fs.readFileSync(path.join(PEOPLE_DIR, name), 'utf8');
+    const card = /-card\.svg$/.test(name);
+    assert.ok(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg" width="' + (card ? '600" height="840"' : '400" height="400"')),
+      name + ' opens as a standalone SVG of its shape');
+    assert.ok(svg.trimEnd().endsWith('</svg>'), name + ' is complete');
+    assert.equal(/<script|<foreignObject|\son[a-z]+\s*=/i.test(svg), false, name + ' carries no script');
+    // Only the namespace URIs and the licence metadata may name a URL; an
+    // href or a url() pointing anywhere but an id inside the file would be a
+    // request the CSP and the offline cache know nothing about.
+    assert.equal(/(?:href\s*=\s*["'](?!#)|url\(\s*["']?(?!#))/i.test(svg), false, name + ' fetches nothing');
+    assert.ok(svg.length < 20000, name + ' stays small (' + svg.length + ' bytes)');
+  });
+});
+
+test('photoOf: a linked photo still wins, then the portrait, then the monogram', function () {
+  const maya = { uid: 'maya-okonkwo', displayName: 'Maya O.', profile: { photos: [] } };
+  assert.equal(util.photoOf(maya), 'img/people/maya-okonkwo.svg', 'round avatars get the square portrait');
+  assert.equal(util.photoOf(maya, 'card'), 'img/people/maya-okonkwo-card.svg', 'the swipe card gets the tall one');
+  assert.equal(util.photoOf({ profile: { uid: 'maya-okonkwo', photos: [] } }), 'img/people/maya-okonkwo.svg',
+    'an inner uid is found too');
+  assert.equal(util.photoOf({ uid: 'maya-okonkwo', profile: { photos: ['https://cdn.example/m.png'] } }, 'card'),
+    'https://cdn.example/m.png', 'a photo the person linked beats the illustration, in either shape');
+  assert.equal(util.photoOf({ uid: 'maya-okonkwo', profile: { photos: ['http://cdn.example/m.png'] } }),
+    'img/people/maya-okonkwo.svg', 'a refused link falls through to the portrait, not to the monogram');
+  assert.equal(util.photoOf({ uid: 'local-abc', displayName: 'Ada', profile: { photos: [] } }, 'card'),
+    util.avatarDataUri('local-abc', 'Ada'), 'anyone else keeps the generated avatar on the card as well');
+  [undefined, null, 42, '', 'MAYA-OKONKWO', '../maya-okonkwo', 'maya-okonkwo.svg'].forEach(function (bad) {
+    assert.equal(util.portraitOf(bad), null, JSON.stringify(bad) + ' names no portrait');
+  });
+});
+
+/* ------------------------------------------------------------------------
    15. qs
    ------------------------------------------------------------------------ */
 

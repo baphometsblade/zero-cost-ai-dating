@@ -202,7 +202,7 @@ into the other and the matching engine cannot tell the difference.
     gender: 'woman' | 'man' | 'nonbinary' | 'other',
     pronouns: string,
     bio: string,                             // <= 500 chars
-    photos: string[],                        // 0..6 https URLs; empty => generated avatar
+    photos: string[],                        // 0..6 https URLs; empty => bundled portrait (demo cast) or generated avatar
     interests: string[],                     // 0..12 slugs from INTEREST_TAGS
     personality: { openness, conscientiousness, extraversion, agreeableness, stability },
     location: { label, lat, lng } | null,
