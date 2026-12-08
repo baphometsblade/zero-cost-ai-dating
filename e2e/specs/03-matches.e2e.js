@@ -330,13 +330,18 @@ module.exports = {
     await page.addInitScript(function () {
       const size = Number(new URLSearchParams(window.location.search).get('zcwindow')) || 0;
       if (!size) return;
+      // `?zcunacked=` names a message to deliver the way the Firestore adapter
+      // delivers one the server has not taken yet: marked pending.
+      const unacked = new URLSearchParams(window.location.search).get('zcunacked');
       const wrap = function () {
         if (!window.ZC || !window.ZC.store || window.ZC.store.__windowed) return;
         window.ZC.store.__windowed = true;
         const real = window.ZC.store.listenMessages;
         window.ZC.store.listenMessages = function (matchId, cb) {
           return real.call(window.ZC.store, matchId, function (list) {
-            cb(Array.isArray(list) ? list.slice(-size) : list);
+            cb(Array.isArray(list) ? list.slice(-size).map(function (message) {
+              return unacked && message.text === unacked ? Object.assign({}, message, { pending: true }) : message;
+            }) : list);
           });
         };
       };
@@ -441,6 +446,67 @@ module.exports = {
       placed.which + ' scrolled to ' + placed.scrollTop + ' of ' + placed.room + ', then ' + slid.scrollTop +
       (slid.kept ? '' : '; the log was rebuilt — the first bubble is a new node') +
       '; selected ' + JSON.stringify(placed.selected.slice(0, 20)) + ' -> ' + JSON.stringify(slid.selected.slice(0, 20)));
+
+    /* ---- a message the window slides past before the server takes it ---- */
+
+    // The Firestore adapter marks a message pending until the server has taken
+    // it, and its bubble says "Sending…" until a delivery has it without the
+    // mark. A window that slides past it first leaves it out of the deliveries
+    // after that, so kept with the rest of what slid, it said "Sending…" for
+    // good. It is taken off, and only it: what slid with it stays drawn, and
+    // what the reader had selected stays selected, which drawing the log
+    // again would lose. `?zcunacked=` has the wrapper above deliver one
+    // message the way that adapter delivers it before the server has it, and
+    // a window of three slides past it in three messages, one delivery each:
+    // the demo store delivers on every write.
+    const UNACKED = 'not taken yet ' + Date.now();
+    await page.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(long.matchId) + '&zcwindow=3&zcunacked=' +
+      encodeURIComponent(UNACKED), { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(function () { return document.querySelectorAll('#chat-log .msg').length === 3; });
+    const readUnacked = function () {
+      return page.evaluate(function () {
+        const log = document.getElementById('chat-log');
+        return {
+          texts: Array.prototype.map.call(log.querySelectorAll('.msg .msg-text'), function (n) { return n.textContent; }),
+          stamps: Array.prototype.map.call(log.querySelectorAll('.msg .msg-time'), function (n) { return n.textContent; }),
+          kept: !!log.querySelector('.msg[data-zc-first="1"]'),
+          selected: window.getSelection().toString()
+        };
+      });
+    };
+    await page.evaluate(function () {
+      const first = document.querySelector('#chat-log .msg');
+      first.dataset.zcFirst = '1';
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.selectAllChildren(first.querySelector('.msg-text'));
+    });
+    const unackedBefore = await readUnacked();
+    const unackedLater = [1, 2, 3].map(function (n) { return 'after it ' + n + ' ' + Date.now(); });
+    let unackedDrawn = null;
+    for (const say of [UNACKED].concat(unackedLater)) {
+      await page.evaluate(function (send) {
+        const from = send.text === send.unacked ? window.ZC.auth.current.uid : send.otherUid;
+        return window.ZC.store.sendMessage(send.matchId, from, send.text);
+      }, { matchId: long.matchId, otherUid: long.otherUid, unacked: UNACKED, text: say });
+      await page.waitForFunction(function (needle) {
+        return document.getElementById('chat-log').textContent.indexOf(needle) !== -1;
+      }, say);
+      if (say === UNACKED) unackedDrawn = await readUnacked();
+    }
+    const unackedAfter = await readUnacked();
+    const unackedWant = unackedBefore.texts.concat(unackedLater);
+    const unackedLeft = unackedAfter.texts.indexOf(UNACKED);
+    t.check('a message the window slides past before the server takes it is taken off, alone: what slid with it, and what the reader had selected, stay',
+      /Sending/.test(unackedDrawn.stamps[unackedDrawn.texts.indexOf(UNACKED)] || '') &&
+        JSON.stringify(unackedAfter.texts) === JSON.stringify(unackedWant) &&
+        !unackedAfter.stamps.some(function (stamp) { return /Sending/.test(stamp); }) &&
+        unackedAfter.kept && unackedBefore.selected.length > 0 && unackedAfter.selected === unackedBefore.selected,
+      'drawn as ' + JSON.stringify(unackedDrawn.stamps[unackedDrawn.texts.indexOf(UNACKED)]) + ', then ' +
+        (unackedLeft === -1 ? 'gone' : 'still there as ' + JSON.stringify(unackedAfter.stamps[unackedLeft])) + '; ' +
+        unackedAfter.texts.length + ' bubbles, ' + unackedWant.length + ' wanted' +
+        (unackedAfter.kept ? '' : '; the log was rebuilt') +
+        '; selected ' + JSON.stringify(unackedBefore.selected.slice(0, 18)) + ' -> ' + JSON.stringify(unackedAfter.selected.slice(0, 18)));
 
     /* ---- the two ways a list can fail, which are not the same thing ---- */
 

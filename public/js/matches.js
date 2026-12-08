@@ -899,11 +899,55 @@
   }
 
   /**
-   * Paint a delivery from ZC.store.listenMessages. Messages only ever arrive
-   * at the end, so a delivery that carries on from what is on screen has its
-   * tail appended and nothing else touched — not the reader's scroll position,
-   * not what they have selected. What a slid window drops off its far end
-   * stays drawn: the reader may be in the middle of reading it.
+   * Take off the log each message still marked pending among the first
+   * `count` drawn, which a delivery that carries on from below them has left
+   * out, with any day separator that is left with nothing under it. The
+   * rest of what is drawn stays as it was.
+   *
+   * A pending message's 'Sending…' is put right only by a delivery that has
+   * it, and this one does not: the window has slid past it, or the server
+   * refused it and the SDK took it back. Either way a reload would not draw
+   * it, so one the window has slid past is taken off even if the server
+   * takes it later. The rules refuse a message dated more than a day before
+   * the server's clock (recentStampOk in firestore.rules), so one held in an
+   * open page for a day, or sent from a clock more than a day slow, sorts
+   * above what the other person has written since, and where nothing in the
+   * conversation is older, its take-back is a delivery that starts below it,
+   * at their message. Kept, it said 'Sending…' for good, above a later reply,
+   * with its words back in the box as well. The demo adapter never marks a
+   * message pending.
+   * @param {number} count how many drawn messages, from the top, the delivery
+   *   leaves out
+   * @returns {void}
+   */
+  function dropLeftOutPending(count) {
+    if (count <= 0) return;
+    const nodes = $$('.msg', dom.log);
+    // From the bottom up, so the indexes still to visit stay where they were.
+    for (let k = count - 1; k >= 0; k -= 1) {
+      if (!state.rendered[k].pending || !nodes[k]) continue;
+      const above = nodes[k].previousElementSibling;
+      const below = nodes[k].nextElementSibling;
+      dom.log.removeChild(nodes[k]);
+      state.rendered.splice(k, 1);
+      if (above && above.classList.contains('chat-day') && !(below && below.classList.contains('msg'))) {
+        dom.log.removeChild(above);
+      }
+    }
+  }
+
+  /**
+   * Paint a delivery from ZC.store.listenMessages. A delivery that carries on
+   * from what is on screen has its tail appended and nothing else touched —
+   * not the reader's scroll position, not what they have selected — but for
+   * one thing: a message still marked pending that it leaves out is taken
+   * off (see dropLeftOutPending). The rest of what it leaves out, what a slid
+   * window drops off its far end, stays drawn: the reader may be in the
+   * middle of reading it. Firebase mode orders by stamp, so there a message
+   * stamped before one already drawn arrives above it, if it is in the window
+   * at all, and the log is drawn again: a send held for a day reaches the
+   * other person's page that way, and one made from a slow clock reaches
+   * this one.
    * @param {Object[]} list ascending messages: all of them in demo mode, the
    *   newest LIVE_MESSAGE_WINDOW in firebase mode
    * @returns {void}
@@ -927,6 +971,7 @@
     const next = continuationOf(messages);
     let added = [];
     if (next !== -1) {
+      dropLeftOutPending(state.rendered.length - next);
       // The drawn copies of the overlap are swapped for this delivery's, since
       // the same message can come back changed: sent, where it was sending.
       // `refreshStamps` below redraws every stamp from these.

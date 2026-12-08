@@ -865,6 +865,131 @@ module.exports = {
         refusedWrite === 'permission-denied' && refusedSeen.drawn.length === 1 && /Sending/.test(refusedSeen.drawn[0]) && takenBack,
         JSON.stringify({ write: refusedWrite, drawn: refusedSeen.drawn, left: refusedSeen.left, openers: takenBack }));
 
+      /* ---- a message refused for a stamp over a day old, under a later one ---- */
+
+      // The rules also refuse a message dated more than a day before the
+      // server's clock (recentStampOk in firestore.rules). A page left open
+      // with no connection for a day sends one when the connection comes back,
+      // and a device whose clock runs more than a day slow sends nothing else.
+      // Such a message sorts above whatever the other person wrote since, and
+      // where nothing in the conversation is older, its take-back is a
+      // delivery that starts at their message, below it. The page read that
+      // as the live window sliding past it: the refused message stayed on
+      // screen saying "Sending…" for good, above a later reply, with its words
+      // back in the box as well, and sent again from there with a stamp the
+      // rules accept, they were on screen twice. Here the other person writes
+      // at the server's now, and the reader's send goes through the page's own
+      // composer and store, with only the stamp sendMessage takes from nowIso
+      // moved 25 hours back, as a day-old page would have it. The order is
+      // simulated: the reply is on screen first and the back-dated send lands
+      // above it, where a real day offline draws the send first and the reply
+      // under it, but both reach the same take-back from the same drawn state.
+      // Every bubble of it is recorded as it is added, as above.
+      const LATER = 'Still there?';
+      const HELD = 'Written yesterday, sent today';
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + quietId + '/messages/q1', { fields: encodeFields({
+        id: 'q1', from: quiet.uid, text: LATER, createdAt: new Date().toISOString()
+      }) });
+      await page.waitForFunction(function (text) {
+        return ((document.getElementById('chat-log') || {}).textContent || '').indexOf(text) !== -1;
+      }, LATER);
+      await page.evaluate(function (text) {
+        const realIso = Date.prototype.toISOString;
+        const seen = [];
+        const observer = new MutationObserver(function (records) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes, function (node) {
+              const body = node.classList && node.classList.contains('msg') ? node.querySelector('.msg-text') : null;
+              if (body && body.textContent === text) seen.push(node.querySelector('.msg-time').textContent);
+            });
+          });
+        });
+        observer.observe(document.getElementById('chat-log'), { childList: true, subtree: true });
+        Date.prototype.toISOString = function () {
+          const stack = String(new Error().stack || '');
+          const held = /\bnowIso\b/.test(stack) && /\bsendMessage\b/.test(stack);
+          return realIso.call(held ? new Date(this.getTime() - 25 * 3600000) : this);
+        };
+        window.__zcHeldADay = {
+          seen: seen,
+          stop: function () {
+            observer.disconnect();
+            Date.prototype.toISOString = realIso;
+          }
+        };
+      }, HELD);
+      // The log as the reader sees it, a separator as its label in brackets
+      // and a bubble as its words and its stamp, and what the server holds.
+      const readQuiet = async function () {
+        const seen = await page.evaluate(function () {
+          return {
+            log: Array.prototype.map.call(document.getElementById('chat-log').children, function (node) {
+              if (node.classList.contains('chat-day')) return '[' + node.textContent.trim() + ']';
+              const body = node.querySelector('.msg-text');
+              const stamp = node.querySelector('.msg-time');
+              return body ? body.textContent + ' (' + (stamp ? stamp.textContent : '') + ')' : node.className;
+            }),
+            drawn: window.__zcHeldADay.seen.slice(),
+            box: document.getElementById('chat-input').value
+          };
+        });
+        const answer = await emulator(FIRESTORE, 'GET', DOCS + '/matches/' + quietId + '/messages');
+        seen.stored = ((answer.body && answer.body.documents) || []).map(function (d) {
+          return decodeFields(d.fields).text;
+        });
+        return seen;
+      };
+      let heldRefused = null;
+      try {
+        await page.fill('#chat-input', HELD);
+        await page.press('#chat-input', 'Enter');
+        // Settled: the bubble was drawn, the refusal has put the words back,
+        // and the send has finished. Then the bubble is given a bounded time
+        // to go, because the take-back and the refusal reach the page apart.
+        await page.waitForFunction(function (text) {
+          return window.__zcHeldADay.seen.length > 0 &&
+            document.getElementById('chat-input').value === text &&
+            !document.getElementById('chat-send').hasAttribute('aria-busy');
+        }, HELD);
+        await page.waitForFunction(function (text) {
+          return !Array.prototype.some.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) {
+            return node.textContent === text;
+          });
+        }, HELD, { timeout: 5000 }).catch(function () {});
+        heldRefused = await readQuiet();
+      } finally {
+        await page.evaluate(function () { window.__zcHeldADay.stop(); });
+      }
+      // One separator and the later reply under it, and nothing else. What the
+      // separator says is not asked, so a run near midnight reads the same.
+      t.check('a message refused for a stamp over a day old leaves no "Sending…" above a later reply, and its words are back in the box',
+        heldRefused.drawn.length === 1 && /Sending/.test(heldRefused.drawn[0]) && heldRefused.box === HELD &&
+          heldRefused.log.length === 2 && /^\[.+\]$/.test(heldRefused.log[0]) &&
+          heldRefused.log[1].indexOf(LATER + ' (') === 0 && JSON.stringify(heldRefused.stored) === JSON.stringify([LATER]),
+        JSON.stringify(heldRefused.log) + ' drawn ' + JSON.stringify(heldRefused.drawn) +
+          ' box ' + JSON.stringify(heldRefused.box) + ' stored ' + JSON.stringify(heldRefused.stored));
+
+      // Sent again from the box with the page's clock as it is, the message is
+      // stored, and it is on screen once, under the later reply, as sent. The
+      // bubbles are counted and not the separators, so a run that crosses
+      // midnight between the reply and this send reads the same.
+      await page.press('#chat-input', 'Enter');
+      await page.waitForFunction(function (text) {
+        return !document.getElementById('chat-send').hasAttribute('aria-busy') &&
+          Array.prototype.some.call(document.querySelectorAll('#chat-log .msg'), function (node) {
+            const body = node.querySelector('.msg-text');
+            return !!body && body.textContent === text && !/Sending/.test(node.querySelector('.msg-time').textContent);
+          });
+      }, HELD, { timeout: 15000 }).catch(function () {});
+      const heldResent = await readQuiet();
+      const heldBubbles = heldResent.log.filter(function (line) { return !/^\[.+\]$/.test(line); });
+      t.check('and sent again from the box once its stamp is right, it is on screen once, as sent',
+        heldResent.box === '' && /^\[.+\]$/.test(heldResent.log[0]) && heldBubbles.length === 2 &&
+          heldBubbles[0].indexOf(LATER + ' (') === 0 && heldBubbles[1].indexOf(HELD + ' (') === 0 && !/Sending/.test(heldBubbles[1]) &&
+          JSON.stringify(heldResent.stored.slice().sort()) === JSON.stringify([HELD, LATER].sort()),
+        JSON.stringify(heldResent.log) + ' box ' + JSON.stringify(heldResent.box) +
+          ' stored ' + JSON.stringify(heldResent.stored));
+
       /* ---- a message sent with no connection ---- */
 
       // Offline, the SDK holds a write in memory until the server takes it,
