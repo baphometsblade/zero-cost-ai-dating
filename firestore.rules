@@ -731,8 +731,20 @@ service cloud.firestore {
         && request.resource.data.from == request.auth.uid
         && swipeOk(request.resource.data);
 
-      // Never editable — a rewind deletes and re-creates instead.
-      allow update: if false;
+      // Update: one change only, the one an unmatch makes. The author may turn
+      // their own swipe into a pass, and nothing else about it changes but its
+      // stamp. That is no more than they could already do by deleting the swipe
+      // and creating a pass, which is how unmatch did it, as two writes: one
+      // batch doing both to one swipe is refused, and a page closed or cut off
+      // between them left no swipe under a live match, which put the person they
+      // were still matched with back in their deck and their who-liked-you list.
+      // As one write there is nothing between. A pass is never turned back into
+      // a like or anything else: a rewind deletes and re-creates, as before.
+      allow update: if isSignedIn()
+        && resource.data.from == request.auth.uid
+        && request.resource.data.action == 'pass'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['action', 'createdAt'])
+        && swipeOk(request.resource.data);
 
       // Delete: your own swipe, whatever it says (the rewind path), or a like or a
       // super like aimed at you — an inbound like is data about you, and account

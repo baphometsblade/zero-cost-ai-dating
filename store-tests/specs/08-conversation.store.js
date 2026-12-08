@@ -363,5 +363,109 @@ module.exports = {
     t.check('because the unmatch recorded the ender\'s pass in place of their like, and left the other like alone',
       !!enderSwipe && enderSwipe.action === 'pass' && !!leftSwipe && leftSwipe.action === 'like',
       k.show({ ender: enderSwipe && enderSwipe.action, other: leftSwipe && leftSwipe.action }));
+
+    /* ---- 7. an unmatch cut short does not undo itself ----------------- */
+
+    // The ender's like used to become a pass as a delete and then a create,
+    // two writes. A page closed, or a connection lost, between them left no
+    // swipe under a live match, and the ender's next page load was told the
+    // person they were still matched with was a candidate again, and a waiting
+    // liker; liking that card then played "It's a match!" for a conversation
+    // that already existed. It is one write now: the rules let the author turn
+    // their own swipe into a pass. Every write after the unmatch's first is
+    // held here for good, as a write queued in a page that closes before it is
+    // sent, and the ender's next load reads on a database of its own.
+    const cutE = 'conv-cut-e';
+    const cutO = 'conv-cut-o';
+    const cutPair = k.h.pairId(cutE, cutO);
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const db = c.firestore();
+      await k.fs.setDoc(k.fs.doc(db, 'users', cutE), k.h.userDoc(cutE));
+      await k.fs.setDoc(k.fs.doc(db, 'users', cutO), k.h.userDoc(cutO));
+      await k.fs.setDoc(k.fs.doc(db, 'discovery', cutE), k.h.discoveryDoc(cutE));
+      await k.fs.setDoc(k.fs.doc(db, 'discovery', cutO), k.h.discoveryDoc(cutO));
+      await k.fs.setDoc(k.fs.doc(db, 'swipes', cutE + '_' + cutO), k.h.swipeDoc(cutE, cutO, 'like'));
+      await k.fs.setDoc(k.fs.doc(db, 'swipes', cutO + '_' + cutE), k.h.swipeDoc(cutO, cutE, 'like'));
+      await k.fs.setDoc(k.fs.doc(db, 'matches', cutPair), k.h.matchDoc(cutE, cutO));
+      await k.fs.setDoc(k.fs.doc(db, 'matches', cutPair, 'messages', 'm1'), k.h.messageDoc(cutO));
+    });
+    const cutWrites = [];
+    let firstSettled = null;
+    const settledFirst = new Promise(function (resolve) { firstSettled = resolve; });
+    // The first write goes through; every later one is held, never sent.
+    const throughFirst = function (what, write) {
+      cutWrites.push(what);
+      if (cutWrites.length > 1) return new Promise(function () {});
+      return write().then(function (value) { firstSettled(); return value; },
+        function (err) { firstSettled(); throw err; });
+    };
+    const cutRef = function (ref) {
+      return new Proxy(ref, {
+        get: function (target, prop) {
+          const value = target[prop];
+          if (typeof value !== 'function') return value;
+          if (prop === 'set' || prop === 'update' || prop === 'delete') {
+            return function () {
+              const args = arguments;
+              return throughFirst(target.path + ':' + prop, function () { return value.apply(target, args); });
+            };
+          }
+          if (prop === 'collection') return function () { return cutCollection(value.apply(target, arguments)); };
+          return value.bind(target);
+        }
+      });
+    };
+    const cutCollection = function (coll) {
+      return new Proxy(coll, {
+        get: function (target, prop) {
+          const value = target[prop];
+          if (typeof value !== 'function') return value;
+          if (prop === 'doc') return function () { return cutRef(value.apply(target, arguments)); };
+          return value.bind(target);
+        }
+      });
+    };
+    const cutDb = function (real) {
+      return new Proxy(real, {
+        get: function (target, prop) {
+          const value = target[prop];
+          if (typeof value !== 'function') return value;
+          if (prop === 'collection') return function () { return cutCollection(value.apply(target, arguments)); };
+          if (prop === 'batch') {
+            return function () {
+              const batch = value.apply(target, arguments);
+              const commit = batch.commit.bind(batch);
+              batch.commit = function () { return throughFirst('batch:commit', commit); };
+              return batch;
+            };
+          }
+          return value.bind(target);
+        }
+      });
+    };
+    const cut = {};
+    try {
+      k.ctx.ZC.firebase.db = cutDb(signedIn(cutE));
+      k.store.unmatch(cutPair, cutE).catch(function () {});
+      await Promise.race([settledFirst, new Promise(function (resolve) { setTimeout(resolve, 5000).unref(); })]);
+      k.ctx.ZC.firebase.db = signedIn(cutE);
+      const uidsOf = function (list) {
+        return Array.isArray(list) ? list.map(function (one) { return one.uid; }) : list;
+      };
+      cut.deck = uidsOf(await k.store.listCandidates(cutE, { limit: 60 }).catch(answer));
+      cut.likedYou = uidsOf(await k.store.getLikesReceived(cutE).catch(answer));
+      cut.likedYouCount = await k.store.countLikesReceived(cutE).catch(answer);
+    } finally {
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    const cutSwipe = await stored('swipes/' + cutE + '_' + cutO);
+    t.check('an unmatch cut off after its first write keeps the person out of the ender\'s deck and likes, with the pass on record',
+      cutWrites.length >= 1 && /^swipes\//.test(cutWrites[0]) &&
+        Array.isArray(cut.deck) && cut.deck.indexOf(cutO) === -1 &&
+        Array.isArray(cut.likedYou) && cut.likedYou.indexOf(cutO) === -1 && cut.likedYouCount === 0 &&
+        !!cutSwipe && cutSwipe.action === 'pass',
+      k.show({ writes: cutWrites, deck: cut.deck, likedYou: cut.likedYou, count: cut.likedYouCount,
+        swipe: cutSwipe && cutSwipe.action }));
   }
 };

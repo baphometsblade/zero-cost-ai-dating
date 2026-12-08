@@ -1,4 +1,4 @@
-/* swipes/{from_to} — one immutable record per decision.
+/* swipes/{from_to} — one record per decision, changed only into its author's pass.
 
    The deterministic id is load-bearing: it is what makes recording a swipe
    idempotent and what stops a client inventing two conflicting swipes for the
@@ -9,7 +9,7 @@
 'use strict';
 
 module.exports = {
-  title: 'swipes/{from_to} — authored by you, immutable, id-pinned',
+  title: 'swipes/{from_to} — authored by you, id-pinned, changed only into a pass',
 
   async run(t, ctx) {
     const { h, testing, seed, as, anon, ok } = ctx;
@@ -37,7 +37,7 @@ module.exports = {
       await ok(assertFails(as(ME).doc('swipes/wrong-id').set(h.swipeDoc(ME, 'someone', 'like')))));
 
     // Deliberately an UNSEEDED id: writing over a document that already exists
-    // is an update, which `allow update: if false` refuses on its own, so the
+    // is an update, which the update rule refuses on its own, so the
     // check would stay green even if the create-time authorship rule vanished.
     t.check('you cannot record a swipe authored by someone else',
       await ok(assertFails(as(ME).doc('swipes/' + OTHER + '_' + FOURTH).set(h.swipeDoc(OTHER, FOURTH, 'like')))));
@@ -49,7 +49,7 @@ module.exports = {
     // Each of the three shape refusals below writes to its **own** document id, and
     // that is load-bearing rather than tidy. They used to share one, and a combined
     // mutation run showed why: with the rule weakened, the first write succeeded, so
-    // the next was an update rather than a create — refused by `allow update: if false`
+    // the next was an update rather than a create — refused by the update rule
     // — and the check went green against the very code it exists to catch. A check that
     // passes for the wrong reason is the failure mode this suite has had before.
     t.check('a swipe carrying a field the shape does not name is refused',
@@ -162,9 +162,21 @@ module.exports = {
     t.check('you cannot query someone else\'s swipes',
       await ok(assertFails(as(ME).collection('swipes').where('from', '==', OTHER).get())));
 
-    /* ---- immutability ---- */
-    t.check('a swipe can never be updated, even your own',
-      await ok(assertFails(as(ME).doc('swipes/' + ME + '_' + THIRD).update({ action: 'pass' }))));
+    /* ---- immutability, but for the one change an unmatch makes ---- */
+
+    // An unmatch turns the ender's like into a pass in one write, where a
+    // delete and a create could be cut off between them (firestore.rules).
+    t.check('your own like can be turned into a pass, the one change an unmatch makes',
+      await ok(assertSucceeds(as(ME).doc('swipes/' + ME + '_' + THIRD).set(h.swipeDoc(ME, THIRD, 'pass')))));
+
+    t.check('but a pass is never turned back into a like',
+      await ok(assertFails(as(ME).doc('swipes/' + ME + '_' + THIRD).set(h.swipeDoc(ME, THIRD, 'like')))));
+
+    t.check('and nothing else about a swipe changes with it',
+      await ok(assertFails(as(ME).doc('swipes/' + ME + '_' + THIRD).update({ action: 'pass', note: 'x' }))));
+
+    t.check('nor can anyone turn somebody else\'s swipe into a pass',
+      await ok(assertFails(as(ME).doc('swipes/' + OTHER + '_' + ME).set(h.swipeDoc(OTHER, ME, 'pass')))));
 
     /* ---- delete: rewind, and account deletion ---- */
     t.check('you can delete your own swipe (the rewind path)',
