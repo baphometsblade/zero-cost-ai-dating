@@ -344,13 +344,46 @@
   let guardedUid = null;
   let endingHere = false;
 
+  /* A guest page (the sign-in page), and where it sends a visitor who is
+     signed in. requireGuest decides that once, as the page loads. Somebody
+     who signed in after that, in another tab or while the back-forward cache
+     held the page, was left on the sign-in form, in the first case under a
+     nav that already showed the account. requireGuest records where it would
+     have sent them, and the same session changes that move a guarded page on
+     send a guest page there as soon as anyone is signed in.
+
+     A sign-in this page makes itself is marked first, as its own sign-out is,
+     because the form knows where that one goes (onboarding, for a new account)
+     and Firebase reports it to onAuthStateChanged before the call that made it
+     has returned. Measured against the Auth emulator, a sign-up's was reported
+     first on three runs out of three, and without the mark the new account was
+     sent on to the page's ?next= instead of onboarding on all three. The mark
+     lasts until that sign-in fails; one that succeeds is followed by the form
+     leaving the page. */
+  let guestNext = null;
+  let startingHere = false;
+  // Set once a guest page has left for guestNext. Nothing on it will use the
+  // account from then on, and the page it goes to adopts the account for
+  // itself, so its callers here do not.
+  let guestLeft = false;
+
   /**
-   * Leave a guarded page whose account is no longer the signed-in one.
+   * Leave a guarded page whose account is no longer the signed-in one, or a
+   * guest page once somebody other than the page itself has signed in.
    * @param {string|null} [nextUid] the account taking over, when it is known
    *   before its profile has loaded; by default, the one already published
    * @returns {void}
    */
   function followSessionChange(nextUid) {
+    if (guestNext) {
+      const signedIn = nextUid !== undefined ? nextUid : (api.current ? api.current.uid : null);
+      if (!signedIn || startingHere) return;
+      const target = guestNext;
+      guestNext = null;
+      guestLeft = true;
+      leaveTo(target);
+      return;
+    }
     if (!guardedUid || endingHere) return;
     const uid = nextUid !== undefined ? nextUid : (api.current ? api.current.uid : null);
     if (uid === guardedUid) return;
@@ -1000,6 +1033,7 @@
         return { ok: false, error: 'Please use a display name between ' + NAME_MIN + ' and ' + NAME_MAX + ' characters.' };
       }
 
+      startingHere = true;
       try {
         const doc = MODE === 'firebase'
           ? await firebaseSignUp(address, secret, name)
@@ -1007,6 +1041,7 @@
         settle();
         return { ok: true, user: doc };
       } catch (err) {
+        startingHere = false;
         return { ok: false, error: humanError(err) };
       }
     },
@@ -1023,6 +1058,7 @@
       if (!EMAIL_RE.test(address)) return { ok: false, error: ERROR_TEXT['auth/invalid-email'] };
       if (!secret) return { ok: false, error: 'Please enter your password.' };
 
+      startingHere = true;
       try {
         const doc = MODE === 'firebase'
           ? await firebaseSignIn(address, secret)
@@ -1030,6 +1066,7 @@
         settle();
         return { ok: true, user: doc };
       } catch (err) {
+        startingHere = false;
         return { ok: false, error: humanError(err) };
       }
     },
@@ -1045,11 +1082,13 @@
           error: 'Google sign-in needs a Firebase project. In demo mode, create a local account or use the demo account.'
         };
       }
+      startingHere = true;
       try {
         const doc = await firebaseSignInWithGoogle();
         settle();
         return { ok: true, user: doc };
       } catch (err) {
+        startingHere = false;
         return { ok: false, error: humanError(err) };
       }
     },
@@ -1065,11 +1104,13 @@
           error: 'The demo account only exists in demo mode. Sign in with your account instead.'
         };
       }
+      startingHere = true;
       try {
         const doc = await demoSignInAsDemoUser();
         settle();
         return { ok: true, user: doc };
       } catch (err) {
+        startingHere = false;
         return { ok: false, error: humanError(err) };
       }
     },
@@ -1204,14 +1245,20 @@
 
     /**
      * Guard a page that only makes sense signed out (the auth page itself).
+     * A visitor allowed to stay is sent to the same place later, if somebody
+     * signs in somewhere else while the page is open (followSessionChange).
      * @param {{redirect?:string}} [options] where to send signed-in visitors
      * @returns {Promise<null>} null when the visitor may stay
      */
     async requireGuest(options) {
       const opts = options || {};
       await ready;
-      if (!api.doc) return null;
-      leaveTo(resolveNext(opts.redirect || 'dashboard.html'));
+      const target = resolveNext(opts.redirect || 'dashboard.html');
+      if (!api.doc) {
+        guestNext = target;
+        return null;
+      }
+      leaveTo(target);
       return pending();
     },
 
@@ -1274,6 +1321,11 @@
     // Leave on the new account's uid, before its profile loads: until then
     // the page would still be acting as the account that left.
     followSessionChange(user && user.uid ? user.uid : null);
+    // A guest page on its way out does not read the profile: it would not use
+    // it, and the page it is going to reads it for itself. `ready` has settled
+    // already, since only a guest page that requireGuest let stay can have
+    // left this way.
+    if (guestLeft) return;
     try {
       if (user && user.uid) {
         // Use the sign-up's own seed when one is in flight: this callback runs
@@ -1345,6 +1397,7 @@
     }
     if (api.current && api.current.uid === uid) return;
     followSessionChange(uid);
+    if (guestLeft) return;
     adoptDemoSession(uid).then(function () { followSessionChange(); }, function (err) {
       console.warn('[zc.auth] Could not follow the session change.', err);
     });
@@ -1366,10 +1419,15 @@
   // In demo mode that is the stored record rather than `api.current`: whether
   // a change made on another page reached this one while it was in the cache
   // is up to the browser.
+  //
+  // The sign-in page is read the same way, and somebody signed in while it
+  // was away sends it where requireGuest would have. In Firebase mode a
+  // sign-in that `currentUser` does not show yet reaches onFirebaseUser when
+  // the SDK reports it, and that moves the page on then.
   window.addEventListener('pageshow', function (event) {
     if (!event || !event.persisted) return;
     endingHere = false;
-    if (!guardedUid) return;
+    if (!guardedUid && !guestNext) return;
     let uid = null;
     if (MODE === 'demo') {
       uid = sessionUid(readJson(SESSION_KEY, null));
@@ -1378,13 +1436,13 @@
       uid = fb && fb.currentUser ? fb.currentUser.uid : null;
     }
     followSessionChange(uid);
-    if (guardedUid) return;
-    // Leaving. The page scripts' own `pageshow` handlers would take the page
-    // up again as the account that has gone: matches.js subscribes the list
-    // and the open conversation again for it, and clears that conversation's
-    // unread count in its name when there is one. This file loads before
-    // app.js and every page script, so this listener runs ahead of theirs and
-    // can stop them.
+    if (guardedUid || guestNext) return;
+    // Leaving, so nothing on the page is to start up again. On a guarded page
+    // the page scripts' own `pageshow` handlers would take it up again as the
+    // account that has gone: matches.js subscribes the list and the open
+    // conversation again for it, and clears that conversation's unread count
+    // in its name when there is one. This file loads before app.js and every
+    // page script, so this listener runs ahead of theirs and can stop them.
     event.stopImmediatePropagation();
   });
 

@@ -908,6 +908,53 @@ test('a restored page follows the session as it is stored now, not as the page l
     'and it leaves for the sign-in page');
 });
 
+test('a sign-in page moves on to where it was asked to go when another tab signs in, and only then', async function () {
+  // The sign-in page checks for an account once, as it loads. Signed in from
+  // another tab afterwards, it stayed on its form under a nav that already
+  // showed the account.
+  const auth = await resetWorld();
+  locationShim.pathname = '/auth.html';
+  locationShim.search = '?next=%2Fmatches.html';
+  assert.equal(await auth.requireGuest(), null, 'nobody is signed in, so the form stays');
+
+  // Another key changing, or the session key changing to nobody, is not a
+  // sign-in, and the form stays for them.
+  backing.set('zc.demo.users', backing.get('zc.demo.users'));
+  fireStorage('zc.demo.users');
+  fireStorage(SESSION_KEY);
+  await tick();
+  assert.deepEqual(locationShim.replaced, [], 'nothing has signed in yet');
+
+  backing.set(SESSION_KEY, JSON.stringify({ uid: DEMO_UID }));
+  fireStorage(SESSION_KEY);
+  await tick();
+  assert.deepEqual(locationShim.replaced, ['/matches.html'],
+    'it goes where a signed-in visitor opening it goes: the ?next= it carries');
+  assert.equal(auth.current, null, 'and does not take the account up on its way out: the next page does');
+
+  // Gone once, it is not sent anywhere again by a later change.
+  await store.createUser('other-tab', { email: 'other@example.com', displayName: 'Other' });
+  backing.set(SESSION_KEY, JSON.stringify({ uid: 'other-tab' }));
+  fireStorage(SESSION_KEY);
+  await tick();
+  assert.deepEqual(locationShim.replaced, ['/matches.html']);
+});
+
+test('a sign-in page the back-forward cache hands back after a sign-in elsewhere moves on', async function () {
+  const auth = await resetWorld();
+  locationShim.pathname = '/auth.html';
+  assert.equal(await auth.requireGuest(), null);
+  assert.equal(showPage(true), false, 'shown again with nobody signed in, it stays and the page scripts get their restore');
+  assert.deepEqual(locationShim.replaced, []);
+
+  // Signed in on another page while this one was in the cache, whose storage
+  // event a browser need not deliver to it.
+  backing.set(SESSION_KEY, JSON.stringify({ uid: DEMO_UID }));
+  assert.equal(showPage(true), true, 'shown again, it does not hand the restore on to the page scripts');
+  assert.deepEqual(locationShim.replaced, ['dashboard.html'],
+    'and it goes where a signed-in visitor opening it goes: with no ?next=, the deck');
+});
+
 test('resolveNext hands onboarding back the page it was asked for, and nothing it should not', async function () {
   const auth = await resetWorld();
   locationShim.pathname = '/profile.html';
@@ -1164,6 +1211,63 @@ test('a refused identity repair keeps the stored document rather than a blank st
   locationShim.replaced.length = 0;
   assert.equal(await navigates(auth.requireProfile()), 'resolved');
   assert.deepEqual(locationShim.replaced, [], 'and no guard sends it through onboarding');
+});
+
+// Firebase reports every sign-in to onAuthStateChanged: one made in another
+// tab, and the sign-in page's own, before the call that made it returns. The
+// first has to move a sign-in page on; the second must not, because the form
+// knows where its own sign-in goes, and for a new account that is onboarding.
+test('a sign-in page follows a sign-in Firebase reports from elsewhere, and not its own', async function () {
+  await resetWorld();
+  locationShim.pathname = '/auth.html';
+  locationShim.search = '?next=%2Fmatches.html';
+  const priorMode = window.ZC.config.mode;
+  // A stand-in for ZC.firebase.auth that, like the SDK, tells the observer
+  // about the page's own sign-up before ZC.auth.signUp has returned.
+  let observer = null;
+  const handle = {
+    currentUser: null,
+    onAuthStateChanged: function (next) { observer = next; next(null); return function () {}; },
+    createUserWithEmailAndPassword: async function (email) {
+      const user = { uid: 'fb-new', email: email, displayName: '' };
+      handle.currentUser = user;
+      observer(user);
+      return { user: user };
+    },
+    signInWithEmailAndPassword: async function () {
+      const err = new Error('Firebase: Error (auth/invalid-credential).');
+      err.code = 'auth/invalid-credential';
+      throw err;
+    }
+  };
+  window.ZC.config.mode = 'firebase';
+  window.ZC.firebase = { auth: handle };
+  try {
+    let auth = loadAuth();
+    await auth.ready;
+    assert.equal(await auth.requireGuest(), null);
+    const made = await auth.signUp('new@example.com', 'long enough', 'Newcomer');
+    assert.equal(made.ok, true);
+    await tick();
+    assert.deepEqual(locationShim.replaced, [],
+      'its own sign-up leaves where to go to the form, which sends a new account to onboarding');
+
+    // A page whose own sign-in was refused, and then somebody signs in in
+    // another tab.
+    handle.currentUser = null;
+    auth = loadAuth();
+    await auth.ready;
+    assert.equal(await auth.requireGuest(), null);
+    assert.equal((await auth.signIn('new@example.com', 'not the password')).ok, false);
+    observer({ uid: 'fb-elsewhere', email: 'elsewhere@example.com', displayName: 'Elsewhere' });
+    await tick();
+    assert.deepEqual(locationShim.replaced, ['/matches.html'],
+      'a sign-in made elsewhere moves it on, its own refused one notwithstanding');
+    assert.equal(auth.current, null, 'without reading the account\'s profile on its way out');
+  } finally {
+    window.ZC.config.mode = priorMode;
+    delete window.ZC.firebase;
+  }
 });
 
 /**

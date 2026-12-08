@@ -1524,6 +1524,63 @@ module.exports = {
       await back.context.close();
     }
 
+    /* ---- A sign-in page follows a sign-in made elsewhere ---- */
+
+    // The sign-in page checks for an account once, as it loads. Signed in from
+    // another tab afterwards, it stayed on its form under a nav that already
+    // showed the account, and handed back by the back-forward cache after a
+    // sign-in made while it was away, it stayed on its form too. A session of
+    // its own, which starts signed out.
+    const guest = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const gp = guest.page;
+      const asked = '/matches.html';
+      const isAsked = function (url) { return h.pageUrl('matches').test(url.href); };
+      // Opens the sign-in page carrying ?next= and waits until its guard has
+      // let the signed-out visitor stay. bootAuthPage narrows the card first
+      // and calls requireGuest last, in one synchronous run, and a reaction to
+      // `ready` added after that runs after the guard's own.
+      const openSignIn = async function () {
+        await gp.goto(ctx.base + '/auth.html?next=' + encodeURIComponent(asked), { waitUntil: 'domcontentloaded' });
+        await gp.waitForFunction(function () {
+          const card = document.querySelector('[data-auth-page]');
+          return !!card && card.style.maxWidth === '460px' && !!window.ZC.auth;
+        });
+        return gp.evaluate(function () {
+          return window.ZC.auth.ready.then(function () { return !!window.ZC.auth.current; });
+        });
+      };
+
+      const signedInAtFirst = await openSignIn();
+      const other = guest.watch(await guest.context.newPage());
+      await h.signIn(other, ctx.base);
+      await gp.waitForURL(isAsked, { timeout: 10000 }).catch(function () {});
+      const live = gp.url().replace(ctx.base, '');
+      t.check('a sign-in page goes on to its ?next= when another tab signs in',
+        !signedInAtFirst && h.pageUrl('matches').test(gp.url()), live);
+
+      // The restore is the synthetic pagehide/pageshow pair used above, with
+      // the session stored by the page itself in between: a page does not hear
+      // its own storage writes, as a page in the cache need not hear another's.
+      const record = await gp.evaluate(function () { return localStorage.getItem('zc.demo.session'); });
+      await other.close();
+      await gp.evaluate(function () { localStorage.removeItem('zc.demo.session'); });
+      const signedInAgain = await openSignIn();
+      await gp.evaluate(function (stored) {
+        window.dispatchEvent(new Event('pagehide'));
+        localStorage.setItem('zc.demo.session', stored);
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      }, record);
+      await gp.waitForURL(isAsked, { timeout: 10000 }).catch(function () {});
+      const restored = gp.url().replace(ctx.base, '');
+      t.check('and one the back-forward cache hands back after a sign-in made while it was away goes there too',
+        !!record && !signedInAgain && h.pageUrl('matches').test(gp.url()), restored);
+      t.check('and neither the sign-in page nor the tab signing in logs an error',
+        guest.errors.length === 0, guest.errors.slice(0, 3).join(' | '));
+    } finally {
+      await guest.context.close();
+    }
+
     /* ---- "Yesterday" is the calendar's yesterday, on the days clocks change ---- */
 
     // The separator used to take "yesterday" as whatever day it was 24 hours
