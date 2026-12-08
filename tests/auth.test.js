@@ -1845,3 +1845,135 @@ test('a second read that lands after the account has signed out publishes nothin
     reads.restore();
   }
 });
+
+/**
+ * Boot auth.js in firebase mode with `user` signed in, on a Firebase stand-in
+ * that can say the account is gone the way the SDK does for one deleted on
+ * another device: its currentUser.reload() signs the session out and rejects
+ * with auth/user-token-expired (measured with SDK 10.12.2 against the Auth
+ * emulator). Leaves ZC.firebase in place, for auth.js to ask later; the
+ * caller removes it.
+ * @param {Object} user uid, email, displayName
+ * @param {{now:boolean}} gone whether the account is gone, read at each reload
+ * @returns {Promise<{auth:Object, handle:Object}>}
+ */
+async function bootFirebaseSession(user, gone) {
+  const priorMode = window.ZC.config.mode;
+  window.ZC.config.mode = 'firebase';
+  const handle = { currentUser: null, reloads: 0, signOuts: 0 };
+  const endSession = function () {
+    handle.currentUser = null;
+    if (authStateChanged) authStateChanged(null);
+  };
+  handle.currentUser = Object.assign({}, user, {
+    reload: async function () {
+      handle.reloads += 1;
+      if (!gone.now) return;
+      endSession();
+      const err = new Error('Firebase: Error (auth/user-token-expired).');
+      err.code = 'auth/user-token-expired';
+      throw err;
+    }
+  });
+  handle.onAuthStateChanged = function (next) { authStateChanged = next; next(handle.currentUser); return function () {}; };
+  handle.signOut = async function () {
+    handle.signOuts += 1;
+    if (handle.currentUser) endSession();
+  };
+  window.ZC.firebase = { auth: handle };
+  try {
+    const auth = loadAuth();
+    await auth.ready;
+    return { auth: auth, handle: handle };
+  } finally {
+    window.ZC.config.mode = priorMode;
+  }
+}
+
+/** Count store.createUser calls until restored. */
+function countCreates() {
+  const real = store.createUser;
+  const state = { count: 0 };
+  store.createUser = async function () {
+    state.count += 1;
+    return real.apply(store, arguments);
+  };
+  state.restore = function () { store.createUser = real; };
+  return state;
+}
+
+// A device can still hold a session for an account deleted on another one:
+// its ID token stays good for up to an hour, and the rules let it write its
+// own users/{uid}. Finding the profile missing, it created it again, with
+// discovery/{uid}, for a uid nobody can sign in as any more.
+test('a session for an account deleted on another device does not write its profile back, and ends', async function () {
+  await resetWorld();
+  const creates = countCreates();
+  try {
+    const gone = { now: true };
+    const booted = await quiet(function () {
+      return bootFirebaseSession({ uid: 'fb-xia', email: 'xia@example.com', displayName: 'Xia' }, gone);
+    });
+    await tick();
+    assert.equal(booted.handle.reloads, 1, 'Firebase was asked whether the account still exists');
+    assert.equal(creates.count, 0, 'no profile was created for it');
+    assert.equal(await store.getUser('fb-xia'), null);
+    assert.equal(booted.auth.current, null, 'and the session is over');
+    delete window.ZC.firebase;
+
+    // A live account's first sign-in still creates its profile, after the
+    // same question.
+    const live = await bootFirebaseSession({ uid: 'fb-new', email: 'new@example.com', displayName: 'New' }, { now: false });
+    assert.equal(live.handle.reloads, 1);
+    assert.equal(creates.count, 1, 'the first sign-in created the profile');
+    assert.equal((await store.getUser('fb-new')).email, 'new@example.com');
+    assert.equal(live.auth.current && live.auth.current.uid, 'fb-new');
+  } finally {
+    creates.restore();
+    delete window.ZC.firebase;
+  }
+});
+
+// Opened offline, the page holds an unread stand-in and reads the profile
+// again when the connection comes back (readAgain). If the account was
+// deleted on another device meanwhile, that read found no profile and wrote
+// it back, and the guard then sent the page to onboarding for it.
+test('coming back online does not write back the profile of an account deleted elsewhere meanwhile', async function () {
+  await resetWorld();
+  await store.createUser('fb-xia', { email: 'xia@example.com', displayName: 'Xia' });
+  await store.updateUser('fb-xia', { profileComplete: true });
+  const reads = unreachableReads();
+  navigatorShim.onLine = false;
+  let creates = null;
+  try {
+    const gone = { now: false };
+    const booted = await quiet(function () {
+      return bootFirebaseSession({ uid: 'fb-xia', email: 'xia@example.com', displayName: 'Xia' }, gone);
+    });
+    locationShim.pathname = '/matches.html';
+    locationShim.replaced.length = 0;
+    const guard = booted.auth.requireProfile();
+    assert.equal(await outcomeOf(guard), 'pending', 'the page waits for the connection');
+
+    // Deleted on another device: the profile and the Auth account go.
+    reads.reachable = true;
+    await store.deleteAccountData('fb-xia');
+    gone.now = true;
+    creates = countCreates();
+    navigatorShim.onLine = true;
+    await quiet(async function () {
+      window.dispatchEvent(new Event('online'));
+      await tick(50);
+    });
+    assert.equal(booted.handle.reloads, 1, 'Firebase was asked whether the account still exists');
+    assert.equal(creates.count, 0, 'no profile was written back');
+    assert.equal(await store.getUser('fb-xia'), null);
+    assert.equal(booted.auth.current, null, 'and the session is over');
+    assert.ok(!locationShim.replaced.some(function (url) { return /profile\.html/.test(url); }),
+      'and the page is not sent to onboarding: ' + JSON.stringify(locationShim.replaced));
+  } finally {
+    reads.restore();
+    if (creates) creates.restore();
+    delete window.ZC.firebase;
+  }
+});

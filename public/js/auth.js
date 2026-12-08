@@ -488,9 +488,50 @@
      them, so a stand-in is shaped exactly like the UserDoc it stands in for. */
   const unread = new WeakSet();
 
+  /* What Firebase answers a reload of the signed-in user with when the account
+     itself is gone: deleted, or disabled, from another device. Measured with
+     the SDK the pages load (10.12.2) against the Auth emulator, a reload of
+     an account deleted elsewhere rejects with auth/user-token-expired, and the
+     SDK then signs the session out itself. */
+  const ACCOUNT_GONE = ['auth/user-token-expired', 'auth/user-not-found', 'auth/user-disabled'];
+  const GONE = 'zc/account-gone';
+
+  /**
+   * Whether Firebase says the signed-in account `uid` no longer exists, and if
+   * so, end the session here too. Asked only before a missing profile would be
+   * created, so it costs one Auth call (no Firestore read) on an account's
+   * first sign-in, and nothing after.
+   *
+   * A device can still hold a session for an account deleted on another one:
+   * its ID token stays good for up to an hour, and the rules let it write its
+   * own users/{uid}. Such a device found the profile missing and created it
+   * again, with discovery/{uid}, for a uid nobody can sign in as any more. It
+   * did so whenever it read the profile afresh: on a page load, or on coming
+   * back online in place of a profile it could not read offline (readAgain).
+   * @param {string} uid the account whose profile is missing
+   * @returns {Promise<boolean>}
+   */
+  async function accountGone(uid) {
+    const auth = MODE === 'firebase' ? fbAuth() : null;
+    const user = auth && auth.currentUser;
+    if (!user || user.uid !== uid || typeof user.reload !== 'function') return false;
+    try {
+      await user.reload();
+      return false;
+    } catch (err) {
+      if (ACCOUNT_GONE.indexOf(err && err.code) === -1) return false;
+      // The SDK has signed out already for an expired token; not for every
+      // code, so make sure. Signing out of a session that has ended is harmless.
+      try { await auth.signOut(); } catch (signOutErr) { /* the session is ending either way */ }
+      return true;
+    }
+  }
+
   /**
    * Load the UserDoc for an account, creating it on first sign-in and keeping
-   * its identity fields in step with the auth record.
+   * its identity fields in step with the auth record. An account Firebase says
+   * is gone gets no document: that rejects with code 'zc/account-gone' rather
+   * than falling back to a stand-in, and the session is ended (accountGone).
    * @param {string} uid account id
    * @param {Object} [seed] { email, displayName } to write on create
    * @returns {Promise<Object>} the UserDoc
@@ -502,6 +543,11 @@
       const existing = await ZC.store.getUser(uid);
       read = true;
       if (!existing) {
+        if (await accountGone(uid)) {
+          const gone = new Error('This account no longer exists.');
+          gone.code = GONE;
+          throw gone;
+        }
         return await ZC.store.createUser(uid, {
           email: fields.email || '',
           displayName: fields.displayName || ''
@@ -523,6 +569,7 @@
         return existing;
       }
     } catch (err) {
+      if (err && err.code === GONE) throw err;
       console.warn('[zc.auth] Could not reach the profile store; using an in-memory copy.', err);
       const standIn = fallbackDoc(uid, fields);
       if (!read) unread.add(standIn);

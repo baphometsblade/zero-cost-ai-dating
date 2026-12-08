@@ -458,8 +458,11 @@ module.exports = {
         };
       });
     }, { me: me, uid: elsewhere.uid });
+    // "Said no to", not "passed on": a pass on record can be what an unmatch
+    // leaves where the like was, and the store cannot tell the two apart.
     t.check('a like on a card already passed elsewhere says the pass stands, and spends no like and teaches nothing',
-      !!told && /passed/i.test(told) && restored && afterwards.likes === untouched.likes &&
+      !!told && /^You had already said no to .+ — that decision stands, and this one was not counted\.$/.test(told) &&
+        restored && afterwards.likes === untouched.likes &&
         afterwards.learning === untouched.learning && afterwards.stored.join() === 'pass',
       elsewhere.name + ': toast ' + JSON.stringify(told) + ', said ' + JSON.stringify(afterwards.said) +
       ', likes ' + untouched.likes + ' -> ' + afterwards.likes + ', hint ' + JSON.stringify(afterwards.hint) +
@@ -869,6 +872,44 @@ module.exports = {
       asked ? 'title=' + askedTitle : 'no dialog opened');
     await page.keyboard.press('Escape');
     await page.waitForSelector('.modal[role="dialog"]', { state: 'detached' });
+
+    /* ---- a press on a card decided somewhere else leaves nothing to rewind ---- */
+
+    // What the store answers as decided already recorded nothing, so the deck
+    // keeps no history entry for it. It kept one, and a rewind of it deleted
+    // the decision on record: after an unmatch, which leaves a pass where the
+    // like was (data-store.js unmatch), that put the person back in the deck
+    // the unmatch had promised to keep them out of. Loaded afresh, so that
+    // the history starts empty and the Rewind button says what it holds; the
+    // Retry section below loads its own pages.
+    await page.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#deck-stack .swipe-card');
+    const stale = await topCard(page);
+    const rewindAtFirst = await page.evaluate(function () { return document.getElementById('btn-rewind').disabled; });
+    await page.evaluate(function (args) {
+      return window.ZC.store.recordSwipe(args.me, args.uid, 'pass');
+    }, { me: me, uid: stale.uid });
+    await page.keyboard.press('ArrowRight');
+    const staleTold = await page.waitForFunction(function () {
+      const toasts = Array.prototype.map.call(document.querySelectorAll('.toast'), function (node) {
+        return (node.textContent || '').trim();
+      }).filter(function (text) { return /already/i.test(text); });
+      return toasts.length ? toasts[toasts.length - 1] : null;
+    }, null, { timeout: 5000 }).then(function (handle) { return handle.jsonValue(); }, function () { return null; });
+    // The toast is said after the history has been put right, in one task.
+    const staleAfter = await page.evaluate(function (args) {
+      return window.ZC.store.getSwipes(args.me).then(function (list) {
+        return {
+          rewindDisabled: document.getElementById('btn-rewind').disabled,
+          stored: list.filter(function (swipe) { return swipe.to === args.uid; }).map(function (swipe) { return swipe.action; })
+        };
+      });
+    }, { me: me, uid: stale.uid });
+    t.check('and that press leaves nothing to rewind, so the decision on record cannot be undone from this page',
+      rewindAtFirst === true && !!staleTold && staleAfter.rewindDisabled === true && staleAfter.stored.join() === 'pass',
+      stale.name + ': rewind ' + (rewindAtFirst ? 'off' : 'on') + ' -> ' + (staleAfter.rewindDisabled ? 'off' : 'on') +
+        ', toast ' + JSON.stringify(staleTold) + ', stored ' + JSON.stringify(staleAfter.stored));
+    await h.closeBurst(page);
 
     /* ---- Retry, when the deck could not start ---- */
 

@@ -3396,18 +3396,16 @@
       // left to prove, and in the app only a fresh like after a rewind matches
       // them again. First, so a failure past it leaves the conversation whole
       // for a retry, where the reverse order would leave a retry no match to
-      // find and both likes still in place. A swipe is never updated under the
-      // rules, so the like is deleted and the pass created, as two writes: one
-      // batch doing both to the same swipe is refused (permission-denied,
-      // against the emulator). A failure between them leaves the ender no
-      // swipe under a live match, and a retry runs all of this again, the
-      // delete of the missing swipe included, and ends it. A match naming
-      // nobody else gets no pass, as in the demo adapter.
+      // find and both likes still in place. One write: the rules let the
+      // author turn their own swipe into a pass and change nothing else, so
+      // this is an update of the like, or a create if there is none. It used
+      // to be a delete and then a create, and a page closed or cut off between
+      // the two left no swipe under a live match, which put the person they
+      // were still matched with back in their deck and their who-liked-you
+      // list. A match naming nobody else gets no pass, as in the demo adapter.
       const other = uid ? otherOf(data, uid) : null;
       if (other && other !== uid) {
-        const swipeRef = db().collection('swipes').doc(swipeId(uid, other));
-        await swipeRef.delete();
-        await swipeRef.set({
+        await db().collection('swipes').doc(swipeId(uid, other)).set({
           id: swipeId(uid, other),
           from: uid,
           to: other,

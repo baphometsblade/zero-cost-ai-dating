@@ -609,9 +609,11 @@ asserted and the other remembered.
   rules.
 - `unmatch(matchId, uid)`, given the participant asking, first turns their swipe on the other
   person into a pass, then deletes the match and its messages. In the Firestore adapter the
-  pass is a delete and then a create, as two writes, since a swipe is never updated and one
-  batch doing both is refused, and the messages go before the match, because their delete
-  rule checks membership of the match. With a pass on record the pair is no longer
+  pass is one write: `firestore.rules` lets a swipe's author turn it into a pass and change
+  nothing else, so a page closed part-way can no longer leave no swipe under a live match,
+  which put the person back in the ender's deck and likes list (the spec cuts an unmatch off
+  after its first write). The messages go before the match, because their delete rule checks
+  membership of the match. With a pass on record the pair is no longer
   mutual, so none of these brings the conversation back: either person's stale deck tab, a
   pending-match note on another device, or the other person writing the match document
   directly (`store-tests/specs/08-conversation.store.js` runs each under the real rules).

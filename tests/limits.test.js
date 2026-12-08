@@ -424,7 +424,11 @@ test('every list the rules accept is bounded in length AND in contents', functio
       'pinned to the document id by `matchId == d.users[0] + "_" + d.users[1]`, so ' +
       "Firestore's own 1500-byte id limit bounds them.",
     'm.values()': 'bounded by listCharsOk; its length is the length of m.keys(), ' +
-      'which is capped beside it — a map cannot have more values than keys.'
+      'which is capped beside it — a map cannot have more values than keys.',
+    'affectedKeys()': 'computed by Firestore from an update\'s diff, never sent by the ' +
+      'client, and pinned by hasOnly to the field names it lists (the swipes update ' +
+      'rule: action and createdAt). A set holds each name once, so it cannot have ' +
+      'more elements than that list.'
   };
 
   // The lists this file is known to accept. Derivation alone cannot police them:
