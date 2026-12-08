@@ -433,7 +433,11 @@
     if (!focusOwed) return;
     focusOwed = false;
     const active = document.activeElement;
-    if (!active || active === document.body) restoreDeckFocus();
+    // Focus found on a disabled control has not moved since the control was
+    // disabled under it, because a disabled control cannot be given the
+    // focus. Chromium 158 leaves it there until after the next layout, and
+    // only then drops it on <body>; see `updateControls`.
+    if (!active || active === document.body || active.disabled) restoreDeckFocus();
   }
 
   /* ------------------------------------------------------------------------
@@ -537,11 +541,15 @@
 
   /** Enable exactly the buttons that can do something right now. */
   function updateControls() {
-    // Read before anything is disabled: Chromium moves the focus off a button
-    // the moment it is disabled, onto <body>, and from then on nothing says
-    // where it was. Chromium is the only engine this was measured in; in one
-    // that left the focus on the disabled button, settleFocus, which pays back
-    // only focus that has fallen to <body>, would leave it there.
+    // Read before anything is disabled, because Chromium takes the focus off a
+    // button that is disabled under it, and not always at the same point. On
+    // this page Chromium 141 (in Playwright 1.56) has it on <body> within the
+    // task that disabled the button, and from then on nothing says where it
+    // was. Chromium 158 (in Playwright 1.63) leaves it on the disabled button
+    // for the rest of that task, and moves it onto <body> only after the next
+    // layout: the next frame's, which comes after that frame's animation frame
+    // callbacks, unless a script forces a layout sooner. settleFocus pays it
+    // back from either.
     const focused = document.activeElement;
     const live = !state.loading && !state.error && state.queue.length > 0;
     if (buttons.pass) buttons.pass.disabled = !live;

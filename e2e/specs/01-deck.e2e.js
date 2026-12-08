@@ -640,11 +640,11 @@ module.exports = {
     // back only after that read had been painted. With two likes left the
     // paint in between said none were, and disabled the Like button under the
     // keyboard that had just pressed it: the button was enabled again in the
-    // same task, but Chromium had already taken the focus off it, and the deck
-    // paid the focus back onto the card, where the next Enter opened the
-    // explanation instead of liking. Every change to the button and to the
-    // hint is recorded as it is made, because that state was put right before
-    // anything could have been read off the screen.
+    // same task, but by then the deck had paid the focus back onto the card,
+    // where the next Enter opened the explanation instead of liking. Every
+    // change to the button and to the hint is recorded as it is made, because
+    // that state was put right before anything could have been read off the
+    // screen.
     //
     // And a like pressed while the one before it had been counted but not yet
     // re-read was measured against a counter that already held the first like
