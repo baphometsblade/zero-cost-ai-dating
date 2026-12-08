@@ -2076,9 +2076,26 @@
     unsubscribeList();
   }
 
-  /** Wire every control on the page exactly once. */
+  /**
+   * "Try again", from wherever the page failed.
+   *
+   * A list that started and then failed is opened again with `load()`. A page
+   * that never started has no profile for `load()` to subscribe as, and its
+   * guard cannot simply be asked again: requireProfile rejects when the
+   * profile could not be read while the browser is online and no read is out
+   * (auth.js), and asked a second time it rejects at once, reading nothing,
+   * even once the store is reachable again. Loading the page afresh restores
+   * the session, which reads the profile again; it also asks again for the
+   * scripts a page that "did not all load" is missing.
+   * @returns {void}
+   */
+  function retry() {
+    if (state.me) load();
+    else window.location.reload();
+  }
+
+  /** Wire every control on the page exactly once, once the guard has let it in. */
   function wire() {
-    if (dom.listRetry) dom.listRetry.addEventListener('click', function () { load(); });
     if (dom.back) dom.back.addEventListener('click', function () { closeMatch(); });
     if (dom.menu) {
       dom.menu.addEventListener('click', function () { openMenu(); });
@@ -2195,6 +2212,10 @@
    * @returns {Promise<void>}
    */
   async function boot() {
+    // Wired here rather than in `wire()`, which runs only once the guard has
+    // let the page in: the two failures below show this button too, and it
+    // did nothing at all after them.
+    if (dom.listRetry) dom.listRetry.addEventListener('click', function () { retry(); });
     if (!ZC.auth || typeof ZC.auth.requireProfile !== 'function' || !ZC.store) {
       state.loading = false;
       state.error = new Error('The app scripts did not all load.');
@@ -2202,8 +2223,14 @@
       return;
     }
     try {
-      // Redirects (and never resolves) when signed out or still onboarding.
-      const me = await ZC.auth.requireProfile();
+      // Redirects (and never resolves) when signed out or still onboarding,
+      // and waits while offline for a profile it could not read; see
+      // ZC.app.whileOffline, which says so meanwhile.
+      const guard = ZC.auth.requireProfile();
+      if (ZC.app && typeof ZC.app.whileOffline === 'function') {
+        ZC.app.whileOffline(guard, 'You are offline. Your matches are waiting for the connection to come back.');
+      }
+      const me = await guard;
       if (!me) return;
       state.me = me;
       // Read the draft before the URL is rewritten by the first openMatch().

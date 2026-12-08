@@ -371,9 +371,28 @@
         class: 'btn btn-primary',
         attrs: { type: 'button' },
         text: 'Retry',
-        on: { click: function () { load(); } }
+        on: { click: function () { retry(); } }
       })
     ]));
+  }
+
+  /**
+   * Try again from wherever the deck failed.
+   *
+   * A deck that started and then could not load runs `load()` again. One
+   * that never started has no profile for `load()` to rank against: it threw
+   * a TypeError on every click and left the error where it was. Its guard
+   * cannot simply be asked again either. requireProfile rejects when the
+   * profile could not be read while the browser is online and no read is out
+   * (auth.js), and asked a second time it rejects at once, reading nothing,
+   * even once the store is reachable again. Loading the page afresh restores
+   * the session, which reads the profile again; it also asks again for the
+   * scripts a page that "did not all load" is missing.
+   * @returns {void}
+   */
+  function retry() {
+    if (state.me) load();
+    else window.location.reload();
   }
 
   /**
@@ -1913,15 +1932,22 @@
       return;
     }
     try {
-      // Redirects (and never resolves) when signed out or still onboarding.
-      const me = await ZC.auth.requireProfile();
+      // Redirects (and never resolves) when signed out or still onboarding,
+      // and waits while offline for a profile it could not read; see
+      // ZC.app.whileOffline, which says so meanwhile.
+      const guard = ZC.auth.requireProfile();
+      if (ZC.app && typeof ZC.app.whileOffline === 'function') {
+        ZC.app.whileOffline(guard, 'You are offline. Your deck is waiting for the connection to come back.');
+      }
+      const me = await guard;
       if (!me) return;
       state.me = me;
       wireControls();
       await load();
     } catch (err) {
-      // A failure this early leaves the retry button as the only useful thing
-      // on screen, which is exactly what should be here.
+      // The guard rejects when the profile could not be read while online
+      // (auth.js). The error's Retry is then the way on, and with no profile
+      // in `state.me` it loads the page again; see `retry`.
       console.error('[zc] The dashboard could not start:', err);
       state.loading = false;
       state.error = err;

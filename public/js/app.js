@@ -720,6 +720,53 @@
     });
   }
 
+  /**
+   * Say that the page is waiting for the connection, for as long as `pending`
+   * has not settled and the browser says it is offline.
+   *
+   * Opened with no connection in Firebase mode, a page cannot read the
+   * profile, and requireProfile waits for the read that coming back online
+   * starts (auth.js). The page showed its loading skeleton all that time with
+   * nothing to say why. Demo mode keeps everything in this browser, so nothing
+   * there waits for a connection, and nothing is said.
+   *
+   * The notice goes in the toast host, the live region the shell mounts when
+   * the page starts, and carries role=status, as a toast that is not an error
+   * does. Unlike a toast it has no timer, and a click does not dismiss it: it
+   * says how things stand, and stays for as long as they do. It goes when the
+   * browser says it is back online, comes back if the connection goes again
+   * while `pending` still waits, and goes for good once `pending` settles,
+   * whichever way.
+   * @param {Promise} pending what the page is waiting on
+   * @param {string} message what to say while it waits
+   * @returns {Promise} `pending` itself
+   */
+  function whileOffline(pending, message) {
+    if (!ZC.store || ZC.store.mode !== 'firebase' || !ZC.ui || typeof ZC.ui.mountToastHost !== 'function') {
+      return pending;
+    }
+    let notice = null;
+    const show = function () {
+      if (notice || !window.navigator || window.navigator.onLine !== false) return;
+      notice = el('div', { class: 'toast toast-warn', text: message, attrs: { role: 'status' } });
+      ZC.ui.mountToastHost().appendChild(notice);
+    };
+    const hide = function () {
+      if (notice && notice.parentNode) notice.parentNode.removeChild(notice);
+      notice = null;
+    };
+    const settle = function () {
+      window.removeEventListener('offline', show);
+      window.removeEventListener('online', hide);
+      hide();
+    };
+    window.addEventListener('offline', show);
+    window.addEventListener('online', hide);
+    show();
+    Promise.resolve(pending).then(settle, settle);
+    return pending;
+  }
+
   /** Record that this account is around, without ever blocking the UI. */
   function touchActive(uid) {
     if (!ZC.store || typeof ZC.store.touchActive !== 'function') return;
@@ -840,6 +887,7 @@
     applyTheme: applyTheme,
     currentPage: currentPage,
     onReady: onReady,
+    whileOffline: whileOffline,
     badge: badge,
     refreshBadges: syncBadgeListeners,
     accountChanged: accountChanged,

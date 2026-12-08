@@ -870,6 +870,74 @@ module.exports = {
     await page.keyboard.press('Escape');
     await page.waitForSelector('.modal[role="dialog"]', { state: 'detached' });
 
+    /* ---- Retry, when the deck could not start ---- */
+
+    // requireProfile rejects when the profile could not be read while the
+    // browser is online and no read is out to wait for (auth.js): Firestore
+    // out of reach, or the day's free reads spent. The deck shows its error
+    // then, and its Retry called `load()`, which ranks against the profile the
+    // guard never gave it: a TypeError on every click, and the error for good.
+    // The guard is made to fail on the first load only, counted in
+    // sessionStorage so the load the Retry asks for gets through, and only on
+    // a load whose URL asks for it, so nothing else in this spec meets it.
+    // `missing` takes the guard away instead, one of the things the page's
+    // boot reads as scripts that did not all load: the same error, the same
+    // Retry, and no profile behind it either.
+    await page.addInitScript(function () {
+      const fault = new URLSearchParams(window.location.search).get('zcguard');
+      if (fault !== 'reject' && fault !== 'missing') return;
+      const store = window.sessionStorage;
+      store.setItem('zc.e2e.guardLoads', String((Number(store.getItem('zc.e2e.guardLoads')) || 0) + 1));
+      const left = Number(store.getItem('zc.e2e.guardFaults')) || 0;
+      if (left < 1) return;
+      store.setItem('zc.e2e.guardFaults', String(left - 1));
+      // Before app.js runs the page's boot: this listener was added first.
+      document.addEventListener('DOMContentLoaded', function () {
+        if (fault === 'missing') {
+          delete window.ZC.auth.requireProfile;
+          return;
+        }
+        window.ZC.auth.requireProfile = function () {
+          return Promise.reject(new Error('Your profile could not be read just now.'));
+        };
+      });
+    });
+    /**
+     * Load the deck with one fault, press what its error offers, and report.
+     * @param {string} fault 'reject' or 'missing'
+     * @returns {Promise<{failed:boolean, label:string, restarted:boolean, loads:number}>}
+     */
+    const retryAfter = async function (fault) {
+      await page.evaluate(function () {
+        window.sessionStorage.setItem('zc.e2e.guardFaults', '1');
+        window.sessionStorage.setItem('zc.e2e.guardLoads', '0');
+      });
+      await page.goto(ctx.base + '/dashboard.html?zcguard=' + fault, { waitUntil: 'domcontentloaded' });
+      const failed = await reached(page, '#deck-stack .empty button', 'visible');
+      const label = failed ? (await page.textContent('#deck-stack .empty button')).trim() : '';
+      if (failed) await page.click('#deck-stack .empty button');
+      const restarted = failed && await reached(page, '#deck-stack .swipe-card', 'visible');
+      const loads = await page.evaluate(function () {
+        return Number(window.sessionStorage.getItem('zc.e2e.guardLoads')) || 0;
+      });
+      return { failed: failed, label: label, restarted: restarted, loads: loads };
+    };
+    const retryDetail = function (run) {
+      return (run.failed ? 'the error offered ' + JSON.stringify(run.label) : 'the error never showed') +
+        '; ' + run.loads + ' load(s) of the page; ' + (run.restarted ? 'the deck came up' : 'no card after the click');
+    };
+    ctx.session.expectConsoleError(/The dashboard could not start/);
+    const guardRun = await retryAfter('reject');
+    ctx.session.expectConsoleError(null);
+    t.check('Retry on a deck that could not start starts the page again, guard and all, and the deck comes up',
+      guardRun.failed && guardRun.label === 'Retry' && guardRun.restarted && guardRun.loads === 2,
+      retryDetail(guardRun));
+    // Nothing is expected in the console this time: this path logs nothing.
+    const scriptsRun = await retryAfter('missing');
+    t.check('and so does Retry on a deck whose scripts did not all load',
+      scriptsRun.failed && scriptsRun.label === 'Retry' && scriptsRun.restarted && scriptsRun.loads === 2,
+      retryDetail(scriptsRun));
+
     /* ---- left open across midnight ---- */
 
     // Last, because it moves the clock, and the clock stays moved for the rest

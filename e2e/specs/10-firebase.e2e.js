@@ -1583,9 +1583,23 @@ module.exports = {
         page.on('console', heard);
       });
       page.on('framenavigated', committed);
+      // The guard waits from the failed read until the connection is back, and
+      // the page used to show its skeleton all that time with nothing to say
+      // why. What the page says is recorded in the page as it says it, so that
+      // the connection can come back the moment the read has failed: the check
+      // this flow ends in needs the read that coming back online starts to
+      // find the profile, and whether it does is a race. Measured in the page over 58
+      // loads of this list and the deck, that read found the profile every
+      // time the connection came back within 9 ms of the failed read, and
+      // never when it came back 11 ms or more after it: it failed again within
+      // 2 ms, and the guard rejected. Brought back at once, as here, the
+      // connection came back 3 to 13 ms after the failed read, and the read
+      // lost once in 30 loads. The deck, below, is kept out of the race.
+      await page.addInitScript(recordOfflineNotices);
       let failedOffline = false;
       let openedAt = '';
       let opened = null;
+      let waited = null;
       ctx.session.expectNetworkErrors(true);
       ctx.session.expectConsoleError(/Could not reach Cloud Firestore backend/);
       try {
@@ -1612,6 +1626,7 @@ module.exports = {
             complete: !!(window.ZC.auth.doc && window.ZC.auth.doc.profileComplete)
           };
         });
+        waited = await page.evaluate(offlineNotices);
       } finally {
         await ctx.session.context.setOffline(false);
         await ctx.session.context.unroute('**://www.gstatic.com/**', sdkRoute);
@@ -1622,6 +1637,159 @@ module.exports = {
         failedOffline && h.pageUrl('matches').test(openedAt) && !!opened && opened.list && opened.complete,
         (failedOffline ? 'read failed offline' : 'the offline read never failed') + ' · ' +
           openedAt.replace(base, '') + ' ' + JSON.stringify(opened));
+      t.check('and while it waits for the connection it says so in a status region, which goes when the wait is over',
+        failedOffline && !!waited && waited.said.length === 1 && waited.said[0].skeleton && waited.now === '',
+        failedOffline ? JSON.stringify(waited) : 'the offline read never failed, so nothing waited');
+
+      /* ---- and the deck, opened the same way ---- */
+
+      // The deck waits on the same guard. Booted to the end online first, for
+      // the reason above, which also leaves the worker a copy of the page. With
+      // the browser online it has nothing to say about the connection.
+      await page.goto(base + '/dashboard.html', { waitUntil: 'load' });
+      await page.waitForSelector('#deck-stack .swipe-card, #deck-stack .empty');
+      const deckOnline = await page.evaluate(offlineNotices);
+      await ctx.session.context.route('**://www.gstatic.com/**', sdkRoute);
+      let deckReplaced = false;
+      const deckCommitted = function (frame) { if (frame === page.mainFrame()) deckReplaced = true; };
+      let deckHeard = null;
+      const deckReadFailed = new Promise(function (resolve) {
+        deckHeard = function (msg) {
+          if (deckReplaced && msg.text().indexOf('Could not reach the profile store') !== -1) resolve(true);
+        };
+        page.on('console', deckHeard);
+      });
+      page.on('framenavigated', deckCommitted);
+      // Unlike the list above, the deck is not left to the race: Firestore is
+      // refused at the network while the connection comes back, so the read
+      // that coming back online starts fails every time and the guard rejects,
+      // as it does whenever the profile cannot be read with the browser
+      // online. That is the failure the deck's Retry is for.
+      const refuseStore = function (route) { return route.abort(); };
+      let deckFailedOffline = false;
+      let deckWaiting = null;
+      let deckSettled = null;
+      let deckDropped = null;
+      let deckRetried = false;
+      ctx.session.expectNetworkErrors(true);
+      ctx.session.expectConsoleError(/Could not reach Cloud Firestore backend|The dashboard could not start/);
+      try {
+        await ctx.session.context.setOffline(true);
+        await page.goto(base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+        deckFailedOffline = await Promise.race([deckReadFailed, new Promise(function (resolve) {
+          setTimeout(resolve, 20000, false).unref();
+        })]);
+        page.off('console', deckHeard);
+        page.off('framenavigated', deckCommitted);
+        // Offline, the guard waits for as long as the connection is gone, so
+        // the page can be looked at while it waits. The page starts only after
+        // the failed read (auth.js settles its first auth state once that read
+        // is over), so the notice is waited for, not assumed.
+        await page.waitForFunction(function () {
+          return Array.prototype.some.call(document.querySelectorAll('[role="status"]'), function (node) {
+            return /offline/i.test(node.textContent || '') && /connection/i.test(node.textContent || '');
+          });
+        }, null, { timeout: 5000 }).catch(function () {});
+        deckWaiting = await page.evaluate(offlineNotices);
+        await page.route(FIRESTORE_CALL, refuseStore);
+        await ctx.session.context.setOffline(false);
+        // A card, the empty deck or the deck's error: the guard has settled.
+        await page.waitForSelector('#deck-stack .swipe-card, #deck-stack .empty');
+        deckSettled = await page.evaluate(function () {
+          const heading = document.querySelector('#deck-stack .empty h3');
+          const button = document.querySelector('#deck-stack .empty button');
+          return {
+            heading: heading ? heading.textContent.trim() : '',
+            button: button ? button.textContent.trim() : ''
+          };
+        });
+        deckSettled.notices = await page.evaluate(offlineNotices);
+        // Settled, the notice is gone for good: the connection going again
+        // does not bring it back. The drop is heard by a listener added after
+        // the page's own, so any notice it brought back is already there.
+        await page.evaluate(function () {
+          window.addEventListener('offline', function () { window.__zcDropped = true; }, { once: true });
+        });
+        await ctx.session.context.setOffline(true);
+        const dropHeard = await page.waitForFunction(function () { return window.__zcDropped === true; }, null,
+          { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        deckDropped = Object.assign({ heard: dropHeard }, await page.evaluate(offlineNotices));
+        await ctx.session.context.setOffline(false);
+        // With Firestore back, Retry loads the page again, which reads the
+        // profile again, and the deck comes up in the page that replaced it.
+        await page.unroute(FIRESTORE_CALL, refuseStore);
+        if (deckSettled.button === 'Retry') {
+          await page.evaluate(function () { window.__zcBeforeRetry = true; });
+          await page.click('#deck-stack .empty button');
+          deckRetried = await page.waitForFunction(function () {
+            if (window.__zcBeforeRetry) return false;
+            const heading = document.querySelector('#deck-stack .empty h3');
+            return !!document.querySelector('#deck-stack .swipe-card') ||
+              (!!heading && heading.textContent.trim() !== 'Your deck could not load');
+          }, null, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        }
+      } finally {
+        await ctx.session.context.setOffline(false);
+        await page.unroute(FIRESTORE_CALL, refuseStore);
+        await ctx.session.context.unroute('**://www.gstatic.com/**', sdkRoute);
+        ctx.session.expectConsoleError(null);
+        ctx.session.expectNetworkErrors(false);
+      }
+      t.check('and the deck, opened the same way, says so too, never while online, and once the wait is over the notice is gone for good',
+        deckFailedOffline && deckOnline.said.length === 0 &&
+          !!deckWaiting && deckWaiting.now !== '' && deckWaiting.said.length === 1 && deckWaiting.said[0].skeleton &&
+          !!deckSettled && deckSettled.notices.now === '' &&
+          !!deckDropped && deckDropped.heard && deckDropped.now === '' && deckDropped.said.length === 1,
+        // Short, because the runner prints only the first 160 characters.
+        !deckFailedOffline ? 'the offline read never failed, so nothing waited'
+          : 'online: ' + deckOnline.said.length + ' notice(s); offline: ' +
+            (deckWaiting && deckWaiting.now ? JSON.stringify(deckWaiting.now.slice(0, 24)) : 'none') +
+            (deckWaiting && deckWaiting.said.length && deckWaiting.said[0].skeleton ? ' over the skeleton' : '') +
+            '; settled: ' + (deckSettled && deckSettled.notices.now ? 'still up' : 'gone') +
+            '; dropped again: ' + (!deckDropped || !deckDropped.heard ? 'not heard' : deckDropped.now ? 'back' : 'none') +
+            '; ' + (deckDropped ? deckDropped.said.length : 0) + ' notice(s) in all');
+      t.check('and when Firestore is still out of reach as the connection comes back, the deck\'s Retry loads the page again and the deck comes up',
+        deckFailedOffline && !!deckSettled && deckSettled.heading === 'Your deck could not load' &&
+          deckSettled.button === 'Retry' && deckRetried,
+        !deckFailedOffline ? 'the offline read never failed'
+          : (deckSettled ? JSON.stringify({ heading: deckSettled.heading, button: deckSettled.button }) : 'never settled') +
+            '; ' + (deckRetried ? 'a new page came up with the deck' : 'no deck in a new page after Retry'));
+
+      /**
+       * Runs in the page, before its own scripts: keep every status region
+       * added to it whose text mentions being offline and the connection,
+       * with whether the page's loading skeleton was what stood behind it at
+       * that moment.
+       * @returns {void}
+       */
+      function recordOfflineNotices() {
+        window.__zcOfflineSaid = [];
+        new window.MutationObserver(function (records) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes, function (node) {
+              if (node.nodeType !== 1 || node.getAttribute('role') !== 'status') return;
+              const text = (node.textContent || '').trim();
+              if (!/offline/i.test(text) || !/connection/i.test(text)) return;
+              const loading = document.getElementById('list-loading') ||
+                document.querySelector('#deck-stack .skeleton-card');
+              window.__zcOfflineSaid.push({ text: text, skeleton: !!loading && !loading.classList.contains('hidden') });
+            });
+          });
+        }).observe(document, { childList: true, subtree: true });
+      }
+
+      /**
+       * Runs in the page: what `recordOfflineNotices` kept, and the text of any
+       * such notice still on the page now ('' when there is none).
+       * @returns {{said:Object[], now:string}}
+       */
+      function offlineNotices() {
+        const still = Array.prototype.filter.call(document.querySelectorAll('[role="status"]'), function (node) {
+          const text = node.textContent || '';
+          return /offline/i.test(text) && /connection/i.test(text);
+        });
+        return { said: window.__zcOfflineSaid || [], now: still.length ? still[0].textContent.trim() : '' };
+      }
 
       /**
        * Sign in through auth.html as an account made in the Auth emulator.

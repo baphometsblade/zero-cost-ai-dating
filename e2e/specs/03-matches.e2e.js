@@ -971,6 +971,76 @@ module.exports = {
       saidSoonEnough ? 'reported inside 3s' : 'nothing in 3s — a page that already knows ' +
         'it is offline sat on a skeleton waiting for a delivery that was never coming');
 
+    /* ---- Try again, when the page could not start ---- */
+
+    // requireProfile rejects when the profile could not be read while the
+    // browser is online and no read is out to wait for (auth.js): Firestore
+    // out of reach, or the day's free reads spent. The page shows its error
+    // then, but "Try again" was wired by `wire()`, which runs only once the
+    // guard has let the page through, and `load()` needs the profile the guard
+    // never gave it: the button did nothing at all. The guard is made to fail
+    // on the first load only, counted in sessionStorage so the load the button
+    // asks for gets through, and only on a load whose URL asks for it, so
+    // nothing else in this spec meets it. `missing` takes the guard away
+    // instead, one of the things the page's boot reads as scripts that did not
+    // all load, a failure it reports before it ever asks the guard.
+    await page.addInitScript(function () {
+      const fault = new URLSearchParams(window.location.search).get('zcguard');
+      if (fault !== 'reject' && fault !== 'missing') return;
+      const store = window.sessionStorage;
+      store.setItem('zc.e2e.guardLoads', String((Number(store.getItem('zc.e2e.guardLoads')) || 0) + 1));
+      const left = Number(store.getItem('zc.e2e.guardFaults')) || 0;
+      if (left < 1) return;
+      store.setItem('zc.e2e.guardFaults', String(left - 1));
+      // Before app.js runs the page's boot: this listener was added first.
+      document.addEventListener('DOMContentLoaded', function () {
+        if (fault === 'missing') {
+          delete window.ZC.auth.requireProfile;
+          return;
+        }
+        window.ZC.auth.requireProfile = function () {
+          return Promise.reject(new Error('Your profile could not be read just now.'));
+        };
+      });
+    });
+    /**
+     * Load the page with one fault, press "Try again", and report.
+     * @param {string} fault 'reject' or 'missing'
+     * @returns {Promise<{failed:boolean, restarted:boolean, loads:number}>}
+     */
+    const tryAgainAfter = async function (fault) {
+      await page.evaluate(function () {
+        window.sessionStorage.setItem('zc.e2e.guardFaults', '1');
+        window.sessionStorage.setItem('zc.e2e.guardLoads', '0');
+      });
+      await page.goto(ctx.base + '/matches.html?zcguard=' + fault, { waitUntil: 'domcontentloaded' });
+      const failed = await page.waitForSelector('#list-retry', { state: 'visible', timeout: 5000 })
+        .then(function () { return true; }, function () { return false; });
+      if (failed) await page.click('#list-retry');
+      // Presence, not visibility, as above: on a phone the list pane may not be
+      // the one on screen.
+      const restarted = failed && await page.waitForFunction(function () {
+        return document.querySelectorAll('#match-list .match-row').length > 0;
+      }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      const loads = await page.evaluate(function () {
+        return Number(window.sessionStorage.getItem('zc.e2e.guardLoads')) || 0;
+      });
+      return { failed: failed, restarted: restarted, loads: loads };
+    };
+    const tryAgainDetail = function (run) {
+      return (run.failed ? 'the error was shown' : 'the error never showed') + '; ' + run.loads +
+        ' load(s) of the page; ' + (run.restarted ? 'the list came up' : 'no rows after the click');
+    };
+    ctx.session.expectConsoleError(/The matches page could not start/);
+    const guardRun = await tryAgainAfter('reject');
+    ctx.session.expectConsoleError(null);
+    t.check('Try again on a matches page that could not start starts the page again, guard and all, and the list comes up',
+      guardRun.failed && guardRun.restarted && guardRun.loads === 2, tryAgainDetail(guardRun));
+    // Nothing is expected in the console this time: this path logs nothing.
+    const scriptsRun = await tryAgainAfter('missing');
+    t.check('and so does Try again on a matches page whose scripts did not all load',
+      scriptsRun.failed && scriptsRun.restarted && scriptsRun.loads === 2, tryAgainDetail(scriptsRun));
+
     /* ---- a counter the store refuses to clear ---- */
 
     // Both adapters report a refused `markRead` by resolving false, never by
