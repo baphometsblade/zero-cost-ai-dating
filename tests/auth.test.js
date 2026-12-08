@@ -955,6 +955,106 @@ test('a sign-in page the back-forward cache hands back after a sign-in elsewhere
     'and it goes where a signed-in visitor opening it goes: with no ?next=, the deck');
 });
 
+test('a sign-in page whose own sign-in fails goes on for the account another tab signed in meanwhile', async function () {
+  // The page's own sign-in is marked, so that the session it starts is left
+  // to the form, which knows where that one goes. A sign-in made in another
+  // tab while the page's own was out was held back by the same mark, and
+  // when the page's own then failed nothing looked at the session again: the
+  // page stayed on its form, under a nav showing the other tab's account.
+  const auth = await resetWorld();
+  assert.equal((await auth.signUp('me@example.com', 'correct horse', 'Me')).ok, true);
+  await auth.signOut();
+  await store.createUser('other-tab', { email: 'other@example.com', displayName: 'Other' });
+  locationShim.pathname = '/auth.html';
+  locationShim.search = '?next=%2Fmatches.html';
+
+  // A demo sign-in and sign-up both wait on hashing the password, so that
+  // is where they are held while the other tab signs in. The demo button
+  // waits on reading the bundled profile instead.
+  const cryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  const realCrypto = globalThis.crypto;
+  const realGetUser = store.getUser;
+  const holdHashing = function () {
+    let letGo = null;
+    const gate = new Promise(function (resolve) { letGo = resolve; });
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      writable: true,
+      value: {
+        getRandomValues: function (bytes) { return realCrypto.getRandomValues(bytes); },
+        subtle: {
+          digest: function (algorithm, data) {
+            return gate.then(function () { return realCrypto.subtle.digest(algorithm, data); });
+          }
+        }
+      }
+    });
+    return letGo;
+  };
+  const attempts = [
+    {
+      name: 'a password that turns out wrong',
+      hold: holdHashing,
+      start: function (page) { return page.signIn('me@example.com', 'not my password'); },
+      error: 'That email and password do not match an account.'
+    },
+    {
+      name: 'an account this browser then refuses to store',
+      hold: function () {
+        failWrites = /^zc\.demo\.credentials$/;
+        return holdHashing();
+      },
+      start: function (page) { return page.signUp('new@example.com', 'correct horse', 'New'); },
+      error: 'This browser refused to save the account. Check that storage is not full or blocked.'
+    },
+    {
+      name: 'a demo profile that cannot be read',
+      hold: function () {
+        let refuse = null;
+        store.getUser = function (uid) {
+          if (uid !== DEMO_UID) return realGetUser.apply(store, arguments);
+          return new Promise(function (resolve, reject) { refuse = reject; });
+        };
+        return function () {
+          assert.ok(refuse, 'the demo sign-in is waiting for its profile');
+          refuse(new Error('The demo profile could not be read.'));
+        };
+      },
+      start: function (page) { return page.signInAsDemoUser(); },
+      error: 'The demo profile could not be read.'
+    }
+  ];
+
+  for (const attempt of attempts) {
+    backing.delete(SESSION_KEY);
+    locationShim.replaced.length = 0;
+    const page = loadAuth();
+    await page.ready;
+    assert.equal(await page.requireGuest(), null, attempt.name + ': nobody is signed in, so the form stays');
+    const letGo = attempt.hold();
+    try {
+      const answer = attempt.start(page);
+      backing.set(SESSION_KEY, JSON.stringify({ uid: 'other-tab' }));
+      fireStorage(SESSION_KEY);
+      await tick();
+      assert.equal(page.current && page.current.uid, 'other-tab', attempt.name + ': the other tab is signed in here');
+      assert.deepEqual(locationShim.replaced, [], attempt.name + ': and the page waits for its own sign-in');
+
+      letGo();
+      const result = await quiet(function () { return answer; });
+      assert.equal(result.ok, false, attempt.name + ' fails');
+      assert.equal(result.error, attempt.error);
+      await tick();
+      assert.deepEqual(locationShim.replaced, ['/matches.html'],
+        attempt.name + ': failed, it goes where it would have gone without it, to the ?next= it carries');
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', cryptoDescriptor);
+      store.getUser = realGetUser;
+      failWrites = null;
+    }
+  }
+});
+
 test('resolveNext hands onboarding back the page it was asked for, and nothing it should not', async function () {
   const auth = await resetWorld();
   locationShim.pathname = '/profile.html';
@@ -1267,6 +1367,153 @@ test('a sign-in page follows a sign-in Firebase reports from elsewhere, and not 
   } finally {
     window.ZC.config.mode = priorMode;
     delete window.ZC.firebase;
+  }
+});
+
+// The same, with the other tab's sign-in reported while the page's own is
+// still out: Firebase refuses the page's own after it has reported the other
+// one. The mark held the report back, and the refusal used to leave the page
+// on its form under a nav showing the other account.
+test('a sign-in page whose own Firebase sign-in is refused goes on for the account reported meanwhile', async function () {
+  await resetWorld();
+  locationShim.pathname = '/auth.html';
+  locationShim.search = '?next=%2Fmatches.html';
+  const priorMode = window.ZC.config.mode;
+  // A stand-in for ZC.firebase.auth whose sign-in calls each wait, as they
+  // do on the network, until the test refuses them.
+  let observer = null;
+  let refuse = null;
+  const held = function () {
+    return new Promise(function (resolve, reject) { refuse = reject; });
+  };
+  window.ZC.config.mode = 'firebase';
+  window.ZC.firebase = {
+    auth: {
+      currentUser: null,
+      onAuthStateChanged: function (next) { observer = next; next(null); return function () {}; },
+      signInWithEmailAndPassword: held,
+      createUserWithEmailAndPassword: held,
+      signInWithPopup: held
+    }
+  };
+  // What the Google button asks of the compat SDK before it opens the popup.
+  window.firebase = { auth: { GoogleAuthProvider: function () { this.setCustomParameters = function () {}; } } };
+  const attempts = [
+    {
+      name: 'signIn',
+      code: 'auth/wrong-password',
+      start: function (page) { return page.signIn('me@example.com', 'not my password'); },
+      error: 'That email and password do not match an account.'
+    },
+    {
+      name: 'signUp',
+      code: 'auth/email-already-in-use',
+      start: function (page) { return page.signUp('me@example.com', 'long enough', 'Me'); },
+      error: 'That email already has an account. Try signing in instead.'
+    },
+    {
+      name: 'signInWithGoogle',
+      code: 'auth/popup-closed-by-user',
+      start: function (page) { return page.signInWithGoogle(); },
+      error: 'The Google window closed before sign-in finished.'
+    }
+  ];
+  try {
+    for (const attempt of attempts) {
+      locationShim.replaced.length = 0;
+      refuse = null;
+      const page = loadAuth();
+      await page.ready;
+      assert.equal(await page.requireGuest(), null);
+      const answer = attempt.start(page);
+      observer({ uid: 'fb-elsewhere', email: 'elsewhere@example.com', displayName: 'Elsewhere' });
+      await tick();
+      assert.equal(page.current && page.current.uid, 'fb-elsewhere', attempt.name + ': the other account is signed in here');
+      assert.deepEqual(locationShim.replaced, [], attempt.name + ': and the page waits for its own sign-in');
+
+      assert.ok(refuse, attempt.name + ' is out');
+      const err = new Error('Firebase: Error (' + attempt.code + ').');
+      err.code = attempt.code;
+      refuse(err);
+      const result = await answer;
+      assert.equal(result.ok, false);
+      assert.equal(result.error, attempt.error);
+      await tick();
+      assert.deepEqual(locationShim.replaced, ['/matches.html'],
+        attempt.name + ' refused, the page goes on to its ?next= as it would have without it');
+    }
+  } finally {
+    window.ZC.config.mode = priorMode;
+    delete window.ZC.firebase;
+    delete window.firebase;
+  }
+});
+
+// Not when the account signed in is the attempt's own, though. Firebase
+// signs the account in before adopt() has read a profile for it, so an
+// attempt that fails after that point (a sign-up, say, its account half
+// made) leaves its own account signed in, and following that account would
+// carry the page to ?next= over the form's error. adopt() answers a store it
+// cannot reach with an in-memory stand-in rather than failing, so each
+// attempt's own adoption is made to fail where nothing catches it: building
+// that stand-in, whose defaults come from the store.
+test('a sign-in of the page\'s own that fails after Firebase has signed its account in stays to say so', async function () {
+  await resetWorld();
+  locationShim.pathname = '/auth.html';
+  locationShim.search = '?next=%2Fmatches.html';
+  const priorMode = window.ZC.config.mode;
+  let observer = null;
+  // Like the SDK: the account is signed in, and reported, before the call
+  // that signed it in returns. This one returns once that report has been
+  // adopted (or after a second, for the checks below to say it was not), and
+  // the store is gone by then.
+  const signsIn = function (uid) {
+    return async function () {
+      const user = { uid: uid, email: uid + '@example.com', displayName: '', updateProfile: async function () {} };
+      handle.currentUser = user;
+      observer(user);
+      for (let waited = 0; waited < 100 && !(window.ZC.auth.current && window.ZC.auth.current.uid === uid); waited += 1) {
+        await tick(10);
+      }
+      window.ZC.store = { get DEFAULT_USER() { throw new Error('The profile store is gone.'); } };
+      return { user: user };
+    };
+  };
+  const handle = {
+    currentUser: null,
+    onAuthStateChanged: function (next) { observer = next; next(null); return function () {}; },
+    createUserWithEmailAndPassword: signsIn('fb-made'),
+    signInWithEmailAndPassword: signsIn('fb-mine'),
+    signInWithPopup: signsIn('fb-google')
+  };
+  window.ZC.config.mode = 'firebase';
+  window.ZC.firebase = { auth: handle };
+  window.firebase = { auth: { GoogleAuthProvider: function () { this.setCustomParameters = function () {}; } } };
+  const attempts = [
+    { name: 'signUp', uid: 'fb-made', start: function (page) { return page.signUp('new@example.com', 'long enough', 'Newcomer'); } },
+    { name: 'signIn', uid: 'fb-mine', start: function (page) { return page.signIn('fb-mine@example.com', 'long enough'); } },
+    { name: 'signInWithGoogle', uid: 'fb-google', start: function (page) { return page.signInWithGoogle(); } }
+  ];
+  try {
+    for (const attempt of attempts) {
+      window.ZC.store = store;
+      handle.currentUser = null;
+      locationShim.replaced.length = 0;
+      const page = loadAuth();
+      await page.ready;
+      assert.equal(await page.requireGuest(), null);
+      const result = await quiet(function () { return attempt.start(page); });
+      assert.equal(result.ok, false, attempt.name + ' failed');
+      assert.equal(result.error, 'The profile store is gone.');
+      assert.equal(page.current && page.current.uid, attempt.uid, attempt.name + ': with its own account signed in');
+      await tick();
+      assert.deepEqual(locationShim.replaced, [], attempt.name + ': and the page stays, for the form to show its error');
+    }
+  } finally {
+    window.ZC.store = store;
+    window.ZC.config.mode = priorMode;
+    delete window.ZC.firebase;
+    delete window.firebase;
   }
 });
 

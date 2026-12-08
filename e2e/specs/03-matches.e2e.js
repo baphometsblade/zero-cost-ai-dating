@@ -1711,6 +1711,47 @@ module.exports = {
       const restored = gp.url().replace(ctx.base, '');
       t.check('and one the back-forward cache hands back after a sign-in made while it was away goes there too',
         !!record && !signedInAgain && h.pageUrl('matches').test(gp.url()), restored);
+
+      // The page's own sign-in is left to the form, which knows where it goes,
+      // and a sign-in made in another tab while it is out is held back with
+      // it. Refused afterwards, it left the page on its form under a nav
+      // showing the other tab's account. The password is checked against an
+      // account stored in this browser the way a sign-up here stores one, and
+      // that check, which hashes the password, is held until the other tab
+      // has signed in and the page has taken that account up.
+      await gp.evaluate(function () { localStorage.removeItem('zc.demo.session'); });
+      const signedInBeforeOwn = await openSignIn();
+      await gp.evaluate(async function () {
+        const salt = '00112233445566778899aabbccddeeff';
+        const made = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + 'the right password'));
+        const hash = Array.from(new Uint8Array(made)).map(function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+        localStorage.setItem('zc.demo.credentials',
+          JSON.stringify({ 'refused@example.com': { uid: 'local-refused', salt: salt, hash: hash } }));
+        const digest = crypto.subtle.digest.bind(crypto.subtle);
+        const held = new Promise(function (resolve) { window.__zcLetHashGo = resolve; });
+        crypto.subtle.digest = function () {
+          const args = arguments;
+          return held.then(function () { return digest.apply(null, args); });
+        };
+      });
+      await gp.fill('#input-email', 'refused@example.com');
+      await gp.fill('#input-password', 'not the right password');
+      await gp.click('#submit-btn');
+      await gp.waitForFunction(function () { return document.getElementById('submit-btn').disabled; });
+      const signingIn = guest.watch(await guest.context.newPage());
+      await h.signIn(signingIn, ctx.base);
+      await gp.waitForFunction(function () {
+        return !!window.ZC.auth.current && !!document.querySelector('[data-zc-nav] [data-signout]');
+      });
+      const whileHeld = await gp.evaluate(function () {
+        return { at: window.location.href, who: window.ZC.auth.current.uid };
+      });
+      await gp.evaluate(function () { window.__zcLetHashGo(); });
+      await gp.waitForURL(isAsked, { timeout: 10000 }).catch(function () {});
+      t.check('and one whose own sign-in is refused after another tab signs in goes there once it is refused',
+        !signedInBeforeOwn && h.pageUrl('auth').test(whileHeld.at) && whileHeld.who === 'demo-you' &&
+          h.pageUrl('matches').test(gp.url()),
+        JSON.stringify({ whileHeld: { at: whileHeld.at.replace(ctx.base, ''), who: whileHeld.who }, at: gp.url().replace(ctx.base, '') }));
       t.check('and neither the sign-in page nor the tab signing in logs an error',
         guest.errors.length === 0, guest.errors.slice(0, 3).join(' | '));
     } finally {

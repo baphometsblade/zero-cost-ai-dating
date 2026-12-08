@@ -359,9 +359,16 @@
      first on three runs out of three, and without the mark the new account was
      sent on to the page's ?next= instead of onboarding on all three. The mark
      lasts until that sign-in fails; one that succeeds is followed by the form
-     leaving the page. */
+     leaving the page. While it lasts it also holds back a sign-in made in
+     another tab, and a page whose own sign-in then failed stayed on its form
+     under a nav showing that account. A failure takes the mark off and
+     follows that sign-in (ownSignInFailed). */
   let guestNext = null;
   let startingHere = false;
+  // The account Firebase signed in for this page's own sign-in, which it does
+  // before adopt() has read a profile for it; cleared as each attempt starts.
+  // ownSignInFailed() does not take that one for a sign-in made elsewhere.
+  let startedUid = null;
   // Set once a guest page has left for guestNext. Nothing on it will use the
   // account from then on, and the page it goes to adopts the account for
   // itself, so its callers here do not.
@@ -389,6 +396,28 @@
     if (uid === guardedUid) return;
     guardedUid = null;
     leaveTo(withNext('auth.html'));
+  }
+
+  /**
+   * Take the mark off a sign-in this page made itself, which has failed, and
+   * follow a sign-in made elsewhere while it was out. The mark held that one
+   * back, and once it has been taken up nothing else looks at the session
+   * again.
+   *
+   * Except an account the attempt itself signed in. Firebase signs the
+   * account in before adopt() has read a profile for it, so an attempt that
+   * fails after that point leaves its own account signed in (a sign-up's,
+   * half made), and following it would carry the page on over the form's
+   * error. No failure reaches that today: adopt() answers a store it cannot
+   * reach with an in-memory stand-in, so only a failure tests/auth.test.js
+   * injects gets this far. It is kept so that one added later cannot carry
+   * the page on over the form's error.
+   * @returns {void}
+   */
+  function ownSignInFailed() {
+    startingHere = false;
+    if (api.current && api.current.uid === startedUid) return;
+    followSessionChange();
   }
 
   /**
@@ -721,6 +750,7 @@
   async function signUpWithSeed(email, password, displayName) {
     const credential = await fbAuth().createUserWithEmailAndPassword(email, password);
     const user = credential.user;
+    startedUid = user ? user.uid : null;
     if (displayName && user && typeof user.updateProfile === 'function') {
       try {
         await user.updateProfile({ displayName: displayName });
@@ -740,6 +770,7 @@
    */
   async function firebaseSignIn(email, password) {
     const credential = await fbAuth().signInWithEmailAndPassword(email, password);
+    startedUid = credential.user.uid;
     return adopt(accountFromFirebase(credential.user, { email: email }));
   }
 
@@ -755,6 +786,7 @@
     const provider = new sdk.auth.GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     const credential = await fbAuth().signInWithPopup(provider);
+    startedUid = credential.user.uid;
     return adopt(accountFromFirebase(credential.user));
   }
 
@@ -1048,6 +1080,7 @@
       }
 
       startingHere = true;
+      startedUid = null;
       try {
         const doc = MODE === 'firebase'
           ? await firebaseSignUp(address, secret, name)
@@ -1055,7 +1088,7 @@
         settle();
         return { ok: true, user: doc };
       } catch (err) {
-        startingHere = false;
+        ownSignInFailed();
         return { ok: false, error: humanError(err) };
       }
     },
@@ -1073,6 +1106,7 @@
       if (!secret) return { ok: false, error: 'Please enter your password.' };
 
       startingHere = true;
+      startedUid = null;
       try {
         const doc = MODE === 'firebase'
           ? await firebaseSignIn(address, secret)
@@ -1080,7 +1114,7 @@
         settle();
         return { ok: true, user: doc };
       } catch (err) {
-        startingHere = false;
+        ownSignInFailed();
         return { ok: false, error: humanError(err) };
       }
     },
@@ -1097,12 +1131,13 @@
         };
       }
       startingHere = true;
+      startedUid = null;
       try {
         const doc = await firebaseSignInWithGoogle();
         settle();
         return { ok: true, user: doc };
       } catch (err) {
-        startingHere = false;
+        ownSignInFailed();
         return { ok: false, error: humanError(err) };
       }
     },
@@ -1119,12 +1154,13 @@
         };
       }
       startingHere = true;
+      startedUid = null;
       try {
         const doc = await demoSignInAsDemoUser();
         settle();
         return { ok: true, user: doc };
       } catch (err) {
-        startingHere = false;
+        ownSignInFailed();
         return { ok: false, error: humanError(err) };
       }
     },

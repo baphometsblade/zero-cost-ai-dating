@@ -1867,6 +1867,78 @@ module.exports = {
         (failedAgain ? 'read failed offline' : 'the offline read never failed') + ' · ' +
           reopenedAt.replace(base, '') + ' ' + JSON.stringify(reopenedAs));
 
+      /* ---- a sign-in page whose own sign-in is refused while another tab signs in ---- */
+
+      // The sign-in page leaves a sign-in of its own to the form, which knows
+      // where it goes, and a sign-in Firebase reports from another tab while
+      // the page's own is out is held back with it. The page's own was then
+      // refused, and the page stayed on its form under a nav showing the other
+      // tab's account. A session of its own, so that what is signed in there
+      // is nothing to the rest of this spec, and an account with a finished
+      // profile, so that the page asked for keeps it.
+      const raceEmail = 'e2e-race-' + Date.now() + '@example.com';
+      const raceMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: raceEmail, password: password, returnSecureToken: true });
+      const raceWho = { uid: raceMade.body && raceMade.body.localId, name: 'Ray Elsewhere', age: 33, gender: 'man' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + raceWho.uid, { fields: encodeFields(discoveryDoc(raceWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + raceWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(raceWho), { email: raceEmail })) });
+      const race = await h.openSession(ctx.session.context.browser(), ctx.viewport, { firebase: module.exports.session.firebase });
+      try {
+        const rp = race.page;
+        await rp.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html'), { waitUntil: 'domcontentloaded' });
+        // bootAuthPage narrows the card and then calls requireGuest, in one
+        // synchronous run, so a reaction to `ready` added after it runs after
+        // the guard's own.
+        await rp.waitForFunction(function () {
+          const card = document.querySelector('[data-auth-page]');
+          return !!card && card.style.maxWidth === '460px' && !!window.ZC.auth;
+        });
+        const before = await rp.evaluate(function () {
+          return window.ZC.auth.ready.then(function () {
+            return { mode: window.ZC.auth.mode, signedIn: !!window.ZC.auth.current };
+          });
+        });
+        // This page's sign-in is held at the network, and answered (a wrong
+        // password, so refused) once the other tab's sign-in has reached it.
+        let release = null;
+        const held = new Promise(function (resolve) { release = resolve; });
+        await rp.route('**/accounts:signInWithPassword*', async function (route) { await held; await route.continue(); });
+        await rp.fill('#input-email', email);
+        await rp.fill('#input-password', 'not-' + password);
+        await rp.click('#submit-btn');
+        await rp.waitForFunction(function () { return document.getElementById('submit-btn').disabled; });
+        const other = race.watch(await race.context.newPage());
+        await other.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
+        const signedInThere = await other.evaluate(function (who) {
+          return window.ZC.auth.ready
+            .then(function () { return window.ZC.auth.signIn(who.email, who.password); })
+            .then(function (result) { return result.ok; });
+        }, { email: raceEmail, password: password });
+        await rp.waitForFunction(function (uid) {
+          return !!window.ZC.auth.current && window.ZC.auth.current.uid === uid &&
+            !!document.querySelector('[data-zc-nav] [data-signout]');
+        }, raceWho.uid);
+        const whileHeld = await rp.evaluate(function () {
+          return { at: window.location.href, who: window.ZC.auth.current.uid };
+        });
+        // Armed only now: no 400 can come before the held sign-in is let go,
+        // so an unrelated one earlier in either tab is still reported.
+        race.expectConsoleError(/status of 400/);
+        const refusal = rp.waitForEvent('console', function (msg) { return /status of 400/.test(msg.text()); });
+        release();
+        await refusal;
+        race.expectConsoleError(null);
+        await rp.waitForURL(h.pageUrl('matches'), { timeout: 10000 }).catch(function () {});
+        t.check('a sign-in page whose own sign-in is refused after another tab signs in goes on to its ?next= as that account',
+          before.mode === 'firebase' && !before.signedIn && signedInThere === true &&
+            h.pageUrl('auth').test(whileHeld.at) && whileHeld.who === raceWho.uid && h.pageUrl('matches').test(rp.url()),
+          JSON.stringify({ before: before, signedInThere: signedInThere, whileHeld: { at: whileHeld.at.replace(base, ''), who: whileHeld.who === raceWho.uid ? 'the other tab\'s' : whileHeld.who }, at: rp.url().replace(base, '') }));
+        t.check('and the two tabs log nothing else', race.errors.length === 0, race.errors.slice(0, 3).join(' | '));
+      } finally {
+        await race.context.close();
+      }
+
       /**
        * Sign in through auth.html as an account made in the Auth emulator.
        * @param {string} address its email; the password is the spec's own
