@@ -1445,7 +1445,7 @@
     const card = el('article', { class: 'swipe-card' }, [
       el('img', {
         class: 'swipe-photo',
-        attrs: { src: ZC.util.photoOf(other), alt: '', draggable: 'false', decoding: 'async' }
+        attrs: { src: ZC.util.photoOf(other, 'card'), alt: '', draggable: 'false', decoding: 'async' }
       }),
       el('div', { class: 'swipe-gradient', attrs: { 'aria-hidden': 'true' } })
     ]);

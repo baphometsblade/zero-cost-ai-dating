@@ -134,6 +134,10 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+  /* Pinned to the top: the card's text covers its lower part, so a picture
+     taller than the card loses its bottom, not the face. A square avatar is
+     cropped only at the sides, so this changes nothing for it. */
+  object-position: 50% 0%;
   background: linear-gradient(140deg, var(--brand-soft), var(--accent-soft));
   pointer-events: none;
 }
@@ -250,6 +254,25 @@
   white-space: nowrap;
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+}
+
+/* On the deck the overlay keeps to two lines of bio, one row of interests and
+   the two strongest reasons, so the top of the card is left to the face: a
+   fuller overlay covered all but its top fifth, and the face with it. What is
+   hidden stays in the DOM, and every reason, the whole bio and every interest
+   are one tap away under the info button. These are the cuts the short-card
+   container rule further down makes, less the bio, which that one drops. */
+.deck-stack .swipe-bio {
+  -webkit-line-clamp: 2;
+}
+
+.deck-stack .swipe-tags {
+  max-height: 29px;
+  overflow: hidden;
+}
+
+.deck-stack .reasons .reason:nth-child(n + 3) {
+  display: none;
 }
 
 /* Drag stamps — the JS fades these in as the card passes the threshold. */
