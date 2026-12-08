@@ -87,6 +87,7 @@
     unsubscribe: null,   // teardown for the open conversation's listener
     corpus: null,        // TF-IDF corpus, built lazily for "view profile"
     draft: null,         // ?draft= text waiting to be placed in the composer
+    unsent: Object.create(null), // matchId -> { text, name } of a failed send, kept for that conversation (see giveBack)
     loading: true,
     error: null,
     sending: false,
@@ -719,9 +720,19 @@
     ]);
   }
 
-  /** A day separator chip. */
+  /**
+   * A day separator chip. It keeps the timestamp it was drawn for, because
+   * its label does not keep: 'Today' becomes 'Yesterday' at midnight, and
+   * `refreshStamps` relabels it from this.
+   * @param {*} dateLike timestamp of the first message under it
+   * @returns {HTMLElement}
+   */
   function buildDay(dateLike) {
-    return el('p', { class: 'chat-day', text: dayLabel(dateLike) });
+    return el('p', {
+      class: 'chat-day',
+      dataset: { at: String(dateLike || '') },
+      text: dayLabel(dateLike)
+    });
   }
 
   /**
@@ -813,18 +824,25 @@
    * wrong wipes a visible history and replaces it with an invitation to write
    * into a match the other person has already ended.
    * @param {Object} match the MatchView the empty delivery belongs to
-   * @returns {Promise<void>}
+   * @returns {void}
    */
   function confirmEmptyThread(match) {
     if (!match || !state.me) return;
     if (!state.active || state.active.matchId !== match.matchId) return;
 
-    // A delivery carrying real messages may have landed in the meantime. That is
-    // fresher — and stronger — evidence than the empty snapshot which started
-    // the check: messages cannot arrive from a match that no longer exists.
-    // Leave the painted conversation alone, or the openers would wipe a message
-    // the listener has already delivered and may never send again.
-    if (state.rendered.length) return;
+    // Messages the store has delivered as stored are on screen. That is
+    // stronger evidence than the empty delivery which started the check: leave
+    // the painted conversation alone, or the openers would wipe messages the
+    // listener may never send again. If the match has gone, the list's
+    // delivery is what closes it (see onViews).
+    //
+    // Messages still marked pending are no such evidence. In firebase mode a
+    // write the server refuses is taken back, and when it was the
+    // conversation's only message the taking back is this empty delivery:
+    // counted as evidence, the refused message stayed on screen saying
+    // 'Sending…' for good, in a conversation that was still there. The demo
+    // adapter never marks a message pending, so there this is unchanged.
+    if (state.rendered.some(function (message) { return !message.pending; })) return;
     if (state.ended) return;
 
     // No read. This used to call `getMatches` — one match document and a profile
@@ -881,11 +899,55 @@
   }
 
   /**
-   * Paint a delivery from ZC.store.listenMessages. Messages only ever arrive
-   * at the end, so a delivery that carries on from what is on screen has its
-   * tail appended and nothing else touched — not the reader's scroll position,
-   * not what they have selected. What a slid window drops off its far end
-   * stays drawn: the reader may be in the middle of reading it.
+   * Take off the log each message still marked pending among the first
+   * `count` drawn, which a delivery that carries on from below them has left
+   * out, with any day separator that is left with nothing under it. The
+   * rest of what is drawn stays as it was.
+   *
+   * A pending message's 'Sending…' is put right only by a delivery that has
+   * it, and this one does not: the window has slid past it, or the server
+   * refused it and the SDK took it back. Either way a reload would not draw
+   * it, so one the window has slid past is taken off even if the server
+   * takes it later. The rules refuse a message dated more than a day before
+   * the server's clock (recentStampOk in firestore.rules), so one held in an
+   * open page for a day, or sent from a clock more than a day slow, sorts
+   * above what the other person has written since, and where nothing in the
+   * conversation is older, its take-back is a delivery that starts below it,
+   * at their message. Kept, it said 'Sending…' for good, above a later reply,
+   * with its words back in the box as well. The demo adapter never marks a
+   * message pending.
+   * @param {number} count how many drawn messages, from the top, the delivery
+   *   leaves out
+   * @returns {void}
+   */
+  function dropLeftOutPending(count) {
+    if (count <= 0) return;
+    const nodes = $$('.msg', dom.log);
+    // From the bottom up, so the indexes still to visit stay where they were.
+    for (let k = count - 1; k >= 0; k -= 1) {
+      if (!state.rendered[k].pending || !nodes[k]) continue;
+      const above = nodes[k].previousElementSibling;
+      const below = nodes[k].nextElementSibling;
+      dom.log.removeChild(nodes[k]);
+      state.rendered.splice(k, 1);
+      if (above && above.classList.contains('chat-day') && !(below && below.classList.contains('msg'))) {
+        dom.log.removeChild(above);
+      }
+    }
+  }
+
+  /**
+   * Paint a delivery from ZC.store.listenMessages. A delivery that carries on
+   * from what is on screen has its tail appended and nothing else touched —
+   * not the reader's scroll position, not what they have selected — but for
+   * one thing: a message still marked pending that it leaves out is taken
+   * off (see dropLeftOutPending). The rest of what it leaves out, what a slid
+   * window drops off its far end, stays drawn: the reader may be in the
+   * middle of reading it. Firebase mode orders by stamp, so there a message
+   * stamped before one already drawn arrives above it, if it is in the window
+   * at all, and the log is drawn again: a send held for a day reaches the
+   * other person's page that way, and one made from a slow clock reaches
+   * this one.
    * @param {Object[]} list ascending messages: all of them in demo mode, the
    *   newest LIVE_MESSAGE_WINDOW in firebase mode
    * @returns {void}
@@ -909,6 +971,7 @@
     const next = continuationOf(messages);
     let added = [];
     if (next !== -1) {
+      dropLeftOutPending(state.rendered.length - next);
       // The drawn copies of the overlap are swapped for this delivery's, since
       // the same message can come back changed: sent, where it was sending.
       // `refreshStamps` below redraws every stamp from these.
@@ -960,6 +1023,13 @@
     }
 
     if (!dom.log) return;
+    // The day separators as well. They were labelled once, when drawn, so in
+    // a conversation left open past midnight the evening's messages stayed
+    // under 'Today', and the first message of the new day drew a second
+    // 'Today' under them.
+    $$('.chat-day', dom.log).forEach(function (chip) {
+      chip.textContent = dayLabel(chip.dataset.at);
+    });
     $$('.msg', dom.log).forEach(function (node, index) {
       const stamp = $('.msg-time', node);
       const message = state.rendered[index];
@@ -990,11 +1060,17 @@
     input.style.setProperty('height', Math.min(input.scrollHeight, max) + 'px');
   }
 
-  /** Enable the send button, and warn about the cap only when it is close. */
+  /**
+   * Enable the send button, and warn about the cap only when it is close.
+   * Never in a conversation that has ended: a refused send puts its words back
+   * in that box after `endActiveConversation` has disabled it, and its
+   * `finally` comes here, which used to turn Send back on from the text alone.
+   * @returns {void}
+   */
   function syncComposer() {
     const value = dom.input ? dom.input.value : '';
     const length = value.length;
-    if (dom.send) dom.send.disabled = state.sending || !value.trim();
+    if (dom.send) dom.send.disabled = state.sending || state.ended || !value.trim();
     if (dom.count) {
       dom.count.textContent = length + ' / ' + MESSAGE_MAX;
       show(dom.count, length >= COUNTER_FROM);
@@ -1046,6 +1122,75 @@
   }
 
   /**
+   * Give the words of a failed send back to the conversation they were
+   * written for, and to no other. A send settles when the store answers, and
+   * in firebase mode with no connection that is whenever the connection comes
+   * back, so the reader may have opened another conversation by then, and the
+   * write can be refused because the first match ended meanwhile. The words
+   * used to go into whichever box was open, over the draft there, under "Your
+   * text is still in the box", and the next Enter sent them to the wrong
+   * person.
+   *
+   * In their own conversation they go back in the box, ahead of anything
+   * typed there since, which the box used to lose to them instead. The box
+   * holds MESSAGE_MAX characters, so when the two together are longer the end
+   * of the later text is cut, and the toast says so rather than claim all of
+   * it is there.
+   *
+   * Elsewhere they wait in `state.unsent` until `openMatch` opens their
+   * conversation again, and the toast names who they were for. A refusal can
+   * mean that their match has ended, and then the conversation leaves the
+   * list and can never be opened again. If it has already left, the toast
+   * says the message was not sent and why; if it leaves later, `onViews` says
+   * so then. Against the emulator the refusal arrived first and the list's
+   * delivery of the ending after it, so the first toast cannot know whether
+   * the conversation will last: it says where the words will be if it does,
+   * and the second says what became of them if it does not. That map lives
+   * in this page's memory only, and nothing about it is stored, which is why
+   * the toast says "on this page".
+   * @param {Object} match the MatchView the send was made in
+   * @param {string} text the words that were sent
+   * @returns {void}
+   */
+  function giveBack(match, text) {
+    if (state.active && state.active.matchId === match.matchId) {
+      const since = dom.input ? dom.input.value : '';
+      const joined = since.trim() ? text + '\n' + since : text;
+      setComposer(joined);
+      // `text` was cut to MESSAGE_MAX before it was sent, so only what was
+      // typed since can be past the end.
+      toast(joined.length > MESSAGE_MAX
+        ? 'That message could not be sent. It is back in the box, ahead of what you typed since, ' +
+          'but the box holds ' + MESSAGE_MAX + ' characters, so the end of what you typed since was cut.'
+        : 'That message could not be sent. Your text is still in the box.', 'error');
+      announce('The message could not be sent.');
+      return;
+    }
+    const name = nameOf(match.other);
+    if (!state.matches.some(function (item) { return item.matchId === match.matchId; })) {
+      sayUnsentEnded(name);
+      return;
+    }
+    state.unsent[match.matchId] = { text: text, name: name };
+    toast('Your message to ' + name + ' could not be sent. Open that conversation again on this page and it will be back in its box.', 'error');
+    announce('Your message to ' + name + ' could not be sent.');
+  }
+
+  /**
+   * Say that the words of a failed send have nowhere left to go. Their
+   * conversation has ended, so there is no box of theirs to put them back in,
+   * and any other box is somebody else's. Used by `giveBack` when the
+   * conversation had left the list before the refusal arrived, and by
+   * `onViews` when it leaves afterwards.
+   * @param {string} name who the message was for
+   * @returns {void}
+   */
+  function sayUnsentEnded(name) {
+    toast('Your message to ' + name + ' was not sent: that conversation has ended.', 'error');
+    announce('Your message to ' + name + ' was not sent: that conversation has ended.');
+  }
+
+  /**
    * Send whatever is in the composer. Empty and whitespace-only messages are
    * ignored; anything longer than the cap is trimmed to fit.
    * @returns {Promise<void>}
@@ -1073,10 +1218,9 @@
       if (ZC.app && typeof ZC.app.refreshBadges === 'function') ZC.app.refreshBadges(true);
     } catch (err) {
       console.warn('[zc] Message could not be sent:', err);
-      // Give them their words back rather than losing them to a failed write.
-      setComposer(text);
-      toast('That message could not be sent. Your text is still in the box.', 'error');
-      announce('The message could not be sent.');
+      // Give them their words back rather than losing them to a failed write,
+      // in the conversation they were for: see giveBack.
+      giveBack(match, text);
     } finally {
       state.sending = false;
       window.removeEventListener('beforeunload', askBeforeLeaving);
@@ -1253,12 +1397,17 @@
     syncUrl(matchId);
 
     // A draft handed over by the match burst goes in before anything else can
-    // steal the composer.
+    // steal the composer. Otherwise, the words of a send to this conversation
+    // that failed while it was not the one open (see giveBack). The two never
+    // meet: the draft goes into the first conversation opened, before
+    // anything can have been sent.
     if (state.draft) {
       setComposer(state.draft);
       state.draft = null;
     } else {
-      setComposer('');
+      const unsent = state.unsent[matchId];
+      delete state.unsent[matchId];
+      setComposer(unsent ? unsent.text : '');
     }
 
     // Live messages. The callback runs until this returns unsubscribe().
@@ -1727,6 +1876,17 @@
       }
     }
 
+    // The words of a failed send kept for a conversation that has now left
+    // the list can never go back in its box (see giveBack). Say that the
+    // message was not sent, rather than leave the words waiting where nothing
+    // can reach them.
+    Object.keys(state.unsent).forEach(function (matchId) {
+      if (state.matches.some(function (item) { return item.matchId === matchId; })) return;
+      const name = state.unsent[matchId].name;
+      delete state.unsent[matchId];
+      sayUnsentEnded(name);
+    });
+
     // A delivery is proof the list is live, whichever subscription brought it.
     // The error used to be cleared only in `firstViews`, which runs once per
     // page — so a list that loaded, lost its stream, and came back on focus
@@ -1916,9 +2076,26 @@
     unsubscribeList();
   }
 
-  /** Wire every control on the page exactly once. */
+  /**
+   * "Try again", from wherever the page failed.
+   *
+   * A list that started and then failed is opened again with `load()`. A page
+   * that never started has no profile for `load()` to subscribe as, and its
+   * guard cannot simply be asked again: requireProfile rejects when the
+   * profile could not be read while the browser is online and no read is out
+   * (auth.js), and asked a second time it rejects at once, reading nothing,
+   * even once the store is reachable again. Loading the page afresh restores
+   * the session, which reads the profile again; it also asks again for the
+   * scripts a page that "did not all load" is missing.
+   * @returns {void}
+   */
+  function retry() {
+    if (state.me) load();
+    else window.location.reload();
+  }
+
+  /** Wire every control on the page exactly once, once the guard has let it in. */
   function wire() {
-    if (dom.listRetry) dom.listRetry.addEventListener('click', function () { load(); });
     if (dom.back) dom.back.addEventListener('click', function () { closeMatch(); });
     if (dom.menu) {
       dom.menu.addEventListener('click', function () { openMenu(); });
@@ -2013,12 +2190,19 @@
       // Idempotent, and needed even with no conversation open: the list's own
       // relative stamps go stale without it.
       startStampTicker();
-      if (state.active) {
+      // Not an ended conversation: it has no listener to put back, and its
+      // match has left the list, so re-opening it found nothing and closed it,
+      // emptying the box it had just said it would keep.
+      if (state.active && !state.ended) {
         const id = state.active.matchId;
+        // A restored page is the same document, box and all, and `openMatch`
+        // resets the composer, so what was in it is put back afterwards.
+        const typed = dom.input ? dom.input.value : '';
         // Cleared first, or `openMatch`'s same-conversation short-circuit
         // returns before it re-subscribes.
         state.active = null;
         openMatch(id, false);
+        if (typed && state.active && state.active.matchId === id) setComposer(typed);
       }
     });
   }
@@ -2028,6 +2212,10 @@
    * @returns {Promise<void>}
    */
   async function boot() {
+    // Wired here rather than in `wire()`, which runs only once the guard has
+    // let the page in: the two failures below show this button too, and it
+    // did nothing at all after them.
+    if (dom.listRetry) dom.listRetry.addEventListener('click', function () { retry(); });
     if (!ZC.auth || typeof ZC.auth.requireProfile !== 'function' || !ZC.store) {
       state.loading = false;
       state.error = new Error('The app scripts did not all load.');
@@ -2035,8 +2223,14 @@
       return;
     }
     try {
-      // Redirects (and never resolves) when signed out or still onboarding.
-      const me = await ZC.auth.requireProfile();
+      // Redirects (and never resolves) when signed out or still onboarding,
+      // and waits while offline for a profile it could not read; see
+      // ZC.app.whileOffline, which says so meanwhile.
+      const guard = ZC.auth.requireProfile();
+      if (ZC.app && typeof ZC.app.whileOffline === 'function') {
+        ZC.app.whileOffline(guard, 'You are offline. Your matches are waiting for the connection to come back.');
+      }
+      const me = await guard;
       if (!me) return;
       state.me = me;
       // Read the draft before the URL is rewritten by the first openMatch().

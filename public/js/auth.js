@@ -53,7 +53,14 @@
   // hyphens, and an ASCII-letters-only TLD turned every internationalised
   // domain away with "That does not look like an email address" — an address
   // Firebase Auth accepts, measured against the emulator.
-  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.(?:\p{L}{2,}|xn--[A-Za-z0-9-]+)$/u;
+  //
+  // Letters, each with whatever combining marks it carries: the vowel signs
+  // and viramas of Devanagari, Tamil or Sinhala are marks, not letters, so
+  // "any letters" alone turned `raj@example.भारत` away whenever it arrived
+  // as written rather than punycoded by Chromium's email field — filled in by
+  // a password manager, say. The Auth emulator creates accounts for these
+  // addresses as written, too.
+  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.(?:(?:\p{L}\p{M}*){2,}|xn--[A-Za-z0-9-]+)$/u;
 
   // If Firebase never reports an auth state (blocked network, dead SDK) the app
   // must still become usable rather than hang on ZC.auth.ready forever.
@@ -330,22 +337,87 @@
 
      A session this page ends on purpose (its own sign-out, deleting the
      account) is marked first, because that code already knows where it is
-     going next. */
+     going next. The mark lasts until the sign-out or deletion that set it
+     fails, or until the back-forward cache hands the page back, if it ever
+     does (see the `pageshow` listener in section 11): by then that code has
+     gone where it was going. */
   let guardedUid = null;
   let endingHere = false;
 
+  /* A guest page (the sign-in page), and where it sends a visitor who is
+     signed in. requireGuest decides that once, as the page loads. Somebody
+     who signed in after that, in another tab or while the back-forward cache
+     held the page, was left on the sign-in form, in the first case under a
+     nav that already showed the account. requireGuest records where it would
+     have sent them, and the same session changes that move a guarded page on
+     send a guest page there as soon as anyone is signed in.
+
+     A sign-in this page makes itself is marked first, as its own sign-out is,
+     because the form knows where that one goes (onboarding, for a new account)
+     and Firebase reports it to onAuthStateChanged before the call that made it
+     has returned. Measured against the Auth emulator, a sign-up's was reported
+     first on three runs out of three, and without the mark the new account was
+     sent on to the page's ?next= instead of onboarding on all three. The mark
+     lasts until that sign-in fails; one that succeeds is followed by the form
+     leaving the page. While it lasts it also holds back a sign-in made in
+     another tab, and a page whose own sign-in then failed stayed on its form
+     under a nav showing that account. A failure takes the mark off and
+     follows that sign-in (ownSignInFailed). */
+  let guestNext = null;
+  let startingHere = false;
+  // The account Firebase signed in for this page's own sign-in, which it does
+  // before adopt() has read a profile for it; cleared as each attempt starts.
+  // ownSignInFailed() does not take that one for a sign-in made elsewhere.
+  let startedUid = null;
+  // Set once a guest page has left for guestNext. Nothing on it will use the
+  // account from then on, and the page it goes to adopts the account for
+  // itself, so its callers here do not.
+  let guestLeft = false;
+
   /**
-   * Leave a guarded page whose account is no longer the signed-in one.
+   * Leave a guarded page whose account is no longer the signed-in one, or a
+   * guest page once somebody other than the page itself has signed in.
    * @param {string|null} [nextUid] the account taking over, when it is known
    *   before its profile has loaded; by default, the one already published
    * @returns {void}
    */
   function followSessionChange(nextUid) {
+    if (guestNext) {
+      const signedIn = nextUid !== undefined ? nextUid : (api.current ? api.current.uid : null);
+      if (!signedIn || startingHere) return;
+      const target = guestNext;
+      guestNext = null;
+      guestLeft = true;
+      leaveTo(target);
+      return;
+    }
     if (!guardedUid || endingHere) return;
     const uid = nextUid !== undefined ? nextUid : (api.current ? api.current.uid : null);
     if (uid === guardedUid) return;
     guardedUid = null;
     leaveTo(withNext('auth.html'));
+  }
+
+  /**
+   * Take the mark off a sign-in this page made itself, which has failed, and
+   * follow a sign-in made elsewhere while it was out. The mark held that one
+   * back, and once it has been taken up nothing else looks at the session
+   * again.
+   *
+   * Except an account the attempt itself signed in. Firebase signs the
+   * account in before adopt() has read a profile for it, so an attempt that
+   * fails after that point leaves its own account signed in (a sign-up's,
+   * half made), and following it would carry the page on over the form's
+   * error. No failure reaches that today: adopt() answers a store it cannot
+   * reach with an in-memory stand-in, so only a failure tests/auth.test.js
+   * injects gets this far. It is kept so that one added later cannot carry
+   * the page on over the form's error.
+   * @returns {void}
+   */
+  function ownSignInFailed() {
+    startingHere = false;
+    if (api.current && api.current.uid === startedUid) return;
+    followSessionChange();
   }
 
   /**
@@ -406,6 +478,16 @@
     return base;
   }
 
+  /* The stand-ins published because the account's document could not be read
+     at all. A stand-in for a document the store said does not exist tells
+     the truth: that account has no profile yet. One for a read that failed
+     knows nothing about the stored profile, and its profileComplete false is
+     not an answer. A finished account opening a page with no connection was
+     sent to onboarding on the strength of it, and stayed there after the
+     connection came back. Kept beside the stand-ins rather than written on
+     them, so a stand-in is shaped exactly like the UserDoc it stands in for. */
+  const unread = new WeakSet();
+
   /**
    * Load the UserDoc for an account, creating it on first sign-in and keeping
    * its identity fields in step with the auth record.
@@ -415,8 +497,10 @@
    */
   async function loadOrCreateDoc(uid, seed) {
     const fields = seed || {};
+    let read = false;
     try {
       const existing = await ZC.store.getUser(uid);
+      read = true;
       if (!existing) {
         return await ZC.store.createUser(uid, {
           email: fields.email || '',
@@ -440,7 +524,9 @@
       }
     } catch (err) {
       console.warn('[zc.auth] Could not reach the profile store; using an in-memory copy.', err);
-      return fallbackDoc(uid, fields);
+      const standIn = fallbackDoc(uid, fields);
+      if (!read) unread.add(standIn);
+      return standIn;
     }
   }
 
@@ -464,15 +550,17 @@
    * uid. The queue is per-uid and self-clearing.
    * @param {{uid:string, email?:string, displayName?:string}} account identity
    * @param {Object} [seed] fields to write when the doc is new
+   * @param {Object} [replacing] an unread stand-in this adoption is only to
+   *   replace; see readAgain()
    * @returns {Promise<Object>} the UserDoc
    */
-  function adopt(account, seed) {
+  function adopt(account, seed, replacing) {
     const uid = account && account.uid;
-    if (!uid) return adoptNow(account, seed);
+    if (!uid) return adoptNow(account, seed, replacing);
     // Failures must not poison the queue, so the link the next caller waits on
     // is always a settled-either-way promise.
     const prior = adopting[uid] || Promise.resolve();
-    const run = prior.then(function () { return adoptNow(account, seed); });
+    const run = prior.then(function () { return adoptNow(account, seed, replacing); });
     const link = run.catch(function () {});
     adopting[uid] = link;
     link.then(function () {
@@ -489,14 +577,21 @@
    * so that two adoptions of one account cannot overlap.
    * @param {{uid:string, email?:string, displayName?:string}} account identity
    * @param {Object} [seed] fields to write when the doc is new
+   * @param {Object} [replacing] an unread stand-in this adoption is only to
+   *   replace; see readAgain()
    * @returns {Promise<Object>} the UserDoc
    */
-  async function adoptNow(account, seed) {
+  async function adoptNow(account, seed, replacing) {
+    if (replacing && api.doc !== replacing) return api.doc;
     const fields = {
       email: (seed && seed.email) || account.email || '',
       displayName: (seed && seed.displayName) || account.displayName || ''
     };
     const doc = await loadOrCreateDoc(account.uid, fields);
+    // The read was out on the network for as long as the network took. If the
+    // session changed meanwhile — signed out in another tab — what it found
+    // is no longer this page's to publish.
+    if (replacing && api.doc !== replacing) return api.doc;
     setSignedIn(
       { uid: account.uid, email: fields.email, displayName: fields.displayName || doc.displayName },
       doc
@@ -506,6 +601,67 @@
       .then(function () { return ZC.store.touchActive(account.uid); })
       .catch(function (err) { console.warn('[zc.auth] Could not record activity.', err); });
     return doc;
+  }
+
+  /** The read replacing an unread stand-in, while it is out; see readAgain(). */
+  let rereading = null;
+
+  /**
+   * Read the signed-in account's document again, in place of an unread
+   * stand-in, and publish what it finds. Joins a read already out, and reads
+   * nothing when the published doc is not an unread stand-in.
+   *
+   * The read is out, and joined, from the call on, but asked of the store
+   * only a task later. The browser runs its 'online' listeners in the order
+   * they were added: this file adds its own as it loads, the Firestore SDK
+   * its own only later, once it is first used, so the listener below runs
+   * first. Asked for there, the read reached an SDK that had not yet heard
+   * the connection was back and was still offline from its last failed
+   * stream, and failed without waiting for the connection ("the client is
+   * offline"); requireProfile, with the browser online and no read out, then
+   * rejected a profile there was a connection to read. A task later every
+   * listener has run, the SDK's too, which queues a restart of its
+   * connection ahead of the read, and the read waits for that.
+   * @returns {Promise<Object|null>} the published doc, once the read settles
+   */
+  function readAgain() {
+    if (rereading) return rereading;
+    const standIn = api.doc;
+    if (!standIn || !unread.has(standIn) || !api.current) return Promise.resolve(api.doc);
+    const account = { uid: api.current.uid, email: api.current.email, displayName: api.current.displayName };
+    const done = function () {
+      rereading = null;
+      return api.doc;
+    };
+    rereading = new Promise(function (resolve) { window.setTimeout(resolve, 0); })
+      .then(function () { return adopt(account, undefined, standIn); })
+      .then(done, done);
+    return rereading;
+  }
+
+  // Back online: read the profile a dead connection could not.
+  window.addEventListener('online', function () { readAgain(); });
+
+  /**
+   * Whether the browser says it has no connection. Only its "no" is taken at
+   * its word: "yes" means some network is up, not that the store is reachable.
+   * @returns {boolean}
+   */
+  function offline() {
+    return !!(window.navigator && window.navigator.onLine === false);
+  }
+
+  /**
+   * Resolve when the browser next says it is back online.
+   * @returns {Promise<void>}
+   */
+  function backOnline() {
+    return new Promise(function (resolve) {
+      window.addEventListener('online', function heard() {
+        window.removeEventListener('online', heard);
+        resolve();
+      });
+    });
   }
 
   /* ------------------------------------------------------------------------
@@ -594,6 +750,7 @@
   async function signUpWithSeed(email, password, displayName) {
     const credential = await fbAuth().createUserWithEmailAndPassword(email, password);
     const user = credential.user;
+    startedUid = user ? user.uid : null;
     if (displayName && user && typeof user.updateProfile === 'function') {
       try {
         await user.updateProfile({ displayName: displayName });
@@ -613,6 +770,7 @@
    */
   async function firebaseSignIn(email, password) {
     const credential = await fbAuth().signInWithEmailAndPassword(email, password);
+    startedUid = credential.user.uid;
     return adopt(accountFromFirebase(credential.user, { email: email }));
   }
 
@@ -628,6 +786,7 @@
     const provider = new sdk.auth.GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     const credential = await fbAuth().signInWithPopup(provider);
+    startedUid = credential.user.uid;
     return adopt(accountFromFirebase(credential.user));
   }
 
@@ -920,6 +1079,8 @@
         return { ok: false, error: 'Please use a display name between ' + NAME_MIN + ' and ' + NAME_MAX + ' characters.' };
       }
 
+      startingHere = true;
+      startedUid = null;
       try {
         const doc = MODE === 'firebase'
           ? await firebaseSignUp(address, secret, name)
@@ -927,6 +1088,7 @@
         settle();
         return { ok: true, user: doc };
       } catch (err) {
+        ownSignInFailed();
         return { ok: false, error: humanError(err) };
       }
     },
@@ -943,6 +1105,8 @@
       if (!EMAIL_RE.test(address)) return { ok: false, error: ERROR_TEXT['auth/invalid-email'] };
       if (!secret) return { ok: false, error: 'Please enter your password.' };
 
+      startingHere = true;
+      startedUid = null;
       try {
         const doc = MODE === 'firebase'
           ? await firebaseSignIn(address, secret)
@@ -950,6 +1114,7 @@
         settle();
         return { ok: true, user: doc };
       } catch (err) {
+        ownSignInFailed();
         return { ok: false, error: humanError(err) };
       }
     },
@@ -965,11 +1130,14 @@
           error: 'Google sign-in needs a Firebase project. In demo mode, create a local account or use the demo account.'
         };
       }
+      startingHere = true;
+      startedUid = null;
       try {
         const doc = await firebaseSignInWithGoogle();
         settle();
         return { ok: true, user: doc };
       } catch (err) {
+        ownSignInFailed();
         return { ok: false, error: humanError(err) };
       }
     },
@@ -985,11 +1153,14 @@
           error: 'The demo account only exists in demo mode. Sign in with your account instead.'
         };
       }
+      startingHere = true;
+      startedUid = null;
       try {
         const doc = await demoSignInAsDemoUser();
         settle();
         return { ok: true, user: doc };
       } catch (err) {
+        ownSignInFailed();
         return { ok: false, error: humanError(err) };
       }
     },
@@ -1124,25 +1295,49 @@
 
     /**
      * Guard a page that only makes sense signed out (the auth page itself).
+     * A visitor allowed to stay is sent to the same place later, if somebody
+     * signs in somewhere else while the page is open (followSessionChange).
      * @param {{redirect?:string}} [options] where to send signed-in visitors
      * @returns {Promise<null>} null when the visitor may stay
      */
     async requireGuest(options) {
       const opts = options || {};
       await ready;
-      if (!api.doc) return null;
-      leaveTo(resolveNext(opts.redirect || 'dashboard.html'));
+      const target = resolveNext(opts.redirect || 'dashboard.html');
+      if (!api.doc) {
+        guestNext = target;
+        return null;
+      }
+      leaveTo(target);
       return pending();
     },
 
     /**
      * Like requireAuth, but also insists on a finished profile — anyone who
      * has not completed onboarding is sent to fill it in first.
+     *
+     * A profile that could not be read is not an unfinished one (see
+     * `unread`), and is never sent to onboarding. The guard waits for the
+     * read that replaces it: one already out, or, with no connection, the one
+     * that coming back online starts. With a connection and no read out,
+     * nothing is coming that would read it, so the guard rejects and the page
+     * shows its own error. A second read that fails too ends the same way,
+     * unless the connection has gone again, when the guard waits once more.
      * @param {{redirect?:string}} [options] passed through to requireAuth
-     * @returns {Promise<Object>} the UserDoc
+     * @returns {Promise<Object>} the UserDoc; rejects when the profile could
+     *   not be read, the browser is online, and no read is out to wait for
      */
     async requireProfile(options) {
-      const doc = await api.requireAuth(options);
+      let doc = await api.requireAuth(options);
+      const uid = doc && doc.uid;
+      while (doc && unread.has(doc)) {
+        if (offline()) await backOnline();
+        else if (!rereading) throw new Error('Your profile could not be read just now.');
+        doc = await readAgain();
+        // Signed out, or in as someone else, in another tab meanwhile: the
+        // page is already being taken to sign in (followSessionChange).
+        if (!doc || doc.uid !== uid) return pending();
+      }
       if (doc && doc.profileComplete) return doc;
       // Carrying the page it was asked for, so onboarding can hand them back.
       leaveTo(withNext('profile.html?onboarding=1'));
@@ -1176,6 +1371,11 @@
     // Leave on the new account's uid, before its profile loads: until then
     // the page would still be acting as the account that left.
     followSessionChange(user && user.uid ? user.uid : null);
+    // A guest page on its way out does not read the profile: it would not use
+    // it, and the page it is going to reads it for itself. `ready` has settled
+    // already, since only a guest page that requireGuest let stay can have
+    // left this way.
+    if (guestLeft) return;
     try {
       if (user && user.uid) {
         // Use the sign-up's own seed when one is in flight: this callback runs
@@ -1247,9 +1447,53 @@
     }
     if (api.current && api.current.uid === uid) return;
     followSessionChange(uid);
+    if (guestLeft) return;
     adoptDemoSession(uid).then(function () { followSessionChange(); }, function (err) {
       console.warn('[zc.auth] Could not follow the session change.', err);
     });
+  });
+
+  // A page the back-forward cache hands back is the same document, with none
+  // of the boot path run again, and the session may have changed while it was
+  // away. app.js's Sign out goes on to the landing page with a history entry,
+  // and Hosting sends pages no-cache rather than no-store, so Back can bring
+  // back the very page that signed out. It came back as the account that had
+  // left: the conversation open, the composer live, and in demo mode a
+  // message sent from it stored as that account (in Firebase mode the rules
+  // refuse it). Only events moved a guarded page on, and the
+  // page's own sign-out had already set `endingHere`, which nothing cleared
+  // once that sign-out had worked, so the page also ignored every change after
+  // it, and a restore after someone else had signed in took on the new account
+  // while still showing, and sending as, the old one. Shown again, its
+  // sign-out is over: the mark goes, and the session is read as it is now.
+  // In demo mode that is the stored record rather than `api.current`: whether
+  // a change made on another page reached this one while it was in the cache
+  // is up to the browser.
+  //
+  // The sign-in page is read the same way, and somebody signed in while it
+  // was away sends it where requireGuest would have. In Firebase mode a
+  // sign-in that `currentUser` does not show yet reaches onFirebaseUser when
+  // the SDK reports it, and that moves the page on then.
+  window.addEventListener('pageshow', function (event) {
+    if (!event || !event.persisted) return;
+    endingHere = false;
+    if (!guardedUid && !guestNext) return;
+    let uid = null;
+    if (MODE === 'demo') {
+      uid = sessionUid(readJson(SESSION_KEY, null));
+    } else {
+      const fb = fbAuth();
+      uid = fb && fb.currentUser ? fb.currentUser.uid : null;
+    }
+    followSessionChange(uid);
+    if (guardedUid || guestNext) return;
+    // Leaving, so nothing on the page is to start up again. On a guarded page
+    // the page scripts' own `pageshow` handlers would take it up again as the
+    // account that has gone: matches.js subscribes the list and the open
+    // conversation again for it, and clears that conversation's unread count
+    // in its name when there is one. This file loads before app.js and every
+    // page script, so this listener runs ahead of theirs and can stop them.
+    event.stopImmediatePropagation();
   });
 
   // A backstop so a blocked Firebase never leaves pages waiting forever.

@@ -330,13 +330,18 @@ module.exports = {
     await page.addInitScript(function () {
       const size = Number(new URLSearchParams(window.location.search).get('zcwindow')) || 0;
       if (!size) return;
+      // `?zcunacked=` names a message to deliver the way the Firestore adapter
+      // delivers one the server has not taken yet: marked pending.
+      const unacked = new URLSearchParams(window.location.search).get('zcunacked');
       const wrap = function () {
         if (!window.ZC || !window.ZC.store || window.ZC.store.__windowed) return;
         window.ZC.store.__windowed = true;
         const real = window.ZC.store.listenMessages;
         window.ZC.store.listenMessages = function (matchId, cb) {
           return real.call(window.ZC.store, matchId, function (list) {
-            cb(Array.isArray(list) ? list.slice(-size) : list);
+            cb(Array.isArray(list) ? list.slice(-size).map(function (message) {
+              return unacked && message.text === unacked ? Object.assign({}, message, { pending: true }) : message;
+            }) : list);
           });
         };
       };
@@ -441,6 +446,67 @@ module.exports = {
       placed.which + ' scrolled to ' + placed.scrollTop + ' of ' + placed.room + ', then ' + slid.scrollTop +
       (slid.kept ? '' : '; the log was rebuilt — the first bubble is a new node') +
       '; selected ' + JSON.stringify(placed.selected.slice(0, 20)) + ' -> ' + JSON.stringify(slid.selected.slice(0, 20)));
+
+    /* ---- a message the window slides past before the server takes it ---- */
+
+    // The Firestore adapter marks a message pending until the server has taken
+    // it, and its bubble says "Sending…" until a delivery has it without the
+    // mark. A window that slides past it first leaves it out of the deliveries
+    // after that, so kept with the rest of what slid, it said "Sending…" for
+    // good. It is taken off, and only it: what slid with it stays drawn, and
+    // what the reader had selected stays selected, which drawing the log
+    // again would lose. `?zcunacked=` has the wrapper above deliver one
+    // message the way that adapter delivers it before the server has it, and
+    // a window of three slides past it in three messages, one delivery each:
+    // the demo store delivers on every write.
+    const UNACKED = 'not taken yet ' + Date.now();
+    await page.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(long.matchId) + '&zcwindow=3&zcunacked=' +
+      encodeURIComponent(UNACKED), { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(function () { return document.querySelectorAll('#chat-log .msg').length === 3; });
+    const readUnacked = function () {
+      return page.evaluate(function () {
+        const log = document.getElementById('chat-log');
+        return {
+          texts: Array.prototype.map.call(log.querySelectorAll('.msg .msg-text'), function (n) { return n.textContent; }),
+          stamps: Array.prototype.map.call(log.querySelectorAll('.msg .msg-time'), function (n) { return n.textContent; }),
+          kept: !!log.querySelector('.msg[data-zc-first="1"]'),
+          selected: window.getSelection().toString()
+        };
+      });
+    };
+    await page.evaluate(function () {
+      const first = document.querySelector('#chat-log .msg');
+      first.dataset.zcFirst = '1';
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.selectAllChildren(first.querySelector('.msg-text'));
+    });
+    const unackedBefore = await readUnacked();
+    const unackedLater = [1, 2, 3].map(function (n) { return 'after it ' + n + ' ' + Date.now(); });
+    let unackedDrawn = null;
+    for (const say of [UNACKED].concat(unackedLater)) {
+      await page.evaluate(function (send) {
+        const from = send.text === send.unacked ? window.ZC.auth.current.uid : send.otherUid;
+        return window.ZC.store.sendMessage(send.matchId, from, send.text);
+      }, { matchId: long.matchId, otherUid: long.otherUid, unacked: UNACKED, text: say });
+      await page.waitForFunction(function (needle) {
+        return document.getElementById('chat-log').textContent.indexOf(needle) !== -1;
+      }, say);
+      if (say === UNACKED) unackedDrawn = await readUnacked();
+    }
+    const unackedAfter = await readUnacked();
+    const unackedWant = unackedBefore.texts.concat(unackedLater);
+    const unackedLeft = unackedAfter.texts.indexOf(UNACKED);
+    t.check('a message the window slides past before the server takes it is taken off, alone: what slid with it, and what the reader had selected, stay',
+      /Sending/.test(unackedDrawn.stamps[unackedDrawn.texts.indexOf(UNACKED)] || '') &&
+        JSON.stringify(unackedAfter.texts) === JSON.stringify(unackedWant) &&
+        !unackedAfter.stamps.some(function (stamp) { return /Sending/.test(stamp); }) &&
+        unackedAfter.kept && unackedBefore.selected.length > 0 && unackedAfter.selected === unackedBefore.selected,
+      'drawn as ' + JSON.stringify(unackedDrawn.stamps[unackedDrawn.texts.indexOf(UNACKED)]) + ', then ' +
+        (unackedLeft === -1 ? 'gone' : 'still there as ' + JSON.stringify(unackedAfter.stamps[unackedLeft])) + '; ' +
+        unackedAfter.texts.length + ' bubbles, ' + unackedWant.length + ' wanted' +
+        (unackedAfter.kept ? '' : '; the log was rebuilt') +
+        '; selected ' + JSON.stringify(unackedBefore.selected.slice(0, 18)) + ' -> ' + JSON.stringify(unackedAfter.selected.slice(0, 18)));
 
     /* ---- the two ways a list can fail, which are not the same thing ---- */
 
@@ -905,6 +971,76 @@ module.exports = {
       saidSoonEnough ? 'reported inside 3s' : 'nothing in 3s — a page that already knows ' +
         'it is offline sat on a skeleton waiting for a delivery that was never coming');
 
+    /* ---- Try again, when the page could not start ---- */
+
+    // requireProfile rejects when the profile could not be read while the
+    // browser is online and no read is out to wait for (auth.js): Firestore
+    // out of reach, or the day's free reads spent. The page shows its error
+    // then, but "Try again" was wired by `wire()`, which runs only once the
+    // guard has let the page through, and `load()` needs the profile the guard
+    // never gave it: the button did nothing at all. The guard is made to fail
+    // on the first load only, counted in sessionStorage so the load the button
+    // asks for gets through, and only on a load whose URL asks for it, so
+    // nothing else in this spec meets it. `missing` takes the guard away
+    // instead, one of the things the page's boot reads as scripts that did not
+    // all load, a failure it reports before it ever asks the guard.
+    await page.addInitScript(function () {
+      const fault = new URLSearchParams(window.location.search).get('zcguard');
+      if (fault !== 'reject' && fault !== 'missing') return;
+      const store = window.sessionStorage;
+      store.setItem('zc.e2e.guardLoads', String((Number(store.getItem('zc.e2e.guardLoads')) || 0) + 1));
+      const left = Number(store.getItem('zc.e2e.guardFaults')) || 0;
+      if (left < 1) return;
+      store.setItem('zc.e2e.guardFaults', String(left - 1));
+      // Before app.js runs the page's boot: this listener was added first.
+      document.addEventListener('DOMContentLoaded', function () {
+        if (fault === 'missing') {
+          delete window.ZC.auth.requireProfile;
+          return;
+        }
+        window.ZC.auth.requireProfile = function () {
+          return Promise.reject(new Error('Your profile could not be read just now.'));
+        };
+      });
+    });
+    /**
+     * Load the page with one fault, press "Try again", and report.
+     * @param {string} fault 'reject' or 'missing'
+     * @returns {Promise<{failed:boolean, restarted:boolean, loads:number}>}
+     */
+    const tryAgainAfter = async function (fault) {
+      await page.evaluate(function () {
+        window.sessionStorage.setItem('zc.e2e.guardFaults', '1');
+        window.sessionStorage.setItem('zc.e2e.guardLoads', '0');
+      });
+      await page.goto(ctx.base + '/matches.html?zcguard=' + fault, { waitUntil: 'domcontentloaded' });
+      const failed = await page.waitForSelector('#list-retry', { state: 'visible', timeout: 5000 })
+        .then(function () { return true; }, function () { return false; });
+      if (failed) await page.click('#list-retry');
+      // Presence, not visibility, as above: on a phone the list pane may not be
+      // the one on screen.
+      const restarted = failed && await page.waitForFunction(function () {
+        return document.querySelectorAll('#match-list .match-row').length > 0;
+      }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      const loads = await page.evaluate(function () {
+        return Number(window.sessionStorage.getItem('zc.e2e.guardLoads')) || 0;
+      });
+      return { failed: failed, restarted: restarted, loads: loads };
+    };
+    const tryAgainDetail = function (run) {
+      return (run.failed ? 'the error was shown' : 'the error never showed') + '; ' + run.loads +
+        ' load(s) of the page; ' + (run.restarted ? 'the list came up' : 'no rows after the click');
+    };
+    ctx.session.expectConsoleError(/The matches page could not start/);
+    const guardRun = await tryAgainAfter('reject');
+    ctx.session.expectConsoleError(null);
+    t.check('Try again on a matches page that could not start starts the page again, guard and all, and the list comes up',
+      guardRun.failed && guardRun.restarted && guardRun.loads === 2, tryAgainDetail(guardRun));
+    // Nothing is expected in the console this time: this path logs nothing.
+    const scriptsRun = await tryAgainAfter('missing');
+    t.check('and so does Try again on a matches page whose scripts did not all load',
+      scriptsRun.failed && scriptsRun.restarted && scriptsRun.loads === 2, tryAgainDetail(scriptsRun));
+
     /* ---- a counter the store refuses to clear ---- */
 
     // Both adapters report a refused `markRead` by resolving false, never by
@@ -1001,6 +1137,194 @@ module.exports = {
 
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');
+
+    /* ---- a send that fails after the reader has moved on ---- */
+
+    // In firebase mode a send settles only when the server answers, which with
+    // no connection is whenever it comes back, so the reader can be in another
+    // conversation by the time a refusal arrives (the match ended meanwhile).
+    // The failed text used to go into whichever composer was open, over the
+    // draft there, under "Your text is still in the box", and the next Enter
+    // sent the first person's words to the second (measured against the
+    // emulator). The demo store answers at once, so here the next send is held
+    // until this check refuses it, the way a refused Firestore write rejects.
+    // Toasts are recorded as they are made: they leave the screen on a timer.
+    // The recorder is put in once per page, so a second hold does not record
+    // every toast twice.
+    const holdNextSend = function () {
+      const store = window.ZC.store;
+      const realSend = store.sendMessage;
+      window.__zcHeld = { sends: [], toasts: [], refuse: null };
+      store.sendMessage = function (matchId, from, text) {
+        window.__zcHeld.sends.push({ matchId: matchId, text: text });
+        store.sendMessage = realSend;
+        return new Promise(function (resolve, reject) {
+          window.__zcHeld.refuse = function () { reject(new Error('Refused by the e2e suite.')); };
+        });
+      };
+      if (window.__zcToastsRecorded) return;
+      window.__zcToastsRecorded = true;
+      const realToast = window.ZC.ui.toast;
+      window.ZC.ui.toast = function (message) {
+        window.__zcHeld.toasts.push(String(message));
+        return realToast.apply(window.ZC.ui, arguments);
+      };
+    };
+    await page.evaluate(holdNextSend);
+    const MEANT = 'Meant for Devin and nobody else';
+    const SAM_DRAFT = 'Half a reply to Sam';
+    await openConversation(page, 'Devin');
+    const devinId = await page.evaluate(function () { return window.ZC.util.qs('m'); });
+    await page.fill('#chat-input', MEANT);
+    await page.press('#chat-input', 'Enter');
+    await page.waitForFunction(function () { return typeof window.__zcHeld.refuse === 'function'; });
+    if (ctx.viewport.key !== 'desktop') await page.click('#chat-back');
+    await openConversation(page, 'Sam');
+    await page.waitForFunction(function (id) {
+      return /Sam/.test(document.getElementById('chat-peer-name').textContent) && window.ZC.util.qs('m') !== id;
+    }, devinId);
+    await page.fill('#chat-input', SAM_DRAFT);
+    await page.evaluate(function () { window.__zcHeld.refuse(); });
+    await page.waitForFunction(function () { return !document.getElementById('chat-send').hasAttribute('aria-busy'); });
+    const elsewhere = await page.evaluate(function () {
+      return {
+        open: document.getElementById('chat-peer-name').textContent,
+        box: document.getElementById('chat-input').value,
+        toasts: window.__zcHeld.toasts.slice()
+      };
+    });
+    t.check('a send refused after the reader opened another conversation leaves that one\'s box alone, and names who it was for',
+      elsewhere.box === SAM_DRAFT && elsewhere.toasts.length === 1 && /Devin/.test(elsewhere.toasts[0]),
+      JSON.stringify(elsewhere));
+
+    // The words are not dropped either: they go back to the conversation they
+    // were written for, the next time it is opened.
+    if (ctx.viewport.key !== 'desktop') await page.click('#chat-back');
+    await openConversation(page, 'Devin');
+    await page.waitForFunction(function (id) { return window.ZC.util.qs('m') === id; }, devinId);
+    const backHome = await page.evaluate(function () {
+      return { box: document.getElementById('chat-input').value, sends: window.__zcHeld.sends.length };
+    });
+    t.check('and they are back in the box of the conversation they were written for when it is opened again',
+      backHome.box === MEANT && backHome.sends === 1, JSON.stringify(backHome));
+
+    // Given back once, and only once. From then on they are the box's, like
+    // anything typed there, so switching away and back finds it empty, as it
+    // does for any conversation reopened. Given back every time, they would
+    // come back after they had been sent, and the next Enter would send them
+    // again.
+    if (ctx.viewport.key !== 'desktop') await page.click('#chat-back');
+    await openConversation(page, 'Sam');
+    await page.waitForFunction(function (id) {
+      return /Sam/.test(document.getElementById('chat-peer-name').textContent) && window.ZC.util.qs('m') !== id;
+    }, devinId);
+    if (ctx.viewport.key !== 'desktop') await page.click('#chat-back');
+    await openConversation(page, 'Devin');
+    await page.waitForFunction(function (id) { return window.ZC.util.qs('m') === id; }, devinId);
+    const reopened = await page.evaluate(function () { return document.getElementById('chat-input').value; });
+    t.check('and only once: opened a second time, its box does not get them again',
+      reopened === '', JSON.stringify(reopened));
+
+    // In their own conversation the words go back ahead of whatever was typed
+    // there since, and the box holds 1000 characters. A pair longer than that
+    // loses the end of the later text, and the toast used to say "Your text is
+    // still in the box" all the same.
+    await page.evaluate(holdNextSend);
+    await page.fill('#chat-input', MEANT);
+    await page.press('#chat-input', 'Enter');
+    await page.waitForFunction(function () { return typeof window.__zcHeld.refuse === 'function'; });
+    const LONG_SINCE = 'typed while it was sending '.repeat(37);
+    await page.fill('#chat-input', LONG_SINCE);
+    await page.evaluate(function () { window.__zcHeld.refuse(); });
+    await page.waitForFunction(function () { return !document.getElementById('chat-send').hasAttribute('aria-busy'); });
+    const overflow = await page.evaluate(function () {
+      return { box: document.getElementById('chat-input').value, toasts: window.__zcHeld.toasts.slice() };
+    });
+    t.check('and when they and what was typed since are more than the box holds, the toast says the end was cut',
+      overflow.box === (MEANT + '\n' + LONG_SINCE).slice(0, 1000) && overflow.toasts.length === 1 &&
+        /cut/.test(overflow.toasts[0]),
+      JSON.stringify({ boxLength: overflow.box.length, boxStart: overflow.box.slice(0, 40), toasts: overflow.toasts }));
+
+    // And when their conversation has ended, there is no box of theirs left:
+    // its row leaves the list, and it can never be opened again. Both orders
+    // happen. Against the emulator the refusal arrived first and the list's
+    // delivery of the ending a moment later. A list that delivers first is
+    // the other order. Either way the last thing the reader is told is that the
+    // message was not sent because its conversation has ended, and the open
+    // conversation's draft is left alone. Each order runs in a session of its
+    // own, because each ends one of the two seeded matches, and this page
+    // needs both of them below.
+    const endedElsewhere = async function (refuseFirst) {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      let seen = null;
+      try {
+        await h.signIn(p, ctx.base);
+        await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#match-list .match-row');
+        await p.evaluate(holdNextSend);
+        await openConversation(p, 'Devin');
+        const leaving = await p.evaluate(function () { return window.ZC.util.qs('m'); });
+        await p.fill('#chat-input', 'Meant for Devin, who is leaving');
+        await p.press('#chat-input', 'Enter');
+        await p.waitForFunction(function () { return typeof window.__zcHeld.refuse === 'function'; });
+        if (ctx.viewport.key !== 'desktop') await p.click('#chat-back');
+        await openConversation(p, 'Sam');
+        await p.waitForFunction(function (id) {
+          return /Sam/.test(document.getElementById('chat-peer-name').textContent) && window.ZC.util.qs('m') !== id;
+        }, leaving);
+        await p.fill('#chat-input', SAM_DRAFT);
+        const refuse = async function () {
+          await p.evaluate(function () { window.__zcHeld.refuse(); });
+          await p.waitForFunction(function () { return !document.getElementById('chat-send').hasAttribute('aria-busy'); });
+        };
+        const unmatch = async function () {
+          await p.evaluate(function (id) {
+            return window.ZC.store.unmatch(id, window.ZC.auth.current.uid);
+          }, leaving);
+          await p.waitForFunction(function (id) {
+            return !Array.prototype.some.call(document.querySelectorAll('#match-list .match-row'), function (row) {
+              return row.dataset.matchId === id;
+            });
+          }, leaving);
+        };
+        if (refuseFirst) {
+          await refuse();
+          await unmatch();
+        } else {
+          await unmatch();
+          await refuse();
+        }
+        seen = await p.evaluate(function () {
+          return {
+            open: document.getElementById('chat-peer-name').textContent,
+            box: document.getElementById('chat-input').value,
+            toasts: window.__zcHeld.toasts.slice()
+          };
+        });
+      } finally {
+        await s.context.close();
+      }
+      const last = seen ? seen.toasts[seen.toasts.length - 1] || '' : '';
+      return {
+        told: !!seen && seen.box === SAM_DRAFT && /Devin/.test(last) && /not sent/.test(last) && /ended/.test(last),
+        seen: seen,
+        clean: s.errors.length === 0,
+        detail: JSON.stringify(seen && { last: last, toasts: seen.toasts.length, box: seen.box, open: seen.open }) +
+          (s.errors.length ? ' | ' + s.errors.slice(0, 2).join(' | ') : '')
+      };
+    };
+    const refusedThenEnded = await endedElsewhere(true);
+    t.check('a send refused elsewhere whose conversation then ends is said not to have been sent, after the refusal',
+      refusedThenEnded.clean && refusedThenEnded.told && refusedThenEnded.seen.toasts.length === 2,
+      refusedThenEnded.detail);
+    const endedThenRefused = await endedElsewhere(false);
+    t.check('and one whose conversation ended before the refusal is said not to have been sent, with no box promised',
+      endedThenRefused.clean && endedThenRefused.told && endedThenRefused.seen.toasts.length === 1,
+      endedThenRefused.detail);
+
+    await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#match-list .match-row');
     await openConversation(page, 'Sam');
 
     /* ---- a restored page keeps the open conversation live ---- */
@@ -1019,6 +1343,11 @@ module.exports = {
     // is its policy and changes between versions, but `persisted: true` is the
     // contract the handler is written against, and that is the thing worth
     // pinning.
+    //
+    // The browser keeps what was in the box through a restore, and the page
+    // used to empty it: re-opening the conversation reset the composer.
+    const KEPT = 'Half a reply written before leaving for another page';
+    await page.fill('#chat-input', KEPT);
     const restoredText = await page.evaluate(async function () {
       window.dispatchEvent(new Event('pagehide'));
       let show;
@@ -1050,6 +1379,9 @@ module.exports = {
         ? 'a message sent after the restore reached the open thread'
         : 'nothing reached the thread in 3s — the restore put the list back and left ' +
           'the message listener dead');
+    const keptBox = await page.inputValue('#chat-input');
+    t.check('and it keeps what was typed in its box',
+      keptBox === KEPT, 'the box holds ' + JSON.stringify(keptBox));
 
     /* ---- and a conversation the other side ends keeps what was typed ---- */
 
@@ -1077,6 +1409,21 @@ module.exports = {
     const endedTickers = await page.evaluate(function () { return window.__zcStampTickers().length; });
     t.check('and the list beside it keeps its stamps ticking',
       endedTickers === 1, endedTickers + ' live one-minute ticker(s) after the conversation ended');
+
+    // An ended conversation has no listener for a restore to put back, and
+    // re-opening it found no match to open, so the restore closed it and
+    // emptied the box the ended conversation had just promised to keep.
+    const endedRestore = await page.evaluate(function () {
+      window.dispatchEvent(new Event('pagehide'));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      return {
+        typed: document.getElementById('chat-input').value,
+        ended: !!document.getElementById('chat-ended'),
+        tickers: window.__zcStampTickers().length
+      };
+    });
+    t.check('and a restore from the back-forward cache leaves the ended conversation, and what was typed, where they were',
+      endedRestore.typed === typed && endedRestore.ended && endedRestore.tickers === 1, JSON.stringify(endedRestore));
 
     /* ---- and the NEXT conversation is not left disabled ---- */
 
@@ -1162,6 +1509,254 @@ module.exports = {
       rowSurvived && pressOpened,
       (rowSurvived ? 'the row was left alone' : 'the row was rebuilt under the press') + ', and the click ' +
       (pressOpened ? 'opened the conversation' : 'never arrived'));
+
+    /* ---- a send refused in a conversation that ended while it was held ---- */
+
+    // The usual reason a held write is refused: the other side ended the match
+    // first. The ended conversation disables its box and its Send button and
+    // keeps what was typed since the send, and the refusal then put the sent
+    // words back in that box over it. The send's own clean-up also re-enabled
+    // Send from what was in the box, without asking whether the conversation
+    // was still there to send to. The send is held as above; the unmatch is
+    // the real store's.
+    const heldInEnded = await page.evaluate(function () {
+      const store = window.ZC.store;
+      const realSend = store.sendMessage;
+      window.__zcHeld = { refuse: null };
+      store.sendMessage = function () {
+        store.sendMessage = realSend;
+        return new Promise(function (resolve, reject) {
+          window.__zcHeld.refuse = function () { reject(new Error('Refused by the e2e suite.')); };
+        });
+      };
+      return window.ZC.util.qs('m');
+    });
+    const LAST_WORDS = 'Sent just as the match ended';
+    await page.fill('#chat-input', LAST_WORDS);
+    await page.press('#chat-input', 'Enter');
+    await page.waitForFunction(function () { return typeof window.__zcHeld.refuse === 'function'; });
+    const TYPED_SINCE = 'and typed while it was sending';
+    await page.fill('#chat-input', TYPED_SINCE);
+    await page.evaluate(function (matchId) {
+      return window.ZC.store.unmatch(matchId, window.ZC.auth.current.uid);
+    }, heldInEnded);
+    await page.waitForSelector('#chat-ended', { timeout: 3000 });
+    await page.evaluate(function () { window.__zcHeld.refuse(); });
+    await page.waitForFunction(function () { return !document.getElementById('chat-send').hasAttribute('aria-busy'); });
+    const endedRefusal = await page.evaluate(function () {
+      return {
+        box: document.getElementById('chat-input').value,
+        boxDisabled: document.getElementById('chat-input').disabled,
+        sendDisabled: document.getElementById('chat-send').disabled
+      };
+    });
+    t.check('a send refused after its conversation ended puts the words back ahead of what was typed since',
+      endedRefusal.box === LAST_WORDS + '\n' + TYPED_SINCE, JSON.stringify(endedRefusal.box));
+    t.check('and leaves the ended conversation\'s box and Send button disabled',
+      endedRefusal.boxDisabled && endedRefusal.sendDisabled, JSON.stringify(endedRefusal));
+
+    /* ---- Sign out, then Back ---- */
+
+    // The nav's Sign out goes on to the landing page with a history entry, and
+    // Hosting sends these pages no-cache, not no-store, which leaves them free
+    // to go into the back-forward cache. Back then hands the same document
+    // back with nothing re-run: the conversation open, the composer live, and
+    // nobody signed in. It stayed up as the account that had signed out, and a
+    // message sent from it was stored as that account. Signed in as somebody
+    // else and then Back, it took on the new account and went on showing, and
+    // sending as, the old one.
+    //
+    // This Chromium restores nothing from the cache itself, so the document is
+    // kept another way: the landing page answers the Sign out with 204 No
+    // Content, which leaves the page where it was with the real sign-out done,
+    // and the restore is the synthetic pagehide/pageshow pair used above. A
+    // session of its own with the service worker kept out, so the stubs are
+    // what answer, and the sign-in page is a stub too, so nothing there acts
+    // on the made-up account below.
+    const back = await h.openSession(page.context().browser(), ctx.viewport, { serviceWorkers: 'block' });
+    try {
+      const bp = back.page;
+      const isLanding = function (url) { return h.pageUrl('index').test(url.href); };
+      const isSignIn = function (url) { return h.pageUrl('auth').test(url.href); };
+      const pageNow = function () {
+        return bp.evaluate(function () {
+          const input = document.getElementById('chat-input');
+          return {
+            at: window.location.pathname + window.location.search,
+            who: window.ZC.auth.current ? window.ZC.auth.current.uid : null,
+            chatOpen: !document.getElementById('chat').classList.contains('hidden'),
+            composerLive: !!input && !input.disabled
+          };
+        });
+      };
+      // Signs the demo account in, opens Sam's conversation and signs out with
+      // the nav's button, keeping the document. Resolves with where it is.
+      const signOutKept = async function () {
+        await h.signIn(bp, ctx.base);
+        await bp.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        await bp.waitForSelector('#match-list .match-row');
+        await openConversation(bp, 'Sam');
+        let answered;
+        const kept = new Promise(function (resolve) { answered = resolve; });
+        await bp.route(isLanding, async function (route) {
+          await route.fulfill({ status: 204, body: '' });
+          answered();
+        });
+        await bp.route(isSignIn, function (route) {
+          return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>held</title>' });
+        });
+        // Dispatched: the nav's links are hidden at the mobile width, and
+        // app.js handles the click the same way at every width.
+        await bp.locator('[data-zc-nav] [data-signout]').dispatchEvent('click');
+        await kept;
+        await bp.unroute(isLanding);
+        return (await pageNow()).at;
+      };
+      const nextOf = function (href) {
+        try { return new URL(href).searchParams.get('next') || ''; } catch (err) { return ''; }
+      };
+
+      const signedOutOn = await signOutKept();
+      await bp.evaluate(function () {
+        window.dispatchEvent(new Event('pagehide'));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      });
+      await bp.waitForURL(isSignIn, { timeout: 10000 }).catch(function () {});
+      const leftFor = bp.url();
+      const leftTitle = await bp.title();
+      t.check('a conversation handed back by the back-forward cache after Sign out leaves for the sign-in page',
+        /^\/matches(\.html)?\?m=/.test(signedOutOn) && h.pageUrl('auth').test(leftFor) && leftTitle === 'held' &&
+          nextOf(leftFor) === signedOutOn,
+        JSON.stringify({ signedOutOn: signedOutOn, at: leftFor.replace(ctx.base, ''), title: leftTitle }));
+
+      // The same account signing in again while the page is away gets its
+      // page back, as it was. And the page goes on following the session: a
+      // tab signing in as somebody else afterwards moves it on, as it does a
+      // page that never signed itself out.
+      await bp.unroute(isSignIn);
+      const againOn = await signOutKept();
+      await bp.evaluate(function () { window.dispatchEvent(new Event('pagehide')); });
+      const other = back.watch(await back.context.newPage());
+      await h.signIn(other, ctx.base);
+      await other.goto(ctx.base + '/index.html', { waitUntil: 'domcontentloaded' });
+      await bp.waitForFunction(function () { return !!window.ZC.auth.current; });
+      await bp.evaluate(function () {
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      });
+      await bp.waitForSelector('#chat:not(.hidden)');
+      const restored = await pageNow();
+      t.check('and one handed back with its own account signed in again stays, conversation and all',
+        restored.at === againOn && restored.who === 'demo-you' && restored.chatOpen && restored.composerLive,
+        JSON.stringify(restored));
+      await other.evaluate(function () {
+        localStorage.setItem('zc.demo.session', JSON.stringify({ uid: 'e2e-someone-else' }));
+      });
+      await bp.waitForURL(isSignIn, { timeout: 10000 }).catch(function () {});
+      const movedTo = bp.url();
+      t.check('but leaves for the sign-in page once another tab signs in as somebody else',
+        h.pageUrl('auth').test(movedTo) && nextOf(movedTo) === againOn, movedTo.replace(ctx.base, ''));
+      t.check('and the tabs doing it log no errors', back.errors.length === 0, back.errors.slice(0, 3).join(' | '));
+    } finally {
+      await back.context.close();
+    }
+
+    /* ---- A sign-in page follows a sign-in made elsewhere ---- */
+
+    // The sign-in page checks for an account once, as it loads. Signed in from
+    // another tab afterwards, it stayed on its form under a nav that already
+    // showed the account, and handed back by the back-forward cache after a
+    // sign-in made while it was away, it stayed on its form too. A session of
+    // its own, which starts signed out.
+    const guest = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const gp = guest.page;
+      const asked = '/matches.html';
+      const isAsked = function (url) { return h.pageUrl('matches').test(url.href); };
+      // Opens the sign-in page carrying ?next= and waits until its guard has
+      // let the signed-out visitor stay. bootAuthPage narrows the card first
+      // and calls requireGuest last, in one synchronous run, and a reaction to
+      // `ready` added after that runs after the guard's own.
+      const openSignIn = async function () {
+        await gp.goto(ctx.base + '/auth.html?next=' + encodeURIComponent(asked), { waitUntil: 'domcontentloaded' });
+        await gp.waitForFunction(function () {
+          const card = document.querySelector('[data-auth-page]');
+          return !!card && card.style.maxWidth === '460px' && !!window.ZC.auth;
+        });
+        return gp.evaluate(function () {
+          return window.ZC.auth.ready.then(function () { return !!window.ZC.auth.current; });
+        });
+      };
+
+      const signedInAtFirst = await openSignIn();
+      const other = guest.watch(await guest.context.newPage());
+      await h.signIn(other, ctx.base);
+      await gp.waitForURL(isAsked, { timeout: 10000 }).catch(function () {});
+      const live = gp.url().replace(ctx.base, '');
+      t.check('a sign-in page goes on to its ?next= when another tab signs in',
+        !signedInAtFirst && h.pageUrl('matches').test(gp.url()), live);
+
+      // The restore is the synthetic pagehide/pageshow pair used above, with
+      // the session stored by the page itself in between: a page does not hear
+      // its own storage writes, as a page in the cache need not hear another's.
+      const record = await gp.evaluate(function () { return localStorage.getItem('zc.demo.session'); });
+      await other.close();
+      await gp.evaluate(function () { localStorage.removeItem('zc.demo.session'); });
+      const signedInAgain = await openSignIn();
+      await gp.evaluate(function (stored) {
+        window.dispatchEvent(new Event('pagehide'));
+        localStorage.setItem('zc.demo.session', stored);
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      }, record);
+      await gp.waitForURL(isAsked, { timeout: 10000 }).catch(function () {});
+      const restored = gp.url().replace(ctx.base, '');
+      t.check('and one the back-forward cache hands back after a sign-in made while it was away goes there too',
+        !!record && !signedInAgain && h.pageUrl('matches').test(gp.url()), restored);
+
+      // The page's own sign-in is left to the form, which knows where it goes,
+      // and a sign-in made in another tab while it is out is held back with
+      // it. Refused afterwards, it left the page on its form under a nav
+      // showing the other tab's account. The password is checked against an
+      // account stored in this browser the way a sign-up here stores one, and
+      // that check, which hashes the password, is held until the other tab
+      // has signed in and the page has taken that account up.
+      await gp.evaluate(function () { localStorage.removeItem('zc.demo.session'); });
+      const signedInBeforeOwn = await openSignIn();
+      await gp.evaluate(async function () {
+        const salt = '00112233445566778899aabbccddeeff';
+        const made = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + 'the right password'));
+        const hash = Array.from(new Uint8Array(made)).map(function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+        localStorage.setItem('zc.demo.credentials',
+          JSON.stringify({ 'refused@example.com': { uid: 'local-refused', salt: salt, hash: hash } }));
+        const digest = crypto.subtle.digest.bind(crypto.subtle);
+        const held = new Promise(function (resolve) { window.__zcLetHashGo = resolve; });
+        crypto.subtle.digest = function () {
+          const args = arguments;
+          return held.then(function () { return digest.apply(null, args); });
+        };
+      });
+      await gp.fill('#input-email', 'refused@example.com');
+      await gp.fill('#input-password', 'not the right password');
+      await gp.click('#submit-btn');
+      await gp.waitForFunction(function () { return document.getElementById('submit-btn').disabled; });
+      const signingIn = guest.watch(await guest.context.newPage());
+      await h.signIn(signingIn, ctx.base);
+      await gp.waitForFunction(function () {
+        return !!window.ZC.auth.current && !!document.querySelector('[data-zc-nav] [data-signout]');
+      });
+      const whileHeld = await gp.evaluate(function () {
+        return { at: window.location.href, who: window.ZC.auth.current.uid };
+      });
+      await gp.evaluate(function () { window.__zcLetHashGo(); });
+      await gp.waitForURL(isAsked, { timeout: 10000 }).catch(function () {});
+      t.check('and one whose own sign-in is refused after another tab signs in goes there once it is refused',
+        !signedInBeforeOwn && h.pageUrl('auth').test(whileHeld.at) && whileHeld.who === 'demo-you' &&
+          h.pageUrl('matches').test(gp.url()),
+        JSON.stringify({ whileHeld: { at: whileHeld.at.replace(ctx.base, ''), who: whileHeld.who }, at: gp.url().replace(ctx.base, '') }));
+      t.check('and neither the sign-in page nor the tab signing in logs an error',
+        guest.errors.length === 0, guest.errors.slice(0, 3).join(' | '));
+    } finally {
+      await guest.context.close();
+    }
 
     /* ---- "Yesterday" is the calendar's yesterday, on the days clocks change ---- */
 
@@ -1250,6 +1845,59 @@ module.exports = {
         nuuk.clean && !!nuuk.days && /^Sun Mar 29 2026 23:/.test(nuuk.days.now) && nuuk.days.offset === 60 &&
           nuuk.days.saturday === 'Yesterday' && nuuk.days.sunday === 'Today',
         nuuk.detail);
+
+      // A conversation left open across midnight. Separators were labelled
+      // once, when drawn, and the one-minute ticker rewrote every stamp but
+      // them: after midnight the evening's messages still sat under "Today",
+      // and the first message of the new day drew a second "Today" below it.
+      // Tokyo keeps no daylight saving, so this night is an ordinary one.
+      const night = await h.openSession(page.context().browser(), ctx.viewport);
+      const nightCdp = await night.context.newCDPSession(night.page);
+      let nightLog = null;
+      try {
+        await nightCdp.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
+        // 23:50 in Tokyo on Sunday 18 October 2026.
+        await night.page.clock.install({ time: new Date('2026-10-18T14:50:00Z') });
+        await h.signIn(night.page, ctx.base);
+        await night.page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        await night.page.waitForSelector('#match-list .match-row');
+        await openConversation(night.page, 'Sam');
+        await night.page.fill('#chat-input', 'sent ten minutes before midnight');
+        await night.page.press('#chat-input', 'Enter');
+        await night.page.waitForFunction(function () {
+          return document.querySelectorAll('#chat-log .msg').length === 1;
+        });
+        // Twenty minutes with the conversation open: the ticker runs twenty times.
+        await night.page.clock.runFor(20 * 60 * 1000);
+        await night.page.evaluate(async function () {
+          const store = window.ZC.store;
+          const matchId = window.ZC.util.qs('m');
+          const sam = (await store.getMatches(window.ZC.auth.current.uid))
+            .filter(function (m) { return m.matchId === matchId; })[0];
+          await store.sendMessage(matchId, sam.otherUid, 'answered ten minutes after');
+        });
+        await night.page.waitForFunction(function () {
+          return document.querySelectorAll('#chat-log .msg').length === 2;
+        });
+        nightLog = await night.page.evaluate(function () {
+          return {
+            now: new Date().toString().slice(0, 21),
+            log: Array.prototype.map.call(document.getElementById('chat-log').children, function (node) {
+              if (node.classList.contains('chat-day')) return '[' + node.textContent.trim() + ']';
+              const text = node.querySelector('.msg-text');
+              return text ? text.textContent.trim() : node.className;
+            })
+          };
+        });
+      } finally {
+        await nightCdp.detach().catch(function () {});
+        await night.context.close();
+      }
+      t.check('a conversation left open past midnight moves its evening under "Yesterday" and draws one "Today"',
+        night.errors.length === 0 && !!nightLog && /^Mon Oct 19 2026 00:1/.test(nightLog.now) &&
+          JSON.stringify(nightLog.log) === JSON.stringify(
+            ['[Yesterday]', 'sent ten minutes before midnight', '[Today]', 'answered ten minutes after']),
+        JSON.stringify(nightLog) + (night.errors.length ? ' | ' + night.errors.slice(0, 2).join(' | ') : ''));
     }
   }
 };

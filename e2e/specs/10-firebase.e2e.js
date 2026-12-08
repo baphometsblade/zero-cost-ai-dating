@@ -495,6 +495,145 @@ module.exports = {
         !!swipeAgain && swipeAgain.action === 'like',
         swipeAgain ? swipeAgain.from + ' -> ' + swipeAgain.to : 'top card was ' + alsoTop);
 
+      /* ---- two Settings tabs: a pause, and the notifications switch ---- */
+      // The discovery form sent all five preferences on every save, so a
+      // Settings tab opened before the profile was paused in another put
+      // discovery/{uid} back in every deck with a save of the distance alone.
+      // The same two tabs then carry the notifications switch: each tab keeps
+      // its own copy of users/{uid}, and the one that did not save it went on
+      // reading notifications as on.
+      const settingsReady = function (tab) {
+        return tab.waitForFunction(function () {
+          const hint = document.getElementById('signout-hint');
+          return !!hint && /other devices/.test(hint.textContent) &&
+            document.getElementById('input-name').value !== '';
+        }, null, { timeout: 20000 });
+      };
+      const olderSettings = ctx.session.watch(await ctx.session.context.newPage());
+      try {
+        await olderSettings.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+        await settingsReady(olderSettings);
+        await page.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+        await settingsReady(page);
+        await page.click('label.switch:has(#switch-discoverable)');
+        await page.click('#save-discovery');
+        const paused = await awaitDoc('discovery/' + uid, function (doc) {
+          return doc.preferences && doc.preferences.discoverable === false;
+        });
+        const olderSwitchBefore = await olderSettings.isChecked('#switch-discoverable');
+        await olderSettings.locator('#distance').fill('80');
+        await olderSettings.click('#save-discovery');
+        await awaitDoc('users/' + uid, function (doc) {
+          return doc.preferences && doc.preferences.maxDistanceKm === 80;
+        });
+        const publicAfter = await readDoc('discovery/' + uid);
+        const privateAfter = await readDoc('users/' + uid);
+        t.check('a pause saved in one Settings tab survives a distance saved from one opened before it, in both documents',
+          !!paused && paused.preferences.discoverable === false && olderSwitchBefore === true &&
+            !!publicAfter && publicAfter.preferences.discoverable === false && publicAfter.preferences.maxDistanceKm === 80 &&
+            !!privateAfter && privateAfter.preferences.discoverable === false,
+          'older tab\'s switch before its save ' + (olderSwitchBefore ? 'on' : 'off') +
+            '; discovery: discoverable ' + (publicAfter && publicAfter.preferences.discoverable) +
+            ', ' + (publicAfter && publicAfter.preferences.maxDistanceKm) + ' km' +
+            '; users: discoverable ' + (privateAfter && privateAfter.preferences.discoverable));
+
+        // Notifications off in this tab; the older one re-reads its copy. Its
+        // copy saying "on" before is what makes "off" afterwards mean the re-read.
+        const olderCopy = function () {
+          return olderSettings.evaluate(function () {
+            const doc = window.ZC.auth.doc;
+            return doc && doc.preferences ? doc.preferences.notifications : null;
+          });
+        };
+        const olderCopyBefore = await olderCopy();
+        const olderSwitchOnBefore = await olderSettings.isChecked('#switch-notifications');
+        // A theme saved in this tab first, which tells the other tab nothing
+        // by itself: the notifications switch's re-read carries it there, and
+        // app.js applies it, while Settings kept the radios it was painted
+        // with. And the keyboard focus on a link in the other tab's tab bar,
+        // which every auth change used to build again, dropping the focus.
+        const olderTheme = function () {
+          return olderSettings.evaluate(function () {
+            const ticked = document.querySelector('#theme-group input[name="theme"]:checked');
+            return {
+              page: document.documentElement.getAttribute('data-theme') || 'system',
+              radio: ticked ? ticked.value : null
+            };
+          });
+        };
+        const olderThemeBefore = await olderTheme();
+        const themeWant = olderThemeBefore.radio === 'dark' ? 'light' : 'dark';
+        await page.click('label.chip[for="theme-' + themeWant + '"]');
+        const themeSaved = await awaitDoc('users/' + uid, function (doc) {
+          return doc.preferences && doc.preferences.theme === themeWant;
+        });
+        const tabMatches = '[data-zc-tabbar] a[href$="matches.html"]';
+        await olderSettings.focus(tabMatches);
+        const olderFocusBefore = await olderSettings.evaluate(function (selector) {
+          window.__e2eFocused = document.querySelector(selector);
+          return document.activeElement === window.__e2eFocused;
+        }, tabMatches);
+        await page.click('label.switch:has(#switch-notifications)');
+        await awaitDoc('users/' + uid, function (doc) {
+          return doc.preferences && doc.preferences.notifications === false;
+        });
+        const olderCopyAfter = await olderSettings.waitForFunction(function () {
+          const doc = window.ZC.auth.doc;
+          return !!doc && !!doc.preferences && doc.preferences.notifications === false;
+        }, null, { timeout: 10000 }).then(function () { return false; }, olderCopy);
+        t.check('and switching notifications off in one tab reaches the copy of users/{uid} the other tab holds',
+          olderCopyBefore === true && olderCopyAfter === false,
+          'other tab\'s copy before ' + olderCopyBefore + ', after ' + olderCopyAfter);
+        // Settings there kept painting from the copy it loaded with, so its
+        // own switch went on reading "on" after its copy said off. Bounded,
+        // and the answer is the check.
+        const olderSwitchOff = await olderSettings.waitForFunction(function () {
+          return document.getElementById('switch-notifications').checked === false;
+        }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        t.check('and that tab\'s own notifications switch shows it off',
+          olderSwitchOnBefore === true && olderSwitchOff,
+          'other tab\'s switch before ' + (olderSwitchOnBefore ? 'on' : 'off') + ', after ' +
+            (olderSwitchOff ? 'off' : 'still on'));
+        // Read once that tab's copy says off: the copy is taken up whole, in
+        // the task that hands it out, so the theme and the focus are as that
+        // copy left them.
+        const olderThemeAfter = await olderTheme();
+        const olderFocusAfter = await olderSettings.evaluate(function () {
+          const node = document.activeElement;
+          return {
+            kept: !!node && node === window.__e2eFocused && node.isConnected,
+            on: node ? node.tagName + (node.getAttribute('href') ? ' ' + node.getAttribute('href') : '') : null
+          };
+        });
+        t.check('and that tab\'s theme radios show the theme saved in this one, as its page applies it',
+          !!themeSaved && themeSaved.preferences.theme === themeWant && olderThemeBefore.radio !== themeWant &&
+            olderThemeAfter.page === themeWant && olderThemeAfter.radio === themeWant,
+          JSON.stringify({ saved: themeWant, before: olderThemeBefore, after: olderThemeAfter }));
+        t.check('and keyboard focus on a link in that tab\'s tab bar stays there through it',
+          olderFocusBefore && olderCopyAfter === false && olderFocusAfter.kept,
+          'focus before ' + (olderFocusBefore ? 'on the link' : 'not on the link') + ', after on ' + olderFocusAfter.on);
+        // Picking there the theme it showed before has to apply and save it.
+        // With the radios left as painted, that radio was still ticked, and a
+        // click on it fired nothing.
+        await olderSettings.click('label.chip[for="theme-' + olderThemeBefore.radio + '"]');
+        const themeBack = await awaitDoc('users/' + uid, function (doc) {
+          return doc.preferences && doc.preferences.theme === olderThemeBefore.radio;
+        }, 5000);
+        const olderThemePicked = await olderTheme();
+        t.check('and picking the theme it showed before applies it there and saves it to users/{uid}',
+          !!themeBack && themeBack.preferences.theme === olderThemeBefore.radio &&
+            olderThemePicked.page === olderThemeBefore.radio && olderThemePicked.radio === olderThemeBefore.radio,
+          JSON.stringify({ stored: themeBack && themeBack.preferences.theme, shown: olderThemePicked }));
+      } finally {
+        await olderSettings.close();
+      }
+      // Back to the preferences the rest of the spec was written against.
+      await page.evaluate(async function (id) {
+        await window.ZC.store.updateUser(id, {
+          preferences: { discoverable: true, maxDistanceKm: 500, notifications: true, theme: 'system' }
+        });
+      }, uid);
+
       /* ---- out, and back in ---- */
       // Every header this page shows on the way in is recorded, for the check
       // after the auth gate below. The recorder stays for this page's later
@@ -734,6 +873,178 @@ module.exports = {
           return seen.changes === 0 && seen.sameOpener && seen.focus === 'the opener';
         }),
         JSON.stringify({ away: whileAway, back: onReturn, witnessFromCache: probeFlips }));
+
+      /* ---- a first message the server refuses ---- */
+
+      // The SDK draws a write the moment it is made, marked pending, and takes
+      // it back when the server refuses it. In a conversation with nothing else
+      // in it, the take-back is an empty delivery, and the page reads an empty
+      // delivery as "new, or gone?": a question it skipped while anything was
+      // drawn, so the refused message stayed on screen saying "Sending…" for
+      // good. The message is the store's own shape, stamped two days ahead,
+      // which is what a device whose clock runs more than the rules' day fast
+      // sends, and is refused for (currentStampOk in firestore.rules). It is
+      // written with the page's own SDK, so the take-back is the SDK's. Every
+      // bubble drawn is recorded as it is added: the refusal can take it back
+      // before a poll would see it.
+      await page.evaluate(function (args) {
+        const seen = [];
+        const observer = new MutationObserver(function (records) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes, function (node) {
+              const stamp = node.classList && node.classList.contains('msg') ? node.querySelector('.msg-time') : null;
+              if (stamp) seen.push(stamp.textContent);
+            });
+          });
+        });
+        observer.observe(document.getElementById('chat-log'), { childList: true, subtree: true });
+        const ref = window.ZC.firebase.db.collection('matches').doc(args.id).collection('messages').doc();
+        const write = ref.set({
+          id: ref.id, from: args.me, text: 'Sent from a clock two days fast',
+          createdAt: new Date(Date.now() + 2 * 86400000).toISOString()
+        }).then(function () { return 'stored'; }, function (err) { return (err && err.code) || 'refused'; });
+        window.__zcRefusedFirst = { seen: seen, observer: observer, write: write };
+      }, { id: quietId, me: uid });
+      const refusedWrite = await page.evaluate(function () { return window.__zcRefusedFirst.write; });
+      const takenBack = await page.waitForFunction(function () {
+        return !document.querySelector('#chat-log .msg') && !!document.querySelector('#chat-log .icebreaker');
+      }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      const refusedSeen = await page.evaluate(function () {
+        const probe = window.__zcRefusedFirst;
+        probe.observer.disconnect();
+        return {
+          drawn: probe.seen,
+          left: Array.prototype.map.call(document.querySelectorAll('#chat-log .msg .msg-time'), function (n) { return n.textContent; })
+        };
+      });
+      t.check('a first message the server refuses is taken off the screen, not left saying "Sending…"',
+        refusedWrite === 'permission-denied' && refusedSeen.drawn.length === 1 && /Sending/.test(refusedSeen.drawn[0]) && takenBack,
+        JSON.stringify({ write: refusedWrite, drawn: refusedSeen.drawn, left: refusedSeen.left, openers: takenBack }));
+
+      /* ---- a message refused for a stamp over a day old, under a later one ---- */
+
+      // The rules also refuse a message dated more than a day before the
+      // server's clock (recentStampOk in firestore.rules). A page left open
+      // with no connection for a day sends one when the connection comes back,
+      // and a device whose clock runs more than a day slow sends nothing else.
+      // Such a message sorts above whatever the other person wrote since, and
+      // where nothing in the conversation is older, its take-back is a
+      // delivery that starts at their message, below it. The page read that
+      // as the live window sliding past it: the refused message stayed on
+      // screen saying "Sending…" for good, above a later reply, with its words
+      // back in the box as well, and sent again from there with a stamp the
+      // rules accept, they were on screen twice. Here the other person writes
+      // at the server's now, and the reader's send goes through the page's own
+      // composer and store, with only the stamp sendMessage takes from nowIso
+      // moved 25 hours back, as a day-old page would have it. The order is
+      // simulated: the reply is on screen first and the back-dated send lands
+      // above it, where a real day offline draws the send first and the reply
+      // under it, but both reach the same take-back from the same drawn state.
+      // Every bubble of it is recorded as it is added, as above.
+      const LATER = 'Still there?';
+      const HELD = 'Written yesterday, sent today';
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + quietId + '/messages/q1', { fields: encodeFields({
+        id: 'q1', from: quiet.uid, text: LATER, createdAt: new Date().toISOString()
+      }) });
+      await page.waitForFunction(function (text) {
+        return ((document.getElementById('chat-log') || {}).textContent || '').indexOf(text) !== -1;
+      }, LATER);
+      await page.evaluate(function (text) {
+        const realIso = Date.prototype.toISOString;
+        const seen = [];
+        const observer = new MutationObserver(function (records) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes, function (node) {
+              const body = node.classList && node.classList.contains('msg') ? node.querySelector('.msg-text') : null;
+              if (body && body.textContent === text) seen.push(node.querySelector('.msg-time').textContent);
+            });
+          });
+        });
+        observer.observe(document.getElementById('chat-log'), { childList: true, subtree: true });
+        Date.prototype.toISOString = function () {
+          const stack = String(new Error().stack || '');
+          const held = /\bnowIso\b/.test(stack) && /\bsendMessage\b/.test(stack);
+          return realIso.call(held ? new Date(this.getTime() - 25 * 3600000) : this);
+        };
+        window.__zcHeldADay = {
+          seen: seen,
+          stop: function () {
+            observer.disconnect();
+            Date.prototype.toISOString = realIso;
+          }
+        };
+      }, HELD);
+      // The log as the reader sees it, a separator as its label in brackets
+      // and a bubble as its words and its stamp, and what the server holds.
+      const readQuiet = async function () {
+        const seen = await page.evaluate(function () {
+          return {
+            log: Array.prototype.map.call(document.getElementById('chat-log').children, function (node) {
+              if (node.classList.contains('chat-day')) return '[' + node.textContent.trim() + ']';
+              const body = node.querySelector('.msg-text');
+              const stamp = node.querySelector('.msg-time');
+              return body ? body.textContent + ' (' + (stamp ? stamp.textContent : '') + ')' : node.className;
+            }),
+            drawn: window.__zcHeldADay.seen.slice(),
+            box: document.getElementById('chat-input').value
+          };
+        });
+        const answer = await emulator(FIRESTORE, 'GET', DOCS + '/matches/' + quietId + '/messages');
+        seen.stored = ((answer.body && answer.body.documents) || []).map(function (d) {
+          return decodeFields(d.fields).text;
+        });
+        return seen;
+      };
+      let heldRefused = null;
+      try {
+        await page.fill('#chat-input', HELD);
+        await page.press('#chat-input', 'Enter');
+        // Settled: the bubble was drawn, the refusal has put the words back,
+        // and the send has finished. Then the bubble is given a bounded time
+        // to go, because the take-back and the refusal reach the page apart.
+        await page.waitForFunction(function (text) {
+          return window.__zcHeldADay.seen.length > 0 &&
+            document.getElementById('chat-input').value === text &&
+            !document.getElementById('chat-send').hasAttribute('aria-busy');
+        }, HELD);
+        await page.waitForFunction(function (text) {
+          return !Array.prototype.some.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) {
+            return node.textContent === text;
+          });
+        }, HELD, { timeout: 5000 }).catch(function () {});
+        heldRefused = await readQuiet();
+      } finally {
+        await page.evaluate(function () { window.__zcHeldADay.stop(); });
+      }
+      // One separator and the later reply under it, and nothing else. What the
+      // separator says is not asked, so a run near midnight reads the same.
+      t.check('a message refused for a stamp over a day old leaves no "Sending…" above a later reply, and its words are back in the box',
+        heldRefused.drawn.length === 1 && /Sending/.test(heldRefused.drawn[0]) && heldRefused.box === HELD &&
+          heldRefused.log.length === 2 && /^\[.+\]$/.test(heldRefused.log[0]) &&
+          heldRefused.log[1].indexOf(LATER + ' (') === 0 && JSON.stringify(heldRefused.stored) === JSON.stringify([LATER]),
+        JSON.stringify(heldRefused.log) + ' drawn ' + JSON.stringify(heldRefused.drawn) +
+          ' box ' + JSON.stringify(heldRefused.box) + ' stored ' + JSON.stringify(heldRefused.stored));
+
+      // Sent again from the box with the page's clock as it is, the message is
+      // stored, and it is on screen once, under the later reply, as sent. The
+      // bubbles are counted and not the separators, so a run that crosses
+      // midnight between the reply and this send reads the same.
+      await page.press('#chat-input', 'Enter');
+      await page.waitForFunction(function (text) {
+        return !document.getElementById('chat-send').hasAttribute('aria-busy') &&
+          Array.prototype.some.call(document.querySelectorAll('#chat-log .msg'), function (node) {
+            const body = node.querySelector('.msg-text');
+            return !!body && body.textContent === text && !/Sending/.test(node.querySelector('.msg-time').textContent);
+          });
+      }, HELD, { timeout: 15000 }).catch(function () {});
+      const heldResent = await readQuiet();
+      const heldBubbles = heldResent.log.filter(function (line) { return !/^\[.+\]$/.test(line); });
+      t.check('and sent again from the box once its stamp is right, it is on screen once, as sent',
+        heldResent.box === '' && /^\[.+\]$/.test(heldResent.log[0]) && heldBubbles.length === 2 &&
+          heldBubbles[0].indexOf(LATER + ' (') === 0 && heldBubbles[1].indexOf(HELD + ' (') === 0 && !/Sending/.test(heldBubbles[1]) &&
+          JSON.stringify(heldResent.stored.slice().sort()) === JSON.stringify([HELD, LATER].sort()),
+        JSON.stringify(heldResent.log) + ' box ' + JSON.stringify(heldResent.box) +
+          ' stored ' + JSON.stringify(heldResent.stored));
 
       /* ---- a message sent with no connection ---- */
 
@@ -1187,6 +1498,45 @@ module.exports = {
         page.off('dialog', recordLeaving);
       }
 
+      /* ---- Sign out, then Back ---- */
+
+      // The page a Sign out leaves can come back whole from the back-forward
+      // cache: Hosting sends these pages no-cache, not no-store, and Back
+      // re-runs none of the boot path. The conversation came back as the
+      // account that had signed out, under the guest's header, and its list
+      // was subscribed again for an account nobody was signed in as. This
+      // Chromium restores nothing from the cache itself, so the restore is the
+      // synthetic pagehide/pageshow pair the demo specs use, around
+      // `ZC.auth.signOut`, which is what the nav's Sign out runs before it
+      // leaves. `pagehide` comes first, so matches.js's listeners are down
+      // before the account goes; app.js's badge listeners stop once the
+      // sign-out has settled, and report nothing as errors on the way. So an
+      // error logged after the restore is one the restore caused.
+      await page.goto(base + '/matches.html?m=' + encodeURIComponent(heldId), { waitUntil: 'domcontentloaded' });
+      await page.waitForURL(h.pageUrl('auth'));
+      await page.waitForSelector('#auth-form');
+      await page.fill('#input-email', heldEmail);
+      await page.fill('#input-password', password);
+      await page.click('#submit-btn');
+      await page.waitForURL(h.pageUrl('matches'));
+      await page.waitForFunction(function (want) {
+        return ((document.getElementById('chat-log') || {}).textContent || '').indexOf(want) !== -1;
+      }, ASKED);
+      const signedOutOn = await page.evaluate(async function () {
+        window.dispatchEvent(new Event('pagehide'));
+        const result = await window.ZC.auth.signOut();
+        return { at: window.location.pathname + window.location.search, ok: !!result && result.ok === true };
+      });
+      await page.evaluate(function () {
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      });
+      await page.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () {});
+      const shownAgainAt = page.url();
+      t.check('a conversation handed back by the back-forward cache after Sign out leaves for the sign-in page',
+        signedOutOn.ok && h.pageUrl('auth').test(shownAgainAt) &&
+          new URL(shownAgainAt).searchParams.get('next') === signedOutOn.at,
+        JSON.stringify({ signedOutOn: signedOutOn, at: shownAgainAt.replace(base, '') }));
+
       /* ---- two accounts whose identity the app did not choose ---- */
 
       // Both are made in the Auth emulator directly, the way a provider makes
@@ -1243,6 +1593,408 @@ module.exports = {
         !!staleDoc && staleDoc.email === staleEmail && staleDoc.profileComplete === true,
         staleDoc ? 'email=' + JSON.stringify(staleDoc.email) : 'no document');
 
+      /* ---- a finished account opening a page with no connection ---- */
+
+      // The service worker serves the page offline, which is how an installed
+      // app opens with no signal. Its read of users/{uid} fails, and auth.js
+      // publishes a blank in-memory stand-in rather than lock the account out;
+      // the guard took that stand-in's profileComplete false for the stored
+      // profile's and sent this finished account to onboarding, where it
+      // stayed once the connection was back.
+      //
+      // The worker never answers for another origin, so the SDK's scripts are
+      // handed back from the bytes the page loaded online, as a browser's HTTP
+      // cache would. This session's cannot be relied on to: Playwright turns
+      // the HTTP cache off in any context that routes (see 07-offline).
+      const sdkLoads = [];
+      const keepSdk = function (response) {
+        if (!/^https:\/\/www\.gstatic\.com\//.test(response.url())) return;
+        sdkLoads.push(response.body().then(function (body) { return [response.url(), body]; }));
+      };
+      page.on('response', keepSdk);
+      await page.goto(base + '/matches.html', { waitUntil: 'load' });
+      page.off('response', keepSdk);
+      // Booted to the end, so this page has nothing left to read when the
+      // connection goes: `load` can come before Firebase has restored the
+      // session, and this page's own read then failed instead.
+      await page.waitForSelector('#match-list:not(.hidden), #list-empty:not(.hidden)');
+      const sdkBytes = new Map(await Promise.all(sdkLoads));
+      const sdkRoute = function (route) {
+        const body = sdkBytes.get(route.request().url());
+        if (!body) return route.abort();
+        return route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: body });
+      };
+      await ctx.session.context.route('**://www.gstatic.com/**', sdkRoute);
+      // auth.js says so when the read fails, and only then does the connection
+      // come back: a read that got through would find the finished profile and
+      // prove nothing. Heard from the page opened offline only, from the moment
+      // it replaces the one before.
+      let replaced = false;
+      const committed = function (frame) { if (frame === page.mainFrame()) replaced = true; };
+      let heard = null;
+      const readFailed = new Promise(function (resolve) {
+        heard = function (msg) {
+          if (replaced && msg.text().indexOf('Could not reach the profile store') !== -1) resolve(true);
+        };
+        page.on('console', heard);
+      });
+      page.on('framenavigated', committed);
+      // The guard waits from the failed read until the connection is back, and
+      // the page used to show its skeleton all that time with nothing to say
+      // why. What the page says is recorded in the page as it says it, so that
+      // the connection can come back the moment the read has failed. The
+      // check this flow ends in needs the read that coming back online starts
+      // to find the profile. That read used to race the SDK's own 'online'
+      // listener: measured over 58 loads of this list and the deck, it lost
+      // every time the connection came back 11 ms or more after the failed
+      // read, and the guard rejected. auth.js now asks for it only once the
+      // SDK has heard the connection is back (readAgain; the last step of this
+      // spec), and it found the profile with the connection back anywhere
+      // from 0 to 3000 ms after the failed read. The deck, below, is made to
+      // fail that read on purpose.
+      await page.addInitScript(recordOfflineNotices);
+      let failedOffline = false;
+      let openedAt = '';
+      let opened = null;
+      let waited = null;
+      ctx.session.expectNetworkErrors(true);
+      ctx.session.expectConsoleError(/Could not reach Cloud Firestore backend/);
+      try {
+        await ctx.session.context.setOffline(true);
+        await page.goto(base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        failedOffline = await Promise.race([readFailed, new Promise(function (resolve) {
+          setTimeout(resolve, 20000, false).unref();
+        })]);
+        page.off('console', heard);
+        page.off('framenavigated', committed);
+        await ctx.session.context.setOffline(false);
+        // The list, or its error, appears only once requireProfile has
+        // settled, and the profile editor or its error only on onboarding.
+        await page.waitForSelector('#match-list:not(.hidden), #list-empty:not(.hidden), #list-error:not(.hidden), ' +
+          '#profile-main:not(.hidden), #profile-error:not(.hidden)');
+        openedAt = page.url();
+        opened = await page.evaluate(function () {
+          const shown = function (id) {
+            const node = document.getElementById(id);
+            return !!node && !node.classList.contains('hidden');
+          };
+          return {
+            list: shown('match-list') || shown('list-empty'),
+            complete: !!(window.ZC.auth.doc && window.ZC.auth.doc.profileComplete)
+          };
+        });
+        waited = await page.evaluate(offlineNotices);
+      } finally {
+        await ctx.session.context.setOffline(false);
+        await ctx.session.context.unroute('**://www.gstatic.com/**', sdkRoute);
+        ctx.session.expectConsoleError(null);
+        ctx.session.expectNetworkErrors(false);
+      }
+      t.check('a finished account opening a page with no connection is not sent to onboarding, and the page opens once it is back',
+        failedOffline && h.pageUrl('matches').test(openedAt) && !!opened && opened.list && opened.complete,
+        (failedOffline ? 'read failed offline' : 'the offline read never failed') + ' · ' +
+          openedAt.replace(base, '') + ' ' + JSON.stringify(opened));
+      t.check('and while it waits for the connection it says so in a status region, which goes when the wait is over',
+        failedOffline && !!waited && waited.said.length === 1 && waited.said[0].skeleton && waited.now === '',
+        failedOffline ? JSON.stringify(waited) : 'the offline read never failed, so nothing waited');
+
+      /* ---- and the deck, opened the same way ---- */
+
+      // The deck waits on the same guard. Booted to the end online first, for
+      // the reason above, which also leaves the worker a copy of the page. With
+      // the browser online it has nothing to say about the connection.
+      await page.goto(base + '/dashboard.html', { waitUntil: 'load' });
+      await page.waitForSelector('#deck-stack .swipe-card, #deck-stack .empty');
+      const deckOnline = await page.evaluate(offlineNotices);
+      await ctx.session.context.route('**://www.gstatic.com/**', sdkRoute);
+      let deckReplaced = false;
+      const deckCommitted = function (frame) { if (frame === page.mainFrame()) deckReplaced = true; };
+      let deckHeard = null;
+      const deckReadFailed = new Promise(function (resolve) {
+        deckHeard = function (msg) {
+          if (deckReplaced && msg.text().indexOf('Could not reach the profile store') !== -1) resolve(true);
+        };
+        page.on('console', deckHeard);
+      });
+      page.on('framenavigated', deckCommitted);
+      // Unlike the list above, the deck's read is made to fail: Firestore is
+      // refused at the network while the connection comes back, so the read
+      // that coming back online starts fails every time and the guard rejects,
+      // as it does whenever the profile cannot be read with the browser
+      // online. That is the failure the deck's Retry is for.
+      const refuseStore = function (route) { return route.abort(); };
+      let deckFailedOffline = false;
+      let deckWaiting = null;
+      let deckSettled = null;
+      let deckDropped = null;
+      let deckRetried = false;
+      ctx.session.expectNetworkErrors(true);
+      ctx.session.expectConsoleError(/Could not reach Cloud Firestore backend|The dashboard could not start/);
+      try {
+        await ctx.session.context.setOffline(true);
+        await page.goto(base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+        deckFailedOffline = await Promise.race([deckReadFailed, new Promise(function (resolve) {
+          setTimeout(resolve, 20000, false).unref();
+        })]);
+        page.off('console', deckHeard);
+        page.off('framenavigated', deckCommitted);
+        // Offline, the guard waits for as long as the connection is gone, so
+        // the page can be looked at while it waits. The page starts only after
+        // the failed read (auth.js settles its first auth state once that read
+        // is over), so the notice is waited for, not assumed.
+        await page.waitForFunction(function () {
+          return Array.prototype.some.call(document.querySelectorAll('[role="status"]'), function (node) {
+            return /offline/i.test(node.textContent || '') && /connection/i.test(node.textContent || '');
+          });
+        }, null, { timeout: 5000 }).catch(function () {});
+        deckWaiting = await page.evaluate(offlineNotices);
+        await page.route(FIRESTORE_CALL, refuseStore);
+        await ctx.session.context.setOffline(false);
+        // A card, the empty deck or the deck's error: the guard has settled.
+        await page.waitForSelector('#deck-stack .swipe-card, #deck-stack .empty');
+        deckSettled = await page.evaluate(function () {
+          const heading = document.querySelector('#deck-stack .empty h3');
+          const button = document.querySelector('#deck-stack .empty button');
+          return {
+            heading: heading ? heading.textContent.trim() : '',
+            button: button ? button.textContent.trim() : ''
+          };
+        });
+        deckSettled.notices = await page.evaluate(offlineNotices);
+        // Settled, the notice is gone for good: the connection going again
+        // does not bring it back. The drop is heard by a listener added after
+        // the page's own, so any notice it brought back is already there.
+        await page.evaluate(function () {
+          window.addEventListener('offline', function () { window.__zcDropped = true; }, { once: true });
+        });
+        await ctx.session.context.setOffline(true);
+        const dropHeard = await page.waitForFunction(function () { return window.__zcDropped === true; }, null,
+          { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        deckDropped = Object.assign({ heard: dropHeard }, await page.evaluate(offlineNotices));
+        await ctx.session.context.setOffline(false);
+        // With Firestore back, Retry loads the page again, which reads the
+        // profile again, and the deck comes up in the page that replaced it.
+        await page.unroute(FIRESTORE_CALL, refuseStore);
+        if (deckSettled.button === 'Retry') {
+          await page.evaluate(function () { window.__zcBeforeRetry = true; });
+          await page.click('#deck-stack .empty button');
+          deckRetried = await page.waitForFunction(function () {
+            if (window.__zcBeforeRetry) return false;
+            const heading = document.querySelector('#deck-stack .empty h3');
+            return !!document.querySelector('#deck-stack .swipe-card') ||
+              (!!heading && heading.textContent.trim() !== 'Your deck could not load');
+          }, null, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        }
+      } finally {
+        await ctx.session.context.setOffline(false);
+        await page.unroute(FIRESTORE_CALL, refuseStore);
+        await ctx.session.context.unroute('**://www.gstatic.com/**', sdkRoute);
+        ctx.session.expectConsoleError(null);
+        ctx.session.expectNetworkErrors(false);
+      }
+      t.check('and the deck, opened the same way, says so too, never while online, and once the wait is over the notice is gone for good',
+        deckFailedOffline && deckOnline.said.length === 0 &&
+          !!deckWaiting && deckWaiting.now !== '' && deckWaiting.said.length === 1 && deckWaiting.said[0].skeleton &&
+          !!deckSettled && deckSettled.notices.now === '' &&
+          !!deckDropped && deckDropped.heard && deckDropped.now === '' && deckDropped.said.length === 1,
+        // Short, because the runner prints only the first 160 characters.
+        !deckFailedOffline ? 'the offline read never failed, so nothing waited'
+          : 'online: ' + deckOnline.said.length + ' notice(s); offline: ' +
+            (deckWaiting && deckWaiting.now ? JSON.stringify(deckWaiting.now.slice(0, 24)) : 'none') +
+            (deckWaiting && deckWaiting.said.length && deckWaiting.said[0].skeleton ? ' over the skeleton' : '') +
+            '; settled: ' + (deckSettled && deckSettled.notices.now ? 'still up' : 'gone') +
+            '; dropped again: ' + (!deckDropped || !deckDropped.heard ? 'not heard' : deckDropped.now ? 'back' : 'none') +
+            '; ' + (deckDropped ? deckDropped.said.length : 0) + ' notice(s) in all');
+      t.check('and when Firestore is still out of reach as the connection comes back, the deck\'s Retry loads the page again and the deck comes up',
+        deckFailedOffline && !!deckSettled && deckSettled.heading === 'Your deck could not load' &&
+          deckSettled.button === 'Retry' && deckRetried,
+        !deckFailedOffline ? 'the offline read never failed'
+          : (deckSettled ? JSON.stringify({ heading: deckSettled.heading, button: deckSettled.button }) : 'never settled') +
+            '; ' + (deckRetried ? 'a new page came up with the deck' : 'no deck in a new page after Retry'));
+
+      /**
+       * Runs in the page, before its own scripts: keep every status region
+       * added to it whose text mentions being offline and the connection,
+       * with whether the page's loading skeleton was what stood behind it at
+       * that moment.
+       * @returns {void}
+       */
+      function recordOfflineNotices() {
+        window.__zcOfflineSaid = [];
+        new window.MutationObserver(function (records) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes, function (node) {
+              if (node.nodeType !== 1 || node.getAttribute('role') !== 'status') return;
+              const text = (node.textContent || '').trim();
+              if (!/offline/i.test(text) || !/connection/i.test(text)) return;
+              const loading = document.getElementById('list-loading') ||
+                document.querySelector('#deck-stack .skeleton-card');
+              window.__zcOfflineSaid.push({ text: text, skeleton: !!loading && !loading.classList.contains('hidden') });
+            });
+          });
+        }).observe(document, { childList: true, subtree: true });
+      }
+
+      /**
+       * Runs in the page: what `recordOfflineNotices` kept, and the text of any
+       * such notice still on the page now ('' when there is none).
+       * @returns {{said:Object[], now:string}}
+       */
+      function offlineNotices() {
+        const still = Array.prototype.filter.call(document.querySelectorAll('[role="status"]'), function (node) {
+          const text = node.textContent || '';
+          return /offline/i.test(text) && /connection/i.test(text);
+        });
+        return { said: window.__zcOfflineSaid || [], now: still.length ? still[0].textContent.trim() : '' };
+      }
+
+      /* ---- the same, with the SDK the last to hear the connection is back ---- */
+
+      // auth.js listens for 'online' from the moment it loads, the SDK only
+      // from the moment it is first used, so on this page auth.js hears the
+      // connection come back first. A read asked for in that listener reached
+      // an SDK still in the offline state its last failed stream had left it
+      // in, and failed without waiting for the connection ("Failed to get
+      // document because the client is offline"). The guard was then left
+      // with a fresh unread stand-in, a browser saying it was online and no
+      // read out, and rejected, and the page showed its error. The list's
+      // offline step above brings the connection back the moment the read
+      // fails, and there the read mostly waited: it failed in one run of this
+      // spec out of four, and in none of 44 runs of a probe repeating that
+      // step alone. With the connection back 30, 100, 300, 1000 or 3000 ms
+      // after the failed read, the probe's read failed in 20 runs out of 20:
+      // offline, the SDK starts another stream as soon as the first fails,
+      // and in each of those runs that one had failed too, 1 to 9 ms after
+      // the read, before the connection came back. Here the SDK is taken
+      // offline with its own switch and let go by a listener added after
+      // auth.js's, in the same 'online' event: the order the SDK's own
+      // listener runs in, every time.
+      await ctx.session.context.route('**://www.gstatic.com/**', sdkRoute);
+      let reopened = false;
+      const recommitted = function (frame) { if (frame === page.mainFrame()) reopened = true; };
+      let heardAgain = null;
+      const readFailedAgain = new Promise(function (resolve) {
+        heardAgain = function (msg) {
+          if (reopened && msg.text().indexOf('Could not reach the profile store') !== -1) resolve(true);
+        };
+        page.on('console', heardAgain);
+      });
+      page.on('framenavigated', recommitted);
+      let failedAgain = false;
+      let reopenedAt = '';
+      let reopenedAs = null;
+      ctx.session.expectNetworkErrors(true);
+      ctx.session.expectConsoleError(/Could not reach Cloud Firestore backend/);
+      try {
+        await ctx.session.context.setOffline(true);
+        await page.goto(base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        failedAgain = await Promise.race([readFailedAgain, new Promise(function (resolve) {
+          setTimeout(resolve, 20000, false).unref();
+        })]);
+        await page.evaluate(async function () {
+          const db = window.ZC.firebase.db;
+          await db.disableNetwork();
+          window.addEventListener('online', function () { db.enableNetwork(); }, { once: true });
+        });
+        await ctx.session.context.setOffline(false);
+        await page.waitForSelector('#match-list:not(.hidden), #list-empty:not(.hidden), #list-error:not(.hidden), ' +
+          '#profile-main:not(.hidden), #profile-error:not(.hidden)');
+        reopenedAt = page.url();
+        reopenedAs = await page.evaluate(function () {
+          const shown = function (id) {
+            const node = document.getElementById(id);
+            return !!node && !node.classList.contains('hidden');
+          };
+          return {
+            list: shown('match-list') || shown('list-empty'),
+            complete: !!(window.ZC.auth.doc && window.ZC.auth.doc.profileComplete)
+          };
+        });
+      } finally {
+        page.off('console', heardAgain);
+        page.off('framenavigated', recommitted);
+        await ctx.session.context.setOffline(false);
+        await ctx.session.context.unroute('**://www.gstatic.com/**', sdkRoute);
+        ctx.session.expectConsoleError(null);
+        ctx.session.expectNetworkErrors(false);
+      }
+      t.check('a profile read as the connection comes back waits for the SDK to hear it too, and the page opens',
+        failedAgain && h.pageUrl('matches').test(reopenedAt) && !!reopenedAs && reopenedAs.list && reopenedAs.complete,
+        (failedAgain ? 'read failed offline' : 'the offline read never failed') + ' · ' +
+          reopenedAt.replace(base, '') + ' ' + JSON.stringify(reopenedAs));
+
+      /* ---- a sign-in page whose own sign-in is refused while another tab signs in ---- */
+
+      // The sign-in page leaves a sign-in of its own to the form, which knows
+      // where it goes, and a sign-in Firebase reports from another tab while
+      // the page's own is out is held back with it. The page's own was then
+      // refused, and the page stayed on its form under a nav showing the other
+      // tab's account. A session of its own, so that what is signed in there
+      // is nothing to the rest of this spec, and an account with a finished
+      // profile, so that the page asked for keeps it.
+      const raceEmail = 'e2e-race-' + Date.now() + '@example.com';
+      const raceMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: raceEmail, password: password, returnSecureToken: true });
+      const raceWho = { uid: raceMade.body && raceMade.body.localId, name: 'Ray Elsewhere', age: 33, gender: 'man' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + raceWho.uid, { fields: encodeFields(discoveryDoc(raceWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + raceWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(raceWho), { email: raceEmail })) });
+      const race = await h.openSession(ctx.session.context.browser(), ctx.viewport, { firebase: module.exports.session.firebase });
+      try {
+        const rp = race.page;
+        await rp.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html'), { waitUntil: 'domcontentloaded' });
+        // bootAuthPage narrows the card and then calls requireGuest, in one
+        // synchronous run, so a reaction to `ready` added after it runs after
+        // the guard's own.
+        await rp.waitForFunction(function () {
+          const card = document.querySelector('[data-auth-page]');
+          return !!card && card.style.maxWidth === '460px' && !!window.ZC.auth;
+        });
+        const before = await rp.evaluate(function () {
+          return window.ZC.auth.ready.then(function () {
+            return { mode: window.ZC.auth.mode, signedIn: !!window.ZC.auth.current };
+          });
+        });
+        // This page's sign-in is held at the network, and answered (a wrong
+        // password, so refused) once the other tab's sign-in has reached it.
+        let release = null;
+        const held = new Promise(function (resolve) { release = resolve; });
+        await rp.route('**/accounts:signInWithPassword*', async function (route) { await held; await route.continue(); });
+        await rp.fill('#input-email', email);
+        await rp.fill('#input-password', 'not-' + password);
+        await rp.click('#submit-btn');
+        await rp.waitForFunction(function () { return document.getElementById('submit-btn').disabled; });
+        const other = race.watch(await race.context.newPage());
+        await other.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
+        const signedInThere = await other.evaluate(function (who) {
+          return window.ZC.auth.ready
+            .then(function () { return window.ZC.auth.signIn(who.email, who.password); })
+            .then(function (result) { return result.ok; });
+        }, { email: raceEmail, password: password });
+        await rp.waitForFunction(function (uid) {
+          return !!window.ZC.auth.current && window.ZC.auth.current.uid === uid &&
+            !!document.querySelector('[data-zc-nav] [data-signout]');
+        }, raceWho.uid);
+        const whileHeld = await rp.evaluate(function () {
+          return { at: window.location.href, who: window.ZC.auth.current.uid };
+        });
+        // Armed only now: no 400 can come before the held sign-in is let go,
+        // so an unrelated one earlier in either tab is still reported.
+        race.expectConsoleError(/status of 400/);
+        const refusal = rp.waitForEvent('console', function (msg) { return /status of 400/.test(msg.text()); });
+        release();
+        await refusal;
+        race.expectConsoleError(null);
+        await rp.waitForURL(h.pageUrl('matches'), { timeout: 10000 }).catch(function () {});
+        t.check('a sign-in page whose own sign-in is refused after another tab signs in goes on to its ?next= as that account',
+          before.mode === 'firebase' && !before.signedIn && signedInThere === true &&
+            h.pageUrl('auth').test(whileHeld.at) && whileHeld.who === raceWho.uid && h.pageUrl('matches').test(rp.url()),
+          JSON.stringify({ before: before, signedInThere: signedInThere, whileHeld: { at: whileHeld.at.replace(base, ''), who: whileHeld.who === raceWho.uid ? 'the other tab\'s' : whileHeld.who }, at: rp.url().replace(base, '') }));
+        t.check('and the two tabs log nothing else', race.errors.length === 0, race.errors.slice(0, 3).join(' | '));
+      } finally {
+        await race.context.close();
+      }
+
       /**
        * Sign in through auth.html as an account made in the Auth emulator.
        * @param {string} address its email; the password is the spec's own
@@ -1257,6 +2009,24 @@ module.exports = {
         await page.waitForURL(function (url) { return !h.pageUrl('auth').test(url.href); });
       }
     } finally {
+      // Every page here talks to the emulators through this server, and one
+      // left on /matches holds a Firestore Listen channel open through it.
+      // Stopped under that page, the server cut the channel mid-request, and
+      // Chromium logged the requests it cut as failed resources after this
+      // spec had returned, 4 to 18 ms after, in four runs out of four: a race
+      // with the runner's closing no-errors check, since e2e/run.js closes the
+      // context only after that check. So every page still on this server
+      // leaves it before the server goes.
+      for (const open of ctx.session.context.pages()) {
+        if (open.url().indexOf(base + '/') !== 0) continue;
+        // Caught, so that a navigation failing here cannot replace whatever
+        // error brought the spec to this finally.
+        await open.goto('about:blank').catch(function () {});
+      }
+      const left = ctx.session.context.pages().map(function (open) { return open.url(); })
+        .filter(function (url) { return url.indexOf(base + '/') === 0; });
+      t.check('no page is left on this spec\'s server when it stops, to be cut off mid-request',
+        left.length === 0, left.map(function (url) { return url.replace(base, ''); }).join(' '));
       await server.stop();
     }
   }

@@ -253,11 +253,16 @@
     }, NAV_ITEMS.map(function (item) { return tabItem(item, active); }));
   }
 
+  // The header and tab bar the last mount put on the page, and what they were
+  // drawn for (see mountNav).
+  let mounted = null;
+
   /**
    * Render (or re-render) the shared navigation. The header goes into the
    * page's `[data-nav]` slot when there is one, otherwise at the top of the
    * body; the tab bar is always a direct child of the body because it is
-   * position-fixed. Calling this again replaces what was there.
+   * position-fixed. Calling this again replaces what was there, unless that
+   * is what it would draw again.
    * @param {string} [activeKey] page key to mark active; defaults to currentPage()
    * @returns {HTMLElement|null} the mounted header, or null before the body exists
    */
@@ -278,6 +283,20 @@
     // header replaces this one before the next frame is drawn.
     const unknown = !signedIn && !authHeard;
 
+    // What the last mount drew, still on the page and the same as this would
+    // draw: kept. applyAuthState mounts on every auth change, and some change
+    // nothing shown here, such as the copy of the account that another tab's
+    // accountChanged() has this one re-read. Drawn again, the header and the
+    // tab bar took the keyboard focus off a link in either of them and left
+    // it on <body>, so Enter no longer followed the link. They are built from
+    // these three values alone, and setBadge keeps the counts on the ones
+    // already there.
+    const drawn = active + '|' + signedIn + '|' + unknown;
+    if (mounted && mounted.drawn === drawn && mounted.header.isConnected &&
+        (!mounted.tabbar || mounted.tabbar.isConnected)) {
+      return mounted.header;
+    }
+
     // Drop anything a previous mount left behind.
     $$('[data-zc-nav], [data-zc-tabbar]').forEach(function (node) {
       if (node.parentNode) node.parentNode.removeChild(node);
@@ -293,12 +312,15 @@
     }
 
     // Only signed-in pages need the tab bar — and the room it takes up.
+    let tabbar = null;
     if (signedIn) {
-      document.body.appendChild(buildTabbar(active));
+      tabbar = buildTabbar(active);
+      document.body.appendChild(tabbar);
       document.body.classList.add('has-tabbar');
     } else {
       document.body.classList.remove('has-tabbar');
     }
+    mounted = { drawn: drawn, header: header, tabbar: tabbar };
 
     // Re-paint the counts we already know about onto the fresh markup.
     setBadge('matches', lastCounts.matches);
@@ -387,7 +409,8 @@
     // turns off. It used to be stored and read by nothing, so off changed
     // nothing. Off holds no subscription either, rather than paying reads for
     // counts nobody is shown. Turning it back on subscribes again: Settings
-    // saves through ZC.auth.refresh(), whose change event calls back in here.
+    // saves through ZC.auth.refresh(), whose change event calls back in here,
+    // and tells this browser's other tabs to do the same (accountChanged).
     if (me.preferences && me.preferences.notifications === false) {
       stopBadgePolling();
       badge({ matches: 0, likes: 0 });
@@ -471,6 +494,55 @@
     matchStop = null;
     likeStop = null;
     badgeUid = null;
+  }
+
+  /* The other tabs of this browser. Each keeps its own copy of the account's
+     document in ZC.auth.doc, and only the tab that saves a change re-reads
+     its copy. So Settings switching in-app notifications off emptied the
+     badge in its own tab, and every other open tab of the account went on
+     showing the count and updating it, on focus too, because
+     syncBadgeListeners re-checks the same stale copy there. A save the rest
+     of the browser has to follow calls accountChanged(). The other tabs hear
+     it as a `storage` event, which the tab that writes does not get, and
+     re-read the document: one read of users/{uid} in each of them per
+     change, and nothing on focus. Another device cannot hear it, and takes
+     the change up on its next page load. The key holds the account's uid and
+     is removed as soon as it is written, so nothing is left in storage; the
+     event the write raises in the other tabs carries the uid all the same,
+     and since every write starts from an empty key, every one raises it. */
+  const ACCOUNT_CHANGED_KEY = 'zc.accountChanged';
+
+  /**
+   * Tell this browser's other tabs that the signed-in account's document has
+   * changed, so they re-read it. Best-effort: storage that refuses the write
+   * leaves them as they are until their next page load.
+   * @returns {void}
+   */
+  function accountChanged() {
+    const me = signedInDoc();
+    if (!me || !me.uid) return;
+    try {
+      window.localStorage.setItem(ACCOUNT_CHANGED_KEY, me.uid);
+      window.localStorage.removeItem(ACCOUNT_CHANGED_KEY);
+    } catch (err) {
+      // Blocked site data or a full quota refuses the write, and nothing here
+      // may surface.
+    }
+  }
+
+  /**
+   * Another tab changed this account's document: re-read it. ZC.auth.refresh()
+   * announces the new copy, and applyAuthState, which hears it, runs the badge
+   * sync again from that copy.
+   * @param {StorageEvent} event a change another tab made to storage
+   * @returns {void}
+   */
+  function onAccountChanged(event) {
+    if (event.key !== ACCOUNT_CHANGED_KEY || !event.newValue) return;
+    const me = signedInDoc();
+    if (!me || me.uid !== event.newValue || !ZC.auth || typeof ZC.auth.refresh !== 'function') return;
+    // refresh() catches its own failures and keeps the copy it had.
+    ZC.auth.refresh();
   }
 
   /* ------------------------------------------------------------------------
@@ -670,6 +742,53 @@
     });
   }
 
+  /**
+   * Say that the page is waiting for the connection, for as long as `pending`
+   * has not settled and the browser says it is offline.
+   *
+   * Opened with no connection in Firebase mode, a page cannot read the
+   * profile, and requireProfile waits for the read that coming back online
+   * starts (auth.js). The page showed its loading skeleton all that time with
+   * nothing to say why. Demo mode keeps everything in this browser, so nothing
+   * there waits for a connection, and nothing is said.
+   *
+   * The notice goes in the toast host, the live region the shell mounts when
+   * the page starts, and carries role=status, as a toast that is not an error
+   * does. Unlike a toast it has no timer, and a click does not dismiss it: it
+   * says how things stand, and stays for as long as they do. It goes when the
+   * browser says it is back online, comes back if the connection goes again
+   * while `pending` still waits, and goes for good once `pending` settles,
+   * whichever way.
+   * @param {Promise} pending what the page is waiting on
+   * @param {string} message what to say while it waits
+   * @returns {Promise} `pending` itself
+   */
+  function whileOffline(pending, message) {
+    if (!ZC.store || ZC.store.mode !== 'firebase' || !ZC.ui || typeof ZC.ui.mountToastHost !== 'function') {
+      return pending;
+    }
+    let notice = null;
+    const show = function () {
+      if (notice || !window.navigator || window.navigator.onLine !== false) return;
+      notice = el('div', { class: 'toast toast-warn', text: message, attrs: { role: 'status' } });
+      ZC.ui.mountToastHost().appendChild(notice);
+    };
+    const hide = function () {
+      if (notice && notice.parentNode) notice.parentNode.removeChild(notice);
+      notice = null;
+    };
+    const settle = function () {
+      window.removeEventListener('offline', show);
+      window.removeEventListener('online', hide);
+      hide();
+    };
+    window.addEventListener('offline', show);
+    window.addEventListener('online', hide);
+    show();
+    Promise.resolve(pending).then(settle, settle);
+    return pending;
+  }
+
   /** Record that this account is around, without ever blocking the UI. */
   function touchActive(uid) {
     if (!ZC.store || typeof ZC.store.touchActive !== 'function') return;
@@ -790,8 +909,10 @@
     applyTheme: applyTheme,
     currentPage: currentPage,
     onReady: onReady,
+    whileOffline: whileOffline,
     badge: badge,
     refreshBadges: syncBadgeListeners,
+    accountChanged: accountChanged,
     url: url
   };
 
@@ -813,6 +934,8 @@
     if (document.visibilityState === 'visible') syncBadgeListeners();
   });
   window.addEventListener('pageshow', syncBadgeListeners);
+  // And what another tab of this browser changed (see accountChanged).
+  window.addEventListener('storage', onAccountChanged);
 
   // Boot as soon as the document is usable — this file loads at the end of
   // the body, so on most pages that is immediately.

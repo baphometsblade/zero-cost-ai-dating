@@ -356,6 +356,27 @@ test('CI drives the store suite through the compat SDK the pages load', function
     'ZC_STORE_SDK does not point at the prefix firebase@$FIREBASE_SDK_VERSION is installed into');
 });
 
+test('the Playwright the docs tell you to install is the one CI runs the browser suite on', function () {
+  // CI pins one Playwright, and with it one Chromium revision. README, e2e/README
+  // and the harness's install hint each tell a contributor which one to install,
+  // and they agreed only by hand. They have to agree: Chromium moves, and a focus
+  // check that passed on the pinned revision failed on a newer one, so a line
+  // naming another version hands a contributor failures CI never shows, or the
+  // reverse.
+  const ci = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const pinned = ci.match(/^\s*PLAYWRIGHT_VERSION:\s*'([^']*)'\s*$/gm) || [];
+  assert.equal(pinned.length, 1, 'ci.yml should set PLAYWRIGHT_VERSION exactly once, found ' + pinned.length);
+  const version = /'([^']*)'/.exec(pinned[0])[1];
+  const named = [];
+  ['README.md', path.join('e2e', 'README.md'), path.join('e2e', 'harness.js')].forEach(function (file) {
+    const found = fs.readFileSync(path.join(ROOT, file), 'utf8').match(/playwright@\d+\.\d+\.\d+/g) || [];
+    assert.ok(found.length > 0, file + ' names no playwright@<version> to install');
+    found.forEach(function (name) { named.push(file + ': ' + name); });
+  });
+  const other = named.filter(function (name) { return name.split('@')[1] !== version; });
+  assert.deepEqual(other, [], 'these name a Playwright other than the ' + version + ' CI installs');
+});
+
 test('the store runner takes a relative ZC_STORE_SDK against the working directory', function () {
   // CI hands the store suite an absolute ZC_STORE_SDK, but a local run need
   // not, and a relative one holding exactly the pages' SDK used to be refused

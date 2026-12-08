@@ -166,6 +166,49 @@ module.exports = {
       return { arrived: arrived, loaded: await height() };
     }
 
+    /**
+     * Another tab of the same account, open on Settings, painted, with its
+     * reads of the account counted as this page's are.
+     * @returns {Promise<Object>} the Playwright page
+     */
+    async function openPlanTab() {
+      const tab = ctx.session.watch(await ctx.session.context.newPage());
+      await tab.addInitScript(instrument);
+      await tab.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await tab.waitForFunction(function () {
+        return document.getElementById('input-name').value !== '';
+      });
+      return tab;
+    }
+
+    /**
+     * What a tab shows of the plan, once it shows the one asked for or five
+     * seconds have passed: the likes badge in its nav, which only Premium's
+     * who-liked-you subscription paints, and the plan on its account card.
+     * Bounded, and whether it got there is part of the answer. And how many
+     * times the tab has read the account so far.
+     * @param {Object} tab the Playwright page
+     * @param {boolean} premium the plan to wait for
+     * @returns {Promise<{reached:boolean, likes:(string|null), card:string, reads:number}>}
+     */
+    async function planIn(tab, premium) {
+      const reached = await tab.waitForFunction(function (want) {
+        const likes = document.querySelector('[data-badge="dashboard"]');
+        const card = document.getElementById('account-badge').textContent.trim();
+        return !!likes && (likes.textContent.trim() !== '') === want &&
+          card === (want ? 'Premium (simulated)' : 'Free');
+      }, premium, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      const shown = await tab.evaluate(function () {
+        const likes = document.querySelector('[data-badge="dashboard"]');
+        return {
+          likes: likes ? likes.textContent.trim() : null,
+          card: document.getElementById('account-badge').textContent.trim(),
+          reads: window.__zcReads.getUser
+        };
+      });
+      return { reached: reached, likes: shown.likes, card: shown.card, reads: shown.reads };
+    }
+
     await page.addInitScript(instrument);
     await h.signIn(page, ctx.base);
 
@@ -267,6 +310,15 @@ module.exports = {
 
     /* ---- accepting it, and the entitlement that follows ---- */
 
+    // And a tab of the same account already open on Settings, for the check
+    // after the reads below. Each tab keeps its own copy of the account's
+    // document, and only the tab that switched re-read its copy, so this one
+    // went on with the plan it loaded with until it was reloaded: no likes
+    // badge, and "Free" on its account card. Its showing Free first is what
+    // makes Premium afterwards mean the switch.
+    const upgradeTab = await openPlanTab();
+    const upgradeTabBefore = await planIn(upgradeTab, false);
+
     await page.click('#premium-cta');
     // Counted from the confirmation on, so the page's own boot is not in it.
     await page.evaluate(function () { window.__zcReads = { getUser: 0, getUsage: 0, updateUser: 0 }; });
@@ -286,6 +338,15 @@ module.exports = {
     t.check('switching reads the account twice, not a third time for the counters the write returned',
       reads.updateUser === 1 && reads.getUser === 1 && reads.getUsage === 0,
       JSON.stringify(reads));
+
+    const upgradeTabAfter = await planIn(upgradeTab, true);
+    await upgradeTab.close();
+    t.check('a tab already open takes the switch up, and its nav starts counting who liked you',
+      upgradeTabBefore.likes === '' && /^[1-9]\d*\+?$/.test(upgradeTabAfter.likes || ''),
+      JSON.stringify({ before: upgradeTabBefore, after: upgradeTabAfter }));
+    t.check('and Settings there says Premium on its account card',
+      upgradeTabBefore.card === 'Free' && upgradeTabAfter.card === 'Premium (simulated)',
+      JSON.stringify({ before: upgradeTabBefore.card, after: upgradeTabAfter.card }));
 
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#subscription-page');
@@ -430,6 +491,11 @@ module.exports = {
         window.__zcReads = { getUser: 0, getUsage: 0, updateUser: 0 };
       });
     });
+    // The other direction, for a tab of the same account already open: its
+    // likes badge counting first is what makes an empty one afterwards mean
+    // the switch, rather than a subscription that never spoke.
+    const downgradeTab = await openPlanTab();
+    const downgradeTabBefore = await planIn(downgradeTab, true);
     await page.click('#free-cta');
     await h.clickModalAction(page, 'Switch back to Free');
     await page.waitForFunction(function () {
@@ -451,5 +517,23 @@ module.exports = {
     t.check('counters the switch returned from an earlier day go to the store, not onto the page',
       rolled.asked === 1 && new RegExp('Likes ?0 of ' + freeLimit + ' used').test(rolled.list),
       JSON.stringify(rolled));
+
+    const downgradeTabAfter = await planIn(downgradeTab, false);
+    await downgradeTab.close();
+    t.check('a tab already open takes the switch back to Free up too, and its nav stops counting who liked you',
+      /^[1-9]\d*\+?$/.test(downgradeTabBefore.likes || '') && downgradeTabAfter.likes === '',
+      JSON.stringify({ before: downgradeTabBefore, after: downgradeTabAfter }));
+    t.check('and Settings there says Free on its account card again',
+      downgradeTabBefore.card === 'Premium (simulated)' && downgradeTabAfter.card === 'Free',
+      JSON.stringify({ before: downgradeTabBefore.card, after: downgradeTabAfter.card }));
+
+    // What taking a switch up costs a tab already open: in firebase mode each
+    // of these calls is one billed read of users/{uid}, against a Spark quota
+    // of 50,000 reads a day, so it is counted, both ways.
+    const upgradeReads = upgradeTabAfter.reads - upgradeTabBefore.reads;
+    const downgradeReads = downgradeTabAfter.reads - downgradeTabBefore.reads;
+    t.check('each switch costs a tab already open one read of the account',
+      upgradeReads === 1 && downgradeReads === 1,
+      'to Premium ' + upgradeReads + ', back to Free ' + downgradeReads);
   }
 };

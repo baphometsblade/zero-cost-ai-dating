@@ -561,6 +561,92 @@ module.exports = {
     t.check('after Back, the discovery read-outs describe the sliders beside them',
       sliders.restored && sliders.ageAgrees && sliders.distanceAgrees,
       (sliders.restored ? '' : 'the browser restored nothing, so this tested nothing — ') + JSON.stringify(sliders));
+
+    /* ---- a pause saved in one tab survives a discovery save from an older one ---- */
+
+    // The discovery form sent all five of its preferences on every save. So
+    // with Settings open in two tabs, "Show me in other people's decks" turned
+    // off and saved in one, and only the distance changed and saved in the
+    // other, opened before it, that tab's switch, still showing on, went out
+    // with the distance and put the paused profile back in every deck. The
+    // older tab's save is held while an age handle is moved, because the save
+    // takes the stored preferences into the form when it comes back, and a
+    // handle moved meanwhile has to stay where it was moved.
+    const discoveryBefore = await page.evaluate(async function () {
+      return (await window.ZC.store.getUser(window.ZC.auth.current.uid)).preferences;
+    });
+    const olderSettings = ctx.session.watch(await ctx.session.context.newPage());
+    try {
+      await olderSettings.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await olderSettings.waitForFunction(function () {
+        return document.getElementById('input-name').value !== '';
+      });
+      const savedDiscovery = function (tab) {
+        return tab.waitForFunction(function () {
+          return /^Saved/.test(document.getElementById('discovery-status').textContent.trim());
+        }, null, { timeout: 10000 }).catch(function () {});
+      };
+      await page.click('label.switch:has(#switch-discoverable)');
+      await page.click('#save-discovery');
+      await savedDiscovery(page);
+      const km = discoveryBefore.maxDistanceKm === 80 ? 90 : 80;
+      const movedMin = discoveryBefore.ageMin === 30 ? 31 : 30;
+      const olderSwitchBefore = await olderSettings.isChecked('#switch-discoverable');
+      await olderSettings.locator('#distance').fill(String(km));
+      await olderSettings.evaluate(function () {
+        const store = window.ZC.store;
+        const real = store.updateUser;
+        const gate = new Promise(function (resolve) { window.__e2eReleaseSave = resolve; });
+        store.updateUser = function () {
+          const args = arguments;
+          store.updateUser = real;
+          window.__e2eSaveHeld = true;
+          return gate.then(function () { return real.apply(store, args); });
+        };
+      });
+      await olderSettings.click('#save-discovery');
+      const held = await olderSettings.waitForFunction(function () { return window.__e2eSaveHeld === true; },
+        null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      await olderSettings.locator('#age-min').fill(String(movedMin));
+      await olderSettings.evaluate(function () { if (window.__e2eReleaseSave) window.__e2eReleaseSave(); });
+      await savedDiscovery(olderSettings);
+      const afterOlderDiscovery = await olderSettings.evaluate(async function () {
+        const prefs = (await window.ZC.store.getUser(window.ZC.auth.current.uid)).preferences;
+        const min = Number(document.getElementById('age-min').value);
+        const max = Number(document.getElementById('age-max').value);
+        return {
+          stored: { discoverable: prefs.discoverable, km: prefs.maxDistanceKm, ageMin: prefs.ageMin },
+          shown: {
+            discoverable: document.getElementById('switch-discoverable').checked,
+            km: Number(document.getElementById('distance').value),
+            ageMin: min,
+            ageAgrees: document.getElementById('age-value').textContent ===
+              (min === max ? min + ' only' : min + ' to ' + max)
+          }
+        };
+      });
+      // The older tab's switch still showing "on" when it saved is what makes
+      // this a test: a tab that had somehow picked the pause up would pass.
+      t.check('a pause saved in one Settings tab survives a distance saved from one opened before it',
+        olderSwitchBefore === true && afterOlderDiscovery.stored.discoverable === false &&
+          afterOlderDiscovery.stored.km === km,
+        'older tab\'s switch before its save ' + (olderSwitchBefore ? 'on' : 'off') + ', ' +
+          JSON.stringify(afterOlderDiscovery.stored));
+      t.check('and that tab takes the pause up, so its switch shows what is stored',
+        afterOlderDiscovery.shown.discoverable === false && afterOlderDiscovery.shown.km === km,
+        JSON.stringify(afterOlderDiscovery.shown));
+      t.check('but an age handle moved while its save was out stays where it was moved, unsaved',
+        held && afterOlderDiscovery.shown.ageMin === movedMin && afterOlderDiscovery.shown.ageAgrees &&
+          afterOlderDiscovery.stored.ageMin !== movedMin,
+        (held ? '' : 'the save was not held, so this tested nothing — ') + JSON.stringify(afterOlderDiscovery));
+    } finally {
+      await olderSettings.close();
+    }
+    // Back to the preferences the rest of the spec was written against.
+    await page.evaluate(async function (prefs) {
+      await window.ZC.store.updateUser(window.ZC.auth.current.uid, { preferences: prefs });
+    }, discoveryBefore);
+
     // Each wait is bounded and its answer is the check. With no bound of its
     // own, a theme that never applied ran out the session's twenty-second
     // default and threw, recorded as "spec ran to completion", and the check
@@ -580,6 +666,133 @@ module.exports = {
     t.check('choosing light applies the theme immediately', await themed('light'),
       'data-theme=' + (await page.getAttribute('html', 'data-theme')));
 
+    /* ---- a theme chosen in one tab, on the radios of another ---- */
+
+    // A theme save tells no other tab, but the next save that does (the
+    // notifications switch, a plan switch) has each of them re-read the
+    // account, and app.js there applies the theme of every copy it hears.
+    // Settings painted its radios once, from the copy it loaded with, so a
+    // second Settings tab turned dark beside a Light radio still ticked, and
+    // picking Light there did nothing: a radio already ticked fires no
+    // change. The ping here is the one those saves send.
+
+    // A loop in the page rather than waitForFunction, whose wait an async
+    // predicate ends at once: the promise it returns is truthy. Bounded at
+    // five seconds, and the answer is whether the store got there.
+    const themeStored = function (tab, want) {
+      return tab.evaluate(async function (value) {
+        const uid = window.ZC.auth.current.uid;
+        for (let i = 0; i < 50; i += 1) {
+          const doc = await window.ZC.store.getUser(uid);
+          if (doc && doc.preferences && doc.preferences.theme === value) return true;
+          await new Promise(function (resolve) { setTimeout(resolve, 100); });
+        }
+        return false;
+      }, want);
+    };
+    const storedTheme = function (tab) {
+      return tab.evaluate(async function () {
+        const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+        return doc && doc.preferences ? doc.preferences.theme : null;
+      });
+    };
+    const themeShown = function (tab) {
+      return tab.evaluate(function () {
+        const ticked = document.querySelector('#theme-group input[name="theme"]:checked');
+        return {
+          page: document.documentElement.getAttribute('data-theme') || 'system',
+          radio: ticked ? ticked.value : null,
+          chips: Array.prototype.map.call(document.querySelectorAll('#theme-group .is-selected input'),
+            function (input) { return input.value; }).join(','),
+          status: document.getElementById('appearance-status').textContent.trim()
+        };
+      });
+    };
+    await themeStored(page, 'light');
+    const themeTab = ctx.session.watch(await ctx.session.context.newPage());
+    await themeTab.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+    await themeTab.waitForFunction(function () {
+      return document.getElementById('input-name').value !== '';
+    });
+    const themeTabBefore = await themeShown(themeTab);
+    await page.click('label.chip[for="theme-dark"]');
+    const darkStored = await themeStored(page, 'dark');
+    await page.evaluate(function () { window.ZC.app.accountChanged(); });
+    // Bounded, and the radios read once the page there has the theme are the
+    // check: app.js applies it from the same copy that Settings is handed.
+    const themeTabDark = await themeTab.waitForFunction(function () {
+      return document.documentElement.getAttribute('data-theme') === 'dark';
+    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const themeTabAfter = await themeShown(themeTab);
+    t.check('a second Settings tab shows a theme chosen in another on its radios, as its page applies it',
+      themeTabBefore.page === 'light' && themeTabBefore.radio === 'light' && darkStored && themeTabDark &&
+        themeTabAfter.radio === 'dark' && themeTabAfter.chips === 'dark' && themeTabAfter.status === 'Theme set to dark.',
+      JSON.stringify({ before: themeTabBefore, after: themeTabAfter }));
+
+    await themeTab.click('label.chip[for="theme-light"]');
+    const lightApplied = await themeTab.waitForFunction(function () {
+      return document.documentElement.getAttribute('data-theme') === 'light';
+    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const lightSaved = await themeStored(themeTab, 'light');
+    const themeTabPicked = Object.assign(await themeShown(themeTab), { stored: await storedTheme(themeTab) });
+    t.check('and picking the theme it showed before applies it there and saves it',
+      lightApplied && lightSaved && themeTabPicked.radio === 'light', JSON.stringify(themeTabPicked));
+
+    // Dark again there, with that save held in the store, while a copy read
+    // before it lands: this tab announces a change, so that one re-reads the
+    // account and finds light. app.js applies the copy's theme, and Settings
+    // painting it as well would put the radios back under a click that is
+    // still being saved. Light is put in the store here first, so the copy
+    // is stale whatever the steps above left; the theme of every copy that
+    // tab is handed is recorded, so the check knows the stale one arrived.
+    await themeTab.evaluate(function () {
+      window.__e2eThemeCopies = [];
+      window.ZC.auth.onChange(function (doc) {
+        window.__e2eThemeCopies.push(doc && doc.preferences ? doc.preferences.theme : null);
+      });
+      const store = window.ZC.store;
+      const real = store.updateUser;
+      const gate = new Promise(function (resolve) { window.__e2eReleaseTheme = resolve; });
+      store.updateUser = function () {
+        const args = arguments;
+        store.updateUser = real;
+        window.__e2eThemeHeld = true;
+        return gate.then(function () { return real.apply(store, args); });
+      };
+    });
+    await themeTab.waitForFunction(function () { return window.__e2eThemeCopies.length > 0; });
+    const themeCopiesBefore = await themeTab.evaluate(function () { return window.__e2eThemeCopies.length; });
+    await page.evaluate(async function () {
+      await window.ZC.store.updateUser(window.ZC.auth.current.uid, { preferences: { theme: 'light' } });
+    });
+    await themeTab.click('label.chip[for="theme-dark"]');
+    const themeHeld = await themeTab.waitForFunction(function () { return window.__e2eThemeHeld === true; },
+      null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    await page.evaluate(function () { window.ZC.app.accountChanged(); });
+    const themeStaleLanded = await themeTab.waitForFunction(function (seen) {
+      return window.__e2eThemeCopies.length > seen;
+    }, themeCopiesBefore, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const themeMidSave = await themeShown(themeTab);
+    const themeCopiesMidSave = await themeTab.evaluate(function () { return window.__e2eThemeCopies.slice(); });
+    await themeTab.evaluate(function () { window.__e2eReleaseTheme(); });
+    // The save re-reads the account once its write is in and hands that copy
+    // out too, so what is shown after it is what the save settled on.
+    const themeSaved = await themeTab.waitForFunction(function (seen) {
+      return window.__e2eThemeCopies.length > seen;
+    }, themeCopiesMidSave.length, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const themeSettled = Object.assign(await themeShown(themeTab), { stored: await storedTheme(themeTab) });
+    await themeTab.close();
+    const themeStale = themeStaleLanded && themeCopiesMidSave[themeCopiesBefore] === 'light';
+    t.check('but a copy that lands while its own theme is still saving leaves that theme on the page and its radios',
+      themeHeld && themeStale && themeMidSave.page === 'dark' && themeMidSave.radio === 'dark' &&
+        themeSaved && themeSettled.page === 'dark' && themeSettled.radio === 'dark' && themeSettled.stored === 'dark',
+      (themeHeld && themeStale ? '' : 'the save was not held or no stale copy landed, so this tested nothing — ') +
+        JSON.stringify({ midSave: themeMidSave, saved: themeSaved, settled: themeSettled }));
+    // Back to light, from this tab, as the checks below were written against.
+    await page.click('label.chip[for="theme-light"]');
+    await themed('light');
+    await themeStored(page, 'light');
+
     /* ---- a notifications change that did not save is not announced as made ---- */
 
     // `#appearance-status` is a live region, and unlike the toast it stays on the
@@ -589,6 +802,38 @@ module.exports = {
     // facade, the seam both adapters share, because the demo store's own write
     // does not fail by itself.
     const notifyBefore = await page.isChecked('#switch-notifications');
+    // And a tab of the same account that is already open when the switch
+    // changes, for the check after the control below. Each tab keeps its own
+    // copy of the account's document, which only the Settings tab re-read
+    // after the save, so this one went on showing the count, and updating it,
+    // on focus too. Its badge carrying the count first is what makes an empty
+    // one afterwards mean the switch.
+    const badgeTab = ctx.session.watch(await ctx.session.context.newPage());
+    await badgeTab.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+    await badgeTab.waitForSelector('#deck-stack .swipe-card');
+    const badgeTabBefore = await unreadAgainstBadge(badgeTab);
+    // With the keyboard focus on its Matches link, in the header on a desktop
+    // and the tab bar on a phone, for the check after that one. Every auth
+    // change built both bars again, and the copy of the account this tab
+    // re-reads when the switch is saved is one: the focus fell off the link
+    // to <body>, and Enter left the tab where it was.
+    const navMatches = ctx.viewport.key === 'mobile'
+      ? '[data-zc-tabbar] a[href$="matches.html"]'
+      : '[data-zc-nav] .nav-links a[href$="matches.html"]';
+    await badgeTab.focus(navMatches);
+    const navFocusBefore = await badgeTab.evaluate(function (selector) {
+      window.__e2eFocused = document.querySelector(selector);
+      return document.activeElement === window.__e2eFocused;
+    }, navMatches);
+    // And a second Settings tab, for the checks after that one. It re-read its
+    // copy of the document on the save too, but its own switch went on showing
+    // the copy it was painted from, and read "on".
+    const switchTab = ctx.session.watch(await ctx.session.context.newPage());
+    await switchTab.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+    await switchTab.waitForFunction(function () {
+      return document.getElementById('input-name').value !== '';
+    });
+    const switchTabBefore = await switchTab.isChecked('#switch-notifications');
     ctx.session.expectConsoleError(/Could not save the notification preference/);
     await page.evaluate(function () {
       window.__zcRealUpdateUser = window.ZC.store.updateUser;
@@ -631,6 +876,118 @@ module.exports = {
       notifyStored === !notifyBefore &&
       notifySaved === 'In-app notifications ' + (notifyBefore ? 'off' : 'on') + '.',
       'stored ' + (notifyStored ? 'on' : 'off') + ', status ' + JSON.stringify(notifySaved));
+
+    // The other tab is brought to the front the way a person goes back to it,
+    // and the count it showed has to be gone by then or soon after: bounded,
+    // and the answer is the check.
+    await badgeTab.bringToFront();
+    await badgeTab.evaluate(function () {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    const badgeTabCleared = await badgeTab.waitForFunction(function () {
+      const node = document.querySelector('[data-badge="matches"]');
+      return !!node && node.textContent.trim() === '';
+    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const badgeTabAfter = await unreadAgainstBadge(badgeTab);
+    // The badge is empty once that tab has taken the copy up, so the focus
+    // read now is the focus after it. Enter is bounded, and where it took the
+    // tab is part of the answer.
+    const navFocusAfter = await badgeTab.evaluate(function () {
+      const node = document.activeElement;
+      return {
+        kept: !!node && node === window.__e2eFocused && node.isConnected,
+        on: node ? node.tagName + (node.getAttribute('href') ? ' ' + node.getAttribute('href') : '') : null
+      };
+    });
+    await badgeTab.keyboard.press('Enter');
+    const navEntered = await badgeTab.waitForURL(h.pageUrl('matches'), { timeout: 5000 })
+      .then(function () { return true; }, function () { return false; });
+    const navEnteredAt = badgeTab.url();
+    await badgeTab.close();
+    await page.bringToFront();
+    t.check('a tab already open when the switch goes off stops showing the count as well',
+      notifyBefore && notifyStored === false && badgeTabBefore.unread > 0 &&
+        badgeTabBefore.badge === String(badgeTabBefore.unread) &&
+        badgeTabCleared && badgeTabAfter.unread > 0 && badgeTabAfter.badge === '',
+      JSON.stringify({ before: badgeTabBefore, after: badgeTabAfter }));
+    t.check('and keyboard focus on its Matches link stays there while it does, so Enter goes to Matches',
+      navFocusBefore && badgeTabCleared && navFocusAfter.kept && navEntered,
+      'focus before ' + (navFocusBefore ? 'on the link' : 'not on the link') + ', after on ' + navFocusAfter.on +
+        '; Enter left the tab at ' + navEnteredAt);
+
+    // Bounded, and the answer is the check. Its status line is read with it,
+    // and has to say the switch is off: the change was not made from this
+    // tab, so the line is empty until something here announces it.
+    const switchShown = function () {
+      return switchTab.evaluate(function () {
+        return {
+          checked: document.getElementById('switch-notifications').checked,
+          status: document.getElementById('appearance-status').textContent.trim()
+        };
+      });
+    };
+    await switchTab.waitForFunction(function () {
+      return document.getElementById('switch-notifications').checked === false;
+    }, null, { timeout: 5000 }).catch(function () {});
+    const switchTabAfter = await switchShown();
+    t.check('and a second Settings tab shows the switch as stored, off, and says so',
+      switchTabBefore === true && notifyStored === false && switchTabAfter.checked === false &&
+        switchTabAfter.status === 'In-app notifications off.',
+      'switch before ' + (switchTabBefore ? 'on' : 'off') + ', after ' + JSON.stringify(switchTabAfter));
+
+    // Turned back on there, with that save held in the store, while a copy of
+    // the document read before it lands: the first tab announces a change,
+    // so the second re-reads its copy and finds "off". Painting that would
+    // put the switch back under a click that is still being saved. Every
+    // copy the tab is handed is counted, so the check knows the stale one
+    // arrived.
+    await switchTab.evaluate(function () {
+      window.__e2eCopies = 0;
+      window.ZC.auth.onChange(function () { window.__e2eCopies += 1; });
+      const store = window.ZC.store;
+      const real = store.updateUser;
+      const gate = new Promise(function (resolve) { window.__e2eReleaseSave = resolve; });
+      store.updateUser = function () {
+        const args = arguments;
+        store.updateUser = real;
+        window.__e2eSaveHeld = true;
+        return gate.then(function () { return real.apply(store, args); });
+      };
+    });
+    await switchTab.waitForFunction(function () { return window.__e2eCopies > 0; });
+    const copiesBefore = await switchTab.evaluate(function () { return window.__e2eCopies; });
+    await switchTab.click('label.switch:has(#switch-notifications)');
+    const switchHeld = await switchTab.waitForFunction(function () { return window.__e2eSaveHeld === true; },
+      null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    await page.evaluate(function () { window.ZC.app.accountChanged(); });
+    const staleLanded = await switchTab.waitForFunction(function (seen) { return window.__e2eCopies > seen; },
+      copiesBefore, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const switchMidSave = await switchShown();
+    const copiesMidSave = await switchTab.evaluate(function () { return window.__e2eCopies; });
+    await switchTab.evaluate(function () { window.__e2eReleaseSave(); });
+    // The save re-reads the document once its write is in and hands that copy
+    // out too; what is left of it after that runs before the next task, so
+    // the switch read after it is the switch the save settled on.
+    const switchSaved = await switchTab.waitForFunction(function (seen) { return window.__e2eCopies > seen; },
+      copiesMidSave, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const switchSettled = Object.assign(await switchShown(), {
+      stored: await switchTab.evaluate(async function () {
+        const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+        return !(doc && doc.preferences && doc.preferences.notifications === false);
+      })
+    });
+    await switchTab.close();
+    t.check('but a copy that lands while its own switch is still saving leaves the switch as it was clicked',
+      switchHeld && staleLanded && switchMidSave.checked === true && switchSaved &&
+        switchSettled.stored === true && switchSettled.checked === true &&
+        switchSettled.status === 'In-app notifications on.',
+      (switchHeld && staleLanded ? '' : 'the save was not held or no copy landed, so this tested nothing — ') +
+        JSON.stringify({ midSave: switchMidSave, saved: switchSaved, settled: switchSettled }));
+    // Back to off, as the checks below were written against.
+    await page.evaluate(async function () {
+      await window.ZC.store.updateUser(window.ZC.auth.current.uid, { preferences: { notifications: false } });
+    });
 
     /* ---- a reports list that could not be read is not an empty one ---- */
 

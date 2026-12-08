@@ -380,53 +380,110 @@ module.exports = {
     /* ---- a button that its own press disables keeps the keyboard on the deck ---- */
 
     // Spending the day's last super like disables the Super button, and a
-    // disabled button cannot hold the focus: Chromium drops it on <body> the
-    // moment the button is disabled, and a screen reader loses its place with
-    // it, in the middle of the deck. Somebody who has already liked this
-    // account would raise the match overlay, which takes the focus for itself,
-    // so this would fail whatever the deck did; the card on top is one of the
-    // others first.
+    // disabled button cannot keep the focus: Chromium drops it on <body>, and
+    // a screen reader loses its place with it, in the middle of the deck.
+    // Somebody who has already liked this account would raise the match
+    // overlay, which takes the focus for itself, so this would fail whatever
+    // the deck did; the card on top is one of the others first.
     const likers = await page.evaluate(function () {
       return window.ZC.store.getLikesReceived(window.ZC.auth.current.uid).then(function (list) {
         return list.map(function (doc) { return doc.uid; });
       });
     });
-    for (let i = 0; i < 10; i += 1) {
-      const onTop = await page.evaluate(function () {
-        const node = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
-        return node ? node.dataset.uid : null;
+    const superFromButton = async function () {
+      for (let i = 0; i < 10; i += 1) {
+        const onTop = await page.evaluate(function () {
+          const node = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+          return node ? node.dataset.uid : null;
+        });
+        if (!onTop || likers.indexOf(onTop) === -1) break;
+        await h.pressDeckKey(page, 'ArrowLeft', await h.topCardName(page));
+      }
+      const superFrom = await h.topCardName(page);
+      await page.focus('#btn-super');
+      // Pressed from the button itself, with the day's super like still there
+      // to spend: a button that was disabled already could not be focused,
+      // and would leave this to measure wherever the focus happened to be.
+      const superReady = await page.evaluate(function () {
+        const button = document.getElementById('btn-super');
+        return !button.disabled && document.activeElement === button;
       });
-      if (!onTop || likers.indexOf(onTop) === -1) break;
-      await h.pressDeckKey(page, 'ArrowLeft', await h.topCardName(page));
-    }
-    const superFrom = await h.topCardName(page);
-    await page.focus('#btn-super');
-    // Pressed from the button itself, with the day's super like still there to
-    // spend: a button that was disabled already could not be focused, and
-    // would leave this to measure wherever the focus happened to be.
-    const superReady = await page.evaluate(function () {
-      const button = document.getElementById('btn-super');
-      return !button.disabled && document.activeElement === button;
-    });
-    await page.keyboard.press('Enter');
-    const superMoved = await page.waitForFunction(function (name) {
-      const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
-      const on = card && card.querySelector('.swipe-name');
-      return !on || on.textContent.trim() !== name;
-    }, superFrom, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
-    const afterSuper = await page.evaluate(function () {
-      const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
-      const active = document.activeElement;
-      return {
-        disabled: document.getElementById('btn-super').disabled,
-        onTopCard: !!card && active === card,
-        active: !active || active === document.body ? 'BODY' : active.tagName + (active.id ? '#' + active.id : ''),
-        burst: !!document.querySelector('.match-burst')
-      };
-    });
+      await page.keyboard.press('Enter');
+      const superMoved = await page.waitForFunction(function (name) {
+        const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+        const on = card && card.querySelector('.swipe-name');
+        return !on || on.textContent.trim() !== name;
+      }, superFrom, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      const afterSuper = await page.evaluate(function () {
+        const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+        const active = document.activeElement;
+        return {
+          disabled: document.getElementById('btn-super').disabled,
+          onTopCard: !!card && active === card,
+          active: !active || active === document.body ? 'BODY' : active.tagName + (active.id ? '#' + active.id : ''),
+          burst: !!document.querySelector('.match-burst')
+        };
+      });
+      return Object.assign({ pressedFromAnEnabledButton: superReady, deckMoved: superMoved }, afterSuper);
+    };
+    const spent = await superFromButton();
     t.check('spending the last super like from its button leaves the focus on the next card, not on the document',
-      superReady && superMoved && afterSuper.disabled && afterSuper.onTopCard && !afterSuper.burst,
-      JSON.stringify(Object.assign({ pressedFromAnEnabledButton: superReady, deckMoved: superMoved }, afterSuper)));
+      spent.pressedFromAnEnabledButton && spent.deckMoved && spent.disabled && spent.onTopCard && !spent.burst,
+      JSON.stringify(spent));
+    await h.closeBurst(page);
+
+    // That check sees the focus dropped the way the Chromium running it drops
+    // it, and Chromium has done it two ways. Chromium 158 (in Playwright 1.63)
+    // leaves the focus on the disabled button until after the next layout,
+    // and a deck that paid back only focus already on <body> left it there.
+    // On this page Chromium 141 (in Playwright 1.56) has it on <body> within
+    // the task that disabled the button, where a deck that paid back only
+    // focus still on a disabled button would leave it. So the day's super
+    // like is given back and spent again from its button, with the buttons'
+    // `disabled` setter taking the focus off a button in the step that
+    // disables it, and the older way is checked whichever Chromium runs this.
+    await page.evaluate(function () {
+      const uid = window.ZC.auth.current.uid;
+      const store = window.ZC.store;
+      return store.getUsage(uid).then(function (usage) {
+        return store.updateUser(uid, {
+          usage: { date: usage.date, likes: usage.likes, superLikes: 0, rewinds: usage.rewinds }
+        });
+      });
+    });
+    await page.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#deck-stack .swipe-card');
+    await page.waitForFunction(function () {
+      return /likes left today/.test((document.getElementById('usage-hint') || {}).textContent || '');
+    }, null, { timeout: 5000 }).catch(function () {});
+    await page.evaluate(function () {
+      const native = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, 'disabled');
+      const seen = { native: native, droppedAtOnce: 0 };
+      window.__zcDisabling = seen;
+      Object.defineProperty(HTMLButtonElement.prototype, 'disabled', {
+        configurable: true,
+        enumerable: native.enumerable,
+        get: native.get,
+        set: function (value) {
+          const had = document.activeElement === this;
+          native.set.call(this, value);
+          if (!had || !value) return;
+          if (document.activeElement === this) this.blur();
+          if (document.activeElement === document.body) seen.droppedAtOnce += 1;
+        }
+      });
+    });
+    const spentAgain = await superFromButton();
+    const droppedAtOnce = await page.evaluate(function () {
+      const seen = window.__zcDisabling;
+      Object.defineProperty(HTMLButtonElement.prototype, 'disabled', seen.native);
+      delete window.__zcDisabling;
+      return seen.droppedAtOnce;
+    });
+    t.check('and so it does where the focus is dropped on <body> the moment the button is disabled',
+      droppedAtOnce > 0 && spentAgain.pressedFromAnEnabledButton && spentAgain.deckMoved &&
+        spentAgain.disabled && spentAgain.onTopCard && !spentAgain.burst,
+      JSON.stringify(Object.assign({ droppedOnBodyAtOnce: droppedAtOnce }, spentAgain)));
     await h.closeBurst(page);
 
     // Retry rebuilds the deck from nothing, and on the way it shows a skeleton

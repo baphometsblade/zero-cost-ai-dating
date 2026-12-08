@@ -403,6 +403,11 @@
         console.warn('[zc] Plan saved but the cached profile did not refresh.', err);
       }
     }
+    // That re-read was this tab's own. The other open tabs of this browser
+    // hold copies of their own, and the plan decides whether their likes
+    // badge is subscribed at all, so they re-read theirs as well, as they do
+    // after the notifications switch in Settings.
+    if (ZC.app && typeof ZC.app.accountChanged === 'function') ZC.app.accountChanged();
     // The write hands back the document it committed, counters included — in
     // firebase mode, as its own transaction read them. Fetching them again was
     // a third read of users/{uid} on every switch, for the same bytes.

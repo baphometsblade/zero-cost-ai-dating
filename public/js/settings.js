@@ -112,8 +112,25 @@
     deleteButton: document.getElementById('delete-account')
   };
 
-  /** The signed-in user document, refreshed after every successful save. */
+  /** The signed-in user document: the copy most recently handed to this page. */
   let me = null;
+
+  /** Notification saves this page has started and not yet seen settle. */
+  let notificationsSaving = 0;
+
+  /** Theme saves this page has started and not yet seen settle. */
+  let themeSaving = 0;
+
+  // The discovery preferences as the form last showed them stored, field by
+  // field, as discoveryFields() writes them: painted from the document on
+  // load and after Back or Forward, and taken up again after every discovery
+  // save. A save sends only the fields whose controls differ from it. It used
+  // to send all of them, so a Settings tab opened before the profile was
+  // paused in another tab put "Show me in other people's decks" back on with
+  // a save of the distance alone. The two age handles are one field and go
+  // together, so a range saved here never meets half of a range saved from
+  // another tab.
+  let discoveryBaseline = {};
 
   /**
    * Fire a toast when the overlay layer is present.
@@ -210,6 +227,15 @@
   function fillAccount(doc) {
     dom.email.value = doc.email || '';
     dom.nameInput.value = doc.displayName || '';
+    fillPlanBadge(doc);
+  }
+
+  /**
+   * Name the account's plan on the account card.
+   * @param {Object} doc UserDoc
+   * @returns {void}
+   */
+  function fillPlanBadge(doc) {
     const premium = doc.plan === 'premium';
     dom.accountBadge.textContent = premium ? 'Premium (simulated)' : 'Free';
     dom.accountBadge.classList.toggle('badge-premium', premium);
@@ -314,35 +340,96 @@
   }
 
   /**
-   * Fill the discovery card from a user document.
+   * The discovery preferences a user document holds, as the form shows them:
+   * defaults for anything missing, numbers held to their sliders, and the
+   * genders in the order of their boxes, which is the order a save writes.
    * @param {Object} doc UserDoc
-   * @returns {void}
+   * @returns {{interestedIn:string[], ageMin:number, ageMax:number,
+   *   maxDistanceKm:number, discoverable:boolean}}
    */
-  function fillDiscovery(doc) {
+  function discoveryFrom(doc) {
     const prefs = doc.preferences || {};
     const wanted = Array.isArray(prefs.interestedIn) && prefs.interestedIn.length
       ? prefs.interestedIn
       : GENDERS.slice();
-    genderBoxes().forEach(function (box) {
-      box.checked = wanted.indexOf(box.dataset.gender) !== -1;
-    });
-
     const min = util.clamp(numberOr(prefs.ageMin, AGE_MIN), AGE_MIN, AGE_MAX);
     const max = util.clamp(numberOr(prefs.ageMax, AGE_MAX), AGE_MIN, AGE_MAX);
-    dom.ageMin.value = String(Math.round(Math.min(min, max)));
-    dom.ageMax.value = String(Math.round(Math.max(min, max)));
-    renderAgeValue();
-
-    dom.distance.value = String(Math.round(
-      util.clamp(numberOr(prefs.maxDistanceKm, DISTANCE_MAX), DISTANCE_MIN, DISTANCE_MAX)
-    ));
-    renderDistanceValue();
-
-    dom.discoverable.checked = prefs.discoverable !== false;
+    return {
+      interestedIn: genderBoxes()
+        .map(function (box) { return box.dataset.gender; })
+        .filter(function (gender) { return wanted.indexOf(gender) !== -1; }),
+      ageMin: Math.round(Math.min(min, max)),
+      ageMax: Math.round(Math.max(min, max)),
+      maxDistanceKm: Math.round(
+        util.clamp(numberOr(prefs.maxDistanceKm, DISTANCE_MAX), DISTANCE_MIN, DISTANCE_MAX)
+      ),
+      discoverable: prefs.discoverable !== false
+    };
   }
 
   /**
-   * Validate and save the discovery filters.
+   * The discovery preferences on screen, as a save writes them.
+   * @returns {{interestedIn:string[], ageMin:number, ageMax:number,
+   *   maxDistanceKm:number, discoverable:boolean}}
+   */
+  function discoveryValues() {
+    const ageMin = Math.round(util.clamp(dom.ageMin.value, AGE_MIN, AGE_MAX));
+    const ageMax = Math.round(util.clamp(dom.ageMax.value, AGE_MIN, AGE_MAX));
+    return {
+      interestedIn: selectedGenders(),
+      ageMin: Math.min(ageMin, ageMax),
+      ageMax: Math.max(ageMin, ageMax),
+      maxDistanceKm: Math.round(util.clamp(dom.distance.value, DISTANCE_MIN, DISTANCE_MAX)),
+      discoverable: !!dom.discoverable.checked
+    };
+  }
+
+  /**
+   * A stable string for each field a discovery save can send, which is how a
+   * save tells the fields that changed from the baseline.
+   * @param {Object} values a discoveryFrom() or discoveryValues()
+   * @returns {Object} field name to JSON string
+   */
+  function discoveryFields(values) {
+    return {
+      interestedIn: JSON.stringify(values.interestedIn),
+      age: JSON.stringify([values.ageMin, values.ageMax]),
+      maxDistanceKm: JSON.stringify(values.maxDistanceKm),
+      discoverable: JSON.stringify(values.discoverable)
+    };
+  }
+
+  /**
+   * Fill the discovery card from a user document, and take what it holds as
+   * the baseline a save compares against.
+   * @param {Object} doc UserDoc
+   * @param {string[]} [keep] fields whose controls are left as they are
+   * @returns {void}
+   */
+  function fillDiscovery(doc, keep) {
+    const values = discoveryFrom(doc);
+    const paint = function (field) { return !keep || keep.indexOf(field) === -1; };
+    if (paint('interestedIn')) {
+      genderBoxes().forEach(function (box) {
+        box.checked = values.interestedIn.indexOf(box.dataset.gender) !== -1;
+      });
+    }
+    if (paint('age')) {
+      dom.ageMin.value = String(values.ageMin);
+      dom.ageMax.value = String(values.ageMax);
+      renderAgeValue();
+    }
+    if (paint('maxDistanceKm')) {
+      dom.distance.value = String(values.maxDistanceKm);
+      renderDistanceValue();
+    }
+    if (paint('discoverable')) dom.discoverable.checked = values.discoverable;
+    discoveryBaseline = discoveryFields(values);
+  }
+
+  /**
+   * Validate and save the discovery filters: the ones changed on this page,
+   * which are the ones that differ from the baseline.
    * @param {Event} event the form submit
    * @returns {Promise<void>}
    */
@@ -351,28 +438,37 @@
     clearFieldError(dom.interestedField, dom.interestedError);
     setStatus(dom.discoveryStatus, '');
 
-    const interestedIn = selectedGenders();
-    if (!interestedIn.length) {
+    if (!selectedGenders().length) {
       setFieldError(dom.interestedField, dom.interestedError,
         'Pick at least one — otherwise your deck has nobody in it.');
       genderBoxes()[0].focus();
       return;
     }
 
-    const ageMin = Math.round(util.clamp(dom.ageMin.value, AGE_MIN, AGE_MAX));
-    const ageMax = Math.round(util.clamp(dom.ageMax.value, AGE_MIN, AGE_MAX));
+    const values = discoveryValues();
+    const fields = discoveryFields(values);
+    const has = function (field) { return fields[field] !== discoveryBaseline[field]; };
 
     busy(dom.saveDiscovery, true, 'Saving…');
     try {
+      // A field left out is `undefined`, which the store's merge skips, so it
+      // stays as stored, including a pause saved from another tab.
       await saveUser({
         preferences: {
-          interestedIn: interestedIn,
-          ageMin: Math.min(ageMin, ageMax),
-          ageMax: Math.max(ageMin, ageMax),
-          maxDistanceKm: Math.round(util.clamp(dom.distance.value, DISTANCE_MIN, DISTANCE_MAX)),
-          discoverable: !!dom.discoverable.checked
+          interestedIn: has('interestedIn') ? values.interestedIn : undefined,
+          ageMin: has('age') ? values.ageMin : undefined,
+          ageMax: has('age') ? values.ageMax : undefined,
+          maxDistanceKm: has('maxDistanceKm') ? values.maxDistanceKm : undefined,
+          discoverable: has('discoverable') ? values.discoverable : undefined
         }
       });
+      // The form now shows the stored preferences, so a pause saved in another
+      // tab is on screen here too, and the next save compares against them.
+      // Only the Save button is disabled while a save is out, so a control
+      // changed in the meantime is left where it was moved, and goes with the
+      // next save.
+      const now = discoveryFields(discoveryValues());
+      fillDiscovery(me, Object.keys(now).filter(function (field) { return now[field] !== fields[field]; }));
       setStatus(dom.discoveryStatus, 'Saved. Your deck reranks on its next load.');
       toast('Discovery preferences saved.', 'success');
     } catch (err) {
@@ -412,6 +508,25 @@
   }
 
   /**
+   * The theme a user document holds, as the radios show it.
+   * @param {Object} doc UserDoc
+   * @returns {'system'|'light'|'dark'} theme preference
+   */
+  function themeOf(doc) {
+    return (doc.preferences && doc.preferences.theme) || 'system';
+  }
+
+  /**
+   * The theme whose radio is ticked.
+   * @returns {'system'|'light'|'dark'|null} its value, or null when none is
+   *   ticked
+   */
+  function chosenTheme() {
+    const ticked = themeRadios().filter(function (radio) { return radio.checked; })[0];
+    return ticked ? ticked.value : null;
+  }
+
+  /**
    * Apply a theme immediately, then persist it to the profile.
    * @param {'system'|'light'|'dark'} value theme preference
    * @returns {Promise<void>}
@@ -423,12 +538,59 @@
       : value;
     markThemeChoice(applied);
     setStatus(dom.appearanceStatus, 'Theme set to ' + applied + '.');
+    themeSaving += 1;
     try {
       await saveUser({ preferences: { theme: applied } });
     } catch (err) {
       console.warn('[zc] Theme applied but not saved to the profile.', err);
       setStatus(dom.appearanceStatus, 'Theme applied in this browser, but it could not be saved to your profile.');
+    } finally {
+      themeSaving -= 1;
     }
+  }
+
+  /**
+   * Show the theme a copy of the account handed to this page holds, which
+   * app.js puts on the page from the same copy (applyAuthState). It does
+   * nothing when the radios already show it. The radios were painted
+   * once, from the copy the page loaded with: after a re-read that another
+   * tab's change had asked for, the page turned dark beside a Light radio
+   * still ticked, and picking Light did nothing, because a radio already
+   * ticked fires no change.
+   * @param {Object} doc UserDoc
+   * @returns {void}
+   */
+  function fillTheme(doc) {
+    // A copy read while one of this page's own theme saves is out can be
+    // from before that save, and painting it would put the radios back under
+    // the click being saved. app.js puts the copy's theme on the page all
+    // the same, and in demo mode it hears each copy after this page does, so
+    // the theme being saved goes back on once every listener has had this
+    // one: in a microtask, which runs before anything is drawn. When the save
+    // settles, the page and its radios show the theme that was clicked:
+    // saved, or applied in this browser only.
+    if (themeSaving > 0) {
+      Promise.resolve().then(function () {
+        const chosen = chosenTheme();
+        if (chosen && ZC.app && typeof ZC.app.applyTheme === 'function') ZC.app.applyTheme(chosen);
+      });
+      return;
+    }
+    const theme = themeOf(doc);
+    if (chosenTheme() === theme) return;
+    markThemeChoice(theme);
+    // And the line beside them says so, as it does after a change made here.
+    setStatus(dom.appearanceStatus, 'Theme set to ' + theme + '.');
+  }
+
+  /**
+   * Whether a user document has in-app notifications on, which is the
+   * default: only a stored `false` turns them off.
+   * @param {Object} doc UserDoc
+   * @returns {boolean}
+   */
+  function notificationsOn(doc) {
+    return !(doc.preferences && doc.preferences.notifications === false);
   }
 
   /**
@@ -438,8 +600,12 @@
    */
   async function onNotificationsChange(enabled) {
     setStatus(dom.appearanceStatus, enabled ? 'In-app notifications on.' : 'In-app notifications off.');
+    notificationsSaving += 1;
     try {
       await saveUser({ preferences: { notifications: !!enabled } });
+      // saveUser re-read the document for this tab's own badge; this has the
+      // other open tabs of this browser re-read it for theirs.
+      if (ZC.app && typeof ZC.app.accountChanged === 'function') ZC.app.accountChanged();
     } catch (err) {
       console.error('[zc] Could not save the notification preference:', err);
       // Put the control back where the stored value says it should be — and the
@@ -450,7 +616,42 @@
       setStatus(dom.appearanceStatus,
         'Could not save that, so in-app notifications are still ' + (enabled ? 'off' : 'on') + '.');
       toast('Could not save that preference. Please try again.', 'error');
+    } finally {
+      notificationsSaving -= 1;
     }
+  }
+
+  /**
+   * Take up each copy of the account's document handed to this page: the one
+   * it painted with (handed over again as this subscribes, which changes
+   * nothing), the re-read after a save here, or the one after another tab of
+   * this browser announced a change (app.js `accountChanged`).
+   * Settings painted from the copy it loaded with and kept it, so after the
+   * notifications switch went off in another tab, the switch here still read
+   * "on", the account card kept the plan the page loaded with after a switch
+   * on the plans page, and the theme radios kept the theme it loaded with
+   * after app.js had applied another (fillTheme). Those three are repainted.
+   * The name and the discovery filters have a Save button and may hold an
+   * edit not saved yet, and their own saves take up what is stored.
+   * @param {Object|null} doc UserDoc, or null once signed out
+   * @returns {void}
+   */
+  function onAccountDoc(doc) {
+    if (!doc || !me || doc.uid !== me.uid) return;
+    me = doc;
+    fillPlanBadge(doc);
+    fillTheme(doc);
+    // A copy read while this tab's own switch is still saving can be from
+    // before that save, and painting it would put the switch back under the
+    // click that is being saved. When the save settles, the switch shows what
+    // was clicked, or, if it failed, what it had before.
+    if (notificationsSaving > 0) return;
+    const on = notificationsOn(doc);
+    if (dom.notifications.checked === on) return;
+    dom.notifications.checked = on;
+    // And the line beside it says so, as it does after a change made here:
+    // left alone, it could go on announcing the state the switch has left.
+    setStatus(dom.appearanceStatus, on ? 'In-app notifications on.' : 'In-app notifications off.');
   }
 
   /* ------------------------------------------------------------------------
@@ -668,8 +869,12 @@
     dom.reportsList.classList.remove('hidden');
     reports.forEach(function (report, index) {
       const subject = subjects[index];
-      // A missing subject is expected: deleted accounts keep their reports.
-      const name = (subject && subject.displayName) || 'a deleted account';
+      // A missing subject is expected. Deleted accounts keep their reports, and
+      // the rules show a paused account only to the people it has a match or
+      // a like with, which an account that ended the conversation no longer
+      // has. The page gets no face either way and cannot tell which, so the
+      // name says only what is true of both.
+      const name = (subject && subject.displayName) || 'an account you can no longer see';
       dom.reportsList.appendChild(reportRow(report, name));
     });
   }
@@ -684,8 +889,8 @@
     try {
       const reports = await ZC.store.getMyReports(me.uid);
       // One ask for every subject, not one each: a name that cannot be read is
-      // shown as a deleted account, as a missing one is, and does not cost the
-      // panel its list.
+      // shown as an account you can no longer see, as a missing one is, and
+      // does not cost the panel its list.
       const faces = await ZC.store.getPublicProfiles(reports.map(function (report) { return report.about; }))
         .catch(function () { return {}; });
       const subjects = reports.map(function (report) { return faces[report.about] || null; });
@@ -1149,8 +1354,8 @@
   function render(doc) {
     fillAccount(doc);
     fillDiscovery(doc);
-    markThemeChoice((doc.preferences && doc.preferences.theme) || 'system');
-    dom.notifications.checked = !(doc.preferences && doc.preferences.notifications === false);
+    markThemeChoice(themeOf(doc));
+    dom.notifications.checked = notificationsOn(doc);
     renderFirebaseState();
 
     // Mode-specific affordances: the demo reset only exists in demo mode, and
@@ -1179,6 +1384,7 @@
       me = doc;
       render(me);
       wire();
+      if (typeof ZC.auth.onChange === 'function') ZC.auth.onChange(onAccountDoc);
       // Back and Forward. Chromium puts this page's form controls back the way
       // they were left (all but those marked autocomplete=off, such as the
       // delete confirmation), after the `load` event and before `pageshow`, and

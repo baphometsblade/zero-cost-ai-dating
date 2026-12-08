@@ -99,7 +99,7 @@ jobs:
     # One Node version is enough here: what is under test is the code running inside
     # Chromium, not Node's own behaviour. The verify job covers the runtime matrix.
     env:
-      PLAYWRIGHT_VERSION: '1.56.0'
+      PLAYWRIGHT_VERSION: '1.63.0'
 
     steps:
       - name: Check out repository
