@@ -975,8 +975,9 @@
    * @param {Object[]} reports ReportDocs, newest first
    * @param {Array<Object|null>} subjects public profile (or null) per report
    * @param {{about:string, ring:boolean}} [pressed] the report a Retract
-   *   press took back, and whether its button showed its focus ring when the
-   *   press was confirmed (see onRetractReport)
+   *   press was for, whether or not the retraction went through, and whether
+   *   its button showed its focus ring when the press was confirmed (see
+   *   onRetractReport)
    * @returns {void}
    */
   function renderReports(reports, subjects, pressed) {

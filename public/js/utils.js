@@ -879,8 +879,9 @@
    * state: against the emulator, Enter held for two seconds on the sign-in
    * page's Send reset link sent 43 reset emails on a desktop and 42 on a
    * phone, and on Settings' Save account saved 17 and 21 times, where the
-   * focus left on <body> had let the repeats press nothing. The deck and the
-   * plans page swallow them the same way (dashboard.js, subscription.js).
+   * focus left on <body> had let the repeats press nothing. The deck, the
+   * plans page, the profile's photos and Settings' reports list swallow them
+   * the same way (dashboard.js, subscription.js, profile.js, settings.js).
    * @param {KeyboardEvent} event keydown on the button
    * @returns {void}
    */
