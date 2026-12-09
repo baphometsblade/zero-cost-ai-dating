@@ -280,10 +280,13 @@
    * the conversation it takes its height from the messages, which scroll
    * above it, and components.css holds it to a quarter of the conversation,
    * where it scrolls itself, so the header and the composer stay where they
-   * were even in a conversation 320px tall. Left in the conversation, it
-   * would go out of sight with it on a phone, where Back hides the
-   * conversation, while the report still waits. Called by applyPanes, so it
-   * follows the panes.
+   * were for as long as the messages have room to give: in a conversation
+   * 320px tall, a draft of up to four lines. Past that the foot of the
+   * composer goes 7 to 9px past the conversation's, where .chat clips it,
+   * and the text box and Send stay whole and take a press. Left in the
+   * conversation, it would go out of sight with it on a phone, where Back
+   * hides the conversation, while the report still waits. Called by
+   * applyPanes, so it follows the panes.
    * @returns {void}
    */
   function placeHeld() {
