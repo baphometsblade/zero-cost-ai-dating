@@ -386,7 +386,10 @@ the forgiving way, a store that could not be read told somebody they had reporte
 called a report still in the queue already removed. The Firestore adapter's `getMyReports`,
 `getSwipes`, `getMatches` and `getMessages` likewise refuse an answer that came from the local
 cache rather than the server, because offline `get()` answers from the cache instead of
-failing.
+failing. So do `deleteAccountData`'s reads, and the read of a conversation's messages that
+`unmatch` and `deleteAccountData` make before they delete its match (`deleteMatchMessages`):
+an empty answer from the cache had the match deleted over messages the rules then leave
+unreadable and undeletable for good.
 
 `writeJson` returns false when the write did not land, and whether a caller must check it
 follows from whether the write can FAIL rather than from taste. A write that GROWS the

@@ -1797,10 +1797,15 @@ module.exports = {
           await offline.context.setOffline(false);
         }
         // Back online, once the SDK has heard it too: a read from the server
-        // answers. Every write the page was holding is then sent, and anything
-        // the purge left waiting for the connection is in what is read next.
-        // The page leaves for the landing page if a held purge goes on to
-        // delete the sign-in, and nothing more can be asked of it then.
+        // answers. waitForPendingWrites then waits for the writes the page
+        // holds at that moment, and no others. A purge held at the network, as
+        // it was before the store refused the cache's answers, makes each
+        // delete only once the one before it has landed, so what is read next
+        // can still hold documents it had yet to delete. Its first held delete
+        // was the match's, so the match is gone from what is read next
+        // whatever came after it, and the check below sees that. The page
+        // leaves for the landing page if a held purge goes on to delete the
+        // sign-in, and nothing more can be asked of it then.
         await op.evaluate(async function (uid) {
           const db = window.ZC.firebase.db;
           for (let i = 0; i < 100; i += 1) {

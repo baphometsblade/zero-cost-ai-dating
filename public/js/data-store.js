@@ -3999,8 +3999,14 @@
       // deleted." over its own swipe, the like aimed at it, its filed report
       // and the conversation's message, stranded under the deleted match. An
       // answer from the cache now fails the purge like any other failed read:
-      // the first read fails before anything is deleted, and a connection lost
-      // part-way stops the walk where it is, for a retry.
+      // the first read fails before anything is deleted, and a read the server
+      // does not answer later in the walk stops it there, for a retry. A write
+      // in flight when the connection goes waits for it instead: the SDK holds
+      // the write, and the walk goes on once the connection is back. Measured
+      // in a browser against the emulators, with the connection gone for six
+      // seconds while the reports were being deleted, and again while a
+      // conversation's messages were: the button said "Deleting…" until it
+      // came back, and then the whole account was deleted.
       const reports = fromServer(await db().collection('reports').where('from', '==', uid).get(), 'Your reports');
       await batchDelete(reports.docs.map(function (doc) { return doc.ref; }));
 
