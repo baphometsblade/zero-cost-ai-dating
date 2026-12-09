@@ -755,9 +755,9 @@
    * come from .msg-me and .msg-them, not from the direction, so a
    * right-to-left message of mine stays on the right. The composer, and the
    * names and the bios on the cards (here, in dashboard.js and in the profile
-   * preview), are given their own direction with dir="auto" as well. A name
-   * or a bio is drawn without its line breaks, so one direction serves the
-   * whole of it.
+   * preview) and in the deck's "Why this card, in full" (dashboard.js), are
+   * given their own direction with dir="auto" as well. A name or a bio is
+   * drawn without its line breaks, so one direction serves the whole of it.
    * @param {Object} message a MessageDoc
    * @returns {HTMLElement}
    */

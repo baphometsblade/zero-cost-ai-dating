@@ -1510,13 +1510,19 @@
     const band = ZC.matching.compatibilityLabel(result.score);
 
     // Headline: who, how compatible, and the engine's one-sentence summary.
+    // The name, and the bio further down, are drawn in their own direction,
+    // as on the card (see buildMessage in matches.js). With the page's
+    // left-to-right, "נועה ל." had its period drawn first here, and a Hebrew
+    // bio read from its last clause to its first, at 1280x800, 390x844 and
+    // 375x667. A card under 460px tall, 364px at 375x667, drops its bio, so
+    // there this panel is the only place the deck shows it.
     const ring = el('span', { class: 'match-score-ring' }, [
       el('span', { class: 'match-score-value', text: String(score) })
     ]);
     ring.style.setProperty('--pct', String(ZC.util.clamp(score, 0, 100)));
     detailsBodyEl.appendChild(el('div', { class: 'spread' }, [
       el('div', {}, [
-        el('strong', { text: nameOf(doc) }),
+        el('strong', { text: nameOf(doc), attrs: { dir: 'auto' } }),
         el('p', { class: 'text-muted', text: band.label })
       ]),
       el('span', { class: 'match-score' }, [ring, el('span', { text: 'match' })])
@@ -1538,7 +1544,7 @@
     }
 
     if (typeof p.bio === 'string' && p.bio.trim()) {
-      detailsBodyEl.appendChild(el('p', { text: p.bio.trim() }));
+      detailsBodyEl.appendChild(el('p', { text: p.bio.trim(), attrs: { dir: 'auto' } }));
     }
 
     // Interests, with the shared ones marked rather than merely coloured.

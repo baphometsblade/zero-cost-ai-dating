@@ -136,6 +136,64 @@ module.exports = {
     t.check('the card explains itself with reasons', card.reasons > 0, 'reasons=' + card.reasons);
     t.check('the usage hint names the daily like budget', /likes/i.test(card.usage), card.usage.trim());
 
+    /* ---- right-to-left words on the deck ---- */
+
+    // A name and a bio took the page's left-to-right, on the card and in "Why
+    // this card, in full", and one written right to left was laid out in that
+    // order: "נועה ל." had its period drawn first, at the right edge where its
+    // reader starts, and "אני אוהבת jazz וגם קפה!" ("I love jazz and coffee!")
+    // read from its "!" and its last clause. A card under 460px tall drops its
+    // bio, and the panel is then the deck's only place for it. Each word's
+    // place is measured and read from the right (harness.drawnAsWritten).
+    // Everybody the deck could show is given that name and that bio through
+    // the store, so whoever comes out on top has them; in a session of its
+    // own, because a bio counts towards the ranking.
+    const RTL_TEXT = 'אני אוהבת jazz וגם קפה!';
+    const RTL_NAME = 'נועה ל.';
+    const rtlDeck = await h.openSession(page.context().browser(), ctx.viewport);
+    const rtlRead = {};
+    try {
+      const p = rtlDeck.page;
+      await h.signIn(p, ctx.base);
+      await p.evaluate(function (want) {
+        const store = window.ZC.store;
+        return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
+          return Promise.all(list.map(function (doc) {
+            return store.updateUser(doc.uid, { displayName: want.name, profile: { bio: want.bio } });
+          }));
+        });
+      }, { name: RTL_NAME, bio: RTL_TEXT });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#deck-stack .swipe-card .swipe-bio', { state: 'attached', timeout: 5000 });
+      const top = '#deck-stack .swipe-card:not([data-exiting])';
+      rtlRead.name = await h.drawnAsWritten(p, top + ' .swipe-name', RTL_NAME);
+      rtlRead.bio = await h.drawnAsWritten(p, top + ' .swipe-bio', RTL_TEXT);
+      await p.click('#btn-info');
+      await p.waitForSelector('#deck-details:not(.hidden) #details-body strong', { timeout: 5000 });
+      await p.evaluate(function (want) {
+        const bio = Array.prototype.filter.call(document.querySelectorAll('#details-body p'),
+          function (node) { return node.textContent === want; })[0];
+        if (bio) bio.dataset.zcRtl = '1';
+      }, RTL_TEXT);
+      rtlRead.fullName = await h.drawnAsWritten(p, '#details-body strong', RTL_NAME);
+      rtlRead.fullBio = await h.drawnAsWritten(p, '#details-body [data-zc-rtl="1"]', RTL_TEXT);
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      rtlRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await rtlDeck.context.close();
+    }
+    const readsAsTyped = function (drawn) { return !!drawn && drawn.ok; };
+    const shown = function (drawn) {
+      return drawn && drawn.read.length ? JSON.stringify(drawn.read.join(' / ')) : 'not drawn';
+    };
+    t.check('right-to-left words are drawn in their own direction on the deck: a name and a bio on the card and in "Why this card, in full"',
+      readsAsTyped(rtlRead.name) && readsAsTyped(rtlRead.bio) && readsAsTyped(rtlRead.fullName) &&
+        readsAsTyped(rtlRead.fullBio) && rtlDeck.errors.length === 0,
+      'read from the right: card ' + shown(rtlRead.name) + ', ' + shown(rtlRead.bio) +
+        '; in full ' + shown(rtlRead.fullName) + ', ' + shown(rtlRead.fullBio) +
+        (rtlRead.error ? '; ' + rtlRead.error : '') + (rtlDeck.errors.length ? '; ' + rtlDeck.errors[0] : ''));
+
     /* ---- the like count drops as the card leaves, not when the write lands ---- */
 
     // `remainingOf` subtracts a `reserved` counter that `commit` bumps the moment
