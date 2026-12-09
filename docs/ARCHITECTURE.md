@@ -557,10 +557,11 @@ the match document, so no extra writes — would let the badge pay for what is u
 for everything. The premium likes listener on top of that paid `1 + 2M` for M people waiting, a
 `get` per sender to learn whether it was answered, billed even though a waiting sender's answer
 is a document that does not exist; it now goes through `alreadySwiped`, ten at a time, and pays
-`M + 1 + ⌈M/10⌉`. Switching in-app notifications in Settings costs each other open tab of that
-browser one read of `users/{uid}` (app.js `accountChanged`, a `storage` event), so those tabs
-drop or take up the badge without a reload. A tab taking the badge up subscribes it again, and
-pays for its first snapshot as a page load does; nothing is read on focus.
+`M + 1 + ⌈M/10⌉`. Switching in-app notifications or the theme in Settings, or the plan, costs
+each other open tab of that browser one read of `users/{uid}` (app.js `accountChanged`, a
+`storage` event), so those tabs drop or take up the badge, and put on the theme, without a
+reload. A tab taking the badge up subscribes it again, and pays for its first snapshot as a page
+load does; nothing is read on focus.
 
 Midnight is the part that was not only about reads. The roll-over is persisted, through the
 same transaction a bump takes, so three parallel `canSpend` calls each found the same stale

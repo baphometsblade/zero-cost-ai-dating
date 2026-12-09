@@ -547,11 +547,11 @@ module.exports = {
         };
         const olderCopyBefore = await olderCopy();
         const olderSwitchOnBefore = await olderSettings.isChecked('#switch-notifications');
-        // A theme saved in this tab first, which tells the other tab nothing
-        // by itself: the notifications switch's re-read carries it there, and
-        // app.js applies it, while Settings kept the radios it was painted
-        // with. And the keyboard focus on a link in the other tab's tab bar,
-        // which every auth change used to build again, dropping the focus.
+        // A theme saved in this tab first, which has the other tab re-read
+        // users/{uid} by itself, and app.js there applies the theme of the
+        // copy. The save used to tell that tab nothing, and the next save
+        // that did (the notifications switch below) carried it there; and
+        // Settings, painted once from the copy it loaded with, kept its radios.
         const olderTheme = function () {
           return olderSettings.evaluate(function () {
             const ticked = document.querySelector('#theme-group input[name="theme"]:checked');
@@ -567,6 +567,19 @@ module.exports = {
         const themeSaved = await awaitDoc('users/' + uid, function (doc) {
           return doc.preferences && doc.preferences.theme === themeWant;
         });
+        // Bounded, and the answer is the check: nothing else is saved before
+        // it. The radios are read once the page there has the theme, which
+        // app.js applies from the same copy that Settings is handed.
+        const olderThemeArrived = await olderSettings.waitForFunction(function (want) {
+          return (document.documentElement.getAttribute('data-theme') || 'system') === want;
+        }, themeWant, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        const olderThemeAfter = await olderTheme();
+        t.check('and a theme saved in one tab reaches the other by itself, on its page and its radios',
+          !!themeSaved && themeSaved.preferences.theme === themeWant && olderThemeBefore.radio !== themeWant &&
+            olderThemeArrived && olderThemeAfter.page === themeWant && olderThemeAfter.radio === themeWant,
+          JSON.stringify({ saved: themeWant, before: olderThemeBefore, after: olderThemeAfter }));
+        // And the keyboard focus on a link in the other tab's tab bar, which
+        // every auth change used to build again, dropping the focus.
         const tabMatches = '[data-zc-tabbar] a[href$="matches.html"]';
         await olderSettings.focus(tabMatches);
         const olderFocusBefore = await olderSettings.evaluate(function (selector) {
@@ -595,9 +608,7 @@ module.exports = {
           'other tab\'s switch before ' + (olderSwitchOnBefore ? 'on' : 'off') + ', after ' +
             (olderSwitchOff ? 'off' : 'still on'));
         // Read once that tab's copy says off: the copy is taken up whole, in
-        // the task that hands it out, so the theme and the focus are as that
-        // copy left them.
-        const olderThemeAfter = await olderTheme();
+        // the task that hands it out, so the focus is as that copy left it.
         const olderFocusAfter = await olderSettings.evaluate(function () {
           const node = document.activeElement;
           return {
@@ -605,10 +616,6 @@ module.exports = {
             on: node ? node.tagName + (node.getAttribute('href') ? ' ' + node.getAttribute('href') : '') : null
           };
         });
-        t.check('and that tab\'s theme radios show the theme saved in this one, as its page applies it',
-          !!themeSaved && themeSaved.preferences.theme === themeWant && olderThemeBefore.radio !== themeWant &&
-            olderThemeAfter.page === themeWant && olderThemeAfter.radio === themeWant,
-          JSON.stringify({ saved: themeWant, before: olderThemeBefore, after: olderThemeAfter }));
         t.check('and keyboard focus on a link in that tab\'s tab bar stays there through it',
           olderFocusBefore && olderCopyAfter === false && olderFocusAfter.kept,
           'focus before ' + (olderFocusBefore ? 'on the link' : 'not on the link') + ', after on ' + olderFocusAfter.on);

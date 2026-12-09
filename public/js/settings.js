@@ -541,6 +541,16 @@
     themeSaving += 1;
     try {
       await saveUser({ preferences: { theme: applied } });
+      // The other open tabs re-read the account and app.js there applies the
+      // theme of the copy, as it does on every page: one read of users/{uid}
+      // in each per change, as a notifications or plan switch costs. They
+      // used to keep the old theme until some other save made them re-read.
+      // Following the 'zc.theme' key app.js writes would cost no read, but
+      // it would move the page and not the tab's copy, and every copy a tab
+      // takes up is put on the page and written back to that key: a re-read
+      // started there before this save landed would put the old theme back
+      // on every tab, this one included.
+      if (ZC.app && typeof ZC.app.accountChanged === 'function') ZC.app.accountChanged();
     } catch (err) {
       console.warn('[zc] Theme applied but not saved to the profile.', err);
       setStatus(dom.appearanceStatus, 'Theme applied in this browser, but it could not be saved to your profile.');

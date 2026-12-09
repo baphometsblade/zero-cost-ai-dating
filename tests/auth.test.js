@@ -2181,3 +2181,50 @@ test('while a sign-up is out, an account signed in elsewhere keeps its own email
     delete window.ZC.firebase;
   }
 });
+
+// Told apart by email alone, the account that already has the typed email
+// was taken for the sign-up's own when it signed in in another tab while the
+// sign-up was out, which Firebase was about to refuse for that very account:
+// the typed name was published for it and written into its blank stored name.
+test('while a sign-up is out for an email that has an account, that account signed in elsewhere keeps its own name', async function () {
+  await resetWorld();
+  await store.createUser('fb-taken', { email: 'taken@example.com', displayName: '' });
+  const priorMode = window.ZC.config.mode;
+  window.ZC.config.mode = 'firebase';
+  let observer = null;
+  let release = null;
+  const held = new Promise(function (resolve) { release = resolve; });
+  const handle = {
+    currentUser: null,
+    onAuthStateChanged: function (next) { observer = next; next(null); return function () {}; },
+    createUserWithEmailAndPassword: async function () {
+      await held;
+      // Like the SDK, for an email that already has an account.
+      const err = new Error('The email address is already in use by another account.');
+      err.code = 'auth/email-already-in-use';
+      throw err;
+    }
+  };
+  window.ZC.firebase = { auth: handle };
+  try {
+    const auth = loadAuth();
+    await auth.ready;
+    const signingUp = auth.signUp('taken@example.com', 'long enough', 'Me Typed');
+
+    // The account with that email signs in in another tab before the refusal.
+    const taken = { uid: 'fb-taken', email: 'taken@example.com', displayName: '' };
+    handle.currentUser = taken;
+    observer(taken);
+    await tick(20);
+    release();
+    const refused = await signingUp;
+    assert.equal(refused.ok, false, 'the sign-up is refused');
+    for (let waited = 0; waited < 100 && !(auth.current && auth.current.uid === 'fb-taken'); waited += 1) await tick(5);
+    assert.equal(auth.current && auth.current.uid, 'fb-taken', 'the account signed in elsewhere is published');
+    assert.equal(auth.current.displayName, '', 'under its own name, not the one typed for the sign-up');
+    assert.equal((await store.getUser('fb-taken')).displayName, '', 'and its stored name is untouched');
+  } finally {
+    window.ZC.config.mode = priorMode;
+    delete window.ZC.firebase;
+  }
+});
