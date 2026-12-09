@@ -2246,7 +2246,7 @@ test('an account found gone does not unpublish the account another tab signed in
 // So the store asks the same question through ZC.auth.accountState before it
 // builds a missing users/{uid}, and a "gone" answer has to end the session
 // here, which is what sends the page on: no page script handles it.
-test('the store\'s question before a save ends the session of an account deleted elsewhere, and the page leaves', async function () {
+test('accountState, the question the store asks before a save, ends the session of an account deleted elsewhere, and the page leaves', async function () {
   await resetWorld();
   const gone = { now: false };
   try {

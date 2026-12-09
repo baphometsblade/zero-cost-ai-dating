@@ -416,8 +416,13 @@
    * account it is for still exists: auth.js's accountState, which also ends
    * the session when Firebase says the account is gone, and a guarded page
    * then leaves for the sign-in page as it does for any session change.
-   * Resolves for a live account, and when no auth.js is loaded to ask, as in
-   * store-tests/; rejects otherwise, before anything is written.
+   * Resolves whenever accountState answers 'live', and when no auth.js is
+   * loaded to ask, as in store-tests/; rejects otherwise, before anything is
+   * written. 'live' is Firebase's answer for an account it still has, and
+   * also what accountState says, without asking, when Firebase has no
+   * session or the session is another account's. The rules then refuse the
+   * write that follows, since only the signed-in owner may write users/{uid},
+   * so nothing is built.
    *
    * A device keeps its session for an account deleted on another one: its ID
    * token stays good for up to an hour, and the rules let it write its own
