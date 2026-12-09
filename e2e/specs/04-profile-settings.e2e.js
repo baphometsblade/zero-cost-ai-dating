@@ -666,15 +666,17 @@ module.exports = {
     t.check('choosing light applies the theme immediately', await themed('light'),
       'data-theme=' + (await page.getAttribute('html', 'data-theme')));
 
-    /* ---- a theme chosen in one tab, on the radios of another ---- */
+    /* ---- a theme chosen in one tab, on the others ---- */
 
-    // A theme save tells no other tab, but the next save that does (the
-    // notifications switch, a plan switch) has each of them re-read the
-    // account, and app.js there applies the theme of every copy it hears.
-    // Settings painted its radios once, from the copy it loaded with, so a
-    // second Settings tab turned dark beside a Light radio still ticked, and
-    // picking Light there did nothing: a radio already ticked fires no
-    // change. The ping here is the one those saves send.
+    // A theme save has each other open tab re-read the account (app.js
+    // `accountChanged`), and app.js there applies the theme of every copy it
+    // hears, on whatever page it is. The save used to tell no tab, so they
+    // kept the old theme until some other save (the notifications switch, a
+    // plan switch) made them re-read; nothing here pings, so the save has to
+    // get there by itself. Settings painted its radios once, from the copy it
+    // loaded with, so a second Settings tab turned dark beside a Light radio
+    // still ticked, and picking Light there did nothing: a radio already
+    // ticked fires no change.
 
     // A loop in the page rather than waitForFunction, whose wait an async
     // predicate ends at once: the promise it returns is truthy. Bounded at
@@ -715,19 +717,36 @@ module.exports = {
       return document.getElementById('input-name').value !== '';
     });
     const themeTabBefore = await themeShown(themeTab);
+    // And a tab on another page, which has only app.js to follow the account:
+    // ready once it holds its copy, which is what a ping is checked against.
+    const themeDeck = ctx.session.watch(await ctx.session.context.newPage());
+    await themeDeck.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+    await themeDeck.waitForFunction(function () {
+      return !!(window.ZC && window.ZC.auth && window.ZC.auth.doc && window.ZC.auth.doc.uid);
+    });
+    const themeDeckBefore = await themeDeck.evaluate(function () {
+      return document.documentElement.getAttribute('data-theme') || 'system';
+    });
     await page.click('label.chip[for="theme-dark"]');
     const darkStored = await themeStored(page, 'dark');
-    await page.evaluate(function () { window.ZC.app.accountChanged(); });
     // Bounded, and the radios read once the page there has the theme are the
     // check: app.js applies it from the same copy that Settings is handed.
-    const themeTabDark = await themeTab.waitForFunction(function () {
-      return document.documentElement.getAttribute('data-theme') === 'dark';
-    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const turnsDark = function (tab) {
+      return tab.waitForFunction(function () {
+        return document.documentElement.getAttribute('data-theme') === 'dark';
+      }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    };
+    const themeTabDark = await turnsDark(themeTab);
     const themeTabAfter = await themeShown(themeTab);
-    t.check('a second Settings tab shows a theme chosen in another on its radios, as its page applies it',
+    t.check('a theme chosen in one Settings tab reaches a second one by itself, on its page and its radios',
       themeTabBefore.page === 'light' && themeTabBefore.radio === 'light' && darkStored && themeTabDark &&
         themeTabAfter.radio === 'dark' && themeTabAfter.chips === 'dark' && themeTabAfter.status === 'Theme set to dark.',
       JSON.stringify({ before: themeTabBefore, after: themeTabAfter }));
+    const themeDeckDark = await turnsDark(themeDeck);
+    await themeDeck.close();
+    t.check('and a tab open on another page takes it as well',
+      themeDeckBefore === 'light' && darkStored && themeDeckDark,
+      'the dashboard tab was ' + themeDeckBefore + ' and ' + (themeDeckDark ? 'turned dark' : 'did not turn dark'));
 
     await themeTab.click('label.chip[for="theme-light"]');
     const lightApplied = await themeTab.waitForFunction(function () {
@@ -789,6 +808,13 @@ module.exports = {
       (themeHeld && themeStale ? '' : 'the save was not held or no stale copy landed, so this tested nothing — ') +
         JSON.stringify({ midSave: themeMidSave, saved: themeSaved, settled: themeSettled }));
     // Back to light, from this tab, as the checks below were written against.
+    // Its save had this tab re-read the account; a copy that lands after the
+    // click below may be from before it, so it is waited for first. Not a
+    // check: the checks above are what it is about.
+    await page.waitForFunction(function () {
+      return document.documentElement.getAttribute('data-theme') === 'dark' &&
+        document.getElementById('theme-dark').checked;
+    }, null, { timeout: 5000 }).catch(function () {});
     await page.click('label.chip[for="theme-light"]');
     await themed('light');
     await themeStored(page, 'light');
