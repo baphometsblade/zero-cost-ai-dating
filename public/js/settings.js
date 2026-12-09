@@ -754,9 +754,11 @@
     // the latest click if that one was saved (onNotificationsChange). If it
     // was not, it shows the value in the copy of the account this page holds
     // by then (putNotificationsBack), which is what the page last read: this
-    // page's own saves and the other tabs of this browser have it read the
-    // account again, but a change made on another device since then is not in
-    // it, because no accountChanged ping reaches this page from there.
+    // page's own saves have it read the account again, and so does a theme,
+    // notifications or plan change or a demo reset made in another tab of
+    // this browser (app.js accountChanged), but a change made on another
+    // device since then is not in it, because no such ping reaches this page
+    // from there.
     if (notificationsSaving > 0) return;
     const on = notificationsOn(doc);
     if (dom.notifications.checked === on) return;
