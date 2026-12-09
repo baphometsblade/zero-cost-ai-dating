@@ -693,6 +693,9 @@ module.exports = {
      *   is held, once it has been dropped
      * @param {boolean} [opts.dropAtOnce] have the buttons' `disabled` setter
      *   take the focus off a button in the step that disables it
+     * @param {boolean} [opts.scrollAway] scroll the page to the top while the
+     *   call is held, once the focus has been dropped, and say where the page
+     *   is after it
      * @returns {Promise<Object>} what was pressed and held, and where the focus is
      */
     const pressHeld = async function (tab, selector, call, opts) {
@@ -754,6 +757,13 @@ module.exports = {
         };
       }, selector);
       if (options.moveTo) await tab.focus(options.moveTo);
+      // Scrolled the way the wheel, a finger or the Home key scrolls a page
+      // whose focus is on <body>: here to the top, with the button out of view.
+      const scrolled = options.scrollAway ? await tab.evaluate(function (sel) {
+        window.scrollTo(0, 0);
+        const box = document.querySelector(sel).getBoundingClientRect();
+        return { y: Math.round(window.scrollY), buttonInView: box.bottom > 0 && box.top < window.innerHeight };
+      }, selector) : null;
       await tab.evaluate(function () {
         window.__e2eUnholdCall();
         window.__e2eReleaseCall();
@@ -769,15 +779,21 @@ module.exports = {
         settled: settled
       };
       if (options.dropAtOnce) got.droppedOnBodyAtOnce = held.droppedAtOnce;
+      if (scrolled) {
+        got.scrolledTo = scrolled.y;
+        got.buttonInViewThere = scrolled.buttonInView;
+      }
       return Object.assign(got, await tab.evaluate(function (args) {
         const button = document.querySelector(args.selector);
         const active = document.activeElement;
-        return {
+        const where = {
           backOnTheButton: active === button && !button.disabled,
           onTheFieldMovedTo: !!args.moveTo && active === document.querySelector(args.moveTo),
           active: !active || active === document.body ? 'BODY' : active.tagName + (active.id ? '#' + active.id : '')
         };
-      }, { selector: selector, moveTo: options.moveTo || '' }));
+        if (args.scrollAway) where.scrollYAfter = Math.round(window.scrollY);
+        return where;
+      }, { selector: selector, moveTo: options.moveTo || '', scrollAway: !!options.scrollAway }));
     };
     const focusPaidBack = function (got) {
       return got.pressedFromAnEnabledButton && got.heldWhileBusy && got.droppedWhileHeld && got.settled && got.backOnTheButton;
@@ -838,6 +854,27 @@ module.exports = {
       movedOn.pressedFromAnEnabledButton && movedOn.heldWhileBusy && movedOn.droppedWhileHeld && movedOn.settled &&
         movedOn.onTheFieldMovedTo,
       unheld(movedOn) + JSON.stringify(movedOn));
+
+    // And it is given back without moving the page, which is left where the
+    // person put it, as it is when the focus never leaves. focus() scrolls
+    // what it focuses into view, so a page scrolled while the save was out,
+    // with the wheel, a finger or the Home key, was pulled back to the button
+    // when the save landed: against the emulator, Settings scrolled to the top
+    // while Save preferences was out went back down to the button, 971px on a
+    // desktop and 1238px on a phone. So Save changes is pressed once more and
+    // the page scrolled to the top while the save is out, where the button is
+    // out of view, which the check says if it is not. Under reduced motion, so
+    // a scroll the focus makes lands at once and is read without waiting for
+    // html's smooth scrolling to end.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const scrolledAway = await pressHeld(page, '#save-btn', 'store.updateUser', { scrollAway: true });
+    await page.emulateMedia({ reducedMotion: null });
+    t.check('and a page scrolled away while the save is out is left where it was scrolled when the focus is given back',
+      focusPaidBack(scrolledAway) && scrolledAway.buttonInViewThere === false &&
+        scrolledAway.scrollYAfter === scrolledAway.scrolledTo,
+      unheld(scrolledAway) + (scrolledAway.buttonInViewThere ? 'the button was still in view where the page was scrolled to, so this tested nothing — ' : '') +
+        'scrolled to y ' + scrolledAway.scrolledTo + ' while the save was out, at y ' + scrolledAway.scrollYAfter +
+        ' once it was done, the focus on ' + scrolledAway.active + ' — ' + JSON.stringify(scrolledAway));
 
     /* ---- the pane swap that was stranding people ---- */
 

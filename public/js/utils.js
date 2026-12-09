@@ -905,11 +905,17 @@
     // a button pressed after this one is where the person went next, and only
     // from <body>, where Chromium drops it. Focus still on the button never
     // left it, and focus anywhere else has been put there since, by the person
-    // or by the page.
+    // or by the page. And given back without scrolling, so the page is left
+    // where the person put it, as it is when the focus never leaves: focus()
+    // scrolls the button into view, so a page scrolled while the save was out,
+    // with the wheel, a finger or the keyboard, was pulled back to the button
+    // when the save landed. Against the emulator, Settings scrolled to the top
+    // while Save preferences was out went back down to the button, 971px on a
+    // desktop and 1238px on a phone.
     if (busyFocus === buttonEl) {
       busyFocus = null;
       const active = document.activeElement;
-      if (!active || active === document.body) buttonEl.focus();
+      if (!active || active === document.body) buttonEl.focus({ preventScroll: true });
     }
   }
 
