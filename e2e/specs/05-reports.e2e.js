@@ -17,14 +17,16 @@ const DETAILS = 'Filed by the e2e suite; safe to ignore.';
  * @param {Object} page a Playwright Page
  * @param {Object} h the harness
  * @param {string} needle a phrase unique to the dialog being answered
- * @returns {Promise<void>}
+ * @returns {Promise<string>} the dialog's body, as it was when it was taken
  */
 async function confirmBlock(page, h, needle) {
-  await page.waitForFunction(function (text) {
+  const said = await page.waitForFunction(function (text) {
     const body = document.querySelector('.modal-backdrop .modal-body');
-    return !!body && body.textContent.indexOf(text) !== -1;
+    return !!body && body.textContent.indexOf(text) !== -1 && body.textContent.trim();
   }, needle);
+  const body = await said.jsonValue();
   await h.clickModalAction(page, 'Block and unmatch');
+  return body;
 }
 
 module.exports = {
@@ -464,6 +466,134 @@ module.exports = {
       'after the press ' + JSON.stringify(afterPressed) + ', after its repeat ' + JSON.stringify(afterRepeat.open) + ', ' +
         heldErrors + ' error(s); before it ' + JSON.stringify(behindMenu.open));
 
+    /* ---- a block accepted with somebody else's conversation open ---- */
+
+    // A report held for the connection offers the block when it comes back,
+    // and by then the reader may be in somebody else's conversation, writing
+    // in it. Accepting the block closed whichever conversation was open.
+    // Measured against the emulators and in demo mode, at both sizes: the
+    // other person's conversation closed, `?m=` went and the reply typed in it
+    // was gone, and both dialogs had said the block removes "this
+    // conversation", the one on screen. Here the report is held at the facade,
+    // as above, and let go with the other conversation open and a reply in its
+    // box, and the offer and its confirmation are both accepted. In a session
+    // of its own, because it blocks one of the two seeded matches, and the
+    // branch below needs both.
+    const REPLY = 'Typed for somebody else, and not sent yet.';
+    const elsewhere = await (async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      const seen = {};
+      try {
+        await h.signIn(p, ctx.base);
+        await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#match-list .match-row');
+        // Each row's match, name and person, the first to report and the
+        // second to write in.
+        const rows = await p.evaluate(function () {
+          window.__zcHeld = [];
+          window.ZC.store.reportUser = function () {
+            return new Promise(function (resolve) { window.__zcHeld.push(resolve); });
+          };
+          return window.ZC.store.getMatches(window.ZC.auth.current.uid).then(function (list) {
+            return Array.prototype.map.call(document.querySelectorAll('#match-list .match-row'), function (row) {
+              const match = list.filter(function (item) { return item.matchId === row.dataset.matchId; })[0];
+              return {
+                id: row.dataset.matchId,
+                uid: match ? match.otherUid : null,
+                name: row.querySelector('.match-row-name').textContent.trim()
+              };
+            });
+          });
+        });
+        seen.reported = rows[0];
+        seen.kept = rows[1];
+        const open = async function (row) {
+          if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+          await p.locator('#match-list .match-row[data-match-id="' + row.id + '"]').click();
+          await p.waitForFunction(function (id) {
+            return !document.getElementById('chat').classList.contains('hidden') && window.ZC.util.qs('m') === id;
+          }, row.id);
+        };
+        await open(seen.reported);
+        await p.click('#chat-menu');
+        await h.clickModalAction(p, 'Report');
+        await p.waitForSelector('.modal-backdrop select.select');
+        await p.selectOption('.modal-backdrop select.select', { index: 1 });
+        await h.clickModalAction(p, 'Send report');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+        await open(seen.kept);
+        await p.fill('#chat-input', REPLY);
+        await p.evaluate(function () {
+          window.__zcHeld.splice(0).forEach(function (resolve) { resolve({ duplicate: false }); });
+        });
+        seen.offer = await confirmBlock(p, h, 'Also block ' + seen.reported.name);
+        seen.confirmation = await confirmBlock(p, h, 'Blocking ' + seen.reported.name);
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+        // The toast that says the unmatch and the block both went through, as
+        // the branch below waits for it.
+        seen.settled = await p.waitForFunction(function () {
+          const host = document.querySelector('.toast-host');
+          return !!host && /is blocked and the match is gone/.test(host.textContent);
+        }, null, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        seen.after = await p.evaluate(function () {
+          const active = document.activeElement;
+          return {
+            open: !document.getElementById('chat').classList.contains('hidden'),
+            m: window.ZC.util.qs('m'),
+            box: document.getElementById('chat-input').value,
+            send: !document.getElementById('chat-send').disabled,
+            focus: active ? active.tagName + (active.id ? '#' + active.id : '') : null,
+            rows: Array.prototype.map.call(document.querySelectorAll('#match-list .match-row'), function (row) {
+              return row.dataset.matchId;
+            })
+          };
+        });
+        seen.stored = await p.evaluate(function () {
+          const uid = window.ZC.auth.current.uid;
+          return Promise.all([window.ZC.store.getUser(uid), window.ZC.store.getMatches(uid)]).then(function (out) {
+            return {
+              blocked: (out[0] && out[0].blocked) || [],
+              matched: out[1].map(function (match) { return match.otherUid; })
+            };
+          });
+        });
+      } catch (err) {
+        // Said by the check below, so the branch after it still runs.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return { seen: seen, errors: s.errors.slice() };
+    })();
+    const away = elsewhere.seen;
+    const left = away.after || {};
+    const kept = away.kept || {};
+    const reported = away.reported || {};
+    // What a dialog called the conversation that goes.
+    const called = function (said) {
+      if (typeof said !== 'string') return String(said);
+      if (said.indexOf('this conversation') !== -1) return 'this conversation';
+      if (said.indexOf('your conversation with them') !== -1) return 'your conversation with them';
+      return JSON.stringify(said);
+    };
+    t.check('a block accepted from a report that settles while somebody else\'s conversation is open ends only that match: both dialogs call it your conversation with them, and the open conversation stays, with its reply in the box',
+      !away.error && elsewhere.errors.length === 0 && away.settled &&
+        called(away.offer) === 'your conversation with them' &&
+        called(away.confirmation) === 'your conversation with them' &&
+        left.open === true && left.m === kept.id && left.box === REPLY && left.send === true &&
+        left.focus === 'TEXTAREA#chat-input' &&
+        JSON.stringify(left.rows) === JSON.stringify([kept.id]) &&
+        !!away.stored && away.stored.blocked.indexOf(reported.uid) !== -1 &&
+        JSON.stringify(away.stored.matched) === JSON.stringify([kept.uid]),
+      (away.error ? away.error + '; ' : '') +
+        (elsewhere.errors.length ? elsewhere.errors.length + ' error(s); ' : '') +
+        'dialogs: ' + called(away.offer) + ' / ' + called(away.confirmation) + '; after: ' +
+        JSON.stringify({ open: left.open, m: left.m, box: left.box === REPLY ? 'the reply' : left.box,
+          send: left.send, focus: left.focus, rows: left.rows }) +
+        '; stored: ' + JSON.stringify(away.stored || null) + '; settled: ' + away.settled +
+        (elsewhere.errors.length ? ' | ' + elsewhere.errors[0] : ''));
+
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');
@@ -492,8 +622,8 @@ module.exports = {
 
     // Two confirmations, in this order: the report's "also block?" follow-up,
     // and then the one endMatch asks before it touches anything.
-    await confirmBlock(page, h, 'Also block ' + target.name);
-    await confirmBlock(page, h, 'Blocking ' + target.name);
+    const offeredHere = await confirmBlock(page, h, 'Also block ' + target.name);
+    const confirmedHere = await confirmBlock(page, h, 'Blocking ' + target.name);
     await page.waitForSelector('.modal-backdrop', { state: 'detached' });
 
     // endMatch redraws the list as soon as the unmatch lands and only then
@@ -508,6 +638,17 @@ module.exports = {
 
     const rowsLeft = await page.locator('#match-list .match-row').count();
     t.check('the blocked conversation leaves the list', rowsLeft === 1, 'rows=' + rowsLeft);
+
+    // It was the one open, so it closes with the match, and both dialogs
+    // called it this conversation. The section above holds the other half:
+    // with somebody else's open, that one stays.
+    const closedHere = await page.evaluate(function () {
+      return { open: !document.getElementById('chat').classList.contains('hidden'), m: window.ZC.util.qs('m') };
+    });
+    t.check('blocking the person whose conversation is open closes it, and both dialogs call it this conversation',
+      !closedHere.open && closedHere.m === null &&
+        called(offeredHere) === 'this conversation' && called(confirmedHere) === 'this conversation',
+      'dialogs: ' + called(offeredHere) + ' / ' + called(confirmedHere) + '; after: ' + JSON.stringify(closedHere));
 
     const after = await page.evaluate(function () {
       const uid = window.ZC.auth.current.uid;

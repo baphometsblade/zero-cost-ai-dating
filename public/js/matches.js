@@ -1804,16 +1804,34 @@
   }
 
   /**
+   * How a dialog that ends a match names the conversation that goes: "this
+   * conversation" while it is the one open, and "your conversation with them"
+   * while it is not. A report held for the connection offers the block when
+   * it settles (see offerBlock), and by then another conversation can be the
+   * one open, which the block leaves alone; "this conversation" named that
+   * one.
+   * @param {Object} match the MatchView that is ending
+   * @returns {string}
+   */
+  function whichConversation(match) {
+    return state.active && state.active.matchId === match.matchId
+      ? 'this conversation'
+      : 'your conversation with them';
+  }
+
+  /**
    * Unmatch, optionally blocking them first. Both are confirmed, and both are
    * described honestly before they happen.
-   * @param {Object} match the open MatchView
+   * @param {Object} match the MatchView to end: the open one, or the one a
+   *   report was about, which need not be open by the time the report
+   *   settles (see offerBlock)
    * @param {boolean} alsoBlock true to add them to `blocked` as well
    * @returns {Promise<void>}
    */
   async function endMatch(match, alsoBlock) {
     const name = nameOf(match.other);
     const question = alsoBlock
-      ? 'Blocking ' + name + ' removes this conversation and keeps the two of you out of each other\'s decks from now on. This cannot be undone from here.'
+      ? 'Blocking ' + name + ' removes ' + whichConversation(match) + ' and keeps the two of you out of each other\'s decks from now on. This cannot be undone from here.'
       : 'Unmatching removes this conversation for both of you. You will not see ' + name + ' in your deck again, and this cannot be undone.';
 
     const ok = ZC.ui && typeof ZC.ui.confirm === 'function'
@@ -1838,7 +1856,14 @@
 
     state.matches = state.matches.filter(function (item) { return item.matchId !== match.matchId; });
     state.corpus = null;
-    closeMatch(true);
+    // Their conversation closes if it is the one open, and no other does. A
+    // block offered by a report held for the connection can be accepted with
+    // somebody else's conversation open, and this closed whichever was.
+    // Measured with a report held, another conversation opened and a reply
+    // typed in it, and both confirmations accepted once the report was filed,
+    // at 390x844 and at 1280x800, against the emulators and in demo mode: that
+    // conversation closed, `?m=` went and the reply was gone from its box.
+    if (state.active && state.active.matchId === match.matchId) closeMatch(true);
     renderList();
     renderLikes();
     if (ZC.app && typeof ZC.app.refreshBadges === 'function') ZC.app.refreshBadges(true);
@@ -2013,7 +2038,7 @@
   function offerBlock(match, name) {
     const turn = Promise.resolve(state.offering).then(async function () {
       const alsoBlock = ZC.ui && typeof ZC.ui.confirm === 'function'
-        ? await ZC.ui.confirm('Also block ' + name + ' and remove this conversation?', {
+        ? await ZC.ui.confirm('Also block ' + name + ' and remove ' + whichConversation(match) + '?', {
           title: 'Block ' + name + '?',
           confirmLabel: 'Block and unmatch',
           variant: 'danger'
