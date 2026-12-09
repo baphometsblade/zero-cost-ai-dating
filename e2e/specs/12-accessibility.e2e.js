@@ -663,6 +663,182 @@ module.exports = {
     t.check('Retry, pressed from the keyboard, leaves the focus on the deck it brought back',
       failedFirst && afterRetry.onTopCard, JSON.stringify(Object.assign({ errorStateShown: failedFirst }, afterRetry)));
 
+    /* ---- a button disabled while its work is out gives the focus back ---- */
+
+    // ZC.ui.setBusy disables the button pressed for as long as the work it
+    // started is out, and a disabled button cannot keep the focus: Chromium
+    // 158 drops it on <body> after the next layout. In firebase mode, where
+    // that work waits on the network, Settings' Save account and Save
+    // preferences, the profile's Save changes and the sign-in page's Send
+    // reset link each ended with the button enabled again and the focus on
+    // <body>. A demo save settles before any layout, so here the call each
+    // button waits on is held, the way the network holds it, until two frames
+    // have passed with the focus dropped, and the check says so if it was not.
+    // Then the call is let go, and two frames after the button has come out of
+    // its busy state the focus has to be back on it.
+    const twoFrames = function () {
+      return new Promise(function (resolve) {
+        requestAnimationFrame(function () { requestAnimationFrame(function () { resolve(); }); });
+      });
+    };
+    /**
+     * Press a button from the keyboard with the call its work waits on held,
+     * and say where the focus is while the call is held and after it.
+     * @param {Object} tab Playwright page with the button on it
+     * @param {string} selector the button
+     * @param {string} call what the work waits on, under window.ZC:
+     *   'store.updateUser' or 'auth.resetPassword'
+     * @param {Object} [opts]
+     * @param {string} [opts.moveTo] a field to put the focus in while the call
+     *   is held, once it has been dropped
+     * @param {boolean} [opts.dropAtOnce] have the buttons' `disabled` setter
+     *   take the focus off a button in the step that disables it
+     * @returns {Promise<Object>} what was pressed and held, and where the focus is
+     */
+    const pressHeld = async function (tab, selector, call, opts) {
+      const options = opts || {};
+      await tab.evaluate(function (setup) {
+        const owner = window.ZC[setup.call.split('.')[0]];
+        const key = setup.call.split('.')[1];
+        const real = owner[key];
+        const gate = new Promise(function (resolve) { window.__e2eReleaseCall = resolve; });
+        window.__e2eCallHeld = false;
+        window.__e2eUnholdCall = function () { owner[key] = real; };
+        owner[key] = function () {
+          const args = arguments;
+          owner[key] = real;
+          window.__e2eCallHeld = true;
+          return gate.then(function () { return real.apply(owner, args); });
+        };
+        if (!setup.dropAtOnce) return;
+        const native = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, 'disabled');
+        const seen = { native: native, droppedAtOnce: 0 };
+        window.__zcDisabling = seen;
+        Object.defineProperty(HTMLButtonElement.prototype, 'disabled', {
+          configurable: true,
+          enumerable: native.enumerable,
+          get: native.get,
+          set: function (value) {
+            const had = document.activeElement === this;
+            native.set.call(this, value);
+            if (!had || !value) return;
+            if (document.activeElement === this) this.blur();
+            if (document.activeElement === document.body) seen.droppedAtOnce += 1;
+          }
+        });
+      }, { call: call, dropAtOnce: !!options.dropAtOnce });
+      await tab.focus(selector);
+      // Pressed from the button itself, enabled: a button that was disabled
+      // already could not be focused, and would leave this to measure
+      // wherever the focus happened to be.
+      const ready = await tab.evaluate(function (sel) {
+        const button = document.querySelector(sel);
+        return !button.disabled && document.activeElement === button;
+      }, selector);
+      await tab.keyboard.press('Enter');
+      const called = await tab.waitForFunction(function () { return window.__e2eCallHeld === true; }, null, { timeout: 5000 })
+        .then(function () { return true; }, function () { return false; });
+      await tab.evaluate(twoFrames);
+      const held = await tab.evaluate(function (sel) {
+        const button = document.querySelector(sel);
+        const active = document.activeElement;
+        const seen = window.__zcDisabling;
+        if (seen) {
+          Object.defineProperty(HTMLButtonElement.prototype, 'disabled', seen.native);
+          delete window.__zcDisabling;
+        }
+        return {
+          busy: button.disabled && button.hasAttribute('aria-busy'),
+          dropped: !active || active === document.body,
+          droppedAtOnce: seen ? seen.droppedAtOnce : 0
+        };
+      }, selector);
+      if (options.moveTo) await tab.focus(options.moveTo);
+      await tab.evaluate(function () {
+        window.__e2eUnholdCall();
+        window.__e2eReleaseCall();
+      });
+      const settled = await tab.waitForFunction(function (sel) {
+        return !document.querySelector(sel).hasAttribute('aria-busy');
+      }, selector, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      await tab.evaluate(twoFrames);
+      const got = {
+        pressedFromAnEnabledButton: ready,
+        heldWhileBusy: called && held.busy,
+        droppedWhileHeld: held.dropped,
+        settled: settled
+      };
+      if (options.dropAtOnce) got.droppedOnBodyAtOnce = held.droppedAtOnce;
+      return Object.assign(got, await tab.evaluate(function (args) {
+        const button = document.querySelector(args.selector);
+        const active = document.activeElement;
+        return {
+          backOnTheButton: active === button && !button.disabled,
+          onTheFieldMovedTo: !!args.moveTo && active === document.querySelector(args.moveTo),
+          active: !active || active === document.body ? 'BODY' : active.tagName + (active.id ? '#' + active.id : '')
+        };
+      }, { selector: selector, moveTo: options.moveTo || '' }));
+    };
+    const focusPaidBack = function (got) {
+      return got.pressedFromAnEnabledButton && got.heldWhileBusy && got.droppedWhileHeld && got.settled && got.backOnTheButton;
+    };
+    const unheld = function (got) {
+      return got.heldWhileBusy && got.droppedWhileHeld ? '' : 'the call was not held with the focus dropped, so this tested nothing — ';
+    };
+
+    await page.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(function () { return document.getElementById('input-name').value !== ''; });
+    const saveAccount = await pressHeld(page, '#save-account', 'store.updateUser');
+    t.check('Save account in Settings, pressed from the keyboard, leaves the focus on its button once the save is done',
+      focusPaidBack(saveAccount), unheld(saveAccount) + JSON.stringify(saveAccount));
+    const savePreferences = await pressHeld(page, '#save-discovery', 'store.updateUser');
+    t.check('and so does Save preferences',
+      focusPaidBack(savePreferences), unheld(savePreferences) + JSON.stringify(savePreferences));
+    await page.goto(ctx.base + '/profile.html', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#profile-main:not(.hidden)');
+    const saveProfile = await pressHeld(page, '#save-btn', 'store.updateUser');
+    t.check('and so does Save changes on the profile',
+      focusPaidBack(saveProfile), unheld(saveProfile) + JSON.stringify(saveProfile));
+
+    // The sign-in page sends a signed-in session on, so Send reset link is
+    // pressed in a session of its own, signed out. Demo mode answers that it
+    // cannot send email, and the button's busy state is the same either way.
+    const signedOut = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = signedOut.page;
+      await p.goto(ctx.base + '/auth.html', { waitUntil: 'domcontentloaded' });
+      await p.click('#forgot-btn');
+      await p.waitForSelector('#reset-form:not(.hidden)');
+      await p.fill('#input-reset-email', 'reset@example.com');
+      const sendReset = await pressHeld(p, '#reset-submit', 'auth.resetPassword');
+      t.check('and so does Send reset link on the sign-in page, in a session that logs no errors',
+        focusPaidBack(sendReset) && signedOut.errors.length === 0,
+        unheld(sendReset) + JSON.stringify(Object.assign({ errors: signedOut.errors.slice(0, 3) }, sendReset)));
+    } finally {
+      await signedOut.context.close();
+    }
+
+    // Those see the focus dropped the way the Chromium running them drops it:
+    // Chromium 158 (in Playwright 1.63) after the next layout. Chromium 141
+    // (in Playwright 1.56) has it on <body> within the task that disables the
+    // button, which is why setBusy reads it before disabling. So Save changes
+    // is pressed once more with the buttons' `disabled` setter taking the
+    // focus off a button in the step that disables it, and the older way is
+    // checked whichever Chromium runs this.
+    const atOnce = await pressHeld(page, '#save-btn', 'store.updateUser', { dropAtOnce: true });
+    t.check('and so it does where the focus is dropped on <body> the moment the button is disabled',
+      atOnce.droppedOnBodyAtOnce > 0 && focusPaidBack(atOnce), unheld(atOnce) + JSON.stringify(atOnce));
+
+    // The focus is given back only from <body>, where Chromium drops it. A
+    // person who has moved on while the save is out, here back up into the
+    // profile's name box, is left where they moved to: given back from
+    // anywhere, the focus was taken out of the box they had gone to.
+    const movedOn = await pressHeld(page, '#save-btn', 'store.updateUser', { moveTo: '#input-name' });
+    t.check('but focus moved on while the save is out is left where it was moved, not taken back onto the button',
+      movedOn.pressedFromAnEnabledButton && movedOn.heldWhileBusy && movedOn.droppedWhileHeld && movedOn.settled &&
+        movedOn.onTheFieldMovedTo,
+      unheld(movedOn) + JSON.stringify(movedOn));
+
     /* ---- the pane swap that was stranding people ---- */
 
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
