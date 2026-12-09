@@ -289,8 +289,15 @@
     const str = String(value);
     const plain = PLAIN_DATE_RE.exec(str);
     // Bare YYYY-MM-DD is parsed as UTC by the spec; treat it as a local calendar day.
+    // The parts go in through setFullYear, not the Date constructor, which
+    // reads a year from 0 to 99 as 1900 to 1999. A birthdate typed with a
+    // two-digit year comes out of the date box as 0008-06-15, and the
+    // constructor made that 15 June 1908: an age of 118, which the profile
+    // saved and published. setFullYear takes the year as written and rolls
+    // an impossible month or day over the same way the constructor does.
     if (plain) {
-      const local = new Date(Number(plain[1]), Number(plain[2]) - 1, Number(plain[3]));
+      const local = new Date(2000, 0, 1);
+      local.setFullYear(Number(plain[1]), Number(plain[2]) - 1, Number(plain[3]));
       return isNaN(local.getTime()) ? null : local;
     }
     const parsed = new Date(str);

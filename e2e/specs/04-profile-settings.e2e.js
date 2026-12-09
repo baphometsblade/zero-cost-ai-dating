@@ -235,6 +235,54 @@ module.exports = {
       await olderTab.close();
     }
 
+    /* ---- a birthdate typed with a two-digit year ---- */
+
+    // Typed as month, day and a two-digit year, the way a date is written by
+    // hand, the box holds year 0007, not 2007. The browser flags that as under
+    // the box's min, and this form is novalidate. The Date constructor reads a
+    // year from 0 to 99 as 1900 to 1999, so the page took it for 1907: "119
+    // years old" on the card, inside the 18-to-120 check, saved and published.
+    // No age range anyone can set reaches 119, so the deck emptied and the
+    // account left everyone else's. The year is that of someone 19 this year,
+    // which read as 19xx is 119 in every year of this century.
+    const shortYear = String((new Date().getFullYear() - 19) % 100).padStart(2, '0');
+    const storedBeforeShort = await page.evaluate(async function () {
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return { birthdate: doc.profile.birthdate, age: doc.profile.age };
+    });
+    await page.focus('#input-birthdate');
+    for (const key of ('0101' + shortYear).split('')) await page.keyboard.press(key);
+    await page.click('#save-btn');
+    // A save the form lets through marks the button busy before its first
+    // await, so this waits that save out; a refused one is never busy.
+    await page.waitForFunction(function () {
+      return !document.getElementById('save-btn').hasAttribute('aria-busy');
+    }, null, { timeout: 5000 }).catch(function () {});
+    const typedShort = await page.evaluate(async function () {
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return {
+        box: document.getElementById('input-birthdate').value,
+        error: document.getElementById('error-birthdate').textContent.trim(),
+        status: document.getElementById('save-status').textContent.trim(),
+        stored: { birthdate: doc.profile.birthdate, age: doc.profile.age },
+        heroMeta: document.getElementById('hero-meta').textContent.trim(),
+        previewAge: document.getElementById('preview-age').textContent.trim()
+      };
+    });
+    const tookShortYear = typedShort.box === '00' + shortYear + '-01-01';
+    t.check('a birthdate typed with a two-digit year is refused with the message to check the year, and nothing is stored',
+      tookShortYear && typedShort.error === 'Please check that year — it puts you over 120.' &&
+        typedShort.stored.birthdate === storedBeforeShort.birthdate && typedShort.stored.age === storedBeforeShort.age,
+      (tookShortYear ? '' : 'the box did not take a two-digit year, so this tested nothing — ') +
+        JSON.stringify({ before: storedBeforeShort, after: typedShort }));
+    t.check('and the header and the card being edited show no age for it, where they read it as 119',
+      tookShortYear && !/years old/.test(typedShort.heroMeta) && typedShort.previewAge === '',
+      JSON.stringify({ box: typedShort.box, heroMeta: typedShort.heroMeta, previewAge: typedShort.previewAge }));
+    // The stored date back in the box, and saved back if the short one was
+    // stored: at 119 the deck is empty, and what follows needs a card in it.
+    await page.fill('#input-birthdate', storedBeforeShort.birthdate);
+    if (typedShort.stored.birthdate !== storedBeforeShort.birthdate) await savedProfile(page);
+
     /* ---- what Back brings back is what is stored, and what Save writes ---- */
 
     // After Back, Chromium puts the form's controls back the way they were left

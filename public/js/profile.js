@@ -1169,8 +1169,18 @@
       errors.birthdate = 'Add your birthdate so your age can be shown and matched on.';
     } else {
       const age = util.ageFromBirthdate(state.birthdate);
-      if (age === null) errors.birthdate = 'That is not a date we can read. Use the date picker.';
-      else if (age < MIN_AGE) errors.birthdate = 'You have to be ' + MIN_AGE + ' or over to use this app.';
+      if (age === null) {
+        // No age for a date in the past means one over 130 years back. A year
+        // typed as two digits comes out of the box as 0008: read as 1908 it
+        // was an age of 118, which passed and was saved, and read as written
+        // it is one of these. It is a date, and its year is what is wrong.
+        // Comparing with the box's min instead would turn away everyone aged
+        // 120 but on the birthday itself, whom the age check lets in.
+        const born = util.toDate(state.birthdate);
+        errors.birthdate = born && born.getTime() < Date.now()
+          ? 'Please check that year — it puts you over ' + MAX_AGE + '.'
+          : 'That is not a date we can read. Use the date picker.';
+      } else if (age < MIN_AGE) errors.birthdate = 'You have to be ' + MIN_AGE + ' or over to use this app.';
       else if (age > MAX_AGE) errors.birthdate = 'Please check that year — it puts you over ' + MAX_AGE + '.';
     }
 
