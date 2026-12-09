@@ -1323,6 +1323,91 @@ module.exports = {
       endedThenRefused.clean && endedThenRefused.told && endedThenRefused.seen.toasts.length === 1,
       endedThenRefused.detail);
 
+    /* ---- an opener followed after its conversation has ended ---- */
+
+    // Each opener the match burst offers is a link to its own conversation,
+    // `matches.html?m=<match>&draft=<opener>`, and the burst builds it from
+    // what the viewer shares with that one person. Followed once that match
+    // has ended, in another tab or by the other person, the page says the
+    // conversation is not available any more and drops `?m=`, and the draft
+    // used to stay behind for whichever conversation was opened next.
+    // Measured with the opener a real burst offered: it was in the next
+    // conversation's box with Send live, and one Enter sent it to that other
+    // person. Here one link of that shape is followed twice, in a session of
+    // its own because it ends one of the two seeded matches: while its
+    // conversation is there, which shows the link hands an opener over at
+    // all, and again once the match has ended.
+    const OPENER = 'An opener written for Devin and nobody else';
+    const openerAfterEnd = async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      let seen = null;
+      try {
+        await h.signIn(p, ctx.base);
+        await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#match-list .match-row');
+        const ids = await p.evaluate(function () {
+          const idOf = function (name) {
+            const row = Array.prototype.filter.call(document.querySelectorAll('#match-list .match-row'), function (node) {
+              return node.textContent.indexOf(name) !== -1;
+            })[0];
+            return row ? row.dataset.matchId : '';
+          };
+          return { devin: idOf('Devin'), sam: idOf('Sam') };
+        });
+        const link = ctx.base + '/matches.html?m=' + encodeURIComponent(ids.devin) +
+          '&draft=' + encodeURIComponent(OPENER);
+        await p.goto(link, { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#chat:not(.hidden)');
+        const handed = await p.inputValue('#chat-input');
+        await p.evaluate(function (id) {
+          return window.ZC.store.unmatch(id, window.ZC.auth.current.uid);
+        }, ids.devin);
+        await p.goto(link, { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#match-list .match-row');
+        // Read at once: a toast leaves the screen on a timer.
+        const toasts = await p.evaluate(function () {
+          return Array.prototype.map.call(document.querySelectorAll('.toast'), function (node) {
+            return node.textContent.trim();
+          });
+        });
+        await openConversation(p, 'Sam');
+        const box = await p.inputValue('#chat-input');
+        const sendDisabled = await p.isDisabled('#chat-send');
+        // Enter, as the box invites. A send it starts holds Send busy until
+        // the store answers, so this waits that out before reading the store.
+        await p.press('#chat-input', 'Enter');
+        await p.waitForFunction(function () { return !document.getElementById('chat-send').hasAttribute('aria-busy'); });
+        const samHas = await p.evaluate(function (id) {
+          return window.ZC.store.getMessages(id).then(function (list) {
+            return list.map(function (message) { return message.text; });
+          });
+        }, ids.sam);
+        seen = {
+          handed: handed,
+          toasts: toasts,
+          open: (await p.textContent('#chat-peer-name')).trim(),
+          box: box,
+          sendDisabled: sendDisabled,
+          samHas: samHas
+        };
+      } finally {
+        await s.context.close();
+      }
+      return { seen: seen, errors: s.errors.slice() };
+    };
+    const afterEnd = await openerAfterEnd();
+    const ae = afterEnd.seen;
+    t.check('an opener followed after its conversation ended goes into no other conversation: the next one opened has an empty box, and Enter there sends nothing',
+      !!ae && ae.handed === OPENER && ae.toasts.some(function (text) { return /not available any more/.test(text); }) &&
+        ae.box === '' && ae.sendDisabled && ae.samHas.indexOf(OPENER) === -1 && afterEnd.errors.length === 0,
+      (!ae ? 'nothing was read' : (ae.handed !== OPENER
+        ? 'the link handed ' + JSON.stringify(ae.handed) + ' over while its conversation was there, so this tested nothing; '
+        : '') +
+        'in ' + ae.open + ': box ' + JSON.stringify(ae.box) + ', Send ' + (ae.sendDisabled ? 'disabled' : 'live') +
+        ', after Enter it holds ' + JSON.stringify(ae.samHas) + ' | toasts ' + JSON.stringify(ae.toasts)) +
+        (afterEnd.errors.length ? ' | ' + afterEnd.errors.slice(0, 2).join(' | ') : ''));
+
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');
     await openConversation(page, 'Sam');

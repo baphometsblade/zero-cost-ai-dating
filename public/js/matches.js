@@ -87,7 +87,7 @@
     lastDay: null,       // day key of the last separator drawn
     unsubscribe: null,   // teardown for the open conversation's listener
     corpus: null,        // TF-IDF corpus, built lazily for "view profile"
-    draft: null,         // ?draft= text waiting to be placed in the composer
+    draft: null,         // ?draft= text waiting for the composer of the ?m= conversation (see firstViews)
     unsent: Object.create(null), // matchId -> { text, name } of a failed send, kept for that conversation (see giveBack)
     loading: true,
     error: null,
@@ -1481,8 +1481,10 @@
     // A draft handed over by the match burst goes in before anything else can
     // steal the composer. Otherwise, the words of a send to this conversation
     // that failed while it was not the one open (see giveBack). The two never
-    // meet: the draft goes into the first conversation opened, before
-    // anything can have been sent.
+    // meet: a draft is only still waiting when `firstViews` opens the
+    // conversation `?m=` names, the one it was written for, before anything
+    // can have been sent. It used to wait for the first conversation opened,
+    // whichever that was (see firstViews).
     if (state.draft) {
       setComposer(state.draft);
       state.draft = null;
@@ -2058,6 +2060,16 @@
     } else {
       applyPanes();
     }
+    // The opener in `?draft=` came with that `?m=`: the match burst builds it
+    // from what the viewer shares with that one person, and the `openMatch`
+    // above is the one place it may go. When the conversation was not in the
+    // list, because the match was ended in another tab or by the other person
+    // before the link was followed, the draft stayed in `state.draft` for
+    // whichever conversation was opened next. Measured in demo mode: the
+    // opener written for one match was in the next conversation's box with
+    // Send live, and one Enter sent it to that other person. Whether or not it
+    // went in above, it does not outlive the first delivery.
+    state.draft = null;
 
     renderLikes();
   }
