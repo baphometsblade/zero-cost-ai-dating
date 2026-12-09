@@ -100,6 +100,31 @@ module.exports = {
       'read from the right: name ' + shownInPreview(preview.name) + ', bio ' + shownInPreview(preview.bio) +
         (preview.shown ? '' : '; the preview never showed what was typed'));
 
+    // And a bio typed as two lines, one in each direction. The box keeps the
+    // line break, but the preview drew the bio as one paragraph, in the
+    // direction its first line gave the whole of it: under "שלום!", "See you
+    // at the cafe, ok?" had its "?" first, and under "Hi, I am Noa!" the
+    // Hebrew line read from its last clause. Each line is read from the side
+    // its own first letter starts it on, and the box gets back what it held.
+    const TWO_LINE_BIOS = ['שלום!\nSee you at the cafe, ok?', 'Hi, I am Noa!\n' + RTL_TEXT];
+    const previewLines = [];
+    try {
+      for (let i = 0; i < TWO_LINE_BIOS.length; i += 1) {
+        await page.fill('#input-bio', TWO_LINE_BIOS[i]);
+        const shownLines = await page.waitForFunction(function (want) {
+          return document.getElementById('preview-bio').textContent === want;
+        }, TWO_LINE_BIOS[i], { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        previewLines.push(shownLines ? await h.drawnAsWritten(page, '#preview-bio', TWO_LINE_BIOS[i]) : null);
+      }
+    } finally {
+      await page.fill('#input-bio', loaded.bio);
+    }
+    t.check('and a bio typed as two lines, one in each direction, has each line drawn in its own direction in the preview',
+      previewLines.length === TWO_LINE_BIOS.length && previewLines.every(function (drawn) { return !!drawn && drawn.ok; }),
+      'each line read from its own side: ' + previewLines.map(function (drawn) {
+        return drawn && drawn.read.length ? JSON.stringify(drawn.read) : 'not drawn';
+      }).join(', '));
+
     await page.fill('#input-bio', loaded.bio + MARKER);
     await page.click('#save-btn');
     // Anchored, because the edited form reads "Unsaved changes." and /saved/i
