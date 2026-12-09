@@ -959,11 +959,11 @@ module.exports = {
     // the emulator, Enter held for two seconds on Send reset link sent 43
     // reset emails on a desktop and 42 on a phone, where the focus left on
     // <body> had let the repeats press nothing. So Enter is held on Save
-    // account, a button with no guard of its
-    // own, with its save held: five repeats while the save is held, which go
-    // to <body>, then five once the focus is back on the button. The repeats
-    // the page saw are counted, so a Playwright that stopped sending them
-    // could not pass this by sending none.
+    // account, a button with no guard of its own, with its save held: five
+    // repeats while the save is held, which go to <body>, then five once the
+    // focus is back on the button. The repeats the page saw are counted, so a
+    // Playwright that stopped sending them could not pass this by sending
+    // none.
     await page.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(function () { return document.getElementById('input-name').value !== ''; });
     const heldDown = await pressHeld(page, '#save-account', 'store.updateUser', { holdEnter: 5 });
