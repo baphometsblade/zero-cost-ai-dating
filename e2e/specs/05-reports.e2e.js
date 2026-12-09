@@ -187,6 +187,92 @@ module.exports = {
     // No reload here: the block below navigates to matches.html itself, and a fresh
     // document is what drops the injected `reportUser` along with everything else.
 
+    /* ---- a report that settles while a message is still sending ---- */
+
+    // A message and a report each ask before the page is left while they are on
+    // their way, and in firebase mode with no connection both wait for it, so both
+    // can be out at once. Each adding and taking away the one listener for itself
+    // would let the report, settling first, take the question away from the
+    // message still sending, and leaving would lose the message without asking. In
+    // demo mode nothing waits, so the send is held at the facade, the seam the
+    // failure above is injected at, and the report still fails at once.
+    ctx.session.expectConsoleError(/Could not file the report/);
+    await page.evaluate(function () {
+      window.ZC.store.sendMessage = function () { return new Promise(function () {}); };
+    });
+    await page.fill('#chat-input', 'Still on its way.');
+    await page.click('#chat-send');
+    await page.waitForSelector('#chat-send[aria-busy="true"]');
+    await page.click('#chat-menu');
+    await h.clickModalAction(page, 'Report');
+    await page.waitForSelector('.modal-backdrop select.select');
+    await page.selectOption('.modal-backdrop select.select', { index: 1 });
+    await h.clickModalAction(page, 'Send report');
+    // The block is offered once the report has settled.
+    await page.waitForSelector('.modal-backdrop .modal-title');
+    await h.clickModalAction(page, 'Cancel');
+    await page.waitForSelector('.modal-backdrop', { state: 'detached' });
+    ctx.session.expectConsoleError(null);
+    const stillAsked = [];
+    const recordAsked = function (dialog) { stillAsked.push(dialog.type()); };
+    page.on('dialog', recordAsked);
+    try {
+      await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+    } finally {
+      page.off('dialog', recordAsked);
+    }
+    t.check('a report that settles while a message is still sending leaves the page asking before it is left',
+      stillAsked.length === 1 && stillAsked[0] === 'beforeunload', JSON.stringify(stillAsked));
+
+    /* ---- a notice that cannot be said is not a filing that failed ---- */
+
+    // The filing starts first, and the notice that it is waiting for the
+    // connection (ZC.app.whileOffline) second. Both sat in one try, so a
+    // notice that threw had the catch say the report could not be filed while
+    // the filing was still on its way, and that filing's own answer went to
+    // nothing. whileOffline says nothing in demo mode, so its failure is
+    // injected where reportUser asks for it, and the filing goes through.
+    // The page just loaded drops the held send above.
+    await page.waitForSelector('#match-list .match-row');
+    await page.locator('#match-list .match-row').first().click();
+    await page.waitForSelector('#chat:not(.hidden)');
+    await page.evaluate(function () {
+      window.ZC.app.whileOffline = function () { throw new Error('The notice could not be put on the page.'); };
+    });
+    await page.click('#chat-menu');
+    await h.clickModalAction(page, 'Report');
+    await page.waitForSelector('.modal-backdrop select.select');
+    await page.selectOption('.modal-backdrop select.select', { index: 1 });
+    await h.clickModalAction(page, 'Send report');
+    // Read before the dialog is answered: toasts leave on a timer.
+    await page.waitForSelector('.toast-host .toast');
+    const noticeLost = await page.evaluate(function () {
+      const host = document.querySelector('.toast-host');
+      return host ? host.textContent.trim() : '';
+    });
+    const offeredStill = await page.waitForSelector('.modal-backdrop .modal-title', { timeout: 5000 })
+      .then(function () { return true; }, function () { return false; });
+    if (offeredStill) {
+      await h.clickModalAction(page, 'Cancel');
+      await page.waitForSelector('.modal-backdrop', { state: 'detached' });
+    }
+    // What was filed, then withdrawn, so the counts below are about the report
+    // this spec is following.
+    const filedAnyway = await page.evaluate(function () {
+      const store = window.ZC.store;
+      const me = window.ZC.auth.current.uid;
+      return store.getMyReports(me).then(function (list) {
+        const about = list.map(function (report) { return report.about; });
+        return Promise.all(about.map(function (them) { return store.retractReport(me, them); }))
+          .then(function () { return about.length; });
+      });
+    });
+    t.check('a notice that cannot be shown does not make a report that went through read as not filed',
+      /the report has been filed/.test(noticeLost) && !/could not be filed/.test(noticeLost) &&
+        offeredStill && filedAnyway === 1,
+      JSON.stringify(noticeLost) + '; the block ' + (offeredStill ? 'offered' : 'not offered') +
+        '; ' + filedAnyway + ' report(s) stored');
+
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');

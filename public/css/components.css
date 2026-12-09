@@ -907,6 +907,36 @@
   box-shadow: none;
 }
 
+/* Where a report waiting for the connection says so (matches.js, sayHeld and
+   placeHeld): at the foot of the open conversation, above the composer, or at
+   the top of the list. In the page, not over it, where it sat on the composer
+   of a phone: here the messages give up the room it takes and scroll in what
+   is left, and the box is held to a quarter of the conversation and scrolls
+   inside that, so the composer stays where it was for as long as the messages
+   have room to give. In a conversation 320px tall that is a draft of up to
+   four lines. From five, the messages are down to their 32px of padding and
+   the foot of the form goes 7px, then 9px, past the conversation's, where
+   .chat clips it (95%, then 94%, of the form shown), but the text box and Send
+   stay whole and take a press, and neither the press nor typing scrolls the
+   conversation. Without that bound, once the messages had no room left to give
+   (one report about a 40-character name on a 320x460 phone, two reports at
+   320x568, or two and a long draft with the phone held sideways), the box
+   pushed the composer past the conversation's foot, where .chat clips it: Send
+   was cut off (none of it shown at 320x460 or held sideways, 13% of it at
+   320x568, its centre under the page) and a press on the text box went to the
+   page. Empty, it takes no room. */
+.held-notes:empty {
+  display: none;
+}
+
+.chat > .held-notes {
+  flex: 0 0 auto;
+  max-height: 25%;
+  overflow-y: auto;
+  padding: 0 var(--space-4) var(--space-3);
+  background: var(--bg);
+}
+
 /* --------------------------------------------------------------------------
    7. Match list + new matches strip
    -------------------------------------------------------------------------- */

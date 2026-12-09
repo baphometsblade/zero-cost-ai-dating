@@ -517,7 +517,7 @@
    * profile would be created for it: 'live', 'gone' (and then the session is
    * ended here too), or 'unknown' when Firebase could not say. It costs one
    * Auth call (no Firestore read) on an account's first sign-in, and nothing
-   * after.
+   * after, unless a save finds the profile missing (below).
    *
    * A device can still hold a session for an account deleted on another one:
    * its ID token stays good for up to an hour, and the rules let it write its
@@ -525,6 +525,9 @@
    * again, with discovery/{uid}, for a uid nobody can sign in as any more. It
    * did so whenever it read the profile afresh: on a page load, or on coming
    * back online in place of a profile it could not read offline (readAgain).
+   * A page already open did so on its next save, so the store asks too,
+   * through the public accountState, before updateUser builds a missing
+   * users/{uid} (confirmAccount in data-store.js).
    * @param {string} uid the account whose profile is missing
    * @returns {Promise<'live'|'gone'|'unknown'>}
    */
@@ -1418,6 +1421,18 @@
      */
     endingSession: function (ending) {
       endingHere = ending !== false;
+    },
+
+    /**
+     * What Firebase says of the signed-in account `uid`: 'live', 'gone' (the
+     * session is then ended, which sends a guarded page to sign in), or
+     * 'unknown'. The store asks this before it builds a users/{uid} that is
+     * not there; see accountState.
+     * @param {string} uid the account whose document is missing
+     * @returns {Promise<'live'|'gone'|'unknown'>}
+     */
+    accountState: function (uid) {
+      return accountState(uid);
     },
 
     /**

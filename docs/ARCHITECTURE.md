@@ -386,7 +386,10 @@ the forgiving way, a store that could not be read told somebody they had reporte
 called a report still in the queue already removed. The Firestore adapter's `getMyReports`,
 `getSwipes`, `getMatches` and `getMessages` likewise refuse an answer that came from the local
 cache rather than the server, because offline `get()` answers from the cache instead of
-failing.
+failing. So do `deleteAccountData`'s reads, and the read of a conversation's messages that
+`unmatch` and `deleteAccountData` make before they delete its match (`deleteMatchMessages`):
+an empty answer from the cache had the match deleted over messages the rules then leave
+unreadable and undeletable for good.
 
 `writeJson` returns false when the write did not land, and whether a caller must check it
 follows from whether the write can FAIL rather than from taste. A write that GROWS the
@@ -514,9 +517,13 @@ history — `getSwipes(uid)`, one read per swipe ever made, on every deck load, 
 122 for a fresh account and 321 after two hundred swipes. It now asks by key instead:
 swipe ids are derived from the pair, so `swipes where __name__ in [ids]` answers the
 question for ten people at a time and a key query bills what it returns with a floor of
-one. The cost stops depending on the history and becomes the account, the pages walked,
-and one lookup per ten candidates considered — with the swipe lookup moved to LAST among
-the filters, so somebody the mutual age or gender filter excludes is never asked about.
+one. The cost becomes the account, the pages walked, and one lookup per ten candidates
+considered, each billed a read for every swipe it finds or one if it finds none — with the
+swipe lookup moved to LAST among the filters, so somebody the mutual age or gender filter
+or the distance limit excludes is never asked about. This said the cost stopped depending
+on the history. It stopped depending on history the walk no longer reaches; a swipe on
+somebody still among the newest, which is where a deck's swipes land, is read again on
+every load, measured at 127 fresh and 507 after two hundred such swipes.
 
 Ten, because the ceiling here is the ruleset's rather than Firestore's thirty: the swipes
 read rule is evaluated once per value in the list, and 1000 expressions per request is a
@@ -561,7 +568,17 @@ is a document that does not exist; it now goes through `alreadySwiped`, ten at a
 each other open tab of that browser one read of `users/{uid}` (app.js `accountChanged`, a
 `storage` event), so those tabs drop or take up the badge, and put on the theme, without a
 reload. A tab taking the badge up subscribes it again, and pays for its first snapshot as a page
-load does; nothing is read on focus.
+load does; nothing is read on focus. A discovery or profile save tells no other tab. The empty
+deck's "Check again", and the Retry of a deck that could not load, read `users/{uid}` again
+themselves before they rank, one more read a press: against the emulators a press read it three
+times, this re-read, `listCandidates`' own and the budgets'. So they rank with the filters as
+stored, wherever they were changed, along with the profile's age, gender and place, which the
+filters read too because they are mutual, and the block list. The learning stays the page's
+own: in demo mode on Premium, with a learning table saved from another tab, "Check again" kept
+Maya on top at 60% where a reload put Yuki on top at 58%. "Check again" used to rank with the
+copy the page loaded with, and went on saying nobody fits after the filters had been widened,
+or the birthdate corrected, in another tab; and a Retry after a "Check again" made with no
+connection, whose re-read had failed with it, ranked with that copy again.
 
 Midnight is the part that was not only about reads. The roll-over is persisted, through the
 same transaction a bump takes, so three parallel `canSpend` calls each found the same stale
@@ -783,8 +800,11 @@ assume it has a user document.
 
 Cross-page state travels in the URL, not in globals: `matches.html?m=<matchId>&draft=<text>`,
 `profile.html?onboarding=1&next=…`, `auth.html?mode=signup&next=…`. A `next` is only ever
-followed through `safePath`, which keeps it on this site. `history.replaceState` keeps the
-match id current without adding history entries.
+followed through `safePath`, which keeps it on this site. A `draft` only ever goes into the box
+of the conversation its `m` names: when that conversation is not in the list's first delivery,
+the page says so and drops the draft with the `m`, and a list that fails before it delivers
+keeps both for the first delivery of its Try again. `history.replaceState` keeps the match id
+current without adding history entries.
 
 ---
 

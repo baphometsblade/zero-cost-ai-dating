@@ -411,6 +411,52 @@
     return { uid: uid, email: current.email || '', displayName: current.displayName || '' };
   }
 
+  /**
+   * Ask, before updateUser builds a users/{uid} that is not there, whether the
+   * account it is for still exists: auth.js's accountState, which also ends
+   * the session when Firebase says the account is gone, and a guarded page
+   * then leaves for the sign-in page as it does for any session change.
+   * Resolves whenever accountState answers 'live', and when no auth.js is
+   * loaded to ask, as in store-tests/; rejects otherwise, before anything is
+   * written. 'live' is Firebase's answer for an account it still has, and
+   * also what accountState says, without asking, when Firebase has no
+   * session or the session is another account's. The rules then refuse the
+   * write that follows, since only the signed-in owner may write users/{uid},
+   * so nothing is built.
+   *
+   * A device keeps its session for an account deleted on another one: its ID
+   * token stays good for up to an hour, and the rules let it write its own
+   * users/{uid}. auth.js asks this before it creates a profile it reads
+   * afresh, but a page already open saves through updateUser, which built
+   * the deleted account again from missingUserBase. Measured against the
+   * emulators, with Settings open on a second device: switching
+   * notifications off after the first device had deleted the account stored
+   * users/{uid} again, email and name included, and discovery/{uid} with
+   * discoverable true, while the page said "In-app notifications off." and
+   * stayed signed in. A profile save and a theme change did the same. Nobody
+   * can sign in as that uid again, so no session of the app could delete
+   * them.
+   *
+   * An answer that is neither live nor gone (the Auth service out of reach,
+   * say) is no licence either: a deleted account's leftover session is
+   * exactly what would be written back on it. A save then fails like any
+   * other, and can be tried again.
+   * @param {string} uid the document about to be built
+   * @returns {Promise<void>} rejects with code 'zc/account-gone', or
+   *   'unavailable' when Firebase could not say
+   */
+  async function confirmAccount(uid) {
+    const auth = ZC.auth;
+    if (!auth || typeof auth.accountState !== 'function') return;
+    const state = await auth.accountState(uid);
+    if (state === 'live') return;
+    const refused = state === 'gone'
+      ? new Error('This account no longer exists.')
+      : new Error('Firebase could not say whether this account still exists, so it is not built again on a guess.');
+    refused.code = state === 'gone' ? 'zc/account-gone' : 'unavailable';
+    throw refused;
+  }
+
   /** A stand-in doc for a match whose other half is missing from storage. */
   function placeholderUser(uid) {
     return normalizeUser({ uid: uid, displayName: 'Someone' });
@@ -1243,10 +1289,23 @@
         if (candidate.blocked.indexOf(uid) !== -1) return;
         out.push(candidate);
       });
-      out.sort(function (a, b) {
+      const newestFirst = function (a, b) {
         return (Date.parse(b.lastActiveAt || 0) || 0) - (Date.parse(a.lastActiveAt || 0) || 0);
+      };
+      // The cut at `limit` is the deck's places, as the Firestore walk's is, and
+      // it went the same way: to the newest, whatever the engine would do with
+      // them. Given the walk's population, sixty people in New York newer than
+      // five in Portland, it returned the sixty, and the deck the engine ranked
+      // from them was empty. Everyone `takesPlace` refuses still comes back while
+      // there is room, because this adapter leaves eligibility to the engine
+      // (tests/data-store.test.js holds it to that), but behind everyone it
+      // accepts, so never in one of their places.
+      const placed = [];
+      const behind = [];
+      out.sort(newestFirst).forEach(function (candidate) {
+        (!me || takesPlace(me, candidate) ? placed : behind).push(candidate);
       });
-      return out.slice(0, limit);
+      return placed.concat(behind).slice(0, limit).sort(newestFirst);
     },
 
     async getSwipes(uid) {
@@ -1773,6 +1832,36 @@
   }
 
   /**
+   * Whether a candidate may take one of the deck's places: they pass the
+   * mutual gender/age filter above, and the engine's distance filter does not
+   * drop them.
+   *
+   * Distance used to stay with the engine, and it was the one filter the deck
+   * could not leave there: both adapters stop at `limit` candidates, and the
+   * engine drops a hard fail without anything taking its place. So the places
+   * went to whoever was newest, near or far. Measured against the emulator
+   * under the real rules: a viewer in Portland with a 50 km limit, sixty
+   * eligible people in New York active more recently than five in Portland.
+   * The walk returned the sixty, the engine dropped all sixty, and the deck
+   * said "You have seen every profile that fits your filters" while the five
+   * were on the page it had just read. "Check again" returned the same sixty,
+   * because nobody hidden this way is ever swiped.
+   *
+   * The engine is asked, rather than copied here as the gender/age filter is,
+   * so the two cannot disagree about who is too far. Without it, distance stays
+   * with the engine as it did before; dashboard.js, the one caller of
+   * `listCandidates`, does not start without it.
+   * @param {Object} me the viewer
+   * @param {Object} candidate the person considered
+   * @returns {boolean} true when neither filter rules them out
+   */
+  function takesPlace(me, candidate) {
+    if (!mutuallyEligible(me, candidate)) return false;
+    const engine = ZC.matching;
+    return !(engine && typeof engine.tooFar === 'function' && engine.tooFar(me, candidate));
+  }
+
+  /**
    * Validate and shape a user report. Throws on anything malformed so a bad
    * report never reaches storage in either adapter.
    * @param {string} fromUid the reporter
@@ -1896,8 +1985,9 @@
    * holds only what this page has read or written itself. Measured against the
    * emulator with the network disabled: a filed report, five swipes and a match,
    * none of them read by this client before, all came back as nothing at all.
-   * For a list whose emptiness somebody is shown as a fact, that answer has to
-   * be a failure.
+   * For a list whose emptiness somebody is shown as a fact, or that account
+   * deletion takes for everything there is to delete, that answer has to be a
+   * failure.
    * @param {Object} snap a QuerySnapshot
    * @param {string} what what was being read, for the error
    * @returns {Object} the same snapshot, when it came from the server
@@ -1957,7 +2047,12 @@
 
   async function deleteMatchMessages(matchRef) {
     for (;;) {
-      const snap = await matchRef.collection('messages').limit(200).get();
+      // The server's answer, never the cache's (see fromServer). An empty
+      // answer from the cache had the caller delete the match over messages
+      // this page had never read, and firestore.rules leaves messages under a
+      // deleted match unreadable and undeletable for good. unmatch and account
+      // deletion both read the conversation here.
+      const snap = fromServer(await matchRef.collection('messages').limit(200).get(), 'This conversation');
       if (snap.empty) return;
       await batchDelete(snap.docs.map(function (doc) { return doc.ref; }));
       if (snap.size < 200) return;
@@ -2540,8 +2635,11 @@
    *
    * `listCandidates` used to read the whole history too, and this comment used
    * to defend it — "it cannot do that one id at a time". It can, and it now
-   * does: `alreadySwiped` asks by derived key, ten at a time, so the deck's bill
-   * stopped growing with the history behind it as well.
+   * does: `alreadySwiped` asks by derived key, ten at a time, so the deck no
+   * longer reads the history behind it. Not that its bill stopped growing, as
+   * this said: a swipe on somebody still among the newest is found, and billed,
+   * again on every load, and that is where a deck's swipes land
+   * (`store-tests/specs/18-deck-cost.store.js` measures it).
    *
    * And so does this, which that paragraph used to imply and the code did not:
    * it went on asking one `get` per liker after the deck had moved to batches.
@@ -2986,6 +3084,9 @@
       const save = function (stamped) {
         return db().runTransaction(async function (tx) {
           const snap = await tx.get(ref);
+          // Built again only for an account that still exists. A save into a
+          // document that is there asks Firebase nothing.
+          if (!snap.exists) await confirmAccount(uid);
           const base = snap.exists ? snap.data() || {} : missingUserBase(uid);
           const merged = normalizeUser(deepMerge(base, patch || {}));
           merged.uid = String(uid);
@@ -3075,11 +3176,11 @@
       const me = await firestoreAdapter.getUser(uid);
       const myBlocks = me ? me.blocked : [];
 
-      // Everyone recently active can be ineligible (already swiped, or failing
-      // the mutual filters), so a single newest-first slice would eventually
-      // report an empty deck while older eligible profiles still exist. Walk
-      // the collection with a cursor until the deck is full, the collection is
-      // exhausted, or a hard scan cap is hit.
+      // Everyone recently active can be ineligible (already swiped, failing
+      // the mutual filters, or out of reach), so a single newest-first slice
+      // would eventually report an empty deck while older eligible profiles
+      // still exist. Walk the collection with a cursor until the deck is full,
+      // the collection is exhausted, or a hard scan cap is hit.
       const out = [];
       const seen = {};
       let cursor = null;
@@ -3150,9 +3251,10 @@
           const candidate = docToUser(doc);
           if (!candidate) return;
           // Cheap mutual gender/age pre-filters (same semantics as the
-          // engine's hard filters) so ineligible profiles do not use up the
-          // page budget; distance and the rest stay with the engine.
-          if (me && !mutuallyEligible(me, candidate)) return;
+          // engine's hard filters) and the engine's own distance filter, so
+          // ineligible profiles do not use up the page budget or the deck's
+          // places; the rest stay with the engine. See `takesPlace`.
+          if (me && !takesPlace(me, candidate)) return;
           shortlist.push(candidate);
         });
 
@@ -3883,7 +3985,29 @@
       // needed to retry always survives, and deleting an already-deleted
       // document succeeds, so a second run finishes what the first started.
       // `settings.js` tells the user exactly that, in those words.
-      const reports = await db().collection('reports').where('from', '==', uid).get();
+      //
+      // Every read here is the server's, through fromServer. With no
+      // connection a query does not fail: it answers from this page's cache,
+      // which holds only what a listener on the page happens to hold.
+      // Measured against the emulators, with Settings open and the connection
+      // gone: the reports, the swipes and the likes aimed at the account came
+      // back empty, and the matches came back as the one match the nav badge
+      // listens to, with none of its messages. So the purge deleted that match
+      // and the account's two documents and nothing else, none of it reaching
+      // the server until the connection came back; then Auth deleted the
+      // account, and Settings said "Your account and its data have been
+      // deleted." over its own swipe, the like aimed at it, its filed report
+      // and the conversation's message, stranded under the deleted match. An
+      // answer from the cache now fails the purge like any other failed read:
+      // the first read fails before anything is deleted, and a read the server
+      // does not answer later in the walk stops it there, for a retry. A write
+      // in flight when the connection goes waits for it instead: the SDK holds
+      // the write, and the walk goes on once the connection is back. Measured
+      // in a browser against the emulators, with the connection gone for six
+      // seconds while the reports were being deleted, and again while a
+      // conversation's messages were: the button said "Deleting…" until it
+      // came back, and then the whole account was deleted.
+      const reports = fromServer(await db().collection('reports').where('from', '==', uid).get(), 'Your reports');
       await batchDelete(reports.docs.map(function (doc) { return doc.ref; }));
 
       // Swipes in both directions: the ones this account made, and the likes
@@ -3915,18 +4039,19 @@
         swipes.where('to', '==', uid).where('action', 'in', ['like', 'super'])
       ];
       for (let q = 0; q < queries.length; q += 1) {
-        const snap = await queries[q].get();
+        const what = q === 0 ? 'Your swipes' : 'The likes aimed at you';
+        const snap = fromServer(await queries[q].get(), what);
         try {
           await batchDelete(snap.docs.map(function (doc) { return doc.ref; }));
         } catch (err) {
           if (q === 0 || !isPermissionDenied(err)) throw err;
-          const again = await queries[q].get();
+          const again = fromServer(await queries[q].get(), what);
           await batchDelete(again.docs.map(function (doc) { return doc.ref; }));
         }
       }
 
       // Every match this account is in, messages first (see unmatch).
-      const matches = await db().collection('matches').where('users', 'array-contains', uid).get();
+      const matches = fromServer(await db().collection('matches').where('users', 'array-contains', uid).get(), 'Your matches');
       for (let i = 0; i < matches.docs.length; i += 1) {
         await deleteMatchMessages(matches.docs[i].ref);
         await matches.docs[i].ref.delete();

@@ -15,6 +15,17 @@
    spent again every time somebody opens the deck, against 50,000 a day for the
    whole deployment.
 
+   "Flat" held only for where that measurement put the history. Its swipes,
+   like check 2's below, were on people outside the pool, which proves the
+   history itself is no longer read and proves nothing else. A deck's swipes
+   land on the people it dealt, the most recently active, which is where the
+   walk starts, and each of them is read again on every load while they stay
+   among the newest: once for the swipe the lookup finds, and as part of every
+   page more the walk reads to get past them. Measured the same way, a deck of
+   60 against 300: **127 fresh, 187 after sixty such swipes, 367 after 120,
+   507 after 200**. The README said 127 whatever the history; section 10 pins
+   what it does cost.
+
    This is the same defect `specs/09-read-cost.store.js` exists for, in the
    same file, two functions apart. `getLikesReceived` had it and was fixed;
    `listCandidates` had it and the comment above it argued it could not be —
@@ -37,9 +48,9 @@
         honoured. A cost check alone passes against a function returning
         nothing, so the correctness checks come first and the cost checks carry
         a floor.
-     2. The bill does not grow with the history behind it. This is the check
-        the file exists for, and it is a scaling property rather than a number
-        because a number ages into a lie.
+     2. The bill does not grow with the history behind it, where the walk no
+        longer reaches. This is the check the file exists for, and it is a
+        scaling property rather than a number because a number ages into a lie.
      3. The lookups are batched — sixty people cost six reads, not sixty.
      4. Only the room the deck has left is asked about.
      5. Somebody the mutual filters exclude is never asked about at all, which
@@ -48,6 +59,17 @@
         excludes, which is a separate thing and needs its own swipes to prove.
         An SDK with no `FieldPath.documentId` takes the same fallback and now
         says so as well; it used to be the one way in that said nothing.
+   7-9. The exclusion through the fallback, and the deck and its fallback
+        under the real rules, paging past people already swiped on.
+    10. The history where it does land costs, and exactly this much: a read
+        for each swipe the walk finds ahead of the deck, a page for every page
+        of them, and nothing once those people are behind it.
+    11. The deck's places go to people in reach. Distance was left to the
+        engine, which drops a hard fail without putting anybody in its place,
+        so a page of newer people out of reach used to be the whole deck.
+    12. A deck too sparse to fill reads on, and asks about the people in
+        reach on each page as it reads it, ten at a time: a page holding more
+        than ten of them costs more than one lookup.
    ========================================================================== */
 'use strict';
 
@@ -66,7 +88,7 @@ const PAGE = 60;
 const BATCH = 10;
 
 module.exports = {
-  title: 'A deck load does not cost more the longer you have used the app',
+  title: 'A deck load pays for what it walks past, not for the history behind it',
 
   async run(t, k) {
     const me = 'deck-me';
@@ -128,7 +150,8 @@ module.exports = {
 
     // A history of swipes on people who are NOT in the pool. That is the whole
     // point: the deck it produces is identical, so anything the second
-    // measurement costs above the first is the history and nothing else.
+    // measurement costs above the first is the history and nothing else. It is
+    // also not where a deck's history goes; section 10 measures that.
     async function addHistory(from, count) {
       const swipes = [];
       for (let i = from; i < from + count; i += 1) {
@@ -512,5 +535,208 @@ module.exports = {
       switchedAfter >= 2 && Array.isArray(switched)
         && k.same(uidsOf(switched), walk.slice(0, 10).concat(walk.slice(65), shown).sort()),
       switchedAfter + ' indexed attempt(s); ' + listed(switched));
+
+    /* ---- 10. the history where it does land ---------------------------- */
+
+    // Check 2's history is on people outside the pool, which is what lets it
+    // prove the history itself is no longer read; it is not where a deck's
+    // history goes. Somebody's swipes land on the people their decks dealt, the
+    // most recently active, and that is where the walk starts. Each of them is
+    // asked about again on every load while they stay among the newest, and
+    // the key query bills the swipe it finds; once they fill a page, that page
+    // is read again on every load as well. The README said this bill was flat
+    // at 127 whatever the history. At the app's deck of sixty against three
+    // hundred it is 127 fresh, then 187, 367 and 507 after sixty, 120 and 200
+    // such swipes; here, the same thing in this file's numbers.
+    //
+    // A collection of its own, two pages of people and nothing else, so every
+    // read is a term in the arithmetic. Nothing above uses this project again.
+    await k.env.clearFirestore();
+    const regular = 'deck-regular';
+    const recent = [];
+    for (let i = 0; i < 2 * PAGE; i += 1) recent.push('deck-recent-' + String(i).padStart(3, '0'));
+    await k.admin.set('users', regular, k.h.userDoc(regular));
+    await k.admin.setMany('discovery', recent.map(function (them, i) {
+      return {
+        id: them,
+        data: k.h.discoveryDoc(them, { lastActiveAt: new Date(Date.UTC(2026, 2, 1) + i * 60000).toISOString() })
+      };
+    }));
+    const newest = recent.slice().reverse();
+    const dealt = function (list) { return list.map(function (u) { return u.uid; }); };
+
+    // A deck load, then a pass on every card it dealt, as the deck records them,
+    // until a page of the newest has been swiped; then one load more.
+    const rounds = PAGE / LIMIT;
+    const loads = [];
+    for (let round = 0; round <= rounds; round += 1) {
+      const load = await measure(function () { return k.store.listCandidates(regular, { limit: LIMIT }); });
+      k.ctx.drainWarnings();
+      loads.push(load);
+      if (round === rounds) break;
+      await k.admin.setMany('swipes', load.value.map(function (u) {
+        return { id: regular + '_' + u.uid, data: k.h.swipeDoc(regular, u.uid, 'pass') };
+      }));
+    }
+
+    t.check('each deck after one swiped through is the next ' + LIMIT + ' most recently active, none of them seen',
+      loads.every(function (load, round) {
+        return k.same(dealt(load.value), newest.slice(round * LIMIT, (round + 1) * LIMIT));
+      }),
+      loads.map(function (load) { return load.value.length + ' from ' + (load.value[0] || {}).uid; }).join(', '));
+
+    const early = loads.slice(0, rounds);
+    t.check('each swipe still among the newest costs a read on every load, for the lookup that finds it',
+      early.every(function (load, round) { return load.reads === expected + round * LIMIT; }),
+      early.map(function (load) { return load.reads; }).join(', ') + ' read(s) after ' +
+      early.map(function (load, round) { return round * LIMIT; }).join(', ') + ' swipes: ' + expected +
+      ', and one more for each swipe the lookups find');
+
+    t.check('and once they fill a page, the page as well: two reads for each of the ' + PAGE,
+      loads[rounds].reads === expected + PAGE + PAGE,
+      loads[rounds].reads + ' read(s) after ' + PAGE + ' swipes: ' + expected + ', ' + PAGE +
+      ' for the swipes the lookups find, and ' + PAGE + ' for the page the walk reads to get past them');
+
+    // The same history with those people gone quiet: re-stamped as the oldest
+    // in the collection, and nothing else changed. The walk now meets the people
+    // nobody has swiped on first, and the swipes sit where check 2's do.
+    await k.admin.setMany('discovery', newest.slice(0, PAGE).map(function (them, i) {
+      return {
+        id: them,
+        data: k.h.discoveryDoc(them, { lastActiveAt: new Date(Date.UTC(2025, 0, 1) + i * 60000).toISOString() })
+      };
+    }));
+    const quiet = await measure(function () { return k.store.listCandidates(regular, { limit: LIMIT }); });
+    k.ctx.drainWarnings();
+
+    t.check('and the same ' + PAGE + ' swipes cost nothing once those people are no longer among the newest',
+      quiet.reads === expected && k.same(dealt(quiet.value), newest.slice(PAGE, PAGE + LIMIT)),
+      quiet.reads + ' read(s), what a fresh account pays, for a deck starting at ' + (quiet.value[0] || {}).uid);
+
+    /* ---- 11. the deck's places go to people in reach ------------------- */
+
+    // The walk stops at LIMIT, and it counted everybody the mutual gender/age
+    // filter let through, wherever they were. Distance was the engine's, and the
+    // engine drops a hard fail without putting anybody in its place, so a viewer
+    // whose limit ruled out the newest people got a deck made of them, and then
+    // nothing. Measured at the app's sixty under the real rules: a viewer in
+    // Portland with a 50 km limit, sixty eligible people in New York active more
+    // recently than five in Portland, and an empty deck that said "You have seen
+    // every profile that fits your filters" with the five on the page the walk
+    // had just read. "Check again" dealt the same sixty.
+    //
+    // Here, twice LIMIT in New York, newest, and five in Portland. And two more
+    // for the engine's rule rather than this file's: one 25 km out whose own
+    // limit is 10 km, whom the engine drops because the tighter limit counts,
+    // and one with no location, whom distance never rules out.
+    await k.env.clearFirestore();
+    const local = 'deck-local';
+    const newYork = { label: 'New York, NY', lat: 40.71, lng: -74.01 };
+    const away = [];
+    for (let i = 0; i < 2 * LIMIT; i += 1) away.push('deck-away-' + String(i).padStart(2, '0'));
+    const around = [0, 1, 2, 3, 4].map(function (i) { return 'deck-around-' + i; });
+    const strict = 'deck-strict';
+    const unplaced = 'deck-unplaced';
+    function placedAt(uid, minute, profile, preferences) {
+      const base = k.h.discoveryDoc(uid);
+      return {
+        id: uid,
+        data: k.h.discoveryDoc(uid, {
+          lastActiveAt: new Date(Date.UTC(2026, 3, 1) + minute * 60000).toISOString(),
+          profile: Object.assign({}, base.profile, profile),
+          preferences: Object.assign({}, base.preferences, preferences)
+        })
+      };
+    }
+    await k.admin.set('users', local, k.h.userDoc(local, {
+      preferences: Object.assign({}, k.h.userDoc(local).preferences, { maxDistanceKm: 50 })
+    }));
+    await k.admin.setMany('discovery', away.map(function (uid, i) {
+      return placedAt(uid, 100 + i, { location: newYork });
+    }).concat(around.map(function (uid, i) {
+      return placedAt(uid, i);
+    }), [
+      placedAt(strict, 10, { location: { label: 'Hillsboro, OR', lat: 45.52, lng: -123.0 } }, { maxDistanceKm: 10 }),
+      placedAt(unplaced, 11, { location: null })
+    ]));
+
+    const localDoc = await k.store.getUser(local);
+    const reach = await measure(function () { return k.store.listCandidates(local, { limit: LIMIT }); });
+    k.ctx.drainWarnings();
+    const inReach = around.concat([unplaced]);
+
+    t.check('a page of newer people out of reach does not take the deck\'s places from the people in it',
+      k.same(uidsOf(reach.value), inReach.slice().sort()),
+      k.show(uidsOf(reach.value)));
+
+    // What dashboard.js does with the answer.
+    const engine = k.ctx.ZC.matching;
+    const ranked = engine.rankCandidates(localDoc, reach.value, {
+      corpus: engine.buildCorpus(reach.value.concat([localDoc])),
+      now: new Date().toISOString()
+    });
+    t.check('and the engine keeps everybody the walk hands it, so the deck is not the empty one',
+      reach.value.length > 0 && ranked.length === reach.value.length,
+      ranked.length + ' of the ' + reach.value.length + ' handed over reach the deck');
+
+    const onPage = away.length + around.length + 2;
+    t.check('and nobody out of reach is asked about',
+      reach.reads === 1 + onPage + Math.ceil(inReach.length / BATCH),
+      reach.reads + ' read(s) in ' + reach.calls + ' get(s), where users/' + local + ', the one page of ' +
+      onPage + ' and ' + Math.ceil(inReach.length / BATCH) + ' lookup(s) for the ' + inReach.length +
+      ' in reach are ' + (1 + onPage + Math.ceil(inReach.length / BATCH)) + ' in ' +
+      (2 + Math.ceil(inReach.length / BATCH)) + '. Handing the places to the newest made it ' +
+      (1 + onPage + Math.ceil(LIMIT / BATCH)) + ', asking about ' + LIMIT + ' people the engine then dropped');
+
+    /* ---- 12. what a deck too sparse to fill pays ----------------------- */
+
+    // With fewer people in reach than the deck has places, the walk reads on,
+    // to the end of the collection or, at the app's sixty, to its scan cap, and
+    // asks about the people each page holds in reach as it reads that page, ten
+    // at a time. The README said such a load costs the cap "plus a lookup for
+    // each page that held anyone in reach". That holds while no page holds more
+    // than ten: twenty in reach through 2,000 people, sixteen of them on
+    // thirteen of the pages the walk reads, cost 1,574. At the app's sixty,
+    // sixteen, twenty-five and fifty-nine in reach, all on the walk's first
+    // page, cost 1,563, 1,564 and 1,567, where that gave 1,562 each time, and
+    // fifteen on the first page with three on the second cost 1,564.
+    //
+    // Here, two pages, everybody on them in New York but eleven on the first,
+    // of PAGE, and three on the second and last, of fifty. Eleven because it is
+    // the fewest that are more than ten: asked about eleven or more at a time,
+    // they would cost one lookup, while check 3's twenty people cost two for
+    // any batch from ten to nineteen. With the batch at eleven, this is the one
+    // check in the store suite that fails.
+    await k.env.clearFirestore();
+    const sparse = 'deck-sparse';
+    await k.admin.set('users', sparse, k.h.userDoc(sparse, {
+      preferences: Object.assign({}, k.h.userDoc(sparse).preferences, { maxDistanceKm: 50 })
+    }));
+    const lastPage = 50;
+    const firstNear = [];
+    for (let i = 0; i < 11; i += 1) firstNear.push(5 * i);
+    const lastNear = [PAGE + 10, PAGE + 25, PAGE + 40];
+    const thinNear = [];
+    const thinDocs = [];
+    // Rank 0 is the newest, so the walk's first page is ranks 0 to PAGE - 1.
+    for (let rank = 0; rank < PAGE + lastPage; rank += 1) {
+      const uid = 'deck-sparse-' + String(rank).padStart(3, '0');
+      const near = firstNear.indexOf(rank) !== -1 || lastNear.indexOf(rank) !== -1;
+      if (near) thinNear.push(uid);
+      thinDocs.push(placedAt(uid, 1000 - rank, near ? {} : { location: newYork }));
+    }
+    await k.admin.setMany('discovery', thinDocs);
+
+    const thin = await measure(function () { return k.store.listCandidates(sparse, { limit: LIMIT }); });
+    k.ctx.drainWarnings();
+    const thinLookups = Math.ceil(firstNear.length / BATCH) + Math.ceil(lastNear.length / BATCH);
+    const thinExpected = 1 + PAGE + lastPage + thinLookups;
+    t.check('a deck too sparse to fill deals everybody in reach on the pages it reads, for a lookup per ten of them, or part of ten, on each page',
+      k.same(uidsOf(thin.value), thinNear.slice().sort()) && thin.reads === thinExpected,
+      thin.value.length + ' of the ' + thinNear.length + ' in reach dealt; ' + thin.reads + ' read(s) in ' + thin.calls +
+      ' get(s), where users/' + sparse + ', the pages of ' + PAGE + ' and ' + lastPage + ', and ' + thinLookups +
+      ' lookups for the ' + firstNear.length + ' and the ' + lastNear.length + ' in reach on them are ' + thinExpected +
+      ' in ' + (3 + thinLookups) + '. A lookup for each page that held anyone would make it ' +
+      (1 + PAGE + lastPage + 2) + ', and so would one for every ten in reach over the whole walk');
   }
 };

@@ -25,7 +25,9 @@
    when the projection began publishing only the interests in its vocabulary
    (`ZC.INTEREST_BY_SLUG`), which is what firestore.rules accepts there. Left
    out, the store would publish whatever the private profile held, and every
-   spec would be evidence about a branch no page takes.
+   spec would be evidence about a branch no page takes. The matching engine,
+   public/js/matching-engine.js, is loaded after the store, as the deck page
+   loads it, for the same reason: the candidate walk asks it who is too far.
 
    The IIFE returns early if ZC.store already exists and `require` caches, so
    the store is loaded once per process and every spec shares it. Specs
@@ -213,6 +215,13 @@ function createContext() {
   ZC.firebase = { db: db };
 
   require(path.join(PUBLIC_JS, 'data-store.js'));
+  // ...and the matching engine after it, in the order dashboard.html loads the
+  // two. The candidate walk asks the engine who is too far (`takesPlace`), and
+  // without it walks as it used to, handing the deck's places to people the
+  // engine then drops (specs/18-deck-cost.store.js, section 11). Specs 04 and
+  // 06 require the engine too, but part-way through a run, and a global that
+  // arrives part-way through makes a deck load depend on which specs ran first.
+  require(path.join(PUBLIC_JS, 'matching-engine.js'));
 
   // A failed usage write is a console.warn and an optimistic return value by
   // design — which means a check that only looked at what bumpUsage *returned*

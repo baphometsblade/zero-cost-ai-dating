@@ -75,7 +75,8 @@
     input: document.getElementById('chat-input'),
     send: document.getElementById('chat-send'),
     count: document.getElementById('chat-count'),
-    status: document.getElementById('chat-status')
+    status: document.getElementById('chat-status'),
+    held: null           // where held reports say they are waiting: made by sayHeld on first use, and kept where the person is by placeHeld
   };
 
   const state = {
@@ -86,11 +87,12 @@
     lastDay: null,       // day key of the last separator drawn
     unsubscribe: null,   // teardown for the open conversation's listener
     corpus: null,        // TF-IDF corpus, built lazily for "view profile"
-    draft: null,         // ?draft= text waiting to be placed in the composer
+    draft: null,         // ?draft= text waiting for the composer of the ?m= conversation (see firstViews)
     unsent: Object.create(null), // matchId -> { text, name } of a failed send, kept for that conversation (see giveBack)
     loading: true,
     error: null,
     sending: false,
+    asking: 0,           // sends and reports still on their way, each asking before the page is left (see startAsking)
     firstPaint: true,    // suppresses "new message" announcements on open
     gotFirst: false,     // whether the live list has delivered at least once
     ended: false,        // the open conversation was ended by the other side
@@ -268,6 +270,38 @@
     // screen and the newest message under the tab bar. The heading is only
     // hidden from sight — the page keeps its h1 for a screen reader.
     if (dom.pageHead) dom.pageHead.classList.toggle('sr-only', !wide && open);
+    placeHeld();
+  }
+
+  /**
+   * Put the box a held report says it is waiting in (see sayHeld) where the
+   * person is: in the open conversation, between its messages and its
+   * composer, and at the top of the list while no conversation is open. In
+   * the conversation it takes its height from the messages, which scroll
+   * above it, and components.css holds it to a quarter of the conversation,
+   * where it scrolls itself, so the header and the composer stay where they
+   * were for as long as the messages have room to give: in a conversation
+   * 320px tall, a draft of up to four lines. Past that the foot of the
+   * composer goes 7 to 9px past the conversation's, where .chat clips it,
+   * and the text box and Send stay whole and take a press. Left in the
+   * conversation, it would go out of sight with it on a phone, where Back
+   * hides the conversation, while the report still waits. Called by
+   * applyPanes, so it follows the panes.
+   * @returns {void}
+   */
+  function placeHeld() {
+    const box = dom.held;
+    if (!box) return;
+    if (state.active && dom.chat && dom.form && dom.form.parentNode === dom.chat) {
+      if (box.parentNode !== dom.chat || box.nextSibling !== dom.form) dom.chat.insertBefore(box, dom.form);
+      return;
+    }
+    if (!dom.listPane) return;
+    // After the pane's own heading, which is only there for a screen reader.
+    const heading = document.getElementById('list-heading');
+    const after = heading && heading.parentNode === dom.listPane ? heading : null;
+    if (box.parentNode === dom.listPane && box.previousSibling === after) return;
+    dom.listPane.insertBefore(box, after ? after.nextSibling : dom.listPane.firstChild);
   }
 
   /* ------------------------------------------------------------------------
@@ -1134,20 +1168,44 @@
    * The bubble says 'Sending…' meanwhile. The question lasts until the whole
    * send has finished, which is a little longer than the message: the
    * conversation's preview and the other side's unread count are written after
-   * it, and leaving in between loses those. Browsers show their own wording;
-   * all this can do is ask for the prompt.
+   * it, and leaving in between loses those. A report is held the same way, and
+   * asks the same question while it is (see reportUser). Browsers show their
+   * own wording; all this can do is ask for the prompt.
    *
-   * sendMessage adds it for the length of a send and takes it away after,
-   * because a page with a `beforeunload` listener is never kept in Firefox's
-   * back-forward cache, and this page is built to be restored from it (see the
-   * `pageshow` handler). The app leaving the page itself takes it away too
-   * (see the `zc:leaving` handler in `wire`).
+   * startAsking adds it for the length of a send or a report and stopAsking
+   * takes it away after, because a page with a `beforeunload` listener is
+   * never kept in Firefox's back-forward cache, and this page is built to be
+   * restored from it (see the `pageshow` handler). The app leaving the page
+   * itself takes it away too (see the `zc:leaving` handler in `wire`).
    * @param {BeforeUnloadEvent} event the page is about to be left
    * @returns {void}
    */
   function askBeforeLeaving(event) {
     event.preventDefault();
     event.returnValue = '';
+  }
+
+  /**
+   * Ask before the page is left from now until the matching stopAsking. A send
+   * and a report each ask, and both can be on their way at once: with no
+   * connection each waits for it while the page goes on being used. Each adding
+   * and taking away the one listener for itself would let whichever finished
+   * first take the question away from the other, so they are counted, and the
+   * listener goes with the last of them.
+   * @returns {void}
+   */
+  function startAsking() {
+    state.asking += 1;
+    window.addEventListener('beforeunload', askBeforeLeaving);
+  }
+
+  /**
+   * A send or a report that asked with startAsking has finished, whichever way.
+   * @returns {void}
+   */
+  function stopAsking() {
+    state.asking = Math.max(0, state.asking - 1);
+    if (!state.asking) window.removeEventListener('beforeunload', askBeforeLeaving);
   }
 
   /**
@@ -1231,7 +1289,7 @@
     if (!text) return;
 
     state.sending = true;
-    window.addEventListener('beforeunload', askBeforeLeaving);
+    startAsking();
     setComposer('');
     if (dom.send) {
       dom.send.disabled = true;
@@ -1252,7 +1310,7 @@
       giveBack(match, text);
     } finally {
       state.sending = false;
-      window.removeEventListener('beforeunload', askBeforeLeaving);
+      stopAsking();
       if (dom.send) dom.send.removeAttribute('aria-busy');
       syncComposer();
     }
@@ -1428,8 +1486,10 @@
     // A draft handed over by the match burst goes in before anything else can
     // steal the composer. Otherwise, the words of a send to this conversation
     // that failed while it was not the one open (see giveBack). The two never
-    // meet: the draft goes into the first conversation opened, before
-    // anything can have been sent.
+    // meet: a draft is only still waiting when `firstViews` opens the
+    // conversation `?m=` names, the one it was written for, before anything
+    // can have been sent. It used to wait for the first conversation opened,
+    // whichever that was (see firstViews).
     if (state.draft) {
       setComposer(state.draft);
       state.draft = null;
@@ -1771,6 +1831,33 @@
   }
 
   /**
+   * Show that a report is waiting for the connection: ZC.app.whileOffline's
+   * `place` for the notice it makes (see reportUser). The notice used to go in
+   * the toast host, over the page, and with no timer it stayed on whatever was
+   * under it for as long as the connection was gone. Measured against the
+   * emulators with the browser offline: on a 390x844 phone that was the
+   * composer, so the box could not be pressed and Send could not be clicked,
+   * and with the conversation's menu open, four of its five buttons; at
+   * 800x1000, the menu's own button. In the page, it takes room of its own
+   * and covers nothing. The messages give up the room, so a conversation that
+   * was at its newest message is kept there. The notice is moved with the
+   * panes and has no role of its own, so the status line says it. That line
+   * is outside both panes: inside the conversation's, which a phone hides
+   * while the list shows, a notice shown again at the top of the list was
+   * said to no screen reader.
+   * @param {HTMLElement} notice the notice whileOffline made
+   * @returns {void}
+   */
+  function sayHeld(notice) {
+    if (!dom.held) dom.held = el('div', { class: 'held-notes stack stack-sm', attrs: { id: 'held-notes' } });
+    const pinned = !!state.active && isNearBottom();
+    dom.held.appendChild(notice);
+    placeHeld();
+    if (pinned) scrollToBottom();
+    announce(notice.textContent);
+  }
+
+  /**
    * Report the other person: a reason picker, optional detail, and a clear
    * note that the report is kept for review. Offers block-and-unmatch after.
    * @param {Object} match the active MatchView
@@ -1818,8 +1905,37 @@
     });
     if (choice !== 'send') return;
 
+    // The dialog has closed by now, and in firebase mode with no connection the
+    // filing does not settle: the SDK holds the write in this page's memory
+    // until the server takes it, as it does a message. Measured against the
+    // emulators with the browser offline, nothing on the page changed for as
+    // long as the connection was gone, 40 seconds in one run: no toast, no
+    // offer to block, nothing in the status line. Leaving asked nothing and
+    // threw the report away, and nothing ever said it had not been filed;
+    // staying, it was filed about 60 ms after the connection came back. So the
+    // report asks before the page is left for as long as it is on its way, as a
+    // held message does, and says what it is waiting for while the browser is
+    // offline, in the page rather than over it (see sayHeld). The browser's
+    // word is all the page has on the connection: with the server out of reach
+    // and the browser saying it is online, nothing is said, and leaving still
+    // asks.
+    startAsking();
     try {
-      const filed = await ZC.store.reportUser(state.me.uid, match.otherUid, select.value, details);
+      const filing = ZC.store.reportUser(state.me.uid, match.otherUid, select.value, details);
+      // The notice is not the filing. It sat in this try with nothing of its
+      // own around it, so a notice that threw had the catch below say the
+      // report could not be filed while the filing was still on its way, and
+      // left the filing's own answer with nothing to hear it. Its failure is
+      // only logged, and the filing is awaited whatever became of it.
+      try {
+        if (ZC.app && typeof ZC.app.whileOffline === 'function') {
+          ZC.app.whileOffline(filing, 'You are offline. Your report about ' + name +
+            ' is waiting for the connection to come back. Keep this page open until it is filed.', sayHeld);
+        }
+      } catch (noticeErr) {
+        console.warn('[zc] Could not say that the report is waiting for the connection.', noticeErr);
+      }
+      const filed = await filing;
       toast(filed && filed.duplicate
         ? 'You already reported ' + name + ' — it is in the review queue.'
         : 'Thanks — the report has been filed.', 'success');
@@ -1833,6 +1949,8 @@
       // on a refused write too.
       console.error('[zc] Could not file the report.', err);
       toast('The report could not be filed, but you can still block them.', 'error');
+    } finally {
+      stopAsking();
     }
 
     // Most people who report also want distance; offer it without forcing it.
@@ -1959,6 +2077,17 @@
     } else {
       applyPanes();
     }
+    // The opener in `?draft=` came with that `?m=`: the match burst builds it
+    // from what the viewer shares with that one person, and the `openMatch`
+    // above is the one place it may go. When the conversation was not in the
+    // list's first delivery, because the match was ended in another tab or by
+    // the other person before the link was followed, the draft stayed in
+    // `state.draft` for whichever conversation was opened next. Measured in
+    // demo mode: the opener written for one match was in the next
+    // conversation's box with Send live, and one Enter sent it to that other
+    // person. Whether or not it went in above, it does not outlive the first
+    // delivery.
+    state.draft = null;
 
     renderLikes();
   }
@@ -2182,8 +2311,11 @@
     // made as has gone, and with it signed out the SDK went on holding the
     // write even once the connection was back, so the send's `finally` did not
     // come to take the question away. It stopped both of those, and every
-    // later way off the page, with the conversation still on screen.
+    // later way off the page, with the conversation still on screen. A held
+    // report asks the same question for the same account, so it goes too, and
+    // so does the count of what was asking (see startAsking).
     window.addEventListener('zc:leaving', function () {
+      state.asking = 0;
       window.removeEventListener('beforeunload', askBeforeLeaving);
     });
 

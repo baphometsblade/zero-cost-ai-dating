@@ -275,18 +275,18 @@ npm run check:seed # fails if public/js/seed-data.js drifted from seed/profiles.
 
 ### Unit suites
 
-Fourteen suites on Node's built-in runner — **354 checks**, no install, no browser, seconds:
+Fourteen suites on Node's built-in runner — **357 checks**, no install, no browser, seconds:
 
 | Suite | What it pins down |
 | --- | --- |
-| `tests/auth.test.js` | The real `public/js/auth.js`, nothing mocked but the browser globals it reaches for, on the demo backend. Its firebase-backend checks also stand in for `onAuthStateChanged`, over the demo store, and where a connection must be gone they make that store's reads fail the way Firestore's do. Covered: the salted credential vault (including the documented weak fallback when `crypto.subtle` is absent), sign-up and sign-in, the session record, `onChange`, and the three route guards, including a guarded page the back-forward cache hands back after its own Sign out, which leaves for the sign-in page and goes on following the session after that. The guards' `?next=` is held to this site against every trick it has met: protocol-relative, absolute, `javascript:`, backslashes, and a tab, newline or carriage return after the first slash, which the URL parser deletes and which once turned `/\t/evil.example` into `//evil.example` — an open redirect that fired on opening the link. Addresses on internationalised domains sign up as typed (Indic top-level domains, whose vowel signs are combining marks, included) and as a browser's email field punycodes them. A profile that could not be read is never sent to onboarding: `requireProfile` waits for the read that replaces it (one already out, or, offline, the one coming back online starts), and otherwise rejects for the page to show its own error, as it does when that second read fails too with the browser still online. |
+| `tests/auth.test.js` | The real `public/js/auth.js`, nothing mocked but the browser globals it reaches for, on the demo backend. Its firebase-backend checks also stand in for `onAuthStateChanged`, over the demo store, and where a connection must be gone they make that store's reads fail the way Firestore's do. Covered: the salted credential vault (including the documented weak fallback when `crypto.subtle` is absent), sign-up and sign-in, the session record, `onChange`, and the three route guards, including a guarded page the back-forward cache hands back after its own Sign out, which leaves for the sign-in page and goes on following the session after that. The guards' `?next=` is held to this site against every trick it has met: protocol-relative, absolute, `javascript:`, backslashes, and a tab, newline or carriage return after the first slash, which the URL parser deletes and which once turned `/\t/evil.example` into `//evil.example` — an open redirect that fired on opening the link. Addresses on internationalised domains sign up as typed (Indic top-level domains, whose vowel signs are combining marks, included) and as a browser's email field punycodes them. A profile that could not be read is never sent to onboarding: `requireProfile` waits for the read that replaces it (one already out, or, offline, the one coming back online starts), and otherwise rejects for the page to show its own error, as it does when that second read fails too with the browser still online. A session for an account deleted on another device writes no profile back when it reads the profile afresh (on a page load, or coming back online), and the question the store asks before a save would build a missing profile (`accountState`) ends that session too, which sends a guarded page to the sign-in page. |
 | `tests/csp-sync.test.js` | The `<meta http-equiv>` copy of the Content-Security-Policy on every page equals the `firebase.json` header minus `frame-ancestors`, and sits before the first `<link>` and `<script>` — two copies of a policy drift apart unless something forces them together. And `connect-src`, the directive an injected script would send your data out through, may hold only the page's own origin and hosts under `googleapis.com`, where the three Firebase SDKs the pages load were measured to connect and nowhere else, each source listed in the test with its reason, so widening it is a deliberate edit rather than a quiet one. And `vercel.json`, a third copy that Vercel serves the site with because it never reads `firebase.json`, has to send the same headers as `firebase.json` on every path the site serves (the CSP with its `frame-ancestors`, the other three security headers and the `Cache-Control` tiers), with neither file giving one path two values for a header. |
 | `tests/contrast.test.js` | Reads the three palette blocks out of `style.css` and holds the flat fill/ink pairs — and body text on each neutral surface — to WCAG AA in light and in both darks, and the deck's four action glyphs to the threshold their size calls for, at rest and on hover. A label on a two-stop gradient — the primary and send buttons, your own chat bubbles, the "how it works" numerals, the plan ribbon, the premium badge — has no single background but does have a worst one, so every rule in either stylesheet that declares such a fill as its background and a text colour beside it is found and held to AA at the lowest point along the whole line, not just at its two stops, because the darkest point of a gradient need not be a stop. Those six must keep being found, so a sweep that stopped finding rules fails rather than passing, and the heart in the wordmark is exempt by name, as WCAG exempts a logo; the lowest label today is 5.07:1. Glass over photos, `color-mix` and text clipped to its own gradient have no second flat colour to measure against, so they are left out and said so rather than measured badly. It found white text on dark's `--danger` at 2.85:1, on the button that deletes your account. |
-| `tests/data-store.test.js` | The demo storage adapter, loaded for real in Node against a `localStorage` shim: seeding (32 profiles, inbound likes, both conversations, idempotency, force re-seed), user create/update deep-merge semantics with wholesale `interestAffinity` replacement, swipe/match/undo idempotency, messaging with unread counters and the 1000-char cap, daily usage limits per plan, the reports lifecycle (file, list, retract, purge on account deletion), a pass aimed at a deleted account staying with its author as it must in firebase mode, a paused profile's face shown only to the accounts the rules show it to, a reset that keeps the accounts made in this browser, and export/import/reset round-trips. A store that cannot be read is a failure rather than an empty answer wherever a page would show the empty answer as a fact: your filed reports, retracting one (which would otherwise say it had already been removed), and the swipes, matches and messages the data export writes out as your whole record. And `getMatches` and `getMatch` hand over the same public projection of the other person that the live list does, as the Firestore adapter's do — never their address, birthdate or block list. |
+| `tests/data-store.test.js` | The demo storage adapter, loaded for real in Node against a `localStorage` shim: seeding (32 profiles, inbound likes, both conversations, idempotency, force re-seed), user create/update deep-merge semantics with wholesale `interestAffinity` replacement, swipe/match/undo idempotency, the places at the candidate limit going to people in reach before people out of it (who still come back while there is room, for the engine to drop), messaging with unread counters and the 1000-char cap, daily usage limits per plan, the reports lifecycle (file, list, retract, purge on account deletion), a pass aimed at a deleted account staying with its author as it must in firebase mode, a paused profile's face shown only to the accounts the rules show it to, a reset that keeps the accounts made in this browser, and export/import/reset round-trips. A store that cannot be read is a failure rather than an empty answer wherever a page would show the empty answer as a fact: your filed reports, retracting one (which would otherwise say it had already been removed), and the swipes, matches and messages the data export writes out as your whole record. And `getMatches` and `getMatch` hand over the same public projection of the other person that the live list does, as the Firestore adapter's do — never their address, birthdate or block list. |
 | `tests/docs.test.js` | The claims this README makes about itself: that every `**N checks**` total is one `scripts/claims.js` stands behind, that every path and `npm run` incantation in the docs resolves, and that no spec exists without a line describing it. And two that the configuration makes: that CI's `verify` job runs the unit suite on the oldest Node `package.json` admits — it said 18 while nothing ran 18, and four tests fail there — and that `npm run check:claims` can read the summary of the runner it starts, which from Node 23 it could not until it named the TAP reporter. Documentation is the one part of this project that fails silently; this is the cheapest check there is, so it runs on every push. |
 | `tests/injection.test.js` | No shipped script can hand a browser a string to parse as markup or run as code — `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `srcdoc`, `eval`, `new Function`, string-bodied timers, `javascript:` URLs — with comments and string literals blanked first, so a sink named in prose is not mistaken for one in use. Shipped means every `.js` file under `public/`, the service worker included, and the body of every inline `<script>` in a page — today only `404.html`'s, which the CSP lets run by its hash, and a hash pins the bytes, not what they do. In a dating app almost every string on screen was typed by somebody else. |
 | `tests/limits.test.js` | Every bound in this app is written down twice — once in `public/js/profile.js`, which enforces it while you type and names it in the message, and once in `firestore.rules`, because a client-side limit is a courtesy. This reads both files and refuses to let them drift: no limit the form accepts may be one the rules refuse, the private document and the public projection must state each bound identically, and the rules' photo-link allowance must be exactly six of what the editor permits per link. Plus the two rules that made those caps necessary: every key a `hasOnly` allowlist admits must be one something in the same validator looks at, and a list whose *length* is bounded must have its *contents* bounded too, counted per occurrence, because one element can be a megabyte. And every closed vocabulary the rules pin — report reasons, genders, themes, plans, interest slugs — must be exactly the list the client offers, because the client validates against its own copy and cannot see the rules refuse a slug it added: a report reason added to the dialog alone would be an abuse report that cannot be filed, refused with nothing named. The first of the two rules above found `discovery/{uid}.personality` accepting anything at all, three lines from the `location` field that had the same defect and was caught by eye rounds earlier; it reads code with the comments stripped, because deleting a rule and leaving `// TODO: validate 'personality' here.` behind is the likeliest shape a real edit takes and the first version of the check passed against exactly that. |
-| `tests/matching-engine.test.js` | Every hard filter including the mutual gender/age cases, the neutral missing-location path, score bounds, determinism, tokeniser and cosine behaviour (letter folds and modifier letters included), whole-word quoting in bio reasons and icebreakers, learning clamp/prune/cap, learning only vocabulary tags (with `seed-data.js` loaded, as pages run it) and dropping any other key a stored map holds, a forged future `lastActiveAt` scoring as unknown, ranking tie-breaks, weight renormalisation, and a golden end-to-end score. |
+| `tests/matching-engine.test.js` | Every hard filter including the mutual gender/age cases, the neutral missing-location path, `tooFar` (the distance verdict the store's candidate walk acts on) agreeing with `scoreCandidate` case for case, score bounds, determinism, tokeniser and cosine behaviour (letter folds and modifier letters included), whole-word quoting in bio reasons and icebreakers, learning clamp/prune/cap, learning only vocabulary tags (with `seed-data.js` loaded, as pages run it) and dropping any other key a stored map holds, a forged future `lastActiveAt` scoring as unknown, ranking tie-breaks, weight renormalisation, and a golden end-to-end score. |
 | `tests/projection.test.js` | What is public about an account, agreed in one place. The key set `projectDiscovery()` emits must equal the closed `hasOnly` lists in `firestore.rules`, and drift either way is named. So must the keys a private user document is written with, against `userDocOk`'s list and each nested validator's: the document the shipped store creates for a new account, at the top level and in each of its maps but `learning.interestAffinity`, whose keys are interest tags and so an open set, and the location the profile editor writes, which a new account does not have — a key the client writes and the rules do not allow is a refused sign-up or profile save in Firebase mode only, where no demo-mode test would see it. And, separately, a fully populated private account is projected and searched for sentinels, so `email`, `birthdate`, `blocked`, `learning` or `usage` cannot reach the public half even if somebody widens the rules to let them. And what is published must be what the projection's own, tighter rules accept: only interests from the vocabulary, and no `lastActiveAt` later than now, whatever the private document holds — the projection is written in the same transaction as the profile, so a refused value would fail the whole save (a refused activity stamp instead costs a second attempt that leaves the published one as stored). |
 | `tests/pwa.test.js` | The manifest and the service worker carry no root-anchored assumptions, so the same `public/` installs and serves offline under a GitHub Pages project subpath as well as at a site root. And a new worker's install asks the server for the shell rather than the browser's HTTP cache, so the offline copy it stores is one deploy, not files from either side of one; has every file in hand before it stores any, so an install that fails partway leaves the cache its predecessor serves offline as it was; and reads each file as it arrives, because holding two dozen responses unread against the six connections a browser opens to a host left the new worker installing for good. And offline, a page is the copy its last online visit stored, whatever URL that visit asked for: a clean URL as Firebase Hosting answers (`/matches`, `/`), a query string, or a Pages project's bare subpath. The worker used to store each visit under that URL and look pages up offline by file name, so on Hosting the offline page stayed the one it installed with while every visit refreshed the page's scripts. And a visit stores what it fetched the way the install does, rebuilt from its decoded bytes whether it was redirected or not: on Hosting a visit used to write the page, its scripts and its stylesheets back with the headers of their compressed bytes ("gzip, 3238 bytes" over 10,014 for the matches page), over the install's clean copies. |
 | `tests/seed.test.js` | The shape of all 32 seeded profiles against the data model, unique uids and emails, valid interest slugs, ages consistent with birthdates, and `seed-data.js` being in sync with `seed/profiles.json`. |
@@ -301,7 +301,7 @@ store and its daily counter, the auth backend, the pure half of the utilities, t
 schema, the static HTML. It cannot reach the flows that only exist in a DOM — signing in,
 the deck and its keyboard, the match burst, chat that persists, reporting someone, deleting
 your account, and the service worker serving the app with the network gone. Those live in
-`e2e/`: **583 checks** across the twelve specs that need nothing installed but a browser, each
+`e2e/`: **599 checks** across the twelve specs that need nothing installed but a browser, each
 run at 390x844 and most of them at 1280x800 as well — plus a thirteenth, `10-firebase.e2e.js`,
 which needs the Firebase emulators and skips, by name and reason, when they are not running.
 
@@ -324,7 +324,7 @@ Firebase rather than `localStorage`: the real SDK, real Auth, real Firestore, an
 read back out of the emulator instead of off the page. It drives the pages **with their real
 CSP meta tag** — the emulators are reached through the page's own origin rather than by
 relaxing the policy, which is the whole reason it can exist; the Limitations section explains
-the constraint it is working around. With both emulators up the run is **638 checks**, all
+the constraint it is working around. With both emulators up the run is **672 checks**, all
 passing.
 
 It did not start that way. On its first run one check was red, and it had found a real bug:
@@ -336,7 +336,7 @@ fixture in `rules-tests/` ever used a null there. The rule now accepts null, and
 checks pin the shape.
 
 Without an emulator the runner prints `SKIP` and records nothing, so `npm run test:e2e` on a
-bare machine is still 583/583 — and CI runs it both ways, so the skip path and the emulator
+bare machine is still 599/599 — and CI runs it both ways, so the skip path and the emulator
 path are each exercised on every push.
 
 ### Security rules tests
@@ -364,7 +364,7 @@ The daily usage counter is the one piece of client logic where reading the code 
 as weak an argument as it was for the rules: whether two concurrent bumps collapse into one
 is a property of a real database, not of anything visible in the file. `store-tests/` loads
 the **shipped** `public/js/data-store.js` into Node — `window` aliased to `globalThis`,
-`ZC.firebase.db` pointed at the emulator through the compat SDK — and drives it: **331
+`ZC.firebase.db` pointed at the emulator through the compat SDK — and drives it: **347
 checks**, including 20 concurrent `bumpUsage` calls on one document storing exactly 20, the
 midnight roll-over happening inside the same transaction, a bump writing `usage` and nothing
 else, 30 bumps each with a whole-document save in flight across it storing exactly 30, an
@@ -463,7 +463,7 @@ the browser suite twice: once bare, which is what a contributor with nothing ins
 and which proves the Firebase spec skips rather than silently passing, and once inside
 `emulators:exec` with `--require=firebase`, which turns a skip of the Firebase spec into a
 failing check. That makes it the only run in which every spec must execute, and therefore the
-only one that can hold the 638-check total to account. The `emulator` job drives the store
+only one that can hold the 672-check total to account. The `emulator` job drives the store
 suite through the compat SDK the pages load (firebase@10.12.2, installed apart from the
 testing library and passed in as `ZC_STORE_SDK`), and `npm test` fails if that pin and the
 pages' script tags disagree. There are no secrets and no deploy step — deploying stays a
@@ -908,6 +908,14 @@ These are real, and worth knowing before you show this to anyone:
   written for, never to whichever conversation is open: with another one open, they wait for
   theirs to be opened again on that page, and if theirs has ended the page says the message
   was not sent.
+
+  A report sent with no connection waits the same way, after its dialog has closed. While the
+  browser says it is offline the page says the report is waiting for the connection, in the
+  page rather than over it: at the foot of the open conversation, above the composer, or at the
+  top of the list while no conversation is open, so the box, Send and the conversation's menu
+  can still be used. Leaving asks first until the report is filed, with the same exceptions,
+  and the offer to block comes once it is. With the server out of reach and the browser saying
+  it is online, nothing says the report is waiting, though leaving still asks.
 - **An unsaved profile edit goes when the session does.** The profile editor asks before it is
   left with an edit unsaved, except when it leaves because the account signed out, here or in
   another tab, or another account signed in in another tab. The edit belonged to the account
@@ -915,8 +923,23 @@ These are real, and worth knowing before you show this to anyone:
   is lost.
 - **Discovery scans candidate pages and ranks them in the browser.** `listCandidates` walks
   the public `discovery` collection with a cursor (newest-active first, with cheap mutual
-  gender/age pre-filters) until the deck is full or a scan cap is hit, and the ranking then
-  runs on the main thread during the page load.
+  gender/age pre-filters and the engine's own distance filter) until the deck is full or a
+  scan cap is hit, and the ranking then runs on the main thread during the page load.
+
+  Distance used to be left to the ranking, so the deck's sixty places went to the newest
+  people however far away they were, and the ranking then dropped them. A viewer in Portland
+  with a 50 km limit, behind sixty newer people in New York, was told "You have seen every
+  profile that fits your filters" while five people in Portland were on the page the walk
+  had just read. Reading past the people a viewer's filters rule out costs reads: five in
+  reach behind 300 out of it cost 307, where the empty deck cost 127. With nobody, or fewer
+  than sixty, in reach among the newest 1,500 or so, a load reads to the scan cap, 1,561,
+  plus a lookup for every ten in reach, or part of ten, on each page that held any: twenty
+  in reach spread through 2,000 people, sixteen of them among the newest 1,560, on thirteen
+  pages, cost 1,574 and dealt those sixteen, where the deck used to cost 127 and deal one,
+  and fifty-nine in reach, all on the first page the walk reads, cost 1,567. Such a viewer
+  pays for that walk on every load and every "Check again". With nobody in reach the deck
+  is still empty — as it already was, at the same price, for a viewer whose gender or age
+  filters ruled out that many.
 
   What that walk **costs to read** was, for a long time, the thing this bullet did not
   mention — it measured the CPU and nothing measured the bill. Excluding people you have
@@ -927,11 +950,18 @@ These are real, and worth knowing before you show this to anyone:
   functions apart — and the comment above this one argued it could not be fixed here,
   that the exclusion "cannot do that one id at a time". It can. Swipe ids are derived from
   the pair, so the ids are known without reading anything, and a key query bills the
-  documents it returns with a floor of one: the deck now asks about people ten at a time
-  and costs **the account, one page, and one lookup per ten candidates** — flat at 127 in
-  the same measurement, whether the history behind it is fifty swipes or two hundred.
-  `store-tests/specs/18-deck-cost.store.js` pins the scaling property rather than the
-  number.
+  documents it returns with a floor of one: the deck now asks about people ten at a time and
+  costs **the account, the pages it walks, and one lookup per ten candidates**, each lookup
+  billed a read for every swipe it finds, or one if it finds none. The swipes it finds are
+  where the history still costs, and this bullet used to say it did not: "flat at 127 …
+  whether the history behind it is fifty swipes or two hundred". That held for the history
+  in that measurement, swipes on people outside the pool. A deck's swipes land on the people
+  it showed, the most recently active, which is where the walk starts, and each of them is
+  read again on every load while they stay among the newest: a lookup read for the swipe,
+  and a page more of profiles for every page of them, about two reads a swipe. Measured the
+  same way, **127 fresh, 187 after sixty such swipes, 367 after 120, 507 after 200**, and
+  127 again once those people go quiet. `store-tests/specs/18-deck-cost.store.js` pins both
+  cases as scaling properties rather than numbers.
 
   Ten at a time because the binding limit is not Firestore's ceiling of thirty but this
   project's own rules budget: the swipes read rule is evaluated once per value in an `in`

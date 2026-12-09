@@ -923,6 +923,26 @@
     return Math.min(mine === null ? ANYWHERE_KM : mine, theirs === null ? ANYWHERE_KM : theirs);
   }
 
+  /** The distance hard filter: both places known, and further apart than a limit short of "anywhere". */
+  function beyondCap(km, cap) {
+    return km !== null && cap < ANYWHERE_KM && km > cap;
+  }
+
+  /**
+   * Whether the distance hard filter drops this pair. scoreCandidate applies the
+   * same `beyondCap`; this is that test for a caller holding the two documents
+   * and nothing else. data-store.js asks it while it walks the candidates, so
+   * the deck's places do not go to people this filter is about to drop, and
+   * asks it here rather than keeping a copy, so the two cannot disagree about
+   * who is too far.
+   * @param {Object} me my UserDoc
+   * @param {Object} candidate their UserDoc
+   * @returns {boolean} true when the candidate would hard-fail on distance
+   */
+  function tooFar(me, candidate) {
+    return beyondCap(haversine(prof(me).location, prof(candidate).location), distanceCap(me, candidate));
+  }
+
   /**
    * Score one candidate against me.
    * @param {Object} me my UserDoc
@@ -964,7 +984,7 @@
     if (ageMismatch(me, candidate)) return failedResult(candidate, 'age', km);
 
     const cap = distanceCap(me, candidate);
-    if (km !== null && cap < ANYWHERE_KM && km > cap) return failedResult(candidate, 'distance', km);
+    if (beyondCap(km, cap)) return failedResult(candidate, 'distance', km);
 
     // --- Component scores ---
     const myTags = uniqueStrings(myProfile.interests);
@@ -1331,6 +1351,7 @@
     buildCorpus: buildCorpus,
     scoreCandidate: scoreCandidate,
     rankCandidates: rankCandidates,
+    tooFar: tooFar,
     updateLearning: updateLearning,
     icebreakers: icebreakers,
     compatibilityLabel: compatibilityLabel,

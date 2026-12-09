@@ -353,7 +353,7 @@
           class: 'btn btn-ghost',
           attrs: { type: 'button' },
           text: 'Check again',
-          on: { click: function () { load(); } }
+          on: { click: function () { load({ reread: true }); } }
         })
       ])
     ]));
@@ -380,8 +380,19 @@
   /**
    * Try again from wherever the deck failed.
    *
-   * A deck that started and then could not load runs `load()` again. One
-   * that never started has no profile for `load()` to rank against: it threw
+   * A deck that started and then could not load runs `load()` again, and
+   * reads the account first, as "Check again" does. The load that failed may
+   * have been a "Check again" whose re-read failed with it: with no
+   * connection, `ZC.auth.refresh()` takes no copy and says so only in a
+   * warning, and listCandidates fails on its own read of users/{uid}. Against
+   * the emulators, with the age range widened from 18 to 100 in another tab
+   * and "Check again" pressed offline, the Retry pressed once the connection
+   * was back ranked with the 18 the page had loaded with, and said nobody
+   * fits where a reload dealt three cards. It costs one more read of
+   * users/{uid} a press (against the emulators a Retry read it three times,
+   * where it had read it twice), and a Retry only ever follows a failure.
+   *
+   * One that never started has no profile for `load()` to rank against: it threw
    * a TypeError on every click and left the error where it was. Its guard
    * cannot simply be asked again either. requireProfile rejects when the
    * profile could not be read while the browser is online and no read is out
@@ -392,7 +403,7 @@
    * @returns {void}
    */
   function retry() {
-    if (state.me) load();
+    if (state.me) load({ reread: true });
     else window.location.reload();
   }
 
@@ -787,20 +798,32 @@
 
   /**
    * Take up the plan of each newer copy of the account handed to this page,
-   * such as the re-read another tab's plan switch has it make (app.js
-   * `accountChanged`). The deck kept the plan it loaded with: its hint, its
-   * limit banner and its buttons went on with the old plan's budgets, so a
-   * free account out of likes that switched to Premium in another tab came
-   * back to a deck still refusing them, and the next load would have ranked
-   * on the old plan's weights. Only the plan is taken: the rest of `state.me`
-   * is this page's, its learning ahead of any copy while a save of it is out.
+   * and everything a load ranks with but the learning. The copies are the
+   * re-reads another tab's plan switch, theme or notifications save, or demo
+   * reset has it make (app.js `accountChanged`), and the ones "Check again"
+   * and Retry make (see `load` and `retry`). The deck kept the plan it loaded
+   * with: its hint, its limit banner and its buttons went on with the old
+   * plan's budgets, so a free account out of likes that switched to Premium in
+   * another tab came back to a deck still refusing them, and the next load
+   * would have ranked on the old plan's weights. It kept the rest of the copy
+   * it loaded with as well, and every load ranks with that copy: the
+   * preferences, the profile, whose age, gender and place the engine's filters
+   * read because they are mutual, and the block list. A demo reset in another
+   * tab empties the list: with one person on it, "Check again" then ranked 14
+   * and left her out, where a reload ranked 15 with her on top. The deck edits
+   * none of those three, so they are taken whole. The learning is this page's,
+   * ahead of any copy while a save of it is out.
    * The budgets are read again, as after a swipe: one read of users/{uid},
    * and only when the plan has changed. The cards on screen keep their order.
    * @param {Object|null} doc UserDoc, or null once signed out
    * @returns {void}
    */
   function onAccountDoc(doc) {
-    if (!doc || !state.me || doc.uid !== state.me.uid || doc.plan === state.me.plan) return;
+    if (!doc || !state.me || doc.uid !== state.me.uid) return;
+    if (doc.preferences) state.me.preferences = doc.preferences;
+    if (doc.profile) state.me.profile = doc.profile;
+    if (Array.isArray(doc.blocked)) state.me.blocked = doc.blocked;
+    if (doc.plan === state.me.plan) return;
     state.me.plan = doc.plan;
     refreshBudgets();
   }
@@ -1907,9 +1930,11 @@
    * Fetch the candidate pool, build the TF-IDF corpus from it and rank it.
    * Adaptive weighting is on only where the plan's limits say so — Premium,
    * as shipped — so free accounts are scored on the fixed weights only.
+   * @param {{reread?:boolean}} [options] `reread` reads the account again
+   *   before ranking, which "Check again" and Retry ask for
    * @returns {Promise<void>}
    */
-  async function load() {
+  async function load(options) {
     state.loading = true;
     state.error = null;
     state.queue = [];
@@ -1919,6 +1944,29 @@
     announce('Loading your deck…');
 
     try {
+      // The engine ranks with `state.me`, and until `onAccountDoc` took them
+      // up, nothing changed its preferences, profile or block list after the
+      // page started. Its age, gender and distance filters are mutual, so they
+      // read the profile there (my age, gender and place) as well as the
+      // preferences. With the age range narrowed to 18 in Settings in another
+      // tab, the deck reloaded empty, and the range widened to 100 there,
+      // "Check again" went on saying "That is everyone for now", pressed twice,
+      // where a reload dealt three cards: in demo mode the engine dropped all
+      // 29 people the store handed it, 25 on age. Against the emulators it
+      // stayed empty the same way, and so it did with the range widened from
+      // a second device. Taking up the preferences alone left the profile
+      // behind. With the birthdate saved as 1927 in a profile tab (age 99,
+      // past every seed candidate's range), the deck reloaded empty, and the
+      // birthdate put back, the engine was still handed 99 and dropped all 29
+      // again; so it was with a gender changed and changed back, and with a
+      // place cleared under a 1 km limit. Against the emulators the birthdate
+      // did the same. A discovery or profile save tells no other tab, and
+      // another device can tell no tab at all, so "Check again" reads the
+      // account again first, one more read of users/{uid}, and `onAccountDoc`
+      // takes up everything in it a load ranks with but the learning. The
+      // first load ranks with the copy the page's guard has just read. A
+      // Retry reads the account again too; `retry` says why.
+      if (options && options.reread && typeof ZC.auth.refresh === 'function') await ZC.auth.refresh();
       const candidates = await ZC.store.listCandidates(state.me.uid, { limit: CANDIDATE_LIMIT });
       const list = Array.isArray(candidates) ? candidates : [];
       // The corpus includes me: my own bio is one more document for the IDF

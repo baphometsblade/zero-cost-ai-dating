@@ -1154,6 +1154,411 @@ module.exports = {
         page.off('dialog', recordDialog);
       }
 
+      /* ---- a report sent with no connection ---- */
+
+      // A report is held like a message: with no connection the SDK keeps the
+      // write in the page's memory until the server takes it. Measured against
+      // the emulators before the page said anything about it, with the browser
+      // offline: Send report closed its dialog, and then nothing on the page
+      // changed for as long as the connection was gone, 40 seconds in one run,
+      // with no toast and no offer to block. Leaving asked nothing and threw the
+      // report away, and nothing ever said it had not been filed. A session of
+      // its own, with an account of its own in a conversation with the first
+      // candidate. The browser goes offline here, as a person's does, where the
+      // checks above use the SDK's own switch: the page hears the one and not
+      // the other, and what it says while a report waits rests on hearing it.
+      //
+      // What it says has no timer, so where it says it matters. Over the page,
+      // in the toast host, it covered the composer of this 390x844 phone for as
+      // long as the connection was gone: a press at the box's centre left focus
+      // on the page and what was typed went nowhere, and Send could not be
+      // clicked. With the conversation's menu open, four of its five buttons
+      // were under it, and at 800x1000, where the host sits top right, the
+      // menu's own button. So with a report held, the composer, the menu's
+      // buttons and the conversation at 800x1000 must each take a press where
+      // they are drawn, Back must find the notice at the top of the list, and
+      // the notice taking room in the conversation must leave it at its newest
+      // message.
+      const reporterEmail = 'e2e-reporter-' + Date.now() + '@example.com';
+      const reporterMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: reporterEmail, password: password, returnSecureToken: true });
+      const reporter = { uid: reporterMade.body && reporterMade.body.localId, name: 'Rae Reporter', age: 32, gender: 'woman' };
+      const reportedWho = CANDIDATES[0];
+      const reportPair = [reporter.uid, reportedWho.uid].sort().join('_');
+      const reportPath = 'reports/' + reporter.uid + '_' + reportedWho.uid;
+      const THREAT = 'Answer me, or else.';
+      const REPORTED = 'Threats, twice tonight.';
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + reporter.uid, { fields: encodeFields(discoveryDoc(reporter)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + reporter.uid,
+        { fields: encodeFields(Object.assign(userDoc(reporter), { email: reporterEmail })) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + reportPair, { fields: encodeFields({
+        id: reportPair, users: [reporter.uid, reportedWho.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+        lastMessage: THREAT, lastMessageAt: '2026-08-02T00:00:01.000Z', unread: { [reporter.uid]: 0, [reportedWho.uid]: 0 }
+      }) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + reportPair + '/messages/m1', { fields: encodeFields({
+        id: 'm1', from: reportedWho.uid, text: THREAT, createdAt: '2026-08-02T00:00:01.000Z'
+      }) });
+      // Two dozen lines before it, so the conversation scrolls, and the notice
+      // taking room from it has something to push out of sight.
+      for (let line = 1; line <= 24; line += 1) {
+        const id = 'e' + String(line).padStart(2, '0');
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + reportPair + '/messages/' + id, { fields: encodeFields({
+          id: id, from: line % 2 ? reportedWho.uid : reporter.uid, text: 'Earlier, line ' + line + '.',
+          createdAt: '2026-08-01T23:' + String(line).padStart(2, '0') + ':00.000Z'
+        }) });
+      }
+      const reportThread = base + '/matches.html?m=' + encodeURIComponent(reportPair);
+      const reporting = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const rpage = reporting.page;
+      const threadOpen = function () {
+        return rpage.waitForFunction(function (want) {
+          return ((document.getElementById('chat-log') || {}).textContent || '').indexOf(want) !== -1;
+        }, THREAT);
+      };
+      // What the page shows: everything in the toast host, every notice in the
+      // box the page says a held report in (#held-notes), each with its kind,
+      // the title of any dialog that is open, and what the page's status line
+      // says, which is how a screen reader hears a notice in that box: the
+      // notice has no role of its own.
+      const reportShown = function () {
+        return rpage.evaluate(function () {
+          const title = document.querySelector('.modal-backdrop .modal-title');
+          return {
+            toasts: Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+              return node.className.replace('toast toast-', '') + ': ' + node.textContent.trim();
+            }),
+            notes: Array.prototype.map.call(document.querySelectorAll('#held-notes .notice'), function (node) {
+              return (node.classList.contains('notice-warn') ? 'warn' : node.className) + ': ' + node.textContent.trim();
+            }),
+            dialog: title ? title.textContent.trim() : '',
+            status: ((document.getElementById('chat-status') || {}).textContent || '').trim()
+          };
+        });
+      };
+      // Whether a press at the middle of each element these select lands on
+      // it: what elementFromPoint finds there is the element or inside it.
+      // Anything else is named, as what a finger there would press instead.
+      const pressable = function (selectors) {
+        return rpage.evaluate(function (list) {
+          const found = {};
+          list.forEach(function (selector) {
+            const nodes = document.querySelectorAll(selector);
+            if (!nodes.length) found[selector] = 'missing';
+            Array.prototype.forEach.call(nodes, function (node) {
+              const key = nodes.length > 1 ? selector + ' ' + JSON.stringify((node.textContent || '').trim().slice(0, 20)) : selector;
+              const box = node.getBoundingClientRect();
+              const hit = box.width && box.height ? document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) : null;
+              found[key] = !hit ? 'nothing' : hit === node || node.contains(hit) ? 'itself'
+                : hit.tagName.toLowerCase() + (typeof hit.className === 'string' && hit.className ? '.' + hit.className.trim().split(/\s+/).join('.') : '');
+            });
+          });
+          return found;
+        }, selectors);
+      };
+      const allPressable = function (found, atLeast) {
+        const keys = found ? Object.keys(found) : [];
+        return keys.length >= atLeast && keys.every(function (key) { return found[key] === 'itself'; });
+      };
+      // The conversation's scroll: at its newest message or not, whether the
+      // newest bubble is in sight in it, and the height it has.
+      const logAt = function () {
+        return rpage.evaluate(function () {
+          const log = document.getElementById('chat-log');
+          const bubbles = log ? log.querySelectorAll('.msg') : [];
+          const newest = bubbles.length ? bubbles[bubbles.length - 1].getBoundingClientRect() : null;
+          const frame = log ? log.getBoundingClientRect() : null;
+          return {
+            scrolls: !!log && log.scrollHeight > log.clientHeight + 1,
+            atNewest: !!log && log.scrollHeight - log.scrollTop - log.clientHeight < 2,
+            newestInSight: !!newest && newest.top >= frame.top - 1 && newest.bottom <= frame.bottom + 1,
+            height: log ? log.clientHeight : 0
+          };
+        });
+      };
+      // Offline, until the SDK has heard it too: a read of a document nothing
+      // on the page holds then fails, where before it went to the server. Then
+      // ⋯, Report, a reason and a line of detail, and Send report, and as long
+      // as five seconds for the page to say anything: before it said anything
+      // about a held report, it never did.
+      const reportOffline = async function () {
+        await reporting.context.setOffline(true);
+        const heard = await rpage.evaluate(function () {
+          return window.ZC.firebase.db.collection('discovery').doc('e2e-held-by-nobody').get()
+            .then(function () { return 'answered'; }, function (err) { return String(err && err.code); });
+        });
+        await rpage.click('#chat-menu');
+        await h.clickModalAction(rpage, 'Report');
+        await rpage.waitForSelector('.modal-backdrop select.select');
+        await rpage.selectOption('.modal-backdrop select.select', 'harassment');
+        await rpage.fill('.modal-backdrop textarea.textarea', REPORTED);
+        await h.clickModalAction(rpage, 'Send report');
+        await rpage.waitForFunction(function () {
+          return Array.prototype.some.call(document.querySelectorAll('.toast-host .toast, #held-notes .notice'), function (node) {
+            return /waiting for the connection/.test(node.textContent || '');
+          });
+        }, null, { timeout: 5000 }).catch(function () {});
+        return Object.assign({ heard: heard, stored: !!(await readDoc(reportPath)) }, await reportShown());
+      };
+      const reportAsked = [];
+      const recordReportAsked = function (dialog) { reportAsked.push(dialog.type()); };
+      rpage.on('dialog', recordReportAsked);
+      let leftHeld = null;
+      let logBefore = null;
+      let logHeld = null;
+      let composerHeld = null;
+      let menuHeld = null;
+      let wideHeld = null;
+      let shortHeld = null;
+      let listHeld = null;
+      let listSaid = null;
+      let askedHeld = null;
+      let keptHeld = null;
+      let filedShown = null;
+      let filedDoc = null;
+      let askedFiled = null;
+      try {
+        await rpage.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + reportPair), { waitUntil: 'domcontentloaded' });
+        await rpage.waitForSelector('#auth-form');
+        await rpage.fill('#input-email', reporterEmail);
+        await rpage.fill('#input-password', password);
+        await rpage.click('#submit-btn');
+        await rpage.waitForURL(h.pageUrl('matches'));
+        await threadOpen();
+        reporting.expectNetworkErrors(true);
+        reporting.expectConsoleError(/Could not reach Cloud Firestore backend/);
+        try {
+          // Left with the report held. The session accepts the prompt, so the
+          // page goes, and the report with it, as it would for a person who
+          // chose to leave. Before it goes, what can still be pressed.
+          logBefore = await logAt();
+          leftHeld = await reportOffline();
+          logHeld = await logAt();
+          // The composer as a finger finds it: a press at the box's centre,
+          // then typing, then Send, which Playwright's trial click passes only
+          // when, once it has scrolled Send into view, nothing else would take
+          // the click; pressable is what sees Send where it is drawn. Nothing
+          // is sent.
+          composerHeld = { at: await pressable(['#chat-input', '#chat-send']) };
+          await rpage.evaluate(function () {
+            if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur();
+          });
+          const boxMiddle = await rpage.evaluate(function () {
+            const box = document.getElementById('chat-input').getBoundingClientRect();
+            return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+          });
+          await rpage.mouse.click(boxMiddle.x, boxMiddle.y);
+          await rpage.keyboard.type('Still here.');
+          composerHeld.typed = await rpage.evaluate(function () {
+            const active = document.activeElement;
+            return {
+              focus: active ? active.tagName.toLowerCase() + (active.id ? '#' + active.id : '') : null,
+              box: document.getElementById('chat-input').value
+            };
+          });
+          composerHeld.send = await rpage.click('#chat-send', { trial: true, timeout: 2000 }).then(function () {
+            return 'takes the click';
+          }, function (err) { return String(err && err.message || err).split('\n')[0].slice(0, 80); });
+          await rpage.fill('#chat-input', '');
+          // The conversation's menu, a sheet along the bottom of a phone.
+          await rpage.click('#chat-menu');
+          await rpage.waitForSelector('.modal-backdrop .modal-foot button');
+          menuHeld = await pressable(['.modal-backdrop .modal-foot button']);
+          await rpage.keyboard.press('Escape');
+          await rpage.waitForSelector('.modal-backdrop', { state: 'detached' });
+          // 800x1000: still one pane, and the toast host sits top right, where
+          // the conversation's header is.
+          await rpage.setViewportSize({ width: 800, height: 1000 });
+          await rpage.waitForFunction(function () { return window.innerWidth === 800; });
+          wideHeld = await pressable(['#chat-back', '#chat-menu', '#chat-input', '#chat-send']);
+          // 320x460: a phone 320px wide with its browser bars, where the
+          // conversation is held to its least, 320px, and a draft of five
+          // lines grows the box. The page is scrolled to its foot first, as a
+          // person scrolls to reach the composer. The press is made only where
+          // the box is drawn: anywhere else it could land on the tab bar.
+          await rpage.setViewportSize({ width: 320, height: 460 });
+          await rpage.waitForFunction(function () { return window.innerWidth === 320; });
+          await rpage.fill('#chat-input', ['One', 'two', 'three', 'four', 'five'].join('\n'));
+          shortHeld = await rpage.evaluate(function () {
+            window.scrollTo(0, document.documentElement.scrollHeight);
+            if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur();
+            const chat = document.getElementById('chat').getBoundingClientRect();
+            const box = document.getElementById('held-notes');
+            const frame = box ? box.getBoundingClientRect() : null;
+            return {
+              above: !!box && box.parentNode === document.getElementById('chat') &&
+                box.nextElementSibling === document.getElementById('chat-form'),
+              inSight: frame ? Math.max(0, Math.round(Math.min(frame.bottom, chat.bottom) - Math.max(frame.top, chat.top))) : 0
+            };
+          });
+          shortHeld.at = await pressable(['#chat-input', '#chat-send']);
+          shortHeld.typed = { focus: null, took: false };
+          if (shortHeld.at['#chat-input'] === 'itself') {
+            const shortMiddle = await rpage.evaluate(function () {
+              const box = document.getElementById('chat-input').getBoundingClientRect();
+              return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+            });
+            await rpage.mouse.click(shortMiddle.x, shortMiddle.y);
+            await rpage.keyboard.type(' more');
+            shortHeld.typed = await rpage.evaluate(function () {
+              const active = document.activeElement;
+              return {
+                focus: active ? active.tagName.toLowerCase() + (active.id ? '#' + active.id : '') : null,
+                took: document.getElementById('chat-input').value.indexOf(' more') !== -1
+              };
+            });
+          }
+          await rpage.fill('#chat-input', '');
+          await rpage.setViewportSize({ width: ctx.viewport.width, height: ctx.viewport.height });
+          await rpage.waitForFunction(function (width) { return window.innerWidth === width; }, ctx.viewport.width);
+          // Back, which on a phone hides the conversation and shows the list.
+          await rpage.click('#chat-back');
+          await rpage.waitForSelector('#chat.hidden', { state: 'attached' });
+          await rpage.evaluate(function () { window.scrollTo(0, 0); });
+          listHeld = await rpage.evaluate(function () {
+            const box = document.getElementById('held-notes');
+            const frame = box ? box.getBoundingClientRect() : null;
+            return {
+              in: box && box.parentElement ? '#' + box.parentElement.id : null,
+              first: !!box && box.previousElementSibling === document.getElementById('list-heading'),
+              inSight: !!frame && frame.height > 0 && frame.top >= 0 && frame.bottom <= window.innerHeight
+            };
+          });
+          listHeld.at = await pressable(['#match-list .match-row', '.tabbar a']);
+          // The browser hearing the connection come and go again while the
+          // report still waits shows the notice again, here at the top of the
+          // list, and it is said again. The events are the browser's own,
+          // dispatched, so the report cannot be filed in between. A phone's
+          // list hides the conversation's pane, and the status line used to
+          // be in it: rendered nowhere, it said the notice to no screen reader.
+          await rpage.evaluate(function () {
+            document.getElementById('chat-status').textContent = '';
+            window.dispatchEvent(new Event('online'));
+            window.dispatchEvent(new Event('offline'));
+          });
+          listSaid = await rpage.evaluate(function () {
+            const line = document.getElementById('chat-status');
+            const box = document.getElementById('held-notes');
+            return {
+              shown: !!box && box.parentElement === document.getElementById('list-pane') &&
+                box.querySelectorAll('.notice').length === 1,
+              text: line ? line.textContent.trim() : '',
+              rendered: !!line && line.getClientRects().length > 0
+            };
+          });
+          listSaid.tree = await rpage.locator('#chat-status').ariaSnapshot().catch(function () { return ''; });
+          await rpage.goto('about:blank');
+          askedHeld = reportAsked.splice(0);
+          await reporting.context.setOffline(false);
+          // Sent again, and kept open until the connection is back.
+          await rpage.goto(reportThread, { waitUntil: 'domcontentloaded' });
+          await threadOpen();
+          keptHeld = await reportOffline();
+        } finally {
+          await reporting.context.setOffline(false);
+        }
+        // The block is offered once the filing has settled, whichever way.
+        await rpage.waitForSelector('.modal-backdrop .modal-title', { timeout: 15000 }).catch(function () {});
+        filedShown = await reportShown();
+        filedDoc = await readDoc(reportPath);
+        reporting.expectConsoleError(null);
+        reporting.expectNetworkErrors(false);
+        if (filedShown.dialog) {
+          await h.clickModalAction(rpage, 'Cancel');
+          await rpage.waitForSelector('.modal-backdrop', { state: 'detached' });
+        }
+        // Nothing is on its way now, so leaving does not ask.
+        await rpage.goto(reportThread, { waitUntil: 'domcontentloaded' });
+        await threadOpen();
+        askedFiled = reportAsked.splice(0);
+      } finally {
+        rpage.off('dialog', recordReportAsked);
+        // Off this spec's server before it stops: see the end of the spec.
+        await rpage.goto('about:blank').catch(function () {});
+        await reporting.context.close();
+      }
+      // Said once, as a warning, wherever it is said: the checks after these
+      // say where it must be.
+      const waitingSaid = function (shown) {
+        const said = shown ? shown.toasts.concat(shown.notes) : [];
+        return said.length === 1 && /^warn: You are offline\. /.test(said[0]) &&
+          said[0].indexOf('Your report about ' + reportedWho.name + ' is waiting for the connection') !== -1;
+      };
+      // And said to a screen reader. A notice in the toast host is in its
+      // live region and says itself; one in the page has no role, and the
+      // page's status line has to say it. The first check once took a notice
+      // in either place, and with the line that says it taken out of sayHeld
+      // the whole spec still passed.
+      const waitingHeard = function (shown) {
+        const inHost = !!shown && shown.toasts.some(function (line) { return /waiting for the connection/.test(line); });
+        return inHost || (!!shown &&
+          shown.status.indexOf('Your report about ' + reportedWho.name + ' is waiting for the connection') !== -1);
+      };
+      const briefly = function (shown) {
+        return !shown ? 'nothing read' : 'shown ' + JSON.stringify(shown.toasts.map(function (line) { return line.slice(0, 34); })) +
+          (shown.notes.length ? ', in the page ' + JSON.stringify(shown.notes.map(function (line) { return line.slice(0, 34); })) : '') +
+          (shown.dialog ? ', dialog ' + JSON.stringify(shown.dialog) : '');
+      };
+      // Short, because the runner prints only the first 160 characters.
+      t.check('a report sent with no connection says it is waiting for the connection, and nothing says it was filed',
+        !!leftHeld && leftHeld.heard === 'unavailable' && waitingSaid(leftHeld) && waitingHeard(leftHeld) &&
+          leftHeld.dialog === '' && !leftHeld.stored,
+        !leftHeld ? 'never sent' : 'SDK offline: ' + leftHeld.heard + '; ' + briefly(leftHeld) + '; stored: ' + leftHeld.stored +
+          (waitingHeard(leftHeld) ? '' : '; the status line says ' + JSON.stringify(leftHeld.status.slice(0, 30))));
+      t.check('and kept open until the connection is back, it is filed, the notice goes, and the block is offered',
+        !!keptHeld && keptHeld.heard === 'unavailable' && !keptHeld.stored && !!filedShown &&
+          filedShown.toasts.length === 1 && filedShown.toasts[0] === 'success: Thanks — the report has been filed.' &&
+          filedShown.notes.length === 0 && filedShown.dialog === 'Block ' + reportedWho.name + '?' &&
+          !!filedDoc && filedDoc.reason === 'harassment' && filedDoc.details === REPORTED,
+        (keptHeld ? 'held: ' + !keptHeld.stored : 'never sent') + '; then ' + briefly(filedShown) +
+          '; stored: ' + (filedDoc ? filedDoc.reason + ' ' + JSON.stringify(filedDoc.details) : 'nothing'));
+      t.check('leaving with a report still on its way asks first, and leaving once it is filed does not',
+        JSON.stringify(askedHeld) === '["beforeunload"]' && JSON.stringify(askedFiled) === '[]',
+        JSON.stringify({ oneHeld: askedHeld, nonePending: askedFiled }));
+      // Only what a press finds instead of the element, if anything does.
+      const underPress = function (found) {
+        if (!found) return 'not measured';
+        const keys = Object.keys(found);
+        const off = keys.filter(function (key) { return found[key] !== 'itself'; });
+        return off.length ? off.map(function (key) { return key + ' -> ' + found[key]; }).join(', ') : 'all ' + keys.length + ' take it';
+      };
+      const scrolled = function (at) {
+        return !at ? 'not measured' : (at.scrolls ? 'scrolls, ' : 'fits, ') + (at.atNewest ? 'at newest' : 'not at newest') +
+          (at.newestInSight ? ', newest in sight, ' : ', newest out of sight, ') + at.height + 'px';
+      };
+      t.check('with a report held, the composer takes a press: the box gets focus and what is typed, and Send the click',
+        !!composerHeld && allPressable(composerHeld.at, 2) && !!composerHeld.typed &&
+          composerHeld.typed.focus === 'textarea#chat-input' && composerHeld.typed.box === 'Still here.' &&
+          composerHeld.send === 'takes the click',
+        !composerHeld ? 'never measured' : underPress(composerHeld.at) + '; focus ' + (composerHeld.typed && composerHeld.typed.focus) +
+          ', box ' + JSON.stringify(composerHeld.typed && composerHeld.typed.box) + '; Send: ' + composerHeld.send);
+      t.check('and so does each button of the conversation\'s menu, a sheet along the bottom of the phone',
+        allPressable(menuHeld, 5), underPress(menuHeld));
+      t.check('and at 800x1000, where the toast host sits top right, so does each control of the conversation',
+        allPressable(wideHeld, 4), underPress(wideHeld));
+      t.check('and on a phone 320px wide with its browser bars, the notice sits above the composer and leaves it its room: with a draft of five lines the box takes a press and what is typed, and Send is where it is drawn',
+        !!shortHeld && shortHeld.above && shortHeld.inSight > 0 && allPressable(shortHeld.at, 2) &&
+          shortHeld.typed.focus === 'textarea#chat-input' && shortHeld.typed.took,
+        !shortHeld ? 'never measured' : (shortHeld.above ? 'above the composer, ' : 'not above the composer, ') +
+          shortHeld.inSight + 'px of it in sight; ' + underPress(shortHeld.at) + '; focus ' + shortHeld.typed.focus +
+          (shortHeld.typed.took ? ', typing landed' : ', typing lost'));
+      t.check('and Back finds the notice at the top of the list, in sight, with the list and the tab bar pressable',
+        !!listHeld && listHeld.in === '#list-pane' && listHeld.first && listHeld.inSight && allPressable(listHeld.at, 5),
+        !listHeld ? 'never measured' : 'in ' + listHeld.in + (listHeld.first ? ', first' : ', not first') +
+          (listHeld.inSight ? ', in sight; ' : ', out of sight; ') + underPress(listHeld.at));
+      t.check('and shown again with the list in place of the conversation, the notice is said in a status line a screen reader can reach',
+        !!listSaid && listSaid.shown && listSaid.rendered &&
+          listSaid.text.indexOf('Your report about ' + reportedWho.name + ' is waiting for the connection') !== -1 &&
+          listSaid.tree.indexOf('waiting for the connection') !== -1,
+        !listSaid ? 'never measured' : (listSaid.shown ? 'shown again in the list; ' : 'not shown again in the list; ') +
+          'status line ' + (listSaid.rendered ? 'rendered' : 'not rendered') + ', saying ' + JSON.stringify(listSaid.text.slice(0, 40)) +
+          '; in the tree ' + JSON.stringify(listSaid.tree.slice(0, 30)));
+      t.check('and the conversation, at its newest message when the report was sent, is kept there as the notice takes room',
+        !!logBefore && logBefore.scrolls && logBefore.atNewest && !!logHeld && logHeld.atNewest && logHeld.newestInSight,
+        'before: ' + scrolled(logBefore) + '; held: ' + scrolled(logHeld));
+      t.check('and the reporting session logs nothing else', reporting.errors.length === 0,
+        reporting.errors.slice(0, 3).join(' | ') || 'nothing');
+
       /* ---- the finding ---- */
 
       // Run after everything that reads this account's document, because it
@@ -1284,6 +1689,270 @@ module.exports = {
       // 400 included. The drains above take out only commits refused before it —
       // 403, 409 and 400 — and their own checks require there to be none: nothing
       // in this spec may lose a transaction to a write the same page made.
+
+      /* ---- a save from another device, after the account was deleted ---- */
+
+      // The rebuild above is for an account that is still signed in. Settings
+      // deletes an account's data and then its sign-in, and a second device
+      // signed in to it keeps its session: the ID token stays good for up to
+      // an hour. A page left open there saved through updateUser, which found
+      // users/{uid} gone and built it again, with discovery/{uid}, for a uid
+      // nobody can sign in as any more. Measured against the emulators before
+      // the store asked first: notifications switched off in that Settings
+      // after the deletion stored both documents again, email and name
+      // included, while the page said "In-app notifications off." and stayed
+      // signed in. Two sessions of their own stand for the two devices, with
+      // an account of its own, so nothing else in this spec rests on it.
+      const goneEmail = 'e2e-gone-' + Date.now() + '@example.com';
+      const goneMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: goneEmail, password: password, returnSecureToken: true });
+      const goneWho = { uid: goneMade.body && goneMade.body.localId, name: 'Gale Elsewhere', age: 30, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + goneWho.uid, { fields: encodeFields(discoveryDoc(goneWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + goneWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(goneWho), { email: goneEmail })) });
+      const deleting = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const leftOpen = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      try {
+        // Signed in through the form, which goes on to the Settings it was asked for.
+        const toSettings = async function (device) {
+          await device.page.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+          await device.page.waitForSelector('#auth-form');
+          await device.page.fill('#input-email', goneEmail);
+          await device.page.fill('#input-password', password);
+          await device.page.click('#submit-btn');
+          await device.page.waitForURL(h.pageUrl('settings'));
+          await settingsReady(device.page);
+        };
+        await toSettings(leftOpen);
+        await toSettings(deleting);
+        await deleting.page.fill('#delete-confirm', 'DELETE');
+        await deleting.page.click('#delete-account');
+        await deleting.page.waitForURL(h.pageUrl('index'), { timeout: 20000 });
+        const listed = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:query', {});
+        const deleted = {
+          users: !!(await readDoc('users/' + goneWho.uid)),
+          discovery: !!(await readDoc('discovery/' + goneWho.uid)),
+          accounts: ((listed.body && listed.body.userInfo) || []).filter(function (account) {
+            return account.email === goneEmail;
+          }).length
+        };
+        // The refused save is reported the way any failed save is, and
+        // Settings logs it as an error: tolerated by its words alone, and only
+        // until the page has gone.
+        leftOpen.expectConsoleError(/This account no longer exists/);
+        await leftOpen.page.click('label.switch:has(#switch-notifications)');
+        await leftOpen.page.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        const leftTo = leftOpen.page.url();
+        const leftAs = await leftOpen.page.evaluate(function () {
+          return window.ZC.auth.ready.then(function () {
+            const fb = window.ZC.firebase && window.ZC.firebase.auth;
+            return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
+          });
+        });
+        leftOpen.expectConsoleError(null);
+        const after = {
+          users: !!(await readDoc('users/' + goneWho.uid)),
+          discovery: !!(await readDoc('discovery/' + goneWho.uid))
+        };
+        t.check('a save from Settings left open on one device does not write back an account deleted on another',
+          !deleted.users && !deleted.discovery && deleted.accounts === 0 && !after.users && !after.discovery,
+          JSON.stringify({ deleted: deleted, after: after }));
+        t.check('and that page goes to the sign-in page, signed out',
+          h.pageUrl('auth').test(leftTo) && h.pageUrl('settings').test(new URL(leftTo).searchParams.get('next') || '') &&
+            !leftAs.signedIn && !leftAs.firebase,
+          JSON.stringify({ at: leftTo.replace(base, ''), as: leftAs }));
+        // Asking is one Auth lookup, which Firebase refuses for the deleted
+        // account, and the browser logs the refusal as a failed resource.
+        const lookups = drain(leftOpen.errors, 'accounts:lookup', 400);
+        t.check('and the two devices log nothing else',
+          lookups.length === 1 && leftOpen.errors.length === 0 && deleting.errors.length === 0,
+          lookups.length + ' refused lookup(s) set aside; ' +
+            (leftOpen.errors.concat(deleting.errors).slice(0, 3).join(' | ') || 'nothing else'));
+      } finally {
+        await leftOpen.context.close();
+        await deleting.context.close();
+      }
+
+      /* ---- deleting the account with no connection ---- */
+
+      // The purge is a walk of queries, each one's documents deleted before the
+      // next is asked, and with no connection a query does not fail: it answers
+      // from the page's cache. Measured against the emulators before the store
+      // refused those answers, with Settings open and the connection gone: the
+      // purge found no reports, no swipes and no likes, and of the matches only
+      // the one the nav badge listens to, with none of its messages. Nothing
+      // it deleted reached the server before the connection came back, the
+      // button saying "Deleting…" all that time; then its deletes committed,
+      // Auth deleted the account, and Settings said "Your account and its data
+      // have been deleted." over the account's own swipe, the like aimed at it,
+      // its filed report and the conversation's message, stranded under a
+      // match that was gone. A session of its own, with an
+      // account of its own that has something in each of those places, and the
+      // first candidate as the other half of them.
+      const offlineEmail = 'e2e-offline-' + Date.now() + '@example.com';
+      const offlineMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: offlineEmail, password: password, returnSecureToken: true });
+      const offlineWho = { uid: offlineMade.body && offlineMade.body.localId, name: 'Nell Offline', age: 31, gender: 'woman' };
+      const otherHalf = CANDIDATES[0];
+      const offlinePair = [offlineWho.uid, otherHalf.uid].sort().join('_');
+      const offlineAt = new Date().toISOString();
+      const owed = {};
+      owed[offlineWho.uid] = 1;
+      owed[otherHalf.uid] = 0;
+      const footprint = {
+        users: ['users/' + offlineWho.uid, Object.assign(userDoc(offlineWho), { email: offlineEmail })],
+        discovery: ['discovery/' + offlineWho.uid, discoveryDoc(offlineWho)],
+        swipe: ['swipes/' + offlineWho.uid + '_' + otherHalf.uid,
+          { id: offlineWho.uid + '_' + otherHalf.uid, from: offlineWho.uid, to: otherHalf.uid, action: 'like', createdAt: offlineAt }],
+        likeAtIt: ['swipes/' + otherHalf.uid + '_' + offlineWho.uid,
+          { id: otherHalf.uid + '_' + offlineWho.uid, from: otherHalf.uid, to: offlineWho.uid, action: 'like', createdAt: offlineAt }],
+        report: ['reports/' + offlineWho.uid + '_' + otherHalf.uid,
+          { id: offlineWho.uid + '_' + otherHalf.uid, from: offlineWho.uid, about: otherHalf.uid, reason: 'spam', details: '', createdAt: offlineAt }],
+        match: ['matches/' + offlinePair,
+          { id: offlinePair, users: [offlineWho.uid, otherHalf.uid].sort(), createdAt: offlineAt,
+            lastMessage: 'Coffee on Sunday?', lastMessageAt: offlineAt, unread: owed }],
+        message: ['matches/' + offlinePair + '/messages/m1',
+          { id: 'm1', from: otherHalf.uid, text: 'Coffee on Sunday?', createdAt: offlineAt }]
+      };
+      for (const what of Object.keys(footprint)) {
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/' + footprint[what][0], { fields: encodeFields(footprint[what][1]) });
+      }
+      // What of the account is stored, its sign-in included.
+      const stillThere = async function () {
+        const listed = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:query', {});
+        const out = {
+          signIn: ((listed.body && listed.body.userInfo) || []).some(function (account) { return account.localId === offlineWho.uid; })
+        };
+        for (const what of Object.keys(footprint)) out[what] = !!(await readDoc(footprint[what][0]));
+        return out;
+      };
+      const kept = function (state) {
+        return Object.keys(state).filter(function (what) { return state[what]; });
+      };
+      const whole = Object.keys(footprint).length + 1;
+      const offline = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const op = offline.page;
+      let offlineBefore = null;
+      let offlineHeard = '';
+      let offlineSaid = null;
+      let offlineKept = null;
+      let offlineFinal = null;
+      let offlineRetried = false;
+      try {
+        await op.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await op.waitForSelector('#auth-form');
+        await op.fill('#input-email', offlineEmail);
+        await op.fill('#input-password', password);
+        await op.click('#submit-btn');
+        await op.waitForURL(h.pageUrl('settings'));
+        await settingsReady(op);
+        // The report listed and the match counted, both read from the server;
+        // the badge's listener keeps that match in the page's cache.
+        await op.waitForSelector('#reports-list li');
+        await op.waitForFunction(function () {
+          const count = document.querySelector('.nav-badge[data-badge="matches"]');
+          return !!count && count.textContent.trim() === '1';
+        });
+        offlineBefore = await stillThere();
+        offline.expectNetworkErrors(true);
+        offline.expectConsoleError(/Could not reach Cloud Firestore backend/);
+        try {
+          await offline.context.setOffline(true);
+          // Until the SDK has heard too: a read of a document nothing on the
+          // page holds then fails, where before it went to the server.
+          offlineHeard = await op.evaluate(function () {
+            return window.ZC.firebase.db.collection('discovery').doc('e2e-held-by-nobody').get()
+              .then(function () { return 'answered'; }, function (err) { return String(err && err.code); });
+          });
+          await op.fill('#delete-confirm', 'DELETE');
+          await op.click('#delete-account');
+          // Bounded: a purge that waits for the connection never says anything.
+          await op.waitForFunction(function () {
+            const error = document.getElementById('error-delete');
+            return !!error && error.textContent.trim() !== '';
+          }, null, { timeout: 10000 }).catch(function () {});
+          offlineSaid = await op.evaluate(function () {
+            const error = document.getElementById('error-delete');
+            const button = document.getElementById('delete-account');
+            return {
+              error: error ? error.textContent.trim() : '',
+              button: button ? button.textContent.trim() + (button.disabled ? ' (disabled)' : '') : '',
+              toasts: Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+                return node.className.replace('toast toast-', '') + ': ' + node.textContent.trim();
+              })
+            };
+          });
+        } finally {
+          await offline.context.setOffline(false);
+        }
+        // Back online, once the SDK has heard it too: a read from the server
+        // answers. waitForPendingWrites then waits for the writes the page
+        // holds at that moment, and no others. A purge held at the network, as
+        // it was before the store refused the cache's answers, makes each
+        // delete only once the one before it has landed, so what is read next
+        // can still hold documents it had yet to delete. Its first held delete
+        // was the match's, so the match is gone from what is read next
+        // whatever came after it, and the check below sees that. The page
+        // leaves for the landing page if a held purge goes on to delete the
+        // sign-in, and nothing more can be asked of it then.
+        await op.evaluate(async function (uid) {
+          const db = window.ZC.firebase.db;
+          for (let i = 0; i < 100; i += 1) {
+            const answered = await db.collection('users').doc(uid).get({ source: 'server' })
+              .then(function () { return true; }, function () { return false; });
+            if (answered) break;
+            await new Promise(function (resolve) { setTimeout(resolve, 200); });
+          }
+          await db.waitForPendingWrites();
+        }, offlineWho.uid).catch(function () {});
+        offline.expectConsoleError(null);
+        offline.expectNetworkErrors(false);
+        offlineKept = await stillThere();
+        // Run again, as the message says, if it said so.
+        if (!!offlineSaid && /^Deletion did not finish/.test(offlineSaid.error) && h.pageUrl('settings').test(op.url())) {
+          offlineRetried = true;
+          await op.fill('#delete-confirm', 'DELETE');
+          await op.click('#delete-account');
+        }
+        await op.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () {});
+        offlineFinal = await stillThere();
+      } finally {
+        await offline.context.close();
+      }
+      t.check('deleting the account with no connection says the deletion did not finish, and leaves the button to run it again',
+        offlineHeard === 'unavailable' && !!offlineSaid && /^Deletion did not finish/.test(offlineSaid.error) &&
+          offlineSaid.button === 'Delete my account' &&
+          offlineSaid.toasts.length === 1 && /^error: Deletion did not finish/.test(offlineSaid.toasts[0]),
+        // Short, because the runner prints only the first 160 characters.
+        'SDK offline: ' + offlineHeard + (!offlineSaid ? '' : '; said ' + JSON.stringify(offlineSaid.error.slice(0, 26)) +
+          '; button ' + JSON.stringify(offlineSaid.button) + '; toasts ' +
+          JSON.stringify(offlineSaid.toasts.map(function (toast) { return toast.slice(0, 32); }))));
+      t.check('and nothing of the account is deleted behind that message, its sign-in included, even once the connection is back',
+        !!offlineBefore && kept(offlineBefore).length === whole && !!offlineKept && kept(offlineKept).length === whole,
+        'before: ' + (offlineBefore ? kept(offlineBefore).length : 0) + ' of ' + whole +
+          '; after the connection came back, kept: ' + (offlineKept ? kept(offlineKept).join(' ') : 'nothing read'));
+      t.check('and run again with the connection back, it deletes the sign-in and every document of the account',
+        offlineRetried && h.pageUrl('index').test(op.url()) && !!offlineFinal && kept(offlineFinal).length === 0,
+        (offlineRetried ? 'run again' : 'never run again: the page had left Settings') + '; at ' + op.url().replace(base, '') +
+          '; left: ' + (offlineFinal ? kept(offlineFinal).join(' ') || 'nothing' : 'nothing read'));
+      // The one error the page logs is the failure it reported, which names
+      // the read the server did not answer; Settings logs every failed
+      // deletion. Nothing else, offline or after.
+      const deletionFailures = offline.errors.filter(function (line) {
+        return line.indexOf('[zc] Account deletion failed') !== -1;
+      });
+      const offlineOthers = offline.errors.filter(function (line) {
+        return line.indexOf('[zc] Account deletion failed') === -1;
+      });
+      t.check('and the session logs that failure once, as the server not being reached, and nothing else',
+        deletionFailures.length === 1 && deletionFailures[0].indexOf('the server was not reached') !== -1 &&
+          offlineOthers.length === 0,
+        deletionFailures.length + ' failure(s) logged' + (deletionFailures.length
+          ? ' (' + deletionFailures[0].slice(deletionFailures[0].indexOf('failed: ') + 8).split('\n')[0].slice(0, 70) + ')' : '') +
+          '; other errors: ' + (offlineOthers.slice(0, 2).join(' | ') || 'none'));
 
       /* ---- a saved config Firebase refuses still has a way back ---- */
 
