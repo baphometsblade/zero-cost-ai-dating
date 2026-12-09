@@ -1079,8 +1079,9 @@ module.exports = {
           reloadedAged.said + '"; stored age ' + bornAt + ', then ' + agedTo + ', then ' + correctedTo +
           (pressedAged ? '' : '; there was no "Check again" to press') + errorsSaid());
 
-      // The block list is the last thing a load ranks with, and a demo reset,
-      // which rebuilds the account from the seed, empties it again. With Maya
+      // The block list is the last thing a load ranks with that the deck takes
+      // up (the learning stays its own), and a demo reset, which rebuilds the
+      // account from the seed, empties it again. With Maya
       // on it (what "Block and unmatch" writes, written here through the
       // store), the range narrowed until the deck reloaded empty, and the
       // demo data reset in Settings, "Check again" ranked 14 with Theo on top

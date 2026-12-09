@@ -388,8 +388,9 @@
    * the emulators, with the age range widened from 18 to 100 in another tab
    * and "Check again" pressed offline, the Retry pressed once the connection
    * was back ranked with the 18 the page had loaded with, and said nobody
-   * fits where a reload dealt three cards. It costs one read of users/{uid}
-   * a press, and a Retry only ever follows a failure.
+   * fits where a reload dealt three cards. It costs one more read of
+   * users/{uid} a press (against the emulators a Retry read it three times,
+   * where it had read it twice), and a Retry only ever follows a failure.
    *
    * One that never started has no profile for `load()` to rank against: it threw
    * a TypeError on every click and left the error where it was. Its guard
@@ -798,20 +799,20 @@
   /**
    * Take up the plan of each newer copy of the account handed to this page,
    * and everything a load ranks with but the learning. The copies are the
-   * re-read another tab's plan switch has it make (app.js `accountChanged`),
-   * and the ones "Check again" and Retry make (see `load` and `retry`). The
-   * deck kept the plan it loaded with: its hint, its limit banner and its
-   * buttons went on with the old plan's budgets, so a free account out of
-   * likes that switched to Premium in another tab came back to a deck still
-   * refusing them, and the next load would have ranked on the old plan's
-   * weights. It kept the rest of the copy it loaded with as well, and every
-   * load ranks with that copy: the preferences, the profile, whose age,
-   * gender and place the engine's filters read because they are mutual, and
-   * the block list. A demo reset in another tab empties the list: with one
-   * person on it, "Check again" then ranked 14 and left her out, where a
-   * reload ranked 15 with her on top. The deck edits none of those three, so
-   * they are taken whole. The learning is this page's, ahead of any copy
-   * while a save of it is out.
+   * re-reads another tab's plan switch, theme or notifications save, or demo
+   * reset has it make (app.js `accountChanged`), and the ones "Check again"
+   * and Retry make (see `load` and `retry`). The deck kept the plan it loaded
+   * with: its hint, its limit banner and its buttons went on with the old
+   * plan's budgets, so a free account out of likes that switched to Premium in
+   * another tab came back to a deck still refusing them, and the next load
+   * would have ranked on the old plan's weights. It kept the rest of the copy
+   * it loaded with as well, and every load ranks with that copy: the
+   * preferences, the profile, whose age, gender and place the engine's filters
+   * read because they are mutual, and the block list. A demo reset in another
+   * tab empties the list: with one person on it, "Check again" then ranked 14
+   * and left her out, where a reload ranked 15 with her on top. The deck edits
+   * none of those three, so they are taken whole. The learning is this page's,
+   * ahead of any copy while a save of it is out.
    * The budgets are read again, as after a swipe: one read of users/{uid},
    * and only when the plan has changed. The cards on screen keep their order.
    * @param {Object|null} doc UserDoc, or null once signed out
@@ -1943,7 +1944,8 @@
     announce('Loading your deck…');
 
     try {
-      // The engine ranks with `state.me`, and nothing changed it after the
+      // The engine ranks with `state.me`, and until `onAccountDoc` took them
+      // up, nothing changed its preferences, profile or block list after the
       // page started. Its age, gender and distance filters are mutual, so they
       // read the profile there (my age, gender and place) as well as the
       // preferences. With the age range narrowed to 18 in Settings in another
@@ -1958,9 +1960,10 @@
       // birthdate put back, the engine was still handed 99 and dropped all 29
       // again; so it was with a gender changed and changed back, and with a
       // place cleared under a 1 km limit. Against the emulators the birthdate
-      // did the same. A save tells no other tab, and another device can tell
-      // no tab at all, so "Check again" reads the account again first, one
-      // read of users/{uid}, and `onAccountDoc` takes up what it holds. The
+      // did the same. A discovery or profile save tells no other tab, and
+      // another device can tell no tab at all, so "Check again" reads the
+      // account again first, one more read of users/{uid}, and `onAccountDoc`
+      // takes up everything in it a load ranks with but the learning. The
       // first load ranks with the copy the page's guard has just read. A
       // Retry reads the account again too; `retry` says why.
       if (options && options.reread && typeof ZC.auth.refresh === 'function') await ZC.auth.refresh();
