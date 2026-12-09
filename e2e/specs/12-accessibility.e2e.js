@@ -1204,6 +1204,163 @@ module.exports = {
           atOnce.sixth === 'BUTTON "Remove photo 6"' && atOnce.discard === 'BUTTON#save-btn "Save changes"' &&
           atOnce.toPremium === 'BUTTON#free-cta "Switch back to Free"',
         JSON.stringify(atOnce));
+
+      // A press made with the mouse is not handed on. A click focuses the
+      // button it lands on too, without a ring, and handed on from a click
+      // the focus went unseen to the next control: the Space a mouse user
+      // presses to scroll the page then removed the photo after the one
+      // clicked away, or the sixth photo just added with Add photo, pressed
+      // Save after Discard, and opened another confirmation after a
+      // retraction or a plan switch. Left where Chromium drops it, on <body>,
+      // the Space scrolls the page, as it did before any focus was handed on.
+      // (A click on a button the keyboard had already given the focus keeps
+      // its ring, and that press is handed on with the ring.) So each is
+      // clicked here, the page is put back at its top, and Space is pressed:
+      // it may press nothing, and it has to move the page. Under reduced
+      // motion, so the page is back at its top at once. The Space's own
+      // scroll is animated whatever that setting says (two frames after it,
+      // Chromium 158 had moved the page 40 to 57px of the 609 it goes on a
+      // phone and the 636 on a desktop), so it is read once the page has
+      // stopped moving.
+      await p.emulateMedia({ reducedMotion: 'reduce' });
+      const stopped = function () {
+        return new Promise(function (resolve) {
+          const started = Date.now();
+          let last = -1;
+          let still = 0;
+          (function frame() {
+            const y = window.scrollY;
+            still = y === last ? still + 1 : 0;
+            last = y;
+            if (still >= 5 || Date.now() - started > 3000) resolve();
+            else requestAnimationFrame(frame);
+          })();
+        });
+      };
+      // What a Space can press on the page this is called on: the profile's
+      // saves, and confirmations opened.
+      const countPresses = function () {
+        return p.evaluate(function () {
+          const store = window.ZC.store;
+          const real = store.updateUser;
+          window.__zcSpaceSaves = 0;
+          window.__zcSpaceOpened = 0;
+          store.updateUser = function () {
+            window.__zcSpaceSaves += 1;
+            return real.apply(store, arguments);
+          };
+          new MutationObserver(function (records) {
+            records.forEach(function (record) {
+              Array.prototype.forEach.call(record.addedNodes, function (node) {
+                if (node.classList && node.classList.contains('modal-backdrop')) window.__zcSpaceOpened += 1;
+              });
+            });
+          }).observe(document.body, { childList: true });
+        });
+      };
+      // A click, then `done` held in the page and two frames passed. A click
+      // that never settles is said in the result, rather than stopping the
+      // spec.
+      const clickUntil = async function (selector, done, arg) {
+        await p.click(selector);
+        const settled = await p.waitForFunction(done, arg === undefined ? null : arg, { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        await p.evaluate(twoFrames);
+        return settled;
+      };
+      // Where the click left the focus, then Space from the top of the page:
+      // what it pressed, and how far down it moved the page. A confirmation
+      // the Space opened is dismissed, so that the next click can reach the
+      // page behind it.
+      const spaceAfterClick = async function (settled) {
+        const focus = await focusOn();
+        const before = await p.evaluate(function () {
+          window.scrollTo(0, 0);
+          window.__zcSpaceSaves = 0;
+          window.__zcSpaceOpened = 0;
+          return {
+            photos: document.querySelectorAll('#photo-grid .photo-remove').length,
+            rows: document.querySelectorAll('#reports-list li').length
+          };
+        });
+        await p.evaluate(twoFrames);
+        await p.keyboard.press('Space');
+        // A Space that pressed a button scrolls nothing, so the scroll is
+        // waited for a second at most.
+        await p.waitForFunction(function () { return window.scrollY > 0; }, null, { timeout: 1000 })
+          .catch(function () {});
+        await p.evaluate(stopped);
+        const after = await p.evaluate(function (was) {
+          return {
+            photosKept: document.querySelectorAll('#photo-grid .photo-remove').length + ' of ' + was.photos,
+            rowsKept: document.querySelectorAll('#reports-list li').length + ' of ' + was.rows,
+            saves: window.__zcSpaceSaves,
+            opened: window.__zcSpaceOpened,
+            moved: Math.round(window.scrollY)
+          };
+        }, before);
+        if (after.opened) {
+          await p.keyboard.press('Escape');
+          await p.waitForFunction(noDialog, null, { timeout: 5000 }).catch(function () {});
+        }
+        return Object.assign({ settled: settled, focus: focus }, after);
+      };
+      const kept = function (pair) { return pair.split(' of ')[0] === pair.split(' of ')[1]; };
+      // One case on one short line, since the runner shows 160 characters of
+      // it: the focus only when it is somewhere other than <body>.
+      const said = function (label, after, keys) {
+        return label + ': ' + (after.settled ? '' : 'never settled, ') + keys.map(function (key) {
+          return key.replace(/[A-Z]/g, function (c) { return ' ' + c.toLowerCase(); }) + ' ' + after[key];
+        }).join(', ') + ', moved ' + after.moved + 'px' + (after.focus === 'BODY' ? '' : ', focus on ' + after.focus);
+      };
+      const clicked = {};
+      await openProfile();
+      await countPresses();
+      await addPhotos(1, 3);
+      clicked.removePhoto2Of3 = await spaceAfterClick(await clickUntil(removeButton(2), photosAre, 2));
+      await openProfile();
+      await countPresses();
+      await addPhotos(1, 5);
+      await p.fill('#input-photo', 'https://example.com/handed-6.jpg');
+      clicked.sixthFromAddPhoto = await spaceAfterClick(await clickUntil('#btn-add-photo', photosAre, 6));
+      t.check('a press made with the mouse is not handed on: Remove photo, and Add photo with the sixth photo, clicked, leave the next Space to scroll the page rather than remove a photo nobody pointed at',
+        ['removePhoto2Of3', 'sixthFromAddPhoto'].every(function (key) {
+          return clicked[key].settled && kept(clicked[key].photosKept) && clicked[key].moved > 0;
+        }),
+        said('Remove photo 2 of 3', clicked.removePhoto2Of3, ['photosKept']) + '; ' +
+          said('the sixth', clicked.sixthFromAddPhoto, ['photosKept']));
+
+      // The six unsaved photos are the edit Discard takes away.
+      await p.click('#discard-btn');
+      await p.waitForSelector('.modal-backdrop .modal-foot');
+      clicked.discard = await spaceAfterClick(await clickUntil('.modal-foot .btn-danger', noDialog));
+      await fileTwoReports();
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(rowsAre, 2);
+      await countPresses();
+      await p.click('#reports-list li button');
+      await p.waitForSelector('.modal-backdrop .modal-foot');
+      clicked.retract = await spaceAfterClick(await clickUntil('.modal-foot .btn-danger', rowsAre, 1));
+      await p.evaluate(function () {
+        return window.ZC.store.updateUser(window.ZC.auth.current.uid, { plan: 'premium', planSince: new Date().toISOString() });
+      });
+      await openPlans('#free-cta');
+      await countPresses();
+      await p.click('#free-cta');
+      await p.waitForSelector('.modal-backdrop .modal-foot');
+      clicked.backToFree = await spaceAfterClick(await clickUntil('.modal-foot .btn-danger', currentPlan, 'free-cta'));
+      await p.click('#premium-cta');
+      await p.waitForSelector('.modal-backdrop .modal-foot');
+      clicked.toPremium = await spaceAfterClick(await clickUntil('.modal-foot .btn-primary', currentPlan, 'premium-cta'));
+      const confirmedByClick = ['discard', 'retract', 'backToFree', 'toPremium'];
+      t.check('and nor is Discard, Retract or either plan switch confirmed with the mouse: the next Space scrolls the page rather than saving the profile or opening another confirmation',
+        confirmedByClick.every(function (key) {
+          const after = clicked[key];
+          return after.settled && after.saves === 0 && after.opened === 0 && kept(after.rowsKept) && after.moved > 0;
+        }),
+        said('Discard', clicked.discard, ['saves', 'opened']) + '; ' + said('Retract', clicked.retract, ['rowsKept', 'opened']) + '; ' +
+          said('to Free', clicked.backToFree, ['opened']) + '; ' + said('to Premium', clicked.toPremium, ['opened']));
+      await p.emulateMedia({ reducedMotion: null });
       t.check('and the session that pressed them logs no errors', handed.errors.length === 0,
         handed.errors.slice(0, 3).join(' | '));
     } finally {

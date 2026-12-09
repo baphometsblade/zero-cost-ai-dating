@@ -174,6 +174,26 @@
   }
 
   /**
+   * Whether the focused element shows its focus ring. The page hands the
+   * focus on from a control that went away only when it does, because then
+   * the person can see where it went. In Chromium 158 the ring shows on what
+   * Tab has focused and on what a script focuses after a key press, such as
+   * the button a confirmation answered from the keyboard gives the focus back
+   * to. It does not show on a button a click or a tap has just focused, nor
+   * on what a script focuses after that. A browser that does not know
+   * :focus-visible throws on it, and is answered no.
+   * @param {Element|null} node the focused element
+   * @returns {boolean}
+   */
+  function showsRing(node) {
+    try {
+      return !!node && node !== document.body && node.matches(':focus-visible');
+    } catch (err) {
+      return false;
+    }
+  }
+
+  /**
    * Join a short list into English prose: 'a', 'a and b', 'a, b and c'.
    * @param {string[]} items phrases to join
    * @returns {string}
@@ -405,7 +425,11 @@
     // cannot keep the focus, so Chromium dropped it on <body>. It goes to
     // Save, Discard's neighbour in the bar. Read before disabling, because
     // Chromium 141 has the focus on <body> within the task that disables it.
-    const onDiscard = document.activeElement === refs.discard;
+    // Only when the focus given back shows its ring (see showsRing), as it
+    // does after a confirmation answered from the keyboard: answered with the
+    // mouse, the focus went to Save unseen, and the Space a mouse user presses
+    // to scroll the page pressed Save instead, a write nobody asked for.
+    const onDiscard = document.activeElement === refs.discard && showsRing(refs.discard);
     refs.discard.disabled = !state.dirty;
     if (onDiscard && refs.discard.disabled) refs.save.focus();
   }
@@ -703,9 +727,19 @@
     // added with Enter in the box or with Add photo. Read before anything is
     // rebuilt or disabled, because Chromium 141 has the focus on <body> within
     // the task that disables a control (see updateControls in dashboard.js).
+    //
+    // Only a press on a control that shows its focus ring, as one reached
+    // from the keyboard does, is handed on (see showsRing). A click focuses
+    // the button it lands on too, without a ring, and handed on from a click
+    // the focus went unseen to the next Remove button: the Space a mouse user
+    // presses to scroll the page removed that photo instead, and the one
+    // after a sixth photo added with Add photo removed the sixth. Left where
+    // Chromium drops it, on <body>, the Space scrolls the page, as it did
+    // before any focus was handed on.
     const active = document.activeElement;
-    const removedAt = Array.prototype.indexOf.call(refs.photoGrid.querySelectorAll('.photo-remove'), active);
-    const adding = active === refs.photoInput || active === refs.photoAdd;
+    const keyed = showsRing(active);
+    const removedAt = keyed ? Array.prototype.indexOf.call(refs.photoGrid.querySelectorAll('.photo-remove'), active) : -1;
+    const adding = keyed && (active === refs.photoInput || active === refs.photoAdd);
     clearNode(refs.photoGrid);
 
     for (let i = 0; i < MAX_PHOTOS; i += 1) {
@@ -735,10 +769,10 @@
 
     // The Remove button now in the slot that had the focus, which is the photo
     // after the one removed; the one before it when the last was removed; and
-    // Add photo when none are left. Not the link box: a tap focuses a Remove
-    // button as a key does, and a text box given the focus opens a phone's
-    // keyboard nobody asked for. A sixth photo goes to its own Remove button,
-    // the nearest control the add row leaves.
+    // Add photo when none are left. Not the link box: someone removing photos
+    // one after another from the keyboard would have their next Enter land in
+    // an empty box, which asks for a link. A sixth photo goes to its own
+    // Remove button, the nearest control the add row leaves.
     const removes = refs.photoGrid.querySelectorAll('.photo-remove');
     let next = null;
     if (removedAt !== -1) next = removes[Math.min(removedAt, removes.length - 1)] || refs.photoAdd;

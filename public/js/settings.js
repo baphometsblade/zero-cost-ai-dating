@@ -169,6 +169,26 @@
   }
 
   /**
+   * Whether the focused element shows its focus ring. The page hands the
+   * focus on from a control that went away only when it does, because then
+   * the person can see where it went. In Chromium 158 the ring shows on what
+   * Tab has focused and on what a script focuses after a key press, such as
+   * the button a confirmation answered from the keyboard gives the focus back
+   * to. It does not show on a button a click or a tap has just focused, nor
+   * on what a script focuses after that. A browser that does not know
+   * :focus-visible throws on it, and is answered no.
+   * @param {Element|null} node the focused element
+   * @returns {boolean}
+   */
+  function showsRing(node) {
+    try {
+      return !!node && node !== document.body && node.matches(':focus-visible');
+    } catch (err) {
+      return false;
+    }
+  }
+
+  /**
    * Write a short confirmation into one of the section status lines.
    * @param {HTMLElement} node the live region
    * @param {string} message text to announce
@@ -937,8 +957,13 @@
     // dropped it on <body>, and a screen reader was moved to the document.
     // The row it was in is noted first, and the focus goes to the Retract
     // button now in that row, the one before it when that was the last, or
-    // to this panel's heading when none are left.
-    const focusedRow = Array.prototype.indexOf.call(dom.reportsList.querySelectorAll('button'), document.activeElement);
+    // to this panel's heading when none are left. Only when that focus shows
+    // its ring (see showsRing), as it does after a retraction confirmed from
+    // the keyboard: confirmed with the mouse, the focus went unseen to the
+    // next report's Retract, and the Space a mouse user presses to scroll the
+    // page opened that report's confirmation instead.
+    const active = document.activeElement;
+    const focusedRow = showsRing(active) ? Array.prototype.indexOf.call(dom.reportsList.querySelectorAll('button'), active) : -1;
     dom.reportsList.textContent = '';
     if (!reports.length) {
       dom.reportsList.classList.add('hidden');

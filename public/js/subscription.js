@@ -189,6 +189,26 @@
   }
 
   /**
+   * Whether the focused element shows its focus ring. The page hands the
+   * focus on from a control that went away only when it does, because then
+   * the person can see where it went. In Chromium 158 the ring shows on what
+   * Tab has focused and on what a script focuses after a key press, such as
+   * the button a confirmation answered from the keyboard gives the focus back
+   * to. It does not show on a button a click or a tap has just focused, nor
+   * on what a script focuses after that. A browser that does not know
+   * :focus-visible throws on it, and is answered no.
+   * @param {Element|null} node the focused element
+   * @returns {boolean}
+   */
+  function showsRing(node) {
+    try {
+      return !!node && node !== document.body && node.matches(':focus-visible');
+    } catch (err) {
+      return false;
+    }
+  }
+
+  /**
    * Empty a node.
    * @param {HTMLElement} node container to clear
    * @returns {HTMLElement} the same node
@@ -344,10 +364,14 @@
     // The focus goes to the other plan's button, which this enables, and the
     // page moves only as far as it takes to show that button. On a phone the
     // plans are stacked, and focus() centres what it focuses: it pulled the
-    // page 406px up after a switch to Premium, for a tap as much as for a key,
-    // since a tap focuses the button too. Read before disabling, because
+    // page 406px up after a switch to Premium. Read before disabling, because
     // Chromium 141 has the focus on <body> within the task that disables it.
+    // Only when that focus shows its ring (see showsRing), as it does after a
+    // switch confirmed from the keyboard: confirmed with the mouse, the focus
+    // went unseen to the other plan's button, and the Space a mouse user
+    // presses to scroll the page opened that switch's confirmation instead.
     const focused = document.activeElement;
+    const keyed = showsRing(focused);
 
     dom.planFree.classList.toggle('is-current', !premium);
     dom.planPremium.classList.toggle('is-current', premium);
@@ -360,8 +384,9 @@
     dom.premiumCta.disabled = premium;
     dom.premiumCta.setAttribute('aria-disabled', String(premium));
 
-    const other = focused === dom.freeCta && dom.freeCta.disabled ? dom.premiumCta
-      : focused === dom.premiumCta && dom.premiumCta.disabled ? dom.freeCta : null;
+    const other = !keyed ? null
+      : focused === dom.freeCta && dom.freeCta.disabled ? dom.premiumCta
+        : focused === dom.premiumCta && dom.premiumCta.disabled ? dom.freeCta : null;
     if (other) {
       other.focus({ preventScroll: true });
       other.scrollIntoView({ block: 'nearest' });
