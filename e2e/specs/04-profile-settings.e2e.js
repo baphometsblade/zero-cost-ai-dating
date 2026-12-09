@@ -125,6 +125,27 @@ module.exports = {
         return drawn && drawn.read.length ? JSON.stringify(drawn.read) : 'not drawn';
       }).join(', '));
 
+    // And a name written left to right, the way the seed writes its names, is
+    // drawn as before, its period at its end. The check of right-to-left words
+    // holds only that half: with dir="rtl" in place of "auto" on the
+    // preview's name, it still passed, and "Maya O." read ". Maya O" from
+    // the left, its period first. Read from the left, and the box gets back
+    // what it held.
+    const LTR_NAME = 'Maya O.';
+    let previewLtr = null;
+    try {
+      await page.fill('#input-name', LTR_NAME);
+      const shownLtr = await page.waitForFunction(function (want) {
+        return document.getElementById('preview-name').textContent === want;
+      }, LTR_NAME, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      previewLtr = shownLtr ? await h.drawnAsWritten(page, '#preview-name', LTR_NAME) : null;
+    } finally {
+      await page.fill('#input-name', loaded.name);
+    }
+    t.check('and a name written left to right is drawn as before in the preview, its period at its end',
+      !!previewLtr && previewLtr.ok,
+      'read from the left: ' + shownInPreview(previewLtr) + (previewLtr ? '' : '; the preview never showed what was typed'));
+
     await page.fill('#input-bio', loaded.bio + MARKER);
     await page.click('#save-btn');
     // Anchored, because the edited form reads "Unsaved changes." and /saved/i

@@ -158,11 +158,31 @@ module.exports = {
     // clause. Each line is read from the side its own first letter starts it
     // on.
     const TWO_LINE_BIOS = ['שלום!\nSee you at the cafe, ok?', 'Hi, I am Noa!\n' + RTL_TEXT];
+    // And a name written left to right, the way the seed writes its names,
+    // is drawn as before, its period at its end. The checks of right-to-left
+    // words hold only that half: with dir="rtl" in place of "auto" on the
+    // card's name and the panel's, they still passed, and "Maya O." read
+    // ". Maya O" from the left, its period first. It is given to everyone
+    // the deck could show first, and read from the left.
+    const LTR_NAME = 'Maya O.';
     const rtlDeck = await h.openSession(page.context().browser(), ctx.viewport);
     const rtlRead = { twoLines: [] };
     try {
       const p = rtlDeck.page;
       await h.signIn(p, ctx.base);
+      const top = '#deck-stack .swipe-card:not([data-exiting])';
+      await p.evaluate(function (name) {
+        const store = window.ZC.store;
+        return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
+          return Promise.all(list.map(function (doc) { return store.updateUser(doc.uid, { displayName: name }); }));
+        });
+      }, LTR_NAME);
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+      rtlRead.ltrName = await h.drawnAsWritten(p, top + ' .swipe-name', LTR_NAME);
+      await p.click('#btn-info');
+      await p.waitForSelector('#deck-details:not(.hidden) #details-body strong', { timeout: 5000 });
+      rtlRead.ltrFullName = await h.drawnAsWritten(p, '#details-body strong', LTR_NAME);
       await p.evaluate(function (want) {
         const store = window.ZC.store;
         return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
@@ -173,7 +193,6 @@ module.exports = {
       }, { name: RTL_NAME, bio: RTL_TEXT });
       await p.reload({ waitUntil: 'domcontentloaded' });
       await p.waitForSelector('#deck-stack .swipe-card .swipe-bio', { state: 'attached', timeout: 5000 });
-      const top = '#deck-stack .swipe-card:not([data-exiting])';
       rtlRead.name = await h.drawnAsWritten(p, top + ' .swipe-name', RTL_NAME);
       rtlRead.bio = await h.drawnAsWritten(p, top + ' .swipe-bio', RTL_TEXT);
       await p.click('#btn-info');
@@ -231,6 +250,10 @@ module.exports = {
       'each line read from its own side: ' + rtlRead.twoLines.map(function (lines) {
         return 'card ' + linesShown(lines.card) + ', in full ' + linesShown(lines.full);
       }).join('; ') + (rtlRead.error ? '; ' + rtlRead.error : ''));
+    t.check('and a name written left to right is drawn as before, its period at its end, on the card and in "Why this card, in full"',
+      readsAsTyped(rtlRead.ltrName) && readsAsTyped(rtlRead.ltrFullName) && rtlDeck.errors.length === 0,
+      'read from the left: card ' + shown(rtlRead.ltrName) + ', in full ' + shown(rtlRead.ltrFullName) +
+        (rtlRead.error ? '; ' + rtlRead.error : ''));
 
     /* ---- the like count drops as the card leaves, not when the write lands ---- */
 
