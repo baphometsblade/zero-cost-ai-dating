@@ -819,6 +819,38 @@ module.exports = {
     await themed('light');
     await themeStored(page, 'light');
 
+    /* ---- a theme change that did not save is put back ---- */
+
+    // A failed save left the clicked theme on the page, beside a line saying
+    // it was "applied in this browser". The browser kept it only until the
+    // page took up a copy of the account again: a reload brought the
+    // profile's theme back, after painting the clicked one first from the
+    // choice app.js had stored. It is put back now, the way the notifications
+    // switch below puts itself back, and the stored choice with it, which is
+    // the one the next page load paints first. Failed at the facade, as that
+    // switch's save is.
+    await page.evaluate(function () {
+      window.__zcRealUpdateUser = window.ZC.store.updateUser;
+      window.ZC.store.updateUser = function () {
+        return Promise.reject(new Error('That preference could not be saved.'));
+      };
+    });
+    await page.click('label.chip[for="theme-dark"]');
+    const themeRefused = await page.waitForFunction(function () {
+      return /could not/i.test(document.getElementById('appearance-status').textContent);
+    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const themeAfterRefusal = Object.assign(await themeShown(page), {
+      remembered: await page.evaluate(function () { return window.localStorage.getItem('zc.theme'); }),
+      stored: await storedTheme(page)
+    });
+    await page.evaluate(function () { window.ZC.store.updateUser = window.__zcRealUpdateUser; });
+    t.check('a theme change that failed to save is put back, here and in what the next page load paints first',
+      themeRefused && themeAfterRefusal.page === 'light' && themeAfterRefusal.radio === 'light' &&
+        themeAfterRefusal.chips === 'light' && themeAfterRefusal.remembered === 'light' &&
+        themeAfterRefusal.stored === 'light' &&
+        themeAfterRefusal.status === 'Could not save that, so the theme is still light.',
+      JSON.stringify(themeAfterRefusal));
+
     /* ---- a notifications change that did not save is not announced as made ---- */
 
     // `#appearance-status` is a live region, and unlike the toast it stays on the
