@@ -851,6 +851,53 @@ module.exports = {
         themeAfterRefusal.status === 'Could not save that, so the theme is still light.',
       JSON.stringify(themeAfterRefusal));
 
+    // Two clicks before the first save settles, the second refused first and
+    // the first saved after it. Each save decided for itself when it failed:
+    // the second's skipped the put-back, the first still being out, and the
+    // first's success had nothing to put back, so the page stayed on the
+    // second, never saved, under "Theme set to system." Both saves are held
+    // at the facade and let go in that order.
+    await page.evaluate(function () {
+      const store = window.ZC.store;
+      const real = store.updateUser;
+      window.__zcRealUpdateUser = real;
+      window.__e2eThemeGates = [];
+      store.updateUser = function () {
+        const args = arguments;
+        return new Promise(function (resolve, reject) {
+          window.__e2eThemeGates.push({
+            pass: function () { resolve(real.apply(store, args)); },
+            refuse: function () { reject(new Error('That preference could not be saved.')); }
+          });
+        });
+      };
+    });
+    await page.click('label.chip[for="theme-dark"]');
+    await page.click('label.chip[for="theme-system"]');
+    const bothHeld = await page.waitForFunction(function () { return window.__e2eThemeGates.length === 2; },
+      null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    if (bothHeld) {
+      await page.evaluate(function () { window.__e2eThemeGates[1].refuse(); });
+      await page.evaluate(function () { window.__e2eThemeGates[0].pass(); });
+    }
+    const overlapSettled = await page.waitForFunction(function () {
+      return /could not/i.test(document.getElementById('appearance-status').textContent);
+    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    await page.evaluate(function () { window.ZC.store.updateUser = window.__zcRealUpdateUser; });
+    const themeAfterOverlap = Object.assign(await themeShown(page), {
+      remembered: await page.evaluate(function () { return window.localStorage.getItem('zc.theme'); }),
+      stored: await storedTheme(page)
+    });
+    t.check('and two clicks whose second save fails before the first goes through leave the theme that went through',
+      bothHeld && overlapSettled && themeAfterOverlap.stored === 'dark' && themeAfterOverlap.page === 'dark' &&
+        themeAfterOverlap.radio === 'dark' && themeAfterOverlap.remembered === 'dark' &&
+        themeAfterOverlap.status === 'Could not save that, so the theme is still dark.',
+      (bothHeld ? '' : 'the two saves were not both held, so this tested nothing — ') + JSON.stringify(themeAfterOverlap));
+    // Back to light, as the checks below were written against.
+    await page.click('label.chip[for="theme-light"]');
+    await themed('light');
+    await themeStored(page, 'light');
+
     /* ---- a notifications change that did not save is not announced as made ---- */
 
     // `#appearance-status` is a live region, and unlike the toast it stays on the
