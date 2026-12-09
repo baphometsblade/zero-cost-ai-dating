@@ -749,8 +749,12 @@
     // A copy read while this tab's own switch is still saving can be from
     // before that save, and painting it would put the switch back under the
     // click that is being saved. When its last save settles, the switch shows
-    // the latest click if that one was saved, and the stored value if it was
-    // not (onNotificationsChange).
+    // the latest click if that one was saved (onNotificationsChange). If it
+    // was not, it shows the value in the copy of the account this page holds
+    // by then (putNotificationsBack), which is what the page last read: this
+    // page's own saves and the other tabs of this browser have it read the
+    // account again, but a change made on another device since then is not in
+    // it, because no accountChanged ping reaches this page from there.
     if (notificationsSaving > 0) return;
     const on = notificationsOn(doc);
     if (dom.notifications.checked === on) return;
