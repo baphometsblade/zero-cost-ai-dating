@@ -118,6 +118,10 @@
   /** Notification saves this page has started and not yet seen settle. */
   let notificationsSaving = 0;
 
+  /** Notifications clicks so far, and whether the latest one's save failed. */
+  let notificationsClicks = 0;
+  let notificationsFailed = false;
+
   /** Theme saves this page has started and not yet seen settle. */
   let themeSaving = 0;
 
@@ -641,25 +645,50 @@
    */
   async function onNotificationsChange(enabled) {
     setStatus(dom.appearanceStatus, enabled ? 'In-app notifications on.' : 'In-app notifications off.');
+    notificationsClicks += 1;
+    const click = notificationsClicks;
     notificationsSaving += 1;
     try {
       await saveUser({ preferences: { notifications: !!enabled } });
+      if (click === notificationsClicks) notificationsFailed = false;
       // saveUser re-read the document for this tab's own badge; this has the
       // other open tabs of this browser re-read it for theirs.
       if (ZC.app && typeof ZC.app.accountChanged === 'function') ZC.app.accountChanged();
     } catch (err) {
       console.error('[zc] Could not save the notification preference:', err);
-      // Put the control back where the stored value says it should be — and the
-      // status line with it. It had already announced the change, and unlike the
-      // toast it stays on the page, so leaving it alone kept stating a setting
-      // the switch beside it no longer showed.
-      dom.notifications.checked = !enabled;
-      setStatus(dom.appearanceStatus,
-        'Could not save that, so in-app notifications are still ' + (enabled ? 'off' : 'on') + '.');
-      toast('Could not save that preference. Please try again.', 'error');
+      if (click === notificationsClicks) notificationsFailed = true;
     } finally {
       notificationsSaving -= 1;
+      // Decided once this page's last notifications save has settled, from
+      // the latest click's outcome, as the theme's is. Each failed save put
+      // the switch back from its own click alone. Turned off and back on with
+      // both saves failing, the first one first, which is the order two saves
+      // made with no connection failed in firebase mode, the second turned
+      // the switch off and said notifications were "still off" while they
+      // were stored on.
+      if (notificationsSaving === 0 && notificationsFailed) putNotificationsBack();
     }
+  }
+
+  /**
+   * Put the switch back where the stored value says it should be — and the
+   * status line with it — once the latest notifications click's save has
+   * failed and none is left out. The line had already announced the change,
+   * and unlike the toast it stays on the page, so leaving it alone kept
+   * stating a setting the switch beside it no longer showed. The stored value
+   * is read off the copy this page holds by now, which an earlier click's
+   * save that went through has updated. The toast is raised here too:
+   * raised by each failed save, it asked for a click to be tried again after
+   * a later click had replaced it and been saved.
+   * @returns {void}
+   */
+  function putNotificationsBack() {
+    notificationsFailed = false;
+    const on = notificationsOn(me);
+    dom.notifications.checked = on;
+    setStatus(dom.appearanceStatus,
+      'Could not save that, so in-app notifications are still ' + (on ? 'on' : 'off') + '.');
+    toast('Could not save that preference. Please try again.', 'error');
   }
 
   /**
@@ -684,8 +713,9 @@
     fillTheme(doc);
     // A copy read while this tab's own switch is still saving can be from
     // before that save, and painting it would put the switch back under the
-    // click that is being saved. When the save settles, the switch shows what
-    // was clicked, or, if it failed, what it had before.
+    // click that is being saved. When its last save settles, the switch shows
+    // the latest click if that one was saved, and the stored value if it was
+    // not (onNotificationsChange).
     if (notificationsSaving > 0) return;
     const on = notificationsOn(doc);
     if (dom.notifications.checked === on) return;

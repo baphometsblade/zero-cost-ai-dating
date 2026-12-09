@@ -963,8 +963,72 @@ module.exports = {
       notifyFailed.status.indexOf('still ' + (notifyBefore ? 'on' : 'off')) !== -1,
       'switch ' + (notifyFailed.checked ? 'on' : 'off') + ', status ' + JSON.stringify(notifyFailed.status));
 
+    // Turned off and back on before the first save settles, both saves
+    // refused, the first one first. That is the order in which two saves made
+    // with no connection failed in firebase mode, against the emulators. Each
+    // failed save put the switch back from its own click alone, so the second
+    // turned it off and said notifications were "still off" while they were
+    // stored on, and nothing re-read the account to put that right. Both
+    // saves are held at the facade and refused in that order, each refusal
+    // run through before the next. In a Settings tab of its own, closed
+    // after, so a switch left wrong there is reported here and not by the
+    // checks below, which go on from this page's switch.
+    const overlapTab = ctx.session.watch(await ctx.session.context.newPage());
+    await overlapTab.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+    await overlapTab.waitForFunction(function () {
+      return document.getElementById('input-name').value !== '';
+    });
+    ctx.session.expectConsoleError(/Could not save the notification preference/);
+    await overlapTab.evaluate(function () {
+      const store = window.ZC.store;
+      const real = store.updateUser;
+      window.__e2eNotifyGates = [];
+      store.updateUser = function () {
+        const args = arguments;
+        return new Promise(function (resolve, reject) {
+          window.__e2eNotifyGates.push({
+            pass: function () { resolve(real.apply(store, args)); },
+            refuse: function () { reject(new Error('That preference could not be saved.')); }
+          });
+        });
+      };
+    });
+    await overlapTab.click('label.switch:has(#switch-notifications)');
+    await overlapTab.click('label.switch:has(#switch-notifications)');
+    const notifyBothHeld = await overlapTab.waitForFunction(function () {
+      return window.__e2eNotifyGates.length === 2;
+    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    // A refusal's catch and finally run in microtasks, all of them before the
+    // next task, so one task after each is enough to read what it left.
+    const notifyOverlap = await overlapTab.evaluate(async function () {
+      const afterEach = [];
+      const gates = window.__e2eNotifyGates;
+      for (let i = 0; i < gates.length; i += 1) {
+        gates[i].refuse();
+        await new Promise(function (resolve) { setTimeout(resolve, 0); });
+        afterEach.push({
+          checked: document.getElementById('switch-notifications').checked,
+          status: document.getElementById('appearance-status').textContent.trim()
+        });
+      }
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return {
+        afterEach: afterEach,
+        stored: !(doc && doc.preferences && doc.preferences.notifications === false)
+      };
+    });
+    ctx.session.expectConsoleError(null);
+    await overlapTab.close();
+    const notifyAfterBoth = notifyOverlap.afterEach[notifyOverlap.afterEach.length - 1] || {};
+    t.check('and two changes whose saves both fail, the first one first, leave the switch as stored and say so',
+      notifyBothHeld && notifyOverlap.stored === notifyBefore && notifyAfterBoth.checked === notifyBefore &&
+        notifyAfterBoth.status ===
+          'Could not save that, so in-app notifications are still ' + (notifyBefore ? 'on' : 'off') + '.',
+      (notifyBothHeld ? '' : 'the two saves were not both held, so this tested nothing — ') +
+        JSON.stringify(notifyOverlap));
+
     // The control: the same click with the store back saves and is announced as
-    // made — a handler that only ever said "could not" would pass the check above.
+    // made — a handler that only ever said "could not" would pass the checks above.
     await page.click('label.switch:has(#switch-notifications)');
     const notifyStored = await page.evaluate(async function (want) {
       const uid = window.ZC.auth.current.uid;
