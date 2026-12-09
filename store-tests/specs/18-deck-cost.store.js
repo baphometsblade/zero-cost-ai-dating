@@ -679,9 +679,10 @@ module.exports = {
     const onPage = away.length + around.length + 2;
     t.check('and nobody out of reach is asked about',
       reach.reads === 1 + onPage + Math.ceil(inReach.length / BATCH),
-      reach.reads + ' read(s): 1 for users/' + local + ', ' + onPage + ' for the one page, and ' +
-      Math.ceil(inReach.length / BATCH) + ' lookup for the ' + inReach.length + ' in reach. Handing the ' +
-      'places to the newest made it ' + (1 + onPage + Math.ceil(LIMIT / BATCH)) + ', asking about ' +
-      LIMIT + ' people the engine then dropped');
+      reach.reads + ' read(s) in ' + reach.calls + ' get(s), where users/' + local + ', the one page of ' +
+      onPage + ' and ' + Math.ceil(inReach.length / BATCH) + ' lookup(s) for the ' + inReach.length +
+      ' in reach are ' + (1 + onPage + Math.ceil(inReach.length / BATCH)) + ' in ' +
+      (2 + Math.ceil(inReach.length / BATCH)) + '. Handing the places to the newest made it ' +
+      (1 + onPage + Math.ceil(LIMIT / BATCH)) + ', asking about ' + LIMIT + ' people the engine then dropped');
   }
 };

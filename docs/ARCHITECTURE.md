@@ -519,11 +519,11 @@ swipe ids are derived from the pair, so `swipes where __name__ in [ids]` answers
 question for ten people at a time and a key query bills what it returns with a floor of
 one. The cost becomes the account, the pages walked, and one lookup per ten candidates
 considered, each billed a read for every swipe it finds or one if it finds none — with the
-swipe lookup moved to LAST among the filters, so somebody the mutual age or gender filter or the distance limit
-excludes is never asked about. This said the cost stopped depending on the history. It
-stopped depending on history the walk no longer reaches; a swipe on somebody still among
-the newest, which is where a deck's swipes land, is read again on every load, measured at
-127 fresh and 507 after two hundred such swipes.
+swipe lookup moved to LAST among the filters, so somebody the mutual age or gender filter
+or the distance limit excludes is never asked about. This said the cost stopped depending
+on the history. It stopped depending on history the walk no longer reaches; a swipe on
+somebody still among the newest, which is where a deck's swipes land, is read again on
+every load, measured at 127 fresh and 507 after two hundred such swipes.
 
 Ten, because the ceiling here is the ruleset's rather than Firestore's thirty: the swipes
 read rule is evaluated once per value in the list, and 1000 expressions per request is a
