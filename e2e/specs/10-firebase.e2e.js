@@ -1944,6 +1944,135 @@ module.exports = {
         await deleting.context.close();
       }
 
+      /* ---- a swipe from a deck left open on another device, after the account was deleted ---- */
+
+      // The same holds for a swipe, which the rules let the account create
+      // from itself. Measured against the emulators before the store asked
+      // first: a Like pressed on a deck left open on the other device after
+      // the deletion stored swipes/{uid}_{them}, with neither users/{uid} nor
+      // discovery/{uid} beside it, a like aimed at somebody from a uid nobody
+      // can sign in as any more; a Pass and a Super like were stored the same
+      // way, and the deck stayed signed in and logged nothing. A like comes
+      // after the deck's budget check, which reads users/{uid}, and a pass
+      // after the read the deck now makes before it, so each is run: three
+      // sessions of their own stand for three devices, the deck open on two
+      // of them, with an account of its own.
+      const deckEmail = 'e2e-gone-deck-' + Date.now() + '@example.com';
+      const deckMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: deckEmail, password: password, returnSecureToken: true });
+      const deckWho = { uid: deckMade.body && deckMade.body.localId, name: 'Dale Elsewhere', age: 30, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + deckWho.uid, { fields: encodeFields(discoveryDoc(deckWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + deckWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(deckWho), { email: deckEmail })) });
+      const device = function () {
+        return h.openSession(ctx.session.context.browser(), ctx.viewport,
+          { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      };
+      const remover = await device();
+      const liker = await device();
+      const passer = await device();
+      try {
+        // Signed in through the form, which goes on to the page it was asked for.
+        const signInTo = async function (session, name) {
+          await session.page.goto(base + '/auth.html?next=' + encodeURIComponent('/' + name + '.html'), { waitUntil: 'domcontentloaded' });
+          await session.page.waitForSelector('#auth-form');
+          await session.page.fill('#input-email', deckEmail);
+          await session.page.fill('#input-password', password);
+          await session.page.click('#submit-btn');
+          await session.page.waitForURL(h.pageUrl(name));
+        };
+        // Whose card is on top once the deck's buttons are live.
+        const topOf = async function (session) {
+          await session.page.waitForFunction(function () {
+            return ['btn-like', 'btn-pass'].every(function (id) { return !document.getElementById(id).disabled; });
+          });
+          return session.page.evaluate(function () {
+            const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+            return card ? card.dataset.uid : '';
+          });
+        };
+        await signInTo(liker, 'dashboard');
+        const likedOn = await topOf(liker);
+        await signInTo(passer, 'dashboard');
+        // A pass while the account is there, stored as ever, so the pass
+        // below is made on a card of its own. Its learning saved too, the
+        // last of its bookkeeping, so none of it is in flight when the
+        // account goes.
+        const livePassOn = await topOf(passer);
+        await passer.page.click('#btn-pass');
+        const livePass = await awaitDoc('swipes/' + deckWho.uid + '_' + livePassOn);
+        await awaitDoc('users/' + deckWho.uid, function (doc) { return !!doc.learning && doc.learning.passCount === 1; });
+        const passedOn = await topOf(passer);
+        await signInTo(remover, 'settings');
+        await settingsReady(remover.page);
+        await remover.page.fill('#delete-confirm', 'DELETE');
+        await remover.page.click('#delete-account');
+        await remover.page.waitForURL(h.pageUrl('index'), { timeout: 20000 });
+        const listed = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:query', {});
+        const deleted = {
+          users: !!(await readDoc('users/' + deckWho.uid)),
+          discovery: !!(await readDoc('discovery/' + deckWho.uid)),
+          accounts: ((listed.body && listed.body.userInfo) || []).filter(function (account) {
+            return account.email === deckEmail;
+          }).length
+        };
+        await liker.page.click('#btn-like');
+        await passer.page.click('#btn-pass');
+        // Bounded: a deck that stays signed in never goes, and its swipe has
+        // long been stored by then.
+        await liker.page.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        await passer.page.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        const deckLeft = async function (session) {
+          const at = session.page.url();
+          const as = await session.page.evaluate(function () {
+            return window.ZC.auth.ready.then(function () {
+              const fb = window.ZC.firebase && window.ZC.firebase.auth;
+              return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
+            });
+          });
+          return { at: at.replace(base, ''), next: new URL(at).searchParams.get('next') || '', as: as };
+        };
+        const likerLeft = await deckLeft(liker);
+        const passerLeft = await deckLeft(passer);
+        // Every swipe stored from the account, whichever card it was made on.
+        const allSwipes = await emulator(FIRESTORE, 'GET', DOCS + '/swipes?pageSize=300');
+        const fromIt = ((allSwipes.body && allSwipes.body.documents) || []).map(function (doc) {
+          return decodeFields(doc.fields);
+        }).filter(function (swipe) { return swipe.from === deckWho.uid; });
+        const madeOn = function (uid) {
+          return fromIt.filter(function (swipe) { return swipe.to === uid; }).map(function (swipe) { return swipe.action; });
+        };
+        const gone = !deleted.users && !deleted.discovery && deleted.accounts === 0;
+        t.check('a Like on a deck left open on one device stores no swipe for an account deleted on another',
+          gone && likedOn !== '' && madeOn(likedOn).length === 0,
+          JSON.stringify({ deleted: deleted, likedOn: likedOn, stored: madeOn(likedOn) }));
+        t.check('nor does a Pass on a deck left open on a third, where one made before the deletion was stored',
+          gone && !!livePass && livePass.action === 'pass' && passedOn !== '' && passedOn !== livePassOn &&
+            madeOn(passedOn).length === 0,
+          JSON.stringify({ before: livePass && livePass.action, passedOn: passedOn, stored: madeOn(passedOn), fromIt: fromIt.length }));
+        t.check('and both decks go to the sign-in page, signed out',
+          [likerLeft, passerLeft].every(function (left) {
+            return h.pageUrl('auth').test(left.at) && h.pageUrl('dashboard').test(left.next) &&
+              !left.as.signedIn && !left.as.firebase;
+          }),
+          JSON.stringify({ like: likerLeft, pass: passerLeft }));
+        // Asking is one Auth lookup on each deck, which Firebase refuses for
+        // the deleted account, and the browser logs the refusal as a failed
+        // resource. The deck puts the card back and says the swipe did not
+        // save as it goes, and logs that as a warning.
+        const likerLookups = drain(liker.errors, 'accounts:lookup', 400);
+        const passerLookups = drain(passer.errors, 'accounts:lookup', 400);
+        t.check('and the three devices log nothing else',
+          likerLookups.length === 1 && passerLookups.length === 1 &&
+            liker.errors.length === 0 && passer.errors.length === 0 && remover.errors.length === 0,
+          likerLookups.length + ' and ' + passerLookups.length + ' refused lookup(s) set aside; ' +
+            (liker.errors.concat(passer.errors, remover.errors).slice(0, 3).join(' | ') || 'nothing else'));
+      } finally {
+        await passer.context.close();
+        await liker.context.close();
+        await remover.context.close();
+      }
+
       /* ---- deleting the account with no connection ---- */
 
       // The purge is a walk of queries, each one's documents deleted before the

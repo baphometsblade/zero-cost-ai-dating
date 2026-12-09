@@ -32,9 +32,9 @@
    real rules do — the second with a pass its author makes while the purge is
    running. The third takes the connection away for one of the purge's reads,
    which must stop the purge there rather than let it finish past what that
-   read could not see. The last section is what can follow a purge: a save
-   from another device still signed in to the account, which must not build it
-   again.
+   read could not see. The last two sections are what can follow a purge on
+   another device still signed in to the account: a save, which must not build
+   it again, and a swipe from a deck left open there, which must not be stored.
    ========================================================================== */
 'use strict';
 
@@ -565,5 +565,86 @@ module.exports = {
       askedBefore === 3 && asked.every(function (uid) { return uid === ghost; }) &&
         storedSave === 'saved' && asked.length === askedBefore,
       'asked about ' + k.show(asked) + ' over four saves; the last ' + k.show(storedSave));
+
+    /* ---- nor does a swipe from a deck left open there ------------------- */
+
+    // A deck left open on that device stored a swipe after the purge: the
+    // rules let the account create a swipe from itself, and recordSwipe wrote
+    // swipes/{uid}_{them} with neither users/{uid} nor discovery/{uid} beside
+    // it, a like aimed at somebody from an account nobody can sign in as,
+    // which their who-liked-you count goes on counting; 10-firebase runs the
+    // devices. The deck reads users/{uid} before every swipe it writes,
+    // through canSpend before a like and canSpendAll before a pass, and
+    // recordSwipe asks auth.js about an account that read found missing. Each
+    // answer is run here as the account, under the real rules, which accept
+    // the swipe.
+    const swiper = 'purge-ghost-deck';
+    const swipedOn = 'purge-ghost-deck-other';
+    const swipeAsked = [];
+    const today = k.ctx.ZC.util.todayKey();
+    // The deck's read first, with users/{uid} where the purge left it, or
+    // there when `found`, then the swipe, its reads counted.
+    const swipeAnswered = async function (answer, action, found) {
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        const db = rdb(c);
+        await k.fs.deleteDoc(k.fs.doc(db, 'swipes', swiper + '_' + swipedOn));
+        if (!found) await k.fs.deleteDoc(k.fs.doc(db, 'users', swiper));
+        else {
+          await k.fs.setDoc(k.fs.doc(db, 'users', swiper),
+            k.h.userDoc(swiper, { usage: { date: today, likes: 0, superLikes: 0, rewinds: 0 } }));
+        }
+      });
+      k.ctx.ZC.auth = {
+        current: { uid: swiper, email: swiper + '@example.com', displayName: 'Ghost' },
+        accountState: async function (uid) { swipeAsked.push(uid); return answer; }
+      };
+      const tally = { reads: 0, calls: 0, writes: 0, wrote: [] };
+      let said;
+      try {
+        const own = k.rulesEnv.authenticatedContext(swiper, { email: swiper + '@example.com' }).firestore();
+        k.ctx.ZC.firebase.db = own;
+        if (action === 'pass') await k.store.canSpendAll(swiper, { learning: true });
+        else await k.store.canSpend(swiper, 'likes');
+        k.ctx.ZC.firebase.db = k.h.countingDb(own, tally);
+        said = await k.store.recordSwipe(swiper, swipedOn, action).then(
+          function () { return 'stored'; },
+          function (err) { return ((err && err.code) || String(err)) + (err && err.swipeStored ? ', marked stored' : ''); });
+      } finally {
+        k.ctx.ZC.firebase.db = real;
+        k.ctx.ZC.auth = priorAuth;
+        k.ctx.drainWarnings();
+      }
+      let stored = false;
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        stored = (await k.fs.getDoc(k.fs.doc(rdb(c), 'swipes', swiper + '_' + swipedOn))).exists();
+      });
+      return { said: said, stored: stored, reads: tally.reads };
+    };
+
+    const likeGone = await swipeAnswered('gone', 'like');
+    const passGone = await swipeAnswered('gone', 'pass');
+    t.check('a like or a pass from a deck still signed in to an account deleted elsewhere is not stored, once the read before it found the document missing',
+      likeGone.said === 'zc/account-gone' && !likeGone.stored && passGone.said === 'zc/account-gone' && !passGone.stored,
+      'like ' + k.show(likeGone) + '; pass ' + k.show(passGone));
+
+    const swipeUnsure = await swipeAnswered('unknown', 'like');
+    t.check('nor is one made while Firebase cannot say whether the account still exists, which fails instead',
+      swipeUnsure.said === 'unavailable' && !swipeUnsure.stored, k.show(swipeUnsure));
+
+    // The counterweight, so neither check above can pass on rules that refuse
+    // the swipe themselves.
+    const swipeLive = await swipeAnswered('live', 'like');
+    t.check('while a live account whose document went missing still swipes, under the same rules',
+      swipeLive.said === 'stored' && swipeLive.stored, k.show(swipeLive));
+
+    // A swipe after a read that found the document is what every swipe of a
+    // live account is: it asks Firebase nothing, and a pass costs the one
+    // read it always has, of the pair's own swipe.
+    const swipeAskedBefore = swipeAsked.length;
+    const passFound = await swipeAnswered('gone', 'pass', true);
+    t.check('and a swipe after a read that found the document asks Firebase nothing, and costs what it did',
+      swipeAskedBefore === 4 && swipeAsked.every(function (uid) { return uid === swiper; }) &&
+        passFound.said === 'stored' && passFound.stored && passFound.reads === 1 && swipeAsked.length === swipeAskedBefore,
+      'asked about ' + k.show(swipeAsked) + ' over five swipes; the last ' + k.show(passFound));
   }
 };

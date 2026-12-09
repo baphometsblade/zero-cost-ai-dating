@@ -496,7 +496,8 @@
   }
 
   /**
-   * Ask, before updateUser builds a users/{uid} that is not there, whether the
+   * Ask, before updateUser builds a users/{uid} that is not there, or
+   * recordSwipe writes a swipe after a read that found it missing, whether the
    * account it is for still exists: auth.js's accountState, which also ends
    * the session when Firebase says the account is gone, and a guarded page
    * then leaves for the sign-in page as it does for any session change.
@@ -525,7 +526,7 @@
    * say) is no licence either: a deleted account's leftover session is
    * exactly what would be written back on it. A save then fails like any
    * other, and can be tried again.
-   * @param {string} uid the document about to be built
+   * @param {string} uid the account about to be written for
    * @returns {Promise<void>} rejects with code 'zc/account-gone', or
    *   'unavailable' when Firebase could not say
    */
@@ -536,7 +537,7 @@
     if (state === 'live') return;
     const refused = state === 'gone'
       ? new Error('This account no longer exists.')
-      : new Error('Firebase could not say whether this account still exists, so it is not built again on a guess.');
+      : new Error('Firebase could not say whether this account still exists, so nothing is written for it on a guess.');
     refused.code = state === 'gone' ? 'zc/account-gone' : 'unavailable';
     throw refused;
   }
@@ -3097,6 +3098,14 @@
   const newestSaves = Object.create(null);
   let userSaves = 0;
 
+  /**
+   * Whether this page's last read of each account's users/{uid} found it
+   * missing, by uid. `getUser` notes every read, the deck's budget reads among
+   * them (`canSpend` and `canSpendAll`), and recordSwipe asks Firebase about
+   * an account noted missing before it writes a swipe for it; see there.
+   */
+  const foundMissing = Object.create(null);
+
   const firestoreAdapter = {
     mode: 'firebase',
 
@@ -3108,6 +3117,7 @@
       if (!uid) return null;
       const snap = await db().collection('users').doc(uid).get();
       if (snap && snap.exists) noteAge(uid, snap.data());
+      foundMissing[uid] = !(snap && snap.exists);
       const user = docToUser(snap);
       if (user) noteUsage(uid, user.usage);
       return user;
@@ -3430,6 +3440,26 @@
     },
 
     async recordSwipe(fromUid, toUid, action) {
+      // Written only for an account that still exists. A device keeps its
+      // session for an account deleted on another one, and the rules let it
+      // create a swipe from itself (confirmAccount says why). A deck left
+      // open there stored one: measured against the emulators, a like
+      // pressed after the other device had deleted the account stored
+      // swipes/{uid}_{them} with neither users/{uid} nor discovery/{uid}
+      // beside it, while the deck stayed signed in and logged nothing. That
+      // is a like aimed at somebody from an account nobody can sign in as any
+      // more, which their who-liked-you count goes on counting, and no session
+      // of the app can delete it. A pass and a super like were stored the same
+      // way. The deck reads users/{uid} before every swipe it writes: its
+      // budget check before a like or a super like, and before a pass the
+      // read that hands back the table its learning is built on (persistSwipe
+      // in dashboard.js). When that read found the document missing, the
+      // account is asked about here, as updateUser asks before it builds one:
+      // on 'gone' nothing is written and the session ends, and on 'unknown'
+      // nothing is written either, and the swipe can be tried again. A swipe
+      // after a read that found the document asks Firebase nothing, and costs
+      // what it did.
+      if (foundMissing[fromUid]) await confirmAccount(fromUid);
       const act = normalizeAction(action);
       const id = swipeId(fromUid, toUid);
       const ref = db().collection('swipes').doc(id);
@@ -4909,6 +4939,9 @@
      * stands. The match check still runs on that action, so a mutual pair
      * whose match document is missing gets it then. When that check fails,
      * the rejection is marked `swipeStored` and carries the same two fields.
+     * In firebase mode, after a read that found the swiper's own users/{uid}
+     * missing, it writes nothing unless Firebase says the account still
+     * exists, and rejects unmarked; see the Firestore adapter's.
      * @param {string} fromUid swiper
      * @param {string} toUid swiped
      * @param {'like'|'pass'|'super'} action what they did

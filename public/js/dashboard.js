@@ -1183,6 +1183,16 @@
   async function persistSwipe(entry) {
     let outcome = null;
     let unchecked = null;
+    // A pass reads the account before it is written. A like or a super like
+    // has read it already, in commit()'s budget check, and the store asks
+    // Firebase whether an account whose document that read found missing
+    // still exists before it writes the swipe (recordSwipe in data-store.js):
+    // another device may have deleted it while this deck stayed open. A pass
+    // had no read before its write, only the one after it, and measured
+    // against the emulators, a pass made on a deck left open after such a
+    // deletion was stored. So that read, of the budgets and the stored table
+    // the learning is built on, comes first for a pass: still one read.
+    const ahead = entry.field ? null : await refreshBudgets({ learning: true });
     try {
       outcome = await ZC.store.recordSwipe(state.me.uid, entry.result.uid, entry.action);
     } catch (err) {
@@ -1335,7 +1345,8 @@
     // here replaced whatever another tab or device had saved since, its likes
     // and its interest updates with it. One read either way, as before; the
     // deck is still not waiting, since commit() left persistSwipe unawaited.
-    const stored = await refreshBudgets({ learning: !earlier });
+    // A pass, with no count to wait for, made its read before its write.
+    const stored = entry.field ? await refreshBudgets({ learning: !earlier }) : ahead;
     if (!earlier) await persistLearning(entry.result.profile, entry.action, stored);
   }
 
