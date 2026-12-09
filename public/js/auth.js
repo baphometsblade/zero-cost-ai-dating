@@ -1450,8 +1450,15 @@
       if (user && user.uid) {
         // Use the sign-up's own seed when one is in flight: this callback runs
         // before updateProfile lands, so the auth record's displayName is
-        // still empty and creating the document from it would be wrong.
-        const seed = pendingSeed.displayName || pendingSeed.email
+        // still empty and creating the document from it would be wrong. Only
+        // for the sign-up's own account, told by the email it was made with:
+        // any other account reported meanwhile (signed in in another tab) was
+        // published under this page's typed email and name, its stored email
+        // was "corrected" to the typed one, and a brand-new one was created
+        // with both.
+        const ownSignUp = !!(pendingSeed.displayName || pendingSeed.email) &&
+          normalizeEmail(user.email) === normalizeEmail(pendingSeed.email);
+        const seed = ownSignUp
           ? { email: pendingSeed.email, displayName: pendingSeed.displayName }
           : undefined;
         await adopt(accountFromFirebase(user), seed);

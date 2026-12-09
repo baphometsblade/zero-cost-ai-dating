@@ -2122,3 +2122,62 @@ test('an account found gone does not unpublish the account another tab signed in
     delete window.ZC.firebase;
   }
 });
+
+// While a sign-up is out, auth.js holds the typed email and name for the
+// adoption that races it (onAuthStateChanged reports the new account before
+// updateProfile has run). It applied them to whatever account was reported
+// meanwhile: one signed in in another tab was published, and stored, under
+// this page's typed identity, and one made there was created with it.
+test('while a sign-up is out, an account signed in elsewhere keeps its own email and name', async function () {
+  await resetWorld();
+  await store.createUser('fb-elsewhere', { email: 'elsewhere@example.com', displayName: 'Elsewhere' });
+  const priorMode = window.ZC.config.mode;
+  window.ZC.config.mode = 'firebase';
+  let observer = null;
+  let release = null;
+  const held = new Promise(function (resolve) { release = resolve; });
+  const handle = {
+    currentUser: null,
+    onAuthStateChanged: function (next) { observer = next; next(null); return function () {}; },
+    createUserWithEmailAndPassword: async function (email) {
+      await held;
+      // Like the SDK: the new account is reported before the call returns.
+      const user = { uid: 'fb-me', email: email, displayName: '', updateProfile: async function () {} };
+      handle.currentUser = user;
+      observer(user);
+      return { user: user };
+    }
+  };
+  window.ZC.firebase = { auth: handle };
+  const until = async function (auth, uid) {
+    for (let waited = 0; waited < 100 && !(auth.current && auth.current.uid === uid); waited += 1) await tick(5);
+  };
+  try {
+    const auth = loadAuth();
+    await auth.ready;
+    const signingUp = auth.signUp('me@example.com', 'long enough', 'Me Typed');
+
+    // Another tab signs an existing account in, then one made there.
+    observer({ uid: 'fb-elsewhere', email: 'elsewhere@example.com', displayName: 'Elsewhere' });
+    await until(auth, 'fb-elsewhere');
+    assert.equal(auth.current.email, 'elsewhere@example.com', 'published under its own email');
+    assert.equal(auth.current.displayName, 'Elsewhere', 'and its own name');
+    assert.equal((await store.getUser('fb-elsewhere')).email, 'elsewhere@example.com', 'its stored email untouched');
+    observer({ uid: 'fb-fresh', email: 'fresh@example.com', displayName: 'Fresh' });
+    await until(auth, 'fb-fresh');
+    const fresh = await store.getUser('fb-fresh');
+    assert.equal(fresh.email, 'fresh@example.com', 'a new one is created with its own email');
+    assert.equal(fresh.displayName, 'Fresh', 'and its own name');
+
+    // The sign-up's own account still gets the name typed for it.
+    release();
+    const made = await signingUp;
+    assert.equal(made.ok, true);
+    const mine = await store.getUser('fb-me');
+    assert.equal(mine.displayName, 'Me Typed', 'the sign-up\'s own account carries the typed name');
+    assert.equal(mine.email, 'me@example.com');
+  } finally {
+    window.ZC.config.mode = priorMode;
+    delete window.ZC.firebase;
+  }
+});
