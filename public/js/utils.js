@@ -761,10 +761,22 @@
 
       const backdrop = el('div', { class: 'modal-backdrop' }, [dialog]);
 
-      // Backdrop click (but not a click that started inside the dialog).
+      // Backdrop click (but not a click that started inside the dialog). The
+      // press itself moves no focus. A press on something that cannot take the
+      // focus leaves it on <body>, and the browser does that after this
+      // listener has run: after close() has given the focus back to the
+      // opener, and after a dialog that waited for this one (see showing) has
+      // opened and put the focus in itself. Measured on the matches page, with
+      // two offers to block taking their turns: a press beside the first
+      // opened the second with the focus on <body>, where Escape did nothing,
+      // since a key pressed there never reaches the listener below, until a
+      // Tab brought the focus back into the dialog. With nothing waiting, the
+      // opener lost the focus that close() had given back to it.
       backdrop.addEventListener('mousedown', function (event) {
         if (!dismissible) return;
-        if (event.target === backdrop) close(null);
+        if (event.target !== backdrop) return;
+        event.preventDefault();
+        close(null);
       });
 
       // Escape to dismiss, Tab to cycle inside the dialog.

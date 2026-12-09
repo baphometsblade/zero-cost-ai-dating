@@ -373,6 +373,66 @@ module.exports = {
       oneAtATime(overDialog, ['Report ' + second + ' Tell', 'Block ' + first + '? Also']) && overErrors === 0,
       JSON.stringify(overDialog) + '; ' + overErrors + ' error(s)');
 
+    // The dialogs open, as inTurn reads them, and where the focus is: a button
+    // by its label and the dialog it is in, anything else by its tag.
+    const layers = function () {
+      return page.evaluate(function () {
+        const open = Array.prototype.map.call(document.querySelectorAll('.modal-backdrop .modal'), function (node) {
+          return node.querySelector('.modal-title').textContent.trim() + ' ' +
+            node.querySelector('.modal-body').textContent.trim().split(' ')[0];
+        });
+        const active = document.activeElement;
+        const dialog = active && active.closest('.modal');
+        const what = !active ? 'nothing' : active.tagName === 'BUTTON'
+          ? '"' + (active.getAttribute('aria-label') || active.textContent.trim()) + '"'
+          : active.tagName;
+        return {
+          open: open,
+          focus: what + ' in ' + (dialog ? dialog.querySelector('.modal-title').textContent.trim() : 'the page')
+        };
+      });
+    };
+
+    // A press beside a dialog closes it, and the dialog that waited for it
+    // opens before the browser has finished with that press. The browser then
+    // took the focus out of the new dialog, since the press was on nothing
+    // that can take the focus, and left it on <body>, where Escape did nothing
+    // until a Tab brought the focus back into the dialog. So two offers are
+    // let go together, and the first is closed by a press on its backdrop,
+    // halfway between the window's top-left corner and the dialog's.
+    errorsBefore = ctx.session.errors.length;
+    await sendHeld(first);
+    await sendHeld(second);
+    await letGo();
+    await page.waitForSelector('.modal-backdrop .modal-foot');
+    const beforePress = await layers();
+    const box = await page.locator('.modal-backdrop .modal').first().boundingBox();
+    const at = { x: Math.round(box.x / 2) + 2, y: Math.max(4, Math.round(box.y / 2)) };
+    const onBackdrop = await page.evaluate(function (point) {
+      const node = document.elementFromPoint(point.x, point.y);
+      return !!node && node.classList.contains('modal-backdrop');
+    }, at);
+    await page.mouse.click(at.x, at.y);
+    await page.waitForFunction(function (title) {
+      const open = document.querySelector('.modal-backdrop .modal-title');
+      return !!open && open.textContent.trim() === title;
+    }, 'Block ' + second + '?', { timeout: 5000 }).catch(function () {});
+    const afterPress = await layers();
+    await page.keyboard.press('Escape');
+    const afterEscape = await layers();
+    // Whatever is still open is turned down, so one failure here is not the
+    // cause of the next.
+    if (await page.locator('.modal-backdrop').count()) await inTurn(function () { return 'Cancel'; });
+    const pressErrors = ctx.session.errors.length - errorsBefore;
+    t.check('a press beside the first of two offers closes it, and the second opens with the focus on its Cancel, where a fresh Escape closes it',
+      beforePress.open.length === 1 && beforePress.open[0] === 'Block ' + first + '? Also' && onBackdrop &&
+        afterPress.open.length === 1 && afterPress.open[0] === 'Block ' + second + '? Also' &&
+        afterPress.focus === '"Cancel" in Block ' + second + '?' &&
+        afterEscape.open.length === 0 && pressErrors === 0,
+      'after the press ' + JSON.stringify(afterPress) + ', after Escape ' + JSON.stringify(afterEscape.open) + ', ' +
+        pressErrors + ' error(s); before it ' + JSON.stringify(beforePress) +
+        (onBackdrop ? '' : '; the press was not on the backdrop'));
+
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');
