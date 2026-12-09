@@ -780,6 +780,26 @@
   }
 
   /**
+   * Take up the plan of each newer copy of the account handed to this page,
+   * such as the re-read another tab's plan switch has it make (app.js
+   * `accountChanged`). The deck kept the plan it loaded with: its hint, its
+   * limit banner and its buttons went on with the old plan's budgets, so a
+   * free account out of likes that switched to Premium in another tab came
+   * back to a deck still refusing them, and the next load would have ranked
+   * on the old plan's weights. Only the plan is taken: the rest of `state.me`
+   * is this page's, its learning ahead of any copy while a save of it is out.
+   * The budgets are read again, as after a swipe: one read of users/{uid},
+   * and only when the plan has changed. The cards on screen keep their order.
+   * @param {Object|null} doc UserDoc, or null once signed out
+   * @returns {void}
+   */
+  function onAccountDoc(doc) {
+    if (!doc || !state.me || doc.uid !== state.me.uid || doc.plan === state.me.plan) return;
+    state.me.plan = doc.plan;
+    refreshBudgets();
+  }
+
+  /**
    * Re-read the budgets once the day they were read for is over, and until
    * then wait for the next local midnight to ask again.
    *
@@ -1957,6 +1977,7 @@
       if (!me) return;
       state.me = me;
       wireControls();
+      if (typeof ZC.auth.onChange === 'function') ZC.auth.onChange(onAccountDoc);
       await load();
     } catch (err) {
       // The guard rejects when the profile could not be read while online
