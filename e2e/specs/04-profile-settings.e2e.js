@@ -568,6 +568,85 @@ module.exports = {
     t.check('and the picker goes back to naming the city the location still is',
       afterBlank.picker === 'Seattle, WA', afterBlank.picker);
 
+    /* ---- a listed city's name typed into the label box ---- */
+
+    // Typing in the label box never moves the coordinates; picking a city and
+    // "Use my location" do. The picker used to follow the label alone, so a
+    // listed city's name typed over another city turned it to the city typed
+    // while the coordinates stayed where they were, with only the status line
+    // under the box saying so. Saved, that was one city's name at another's
+    // coordinates, which every deck measures from, and the picker showed the
+    // city typed as the one chosen after a reload too. Reloaded first, so the
+    // photo link added above is not saved with it, then Seattle picked again.
+    // Only the coordinates of the status line are kept: they are all a check
+    // reads of it, and the rest pushed the picker off the end of the line a
+    // check prints.
+    const placeShown = function () {
+      return page.evaluate(function () {
+        const select = document.getElementById('select-city');
+        return {
+          label: document.getElementById('input-location').value,
+          picker: select.options[select.selectedIndex] ? select.options[select.selectedIndex].text : '',
+          status: document.getElementById('location-status').textContent.split(' — ')[0].trim()
+        };
+      });
+    };
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#profile-main:not(.hidden)');
+    await page.selectOption('#select-city', { label: 'Seattle, WA' });
+    await page.fill('#input-location', 'Tokyo, JP');
+    const typedCity = await placeShown();
+    await savedProfile(page);
+    const storedTyped = await page.evaluate(async function () {
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return (doc && doc.profile && doc.profile.location) || null;
+    });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#profile-main:not(.hidden)');
+    const reloadedCity = await placeShown();
+    t.check('a listed city\'s name typed into the label box leaves the picker on "Choose a city…" while the coordinates are another city\'s',
+      typedCity.label === 'Tokyo, JP' && typedCity.picker === 'Choose a city…' &&
+        typedCity.status === 'Using 47.61°N, 122.33°W',
+      JSON.stringify(typedCity));
+    t.check('and saved that way, "Tokyo, JP" at Seattle\'s coordinates opens with the picker on "Choose a city…"',
+      reloadedCity.label === 'Tokyo, JP' && reloadedCity.picker === 'Choose a city…' &&
+        reloadedCity.status === 'Using 47.61°N, 122.33°W' &&
+        !!storedTyped && storedTyped.label === 'Tokyo, JP' && storedTyped.lat === 47.6062,
+      JSON.stringify({ reloaded: reloadedCity, stored: storedTyped }));
+
+    // The same goes for coordinates that change under a label that does not.
+    // A save takes up what another tab stored meanwhile, and here that tab
+    // stored a position about 2 km from Seattle's centre as "Seattle, WA", the
+    // name "Use my location" gives one. The save that took it up left the
+    // picker on Seattle, WA.
+    await page.selectOption('#select-city', { label: 'Seattle, WA' });
+    await savedProfile(page);
+    const pickedSaved = await placeShown();
+    await page.evaluate(async function () {
+      await window.ZC.store.updateUser(window.ZC.auth.current.uid,
+        { profile: { location: { label: 'Seattle, WA', lat: 47.62, lng: -122.35 } } });
+    });
+    await page.fill('#input-bio', (await page.inputValue('#input-bio')) + ' Saved after a move.');
+    await savedProfile(page);
+    const tookUpPlace = await placeShown();
+    t.check('and a save that takes up other coordinates stored under the same label in another tab moves the picker to "Choose a city…"',
+      pickedSaved.picker === 'Seattle, WA' && tookUpPlace.label === 'Seattle, WA' &&
+        tookUpPlace.picker === 'Choose a city…' && tookUpPlace.status === 'Using 47.62°N, 122.35°W',
+      JSON.stringify({ after: tookUpPlace, pickedFirst: pickedSaved.picker }));
+
+    // With no coordinates at all, the name typed turned the picker to that city
+    // as well, and Save was refused with "Pick a city from the list" under a
+    // picker already showing it. Left unsaved: the next load drops it.
+    await page.click('#btn-clear-location');
+    await page.fill('#input-location', 'Seattle, WA');
+    await page.click('#save-btn');
+    const unplaced = await placeShown();
+    const unplacedError = (await page.textContent('#error-location')).trim();
+    t.check('and with the location cleared, the same name typed leaves the picker on "Choose a city…" beside the error asking for one',
+      unplaced.label === 'Seattle, WA' && unplaced.picker === 'Choose a city…' &&
+        /^No location set\./.test(unplaced.status) && /^Pick a city from the list/.test(unplacedError),
+      JSON.stringify({ picker: unplaced.picker, label: unplaced.label, error: unplacedError }));
+
     /* ---- a save while the interest list is missing ---- */
 
     // Loading filters the stored interests through the list seed-data.js

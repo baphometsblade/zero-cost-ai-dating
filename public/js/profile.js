@@ -515,7 +515,12 @@
       [refs.gender, 'value', state.gender, 'gender'],
       [refs.pronouns, 'value', state.pronouns, 'pronouns'],
       [refs.bio, 'value', state.bio, 'bio'],
+      // The picker's value comes from the label and the coordinates both (see
+      // citySelectValue), so it is listed under each. Under the label alone, a
+      // save that took up other coordinates stored under the same label in
+      // another tab left the picker on that city.
       [refs.city, 'value', citySelectValue(), 'locationLabel'],
+      [refs.city, 'value', citySelectValue(), 'coords'],
       [refs.location, 'value', state.locationLabel, 'locationLabel'],
       [refs.showAge, 'checked', state.showAge, 'showAge'],
       [refs.showDistance, 'checked', state.showDistance, 'showDistance']
@@ -882,21 +887,39 @@
   }
 
   /**
-   * The city picker's value for the saved label: the bundled city it names,
-   * or '' for none.
+   * The city picker's value: the bundled city the label names, when the
+   * coordinates in use are that city's, or '' for none.
+   *
+   * The label alone used to decide it, and typing in the label box never moves
+   * the coordinates. So typing "Tokyo, JP" over a Portland location turned the
+   * picker to Tokyo, JP while the coordinates stayed Portland's, and only the
+   * status line under the box still said 45.52°N, 122.68°W. Saved, that was
+   * the label "Tokyo, JP" at Portland's coordinates, and after a reload the
+   * picker showed Tokyo, JP as the city chosen again. Every deck measures from
+   * the coordinates: a viewer in Tokyo with a 50 km radius had the account
+   * 7797 km away and never saw it, and one in Portland saw a Tokyo, JP card
+   * 0 km away. The label is still free text and is saved as typed, but the
+   * picker now stays on "Choose a city…" until a city is picked from it, which
+   * moves the coordinates there. A position from "Use my location" is no
+   * bundled city's coordinates either, so the picker shows "Choose a city…"
+   * after it too, where it showed Portland, OR for a position under a
+   * kilometre from Portland's centre.
    * @returns {string}
    */
   function citySelectValue() {
     const label = state.locationLabel.trim().toLowerCase();
+    const coords = state.coords;
     let match = '';
     CITIES.forEach(function (city, index) {
-      if (city.label.toLowerCase() === label) match = String(index);
+      const here = !!coords && coords.lat === city.lat && coords.lng === city.lng;
+      if (here && city.label.toLowerCase() === label) match = String(index);
     });
     return match;
   }
 
   /**
-   * Select the bundled city that matches the saved label, if any.
+   * Select the bundled city the label names, when the coordinates in use are
+   * that city's (see citySelectValue).
    * @returns {void}
    */
   function syncCitySelect() {
@@ -1565,7 +1588,8 @@
       // to Portland, OR, with nothing on screen saying so until the label
       // changed. '' means "no bundled city", the same thing `syncCitySelect`
       // means by it; it changes nothing, and the picker goes back to showing
-      // the city the label actually names. "Clear location" is the way to clear.
+      // the city the location actually is, if it is one. "Clear location" is
+      // the way to clear.
       if (refs.city.value === '') {
         syncCitySelect();
         return;
