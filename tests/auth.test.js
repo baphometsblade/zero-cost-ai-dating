@@ -2071,3 +2071,54 @@ test('an account found gone signs out only itself, not an account another tab si
     delete window.ZC.firebase;
   }
 });
+
+// The same race one step further: the account another tab signed in is not
+// only left signed in but published here, by its own callback, before the
+// first account's reload comes back. That failure, about an account Firebase
+// has moved on from, must not sign the page out of the one it moved on to.
+test('an account found gone does not unpublish the account another tab signed in meanwhile', async function () {
+  await resetWorld();
+  await store.createUser('fb-other', { email: 'other@example.com', displayName: 'Other' });
+  const priorMode = window.ZC.config.mode;
+  window.ZC.config.mode = 'firebase';
+  let release = null;
+  const held = new Promise(function (resolve) { release = resolve; });
+  const handle = { currentUser: null, signOuts: 0 };
+  const gone = {
+    uid: 'fb-gone', email: 'gone@example.com', displayName: 'Gone',
+    reload: async function () {
+      await held;
+      if (handle.currentUser === gone) handle.currentUser = null;
+      const err = new Error('Firebase: Error (auth/user-token-expired).');
+      err.code = 'auth/user-token-expired';
+      throw err;
+    }
+  };
+  const other = { uid: 'fb-other', email: 'other@example.com', displayName: 'Other' };
+  handle.currentUser = gone;
+  handle.signOut = async function () { handle.signOuts += 1; handle.currentUser = null; };
+  handle.onAuthStateChanged = function (next) { authStateChanged = next; next(gone); return function () {}; };
+  window.ZC.firebase = { auth: handle };
+  try {
+    const auth = await quiet(async function () {
+      const a = loadAuth();
+      await tick(10);
+      // Another tab signs a different account in, and Firebase reports it
+      // here, while the first account's reload is still out.
+      handle.currentUser = other;
+      authStateChanged(other);
+      for (let waited = 0; waited < 50 && !(a.current && a.current.uid === 'fb-other'); waited += 1) await tick(5);
+      release();
+      await a.ready;
+      await tick(20);
+      return a;
+    });
+    assert.equal(handle.signOuts, 0);
+    assert.equal(auth.current && auth.current.uid, 'fb-other', 'the account Firebase is signed in as stays published');
+    assert.equal(auth.doc && auth.doc.uid, 'fb-other');
+    assert.equal(await store.getUser('fb-gone'), null, 'and nothing was created for the account that is gone');
+  } finally {
+    window.ZC.config.mode = priorMode;
+    delete window.ZC.firebase;
+  }
+});

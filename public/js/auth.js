@@ -1460,7 +1460,15 @@
       }
     } catch (err) {
       console.warn('[zc.auth] Could not apply the auth state.', err);
-      setSignedOut();
+      // Signed out only while Firebase is still on this account, or on none.
+      // When another tab signed somebody else in while this adoption was out,
+      // that account has a callback of its own, which may have published it
+      // already, and a failure about the account it replaced (one found gone,
+      // say: accountState) cleared it and left the page signed out under a
+      // Firebase session that was not.
+      const handle = fbAuth();
+      const now = handle && handle.currentUser;
+      if (!now || !user || now.uid === user.uid) setSignedOut();
     } finally {
       settle();
     }
