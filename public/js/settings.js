@@ -939,6 +939,9 @@
     return 'Reported';
   }
 
+  // Which report each Retract button takes back, for renderReports.
+  const retractAbout = new WeakMap();
+
   /**
    * Build one list row for a filed report: who, why, when, and the button
    * that takes it back. Every string here is user-authored or derived from
@@ -962,6 +965,7 @@
       attrs: { type: 'button' },
       on: { click: function () { onRetractReport(report, name, button); } }
     });
+    retractAbout.set(button, report.about);
     return util.el('li', { class: 'spread' }, [body, button]);
   }
 
@@ -970,9 +974,9 @@
    * never a blank hole.
    * @param {Object[]} reports ReportDocs, newest first
    * @param {Array<Object|null>} subjects public profile (or null) per report
-   * @param {{button:HTMLElement, ring:boolean}} [pressed] the Retract button
-   *   a press took a report back with, and whether it showed its focus ring
-   *   when the press was confirmed (see onRetractReport)
+   * @param {{about:string, ring:boolean}} [pressed] the report a Retract
+   *   press took back, and whether its button showed its focus ring when the
+   *   press was confirmed (see onRetractReport)
    * @returns {void}
    */
   function renderReports(reports, subjects, pressed) {
@@ -1000,9 +1004,16 @@
     // while another tab was in front, a retraction confirmed from the
     // keyboard was not handed on, and the focus was on <body> when the page
     // came back. In firebase mode the network holds the call.
+    //
+    // A Retract button whose report is still listed keeps the focus on that
+    // report's new button: the focus moved to another report's Retract while
+    // the retraction was out, or the button of a retraction that failed. Taken
+    // by its row instead, the focus moved with Tab from Cy's retraction to
+    // Bea's Retract, with Cy, Bea and Ada listed, ended on Ada's.
     const active = document.activeElement;
     const focusedRow = Array.prototype.indexOf.call(dom.reportsList.querySelectorAll('button'), active);
-    const keyed = focusedRow !== -1 && (pressed && pressed.button === active ? pressed.ring : showsRing(active));
+    const focusedAbout = focusedRow === -1 ? null : retractAbout.get(active);
+    const keyed = focusedRow !== -1 && (pressed && pressed.about === focusedAbout ? pressed.ring : showsRing(active));
     dom.reportsList.textContent = '';
     if (!reports.length) {
       dom.reportsList.classList.add('hidden');
@@ -1024,16 +1035,18 @@
       dom.reportsList.appendChild(reportRow(report, name));
     });
     if (focusedRow === -1) return;
-    const buttons = dom.reportsList.querySelectorAll('button');
-    if (keyed) buttons[Math.min(focusedRow, buttons.length - 1)].focus();
+    const buttons = Array.prototype.slice.call(dom.reportsList.querySelectorAll('button'));
+    const same = buttons.filter(function (button) { return retractAbout.get(button) === focusedAbout; })[0];
+    if (same) same.focus();
+    else if (keyed) buttons[Math.min(focusedRow, buttons.length - 1)].focus();
     else dom.reportsHeading.focus({ preventScroll: true });
   }
 
   /**
    * Load the reports this account has filed and resolve each subject's public
    * name, then paint the panel. Called on boot and after every retraction.
-   * @param {{button:HTMLElement, ring:boolean}} [pressed] the retraction
-   *   this follows (see renderReports)
+   * @param {{about:string, ring:boolean}} [pressed] the retraction this
+   *   follows (see renderReports)
    * @returns {Promise<void>}
    */
   async function loadReports(pressed) {
@@ -1070,7 +1083,7 @@
     if (!ok) return;
     // The ring, read while the page has the press, before any round trip
     // (see renderReports).
-    const pressed = { button: button, ring: showsRing(button) };
+    const pressed = { about: report.about, ring: showsRing(button) };
 
     busy(button, true, 'Retracting…');
     try {

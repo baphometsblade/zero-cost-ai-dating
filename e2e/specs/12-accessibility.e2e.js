@@ -1397,6 +1397,63 @@ module.exports = {
         away.backToFree === 'BUTTON#premium-cta "Switch to Premium (no payment)"' && away.retract === 'BUTTON "Retract"',
         JSON.stringify(away));
 
+      // And a Retract the focus is moved to while a retraction is out keeps
+      // it, on the same report's button once the list is drawn again. The
+      // focus was taken by its row: with three reports listed, the first
+      // retracted from the keyboard and Tab pressed while it was out, the
+      // focus went from the second report's Retract to the third's when the
+      // list lost its first row. The call is held, so the Tab lands while it
+      // is out, and each Retract is told apart by the name in its row. The
+      // reports are all taken back after, through the store, so the section
+      // after this one starts from none.
+      const retractOn = function () {
+        return p.evaluate(function () {
+          const node = document.activeElement;
+          const row = node && node.closest ? node.closest('#reports-list li') : null;
+          const who = row ? row.querySelector('strong') : null;
+          return {
+            on: !node || node === document.body ? 'BODY' : node.tagName + ' "' + (node.textContent || '').trim() + '"',
+            row: who ? who.textContent : ''
+          };
+        });
+      };
+      await p.evaluate(function () {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const others = window.ZC.SEED_PROFILES.map(function (doc) { return doc.uid; })
+          .filter(function (uid) { return uid !== me; });
+        return others.slice(0, 3).reduce(function (chain, uid) {
+          return chain.then(function () { return store.reportUser(me, uid, 'other', ''); });
+        }, Promise.resolve());
+      });
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(rowsAre, 3);
+      await holdCall('retractReport');
+      await openRetract();
+      await p.keyboard.press('Enter');
+      const movedHeld = await p.waitForFunction(function () { return window.__zcCallHeld === true; }, null, { timeout: 5000 })
+        .then(function () { return true; }, function () { return false; });
+      await p.keyboard.press('Tab');
+      const movedTo = await retractOn();
+      await p.evaluate(function () { if (window.__zcLetGo) window.__zcLetGo(); });
+      const movedSettled = await p.waitForFunction(rowsAre, 2, { timeout: 5000 })
+        .then(function () { return true; }, function () { return false; });
+      await p.evaluate(twoFrames);
+      const movedAfter = await retractOn();
+      await p.evaluate(function () {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        return store.getMyReports(me).then(function (reports) {
+          return Promise.all(reports.map(function (report) { return store.retractReport(me, report.about); }));
+        });
+      });
+      const movedOnTo = movedHeld && movedTo.on === 'BUTTON "Retract"' && movedTo.row !== '';
+      t.check('and a Retract the focus is moved to while a retraction is out keeps it, on that report\'s button once the list is drawn again',
+        movedOnTo && movedSettled && movedAfter.on === 'BUTTON "Retract"' && movedAfter.row === movedTo.row,
+        (movedOnTo ? '' : 'the focus was not on another report\'s Retract while the retraction was held, so this tested nothing — ') +
+          'moved to ' + JSON.stringify(movedTo.row) + ', after ' + movedAfter.on + ' in ' + JSON.stringify(movedAfter.row) +
+          (movedSettled ? '' : ', never settled'));
+
       // A press made with the mouse is not handed on. A click focuses the
       // button it lands on too, without a ring, and handed on from a click
       // the focus went unseen to the next control: the Space a mouse user
