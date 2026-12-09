@@ -1236,6 +1236,18 @@ module.exports = {
           'Could not save that, so in-app notifications are still ' + (notifyBefore ? 'on' : 'off') + '.',
       (notifyBothHeld ? '' : 'the two saves were not both held, so this tested nothing — ') +
         JSON.stringify(notifyOverlap));
+    // And nothing is decided while the latest click's save is still out: read
+    // after the first refusal, with the second save held, the switch and the
+    // line beside it are still the second click's. A put-back made by each
+    // failed save for itself, from the page's copy of the account, passes the
+    // check above, since both saves fail there and that copy holds what is
+    // stored; it is the deferral this holds.
+    const notifyAfterFirst = notifyOverlap.afterEach[0] || {};
+    t.check('and the first refusal, with the second click\'s save still out, leaves the switch and its line on that second click',
+      notifyBothHeld && notifyAfterFirst.checked === notifyBefore &&
+        notifyAfterFirst.status === 'In-app notifications ' + (notifyBefore ? 'on' : 'off') + '.',
+      (notifyBothHeld ? '' : 'the two saves were not both held, so this tested nothing — ') +
+        JSON.stringify(notifyAfterFirst));
 
     // The control: the same click with the store back saves and is announced as
     // made — a handler that only ever said "could not" would pass the checks above.
