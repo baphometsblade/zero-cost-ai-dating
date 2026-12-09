@@ -890,8 +890,11 @@
 
   /**
    * Put a button into (or out of) its loading state: disabled, spinner shown,
-   * original label restored afterwards, and the keyboard focus given back if
-   * being disabled took it.
+   * original label restored afterwards, and the keyboard focus given back to
+   * it, without scrolling the page, when it had the focus as it went busy, no
+   * button has gone busy with the focus since, and the focus is on <body>
+   * when it comes out. A held Enter's repeats are swallowed on it from its
+   * first busy state on (see onePress).
    * @param {HTMLElement} buttonEl the button
    * @param {boolean} busy true to start, false to finish
    * @param {string} [busyLabel] text shown while busy
@@ -914,14 +917,17 @@
       buttonEl.setAttribute('aria-busy', 'true');
       // A disabled button cannot keep the keyboard focus, and nothing gave it
       // back. Chromium 158 leaves the focus on the button until after the next
-      // layout and then drops it on <body>, so a press whose work waits on the
-      // network, as every save and the reset link do in firebase mode (busy
-      // for 12 to 341 ms against the emulator), ended with the button enabled
-      // again and the focus on <body>: Enter no longer pressed it, and a screen
-      // reader was moved to the document. A demo save settles before any
-      // layout, so there the focus never left. Read before the button is
-      // disabled, because Chromium 141 has the focus on <body> within the task
-      // that disables it (see updateControls in dashboard.js).
+      // layout and then drops it on <body>, so a press whose work spans a
+      // layout ended with the button enabled again and the focus on <body>:
+      // Enter no longer pressed it, and a screen reader was moved to the
+      // document. Every save and the reset link wait on the network in
+      // firebase mode (busy for 12 to 341 ms against the emulator), and "Use
+      // my location" waits on the browser's answer in either mode: in demo
+      // mode, with the permission granted, pressed from the keyboard, it
+      // ended on <body> too. A demo save settles before any layout, so there
+      // the focus never left. Read before the button is disabled, because
+      // Chromium 141 has the focus on <body> within the task that disables it
+      // (see updateControls in dashboard.js).
       if (document.activeElement === buttonEl) busyFocus = buttonEl;
       buttonEl.disabled = true;
       return;
@@ -938,13 +944,17 @@
     // a button pressed after this one is where the person went next, and only
     // from <body>, where Chromium drops it. Focus still on the button never
     // left it, and focus anywhere else has been put there since, by the person
-    // or by the page. And given back without scrolling, so the page is left
-    // where the person put it, as it is when the focus never leaves: focus()
-    // scrolls the button into view, so a page scrolled while the save was out,
-    // with the wheel, a finger or the keyboard, was pulled back to the button
-    // when the save landed. Against the emulator, Settings scrolled to the top
-    // while Save preferences was out went back down to the button, 971px on a
-    // desktop and 1238px on a phone.
+    // or by the page. <body> does not say where the focus fell from: a
+    // control the person moved on to, disabled by the page while the work was
+    // out, leaves it there as well, and it is given back here all the same.
+    // And given back without scrolling, so the page is left where the person
+    // put it, as it is when the focus never leaves: focus() scrolls the button
+    // into view, so a page scrolled while the save was out, with the wheel, a
+    // finger or the keyboard, was pulled back to the button when the save
+    // landed. Against the emulator, Settings scrolled down with the wheel
+    // while Save preferences was out went back to the button, to 971px on a
+    // desktop and 1238px on a phone, and in demo mode with the save held,
+    // scrolled to the top, it went back down the same way.
     if (busyFocus === buttonEl) {
       busyFocus = null;
       const active = document.activeElement;

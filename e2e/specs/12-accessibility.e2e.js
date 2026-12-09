@@ -932,13 +932,16 @@ module.exports = {
     // person put it, as it is when the focus never leaves. focus() scrolls
     // what it focuses into view, so a page scrolled while the save was out,
     // with the wheel, a finger or the Home key, was pulled back to the button
-    // when the save landed: against the emulator, Settings scrolled to the top
-    // while Save preferences was out went back down to the button, 971px on a
-    // desktop and 1238px on a phone. So Save changes is pressed once more and
-    // the page scrolled to the top while the save is out, where the button is
-    // out of view, which the check says if it is not. Under reduced motion, so
-    // a scroll the focus makes lands at once and is read without waiting for
-    // html's smooth scrolling to end.
+    // when the save landed: against the emulator, Settings scrolled down with
+    // the wheel while Save preferences was out went back to the button, to
+    // 971px on a desktop and 1238px on a phone, and in demo mode with the
+    // save held, scrolled to the top, it went back down the same way. So Save
+    // changes is pressed once more and the page scrolled to the top while the
+    // save is out, where the button is out of view, which the check says if
+    // it is not. Under reduced motion, so the helper's own scrolls, the focus
+    // it puts on the button and the scroll to the top, land at once and are
+    // read without waiting for html's smooth scrolling to end; without it the
+    // page is read mid-glide and this check fails on the fixed code too.
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const scrolledAway = await pressHeld(page, '#save-btn', 'store.updateUser', { scrollAway: true });
     await page.emulateMedia({ reducedMotion: null });
