@@ -866,6 +866,28 @@
   // comes out of its busy state again (see setBusy).
   let busyFocus = null;
 
+  // The buttons setBusy has had, each given onePress once.
+  const onePressButtons = new WeakSet();
+
+  /**
+   * Swallow the repeats of a held Enter on a button setBusy has had, so one
+   * press is one action. Holding a key makes the operating system send its
+   * keydown again, many times a second, with `repeat` set, and Chromium
+   * clicks a focused button again on every repeated Enter. setBusy gives the
+   * focus back to the button once its work is done (see below), and the
+   * repeats then pressed it again, once each time it came out of its busy
+   * state: against the emulator, Enter held for two seconds on the sign-in
+   * page's Send reset link sent 43 reset emails on a desktop and 42 on a
+   * phone, and on Settings' Save account saved 17 and 21 times, where the
+   * focus left on <body> had let the repeats press nothing. The deck and the
+   * plans page swallow them the same way (dashboard.js, subscription.js).
+   * @param {KeyboardEvent} event keydown on the button
+   * @returns {void}
+   */
+  function onePress(event) {
+    if (event.repeat && event.key === 'Enter') event.preventDefault();
+  }
+
   /**
    * Put a button into (or out of) its loading state: disabled, spinner shown,
    * original label restored afterwards, and the keyboard focus given back if
@@ -878,6 +900,10 @@
   function setBusy(buttonEl, busy, busyLabel) {
     if (!buttonEl) return;
     if (busy) {
+      if (!onePressButtons.has(buttonEl)) {
+        onePressButtons.add(buttonEl);
+        buttonEl.addEventListener('keydown', onePress);
+      }
       if (busyContents.has(buttonEl)) return;
       busyContents.set(buttonEl, Array.prototype.slice.call(buttonEl.childNodes));
       const label = busyLabel || buttonEl.textContent.trim() || 'Working…';

@@ -730,6 +730,10 @@ module.exports = {
      * @param {boolean} [opts.scrollAway] scroll the page to the top while the
      *   call is held, once the focus has been dropped, and say where the page
      *   is after it
+     * @param {number} [opts.holdEnter] hold Enter down instead of pressing it,
+     *   and send this many repeats while the call is held and as many again
+     *   once the button is out of its busy state, then say how many calls the
+     *   button made and how many repeats the page saw
      * @returns {Promise<Object>} what was pressed and held, and where the focus is
      */
     const pressHeld = async function (tab, selector, call, opts) {
@@ -739,14 +743,29 @@ module.exports = {
         const key = setup.call.split('.')[1];
         const real = owner[key];
         const gate = new Promise(function (resolve) { window.__e2eReleaseCall = resolve; });
+        // Every call counted when the repeats are, the held one included.
+        const after = !setup.count ? real : function () {
+          window.__e2eCalls += 1;
+          return real.apply(owner, arguments);
+        };
+        window.__e2eCalls = 0;
         window.__e2eCallHeld = false;
-        window.__e2eUnholdCall = function () { owner[key] = real; };
+        window.__e2eUnholdCall = function () { owner[key] = after; };
+        window.__e2eRestoreCall = function () { owner[key] = real; };
         owner[key] = function () {
           const args = arguments;
-          owner[key] = real;
+          owner[key] = after;
+          window.__e2eCalls += 1;
           window.__e2eCallHeld = true;
           return gate.then(function () { return real.apply(owner, args); });
         };
+        if (setup.count) {
+          window.__e2eRepeats = 0;
+          if (!window.__e2eRepeatsWatched) {
+            window.__e2eRepeatsWatched = true;
+            window.addEventListener('keydown', function (event) { if (event.repeat) window.__e2eRepeats += 1; }, true);
+          }
+        }
         if (!setup.dropAtOnce) return;
         const native = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, 'disabled');
         const seen = { native: native, droppedAtOnce: 0 };
@@ -763,7 +782,7 @@ module.exports = {
             if (document.activeElement === document.body) seen.droppedAtOnce += 1;
           }
         });
-      }, { call: call, dropAtOnce: !!options.dropAtOnce });
+      }, { call: call, dropAtOnce: !!options.dropAtOnce, count: !!options.holdEnter });
       await tab.focus(selector);
       // Pressed from the button itself, enabled: a button that was disabled
       // already could not be focused, and would leave this to measure
@@ -772,7 +791,8 @@ module.exports = {
         const button = document.querySelector(sel);
         return !button.disabled && document.activeElement === button;
       }, selector);
-      await tab.keyboard.press('Enter');
+      if (options.holdEnter) await tab.keyboard.down('Enter');
+      else await tab.keyboard.press('Enter');
       const called = await tab.waitForFunction(function () { return window.__e2eCallHeld === true; }, null, { timeout: 5000 })
         .then(function () { return true; }, function () { return false; });
       await tab.evaluate(twoFrames);
@@ -798,6 +818,9 @@ module.exports = {
         const box = document.querySelector(sel).getBoundingClientRect();
         return { y: Math.round(window.scrollY), buttonInView: box.bottom > 0 && box.top < window.innerHeight };
       }, selector) : null;
+      // A held key's repeats go where the focus is, which is <body> while the
+      // call is held.
+      for (let i = 0; i < (options.holdEnter || 0); i += 1) await tab.keyboard.down('Enter');
       await tab.evaluate(function () {
         window.__e2eUnholdCall();
         window.__e2eReleaseCall();
@@ -812,6 +835,22 @@ module.exports = {
         droppedWhileHeld: held.dropped,
         settled: settled
       };
+      if (options.holdEnter) {
+        // And once the button has the focus back, to the button, as many
+        // again; then the key comes up, and anything they pressed is let
+        // settle before the calls are counted.
+        for (let i = 0; i < options.holdEnter; i += 1) await tab.keyboard.down('Enter');
+        await tab.keyboard.up('Enter');
+        await tab.evaluate(twoFrames);
+        await tab.waitForFunction(function (sel) {
+          return !document.querySelector(sel).hasAttribute('aria-busy');
+        }, selector, { timeout: 5000 }).catch(function () {});
+        await tab.evaluate(twoFrames);
+        Object.assign(got, await tab.evaluate(function () {
+          window.__e2eRestoreCall();
+          return { calls: window.__e2eCalls, repeatsSeen: window.__e2eRepeats };
+        }));
+      }
       if (options.dropAtOnce) got.droppedOnBodyAtOnce = held.droppedAtOnce;
       if (scrolled) {
         got.scrolledTo = scrolled.y;
@@ -909,6 +948,26 @@ module.exports = {
       unheld(scrolledAway) + (scrolledAway.buttonInViewThere ? 'the button was still in view where the page was scrolled to, so this tested nothing — ' : '') +
         'scrolled to y ' + scrolledAway.scrolledTo + ' while the save was out, at y ' + scrolledAway.scrollYAfter +
         ' once it was done, the focus on ' + scrolledAway.active + ' — ' + JSON.stringify(scrolledAway));
+
+    // And a held Enter presses the button once. Holding a key makes the
+    // operating system send its keydown again, many times a second, with
+    // `repeat` set, and Chromium clicks a focused button again on every
+    // repeated Enter, so the focus given back took the repeats too: against
+    // the emulator, Enter held for two seconds on Send reset link sent 43
+    // reset emails on a desktop and 42 on a phone, where the focus left on
+    // <body> had let the repeats press nothing. So Enter is held on Save
+    // account, a button with no guard of its
+    // own, with its save held: five repeats while the save is held, which go
+    // to <body>, then five once the focus is back on the button. The repeats
+    // the page saw are counted, so a Playwright that stopped sending them
+    // could not pass this by sending none.
+    await page.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(function () { return document.getElementById('input-name').value !== ''; });
+    const heldDown = await pressHeld(page, '#save-account', 'store.updateUser', { holdEnter: 5 });
+    t.check('and Enter held on Save account saves once, its repeats pressing nothing when the focus is back on it',
+      focusPaidBack(heldDown) && heldDown.calls === 1 && heldDown.repeatsSeen === 10,
+      unheld(heldDown) + 'saves ' + heldDown.calls + ' for ' + heldDown.repeatsSeen + ' repeats, the focus on ' +
+        heldDown.active + ' — ' + JSON.stringify(heldDown));
 
     /* ---- a control its own press removes or disables hands the focus on ---- */
 
