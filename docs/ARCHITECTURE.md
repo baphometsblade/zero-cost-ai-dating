@@ -801,9 +801,10 @@ assume it has a user document.
 Cross-page state travels in the URL, not in globals: `matches.html?m=<matchId>&draft=<text>`,
 `profile.html?onboarding=1&next=…`, `auth.html?mode=signup&next=…`. A `next` is only ever
 followed through `safePath`, which keeps it on this site. A `draft` only ever goes into the box
-of the conversation its `m` names: when that conversation is not in the list, the page says so
-and drops the draft with the `m`. `history.replaceState` keeps the match id current without
-adding history entries.
+of the conversation its `m` names: when that conversation is not in the list's first delivery,
+the page says so and drops the draft with the `m`, and a list that fails before it delivers
+keeps both for the first delivery of its Try again. `history.replaceState` keeps the match id
+current without adding history entries.
 
 ---
 

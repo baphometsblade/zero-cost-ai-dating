@@ -2063,12 +2063,13 @@
     // The opener in `?draft=` came with that `?m=`: the match burst builds it
     // from what the viewer shares with that one person, and the `openMatch`
     // above is the one place it may go. When the conversation was not in the
-    // list, because the match was ended in another tab or by the other person
-    // before the link was followed, the draft stayed in `state.draft` for
-    // whichever conversation was opened next. Measured in demo mode: the
-    // opener written for one match was in the next conversation's box with
-    // Send live, and one Enter sent it to that other person. Whether or not it
-    // went in above, it does not outlive the first delivery.
+    // list's first delivery, because the match was ended in another tab or by
+    // the other person before the link was followed, the draft stayed in
+    // `state.draft` for whichever conversation was opened next. Measured in
+    // demo mode: the opener written for one match was in the next
+    // conversation's box with Send live, and one Enter sent it to that other
+    // person. Whether or not it went in above, it does not outlive the first
+    // delivery.
     state.draft = null;
 
     renderLikes();
