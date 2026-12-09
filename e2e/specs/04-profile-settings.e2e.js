@@ -67,6 +67,39 @@ module.exports = {
     t.check('the profile loads its existing bio', loaded.bio.length > 0, 'bio chars=' + loaded.bio.length);
     t.check('the profile loads its existing interests', loaded.interests > 0, 'interests=' + loaded.interests);
 
+    /* ---- right-to-left words in the preview ---- */
+
+    // The preview is the deck's card for the person writing it, and its name
+    // and bio took the page's left-to-right: typed in, "נועה ל." had its period
+    // drawn first, at the right edge where its reader starts, and "אני אוהבת
+    // jazz וגם קפה!" ("I love jazz and coffee!") read from its "!" and its last
+    // clause. Each word's place is measured and read from the right
+    // (harness.drawnAsWritten). The boxes get back what they held before
+    // anything is saved.
+    const RTL_TEXT = 'אני אוהבת jazz וגם קפה!';
+    const RTL_NAME = 'נועה ל.';
+    const preview = {};
+    try {
+      await page.fill('#input-name', RTL_NAME);
+      await page.fill('#input-bio', RTL_TEXT);
+      preview.shown = await page.waitForFunction(function (want) {
+        return document.getElementById('preview-name').textContent === want.name &&
+          document.getElementById('preview-bio').textContent === want.bio;
+      }, { name: RTL_NAME, bio: RTL_TEXT }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      preview.name = await h.drawnAsWritten(page, '#preview-name', RTL_NAME);
+      preview.bio = await h.drawnAsWritten(page, '#preview-bio', RTL_TEXT);
+    } finally {
+      await page.fill('#input-name', loaded.name);
+      await page.fill('#input-bio', loaded.bio);
+    }
+    const shownInPreview = function (drawn) {
+      return drawn && drawn.read.length ? JSON.stringify(drawn.read.join(' / ')) : 'not drawn';
+    };
+    t.check('right-to-left words are drawn in their own direction in the preview: a name and a bio typed into the editor',
+      preview.shown && !!preview.name && preview.name.ok && !!preview.bio && preview.bio.ok,
+      'read from the right: name ' + shownInPreview(preview.name) + ', bio ' + shownInPreview(preview.bio) +
+        (preview.shown ? '' : '; the preview never showed what was typed'));
+
     await page.fill('#input-bio', loaded.bio + MARKER);
     await page.click('#save-btn');
     // Anchored, because the edited form reads "Unsaved changes." and /saved/i
