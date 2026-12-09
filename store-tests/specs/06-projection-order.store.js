@@ -114,7 +114,10 @@ module.exports = {
 
     // All at once, deliberately: these are not sequenced the way the deck
     // sequences a swipe, because the point is the ordering between two
-    // independent saves rather than the deck's own pattern.
+    // independent saves rather than the deck's own pattern. Each one leaves
+    // the name to the saves this page started after it (see updateUser and
+    // specs/22-replayed-save), so the twentieth name is the one stored; the
+    // twenty still race, each writing both documents from what it read.
     const names = [];
     const saves = [];
     for (let i = 1; i <= N; i++) {

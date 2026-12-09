@@ -277,6 +277,53 @@
   }
 
   /**
+   * The fields a patch writes, as dot-paths, the way deepMerge writes them: a
+   * plain object is merged key by key, so its keys are fields of their own,
+   * and anything else is written whole, an object at an ATOMIC_PATHS path
+   * included. `undefined` writes nothing.
+   * @param {Object} patch changes to apply
+   * @param {string} [path] dot-path of `patch` within the document root
+   * @returns {string[]} the dot-paths
+   */
+  function patchFields(patch, path) {
+    const out = [];
+    if (!isPlainObject(patch)) return out;
+    const prefix = path ? path + '.' : '';
+    Object.keys(patch).forEach(function (key) {
+      const value = patch[key];
+      if (value === undefined) return;
+      const here = prefix + key;
+      if (isPlainObject(value) && ATOMIC_PATHS.indexOf(here) === -1) {
+        Array.prototype.push.apply(out, patchFields(value, here));
+      } else {
+        out.push(here);
+      }
+    });
+    return out;
+  }
+
+  /**
+   * A patch with some of its fields left out, named as patchFields names them.
+   * @param {Object} patch changes to apply
+   * @param {string[]} fields dot-paths to leave out
+   * @param {string} [path] dot-path of `patch` within the document root
+   * @returns {Object} a new patch
+   */
+  function withoutFields(patch, fields, path) {
+    const out = {};
+    const prefix = path ? path + '.' : '';
+    Object.keys(patch).forEach(function (key) {
+      const value = patch[key];
+      const here = prefix + key;
+      if (fields.indexOf(here) !== -1) return;
+      out[key] = isPlainObject(value) && ATOMIC_PATHS.indexOf(here) === -1
+        ? withoutFields(value, fields, here)
+        : value;
+    });
+    return out;
+  }
+
+  /**
    * A string cut to at most `max` UTF-16 units, at a character boundary.
    * UTF-16 units are what firestore.rules' `size()` counts, measured against
    * the emulator: thirty emoji, sixty units, were accepted under a cap of 60
@@ -3041,6 +3088,15 @@
     return senders;
   }
 
+  /**
+   * The newest of this page's saves to write each field of each account,
+   * `newestSaves[uid][field]`, by the number updateUser gives a save as it
+   * starts (`userSaves` counts them). Per page load, like everything else in
+   * this file: a save from another tab or device is not in it.
+   */
+  const newestSaves = Object.create(null);
+  let userSaves = 0;
+
   const firestoreAdapter = {
     mode: 'firebase',
 
@@ -3119,6 +3175,10 @@
       // refusal, and a refusal that was not about the stamp is refused again.
       const ref = db().collection('users').doc(uid);
       const shadow = db().collection('discovery').doc(String(uid));
+      const turn = (userSaves += 1);
+      const fields = patchFields(patch || {});
+      const newest = newestSaves[uid] || (newestSaves[uid] = Object.create(null));
+      fields.forEach(function (field) { newest[field] = turn; });
       const save = function (stamped) {
         return db().runTransaction(async function (tx) {
           const snap = await tx.get(ref);
@@ -3126,7 +3186,32 @@
           // document that is there asks Firebase nothing.
           if (!snap.exists) await confirmAccount(uid);
           const base = snap.exists ? snap.data() || {} : missingUserBase(uid);
-          const merged = normalizeUser(deepMerge(base, patch || {}));
+          // A field that a later save from this page writes as well is left
+          // as stored here, for that save to write. The SDK runs this callback
+          // again, after a backoff of a second or so, when an attempt fails in
+          // a way it retries: the connection lost, or a commit refused because
+          // the document moved under it. Each run reads the document afresh,
+          // so a save replayed after a later one had committed merged its own
+          // value back over the later one. Measured against the emulators in
+          // Settings: the notifications switch turned off with no connection
+          // and on again three seconds later, the connection back two seconds
+          // after that, left users/{uid} holding notifications off under a
+          // switch reading "In-app notifications on.", three runs out of
+          // three, both saves having gone through, the second first. So did
+          // the first of two quick clicks whose commit was cut off in transit,
+          // three out of three, and the theme radios, dark then light, left
+          // dark stored under Light that way. A commit that is only slow does
+          // not do it: with the first click's commit held for thirty seconds,
+          // the second save's commit went out only once the first's had
+          // answered, two runs out of two for each control. The later save is
+          // the newer choice whatever order the two commit in, and should it
+          // fail, the page shows what is stored then (putNotificationsBack and
+          // putThemeBack in settings.js). It costs no read and no write, and
+          // nothing is stored to keep count: two tabs are two pages, and
+          // between them the last commit wins, as before.
+          const later = fields.filter(function (field) { return newest[field] > turn; });
+          const own = later.length ? withoutFields(patch, later) : patch || {};
+          const merged = normalizeUser(deepMerge(base, own));
           merged.uid = String(uid);
           if (!merged.createdAt) merged.createdAt = nowIso();
           merged.updatedAt = nowIso();
