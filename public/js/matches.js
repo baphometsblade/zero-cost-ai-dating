@@ -75,7 +75,8 @@
     input: document.getElementById('chat-input'),
     send: document.getElementById('chat-send'),
     count: document.getElementById('chat-count'),
-    status: document.getElementById('chat-status')
+    status: document.getElementById('chat-status'),
+    held: null           // where held reports say they are waiting, made on first use (see placeHeld)
   };
 
   const state = {
@@ -269,6 +270,33 @@
     // screen and the newest message under the tab bar. The heading is only
     // hidden from sight — the page keeps its h1 for a screen reader.
     if (dom.pageHead) dom.pageHead.classList.toggle('sr-only', !wide && open);
+    placeHeld();
+  }
+
+  /**
+   * Put the box a held report says it is waiting in (see sayHeld) where the
+   * person is: in the open conversation, between its messages and its
+   * composer, and at the top of the list while no conversation is open. In
+   * the conversation it takes its height from the messages, which scroll
+   * above it, so the header and the composer stay where they were. Left in
+   * the conversation, it would go out of sight with it on a phone, where Back
+   * hides the conversation, while the report still waits. Called by
+   * applyPanes, so it follows the panes.
+   * @returns {void}
+   */
+  function placeHeld() {
+    const box = dom.held;
+    if (!box) return;
+    if (state.active && dom.chat && dom.form && dom.form.parentNode === dom.chat) {
+      if (box.parentNode !== dom.chat || box.nextSibling !== dom.form) dom.chat.insertBefore(box, dom.form);
+      return;
+    }
+    if (!dom.listPane) return;
+    // After the pane's own heading, which is only there for a screen reader.
+    const heading = document.getElementById('list-heading');
+    const after = heading && heading.parentNode === dom.listPane ? heading : null;
+    if (box.parentNode === dom.listPane && box.previousSibling === after) return;
+    dom.listPane.insertBefore(box, after ? after.nextSibling : dom.listPane.firstChild);
   }
 
   /* ------------------------------------------------------------------------
@@ -1796,6 +1824,30 @@
   }
 
   /**
+   * Show that a report is waiting for the connection: ZC.app.whileOffline's
+   * `place` for the notice it makes (see reportUser). The notice used to go in
+   * the toast host, over the page, and with no timer it stayed on whatever was
+   * under it for as long as the connection was gone. Measured against the
+   * emulators with the browser offline: on a 390x844 phone that was the
+   * composer, so the box could not be pressed and Send could not be clicked,
+   * and with the conversation's menu open, four of its five buttons; at
+   * 800x1000, the menu's own button. In the page, it takes room of its own
+   * and covers nothing. The messages give up the room, so a conversation that
+   * was at its newest message is kept there. The notice is moved with the
+   * panes and has no role of its own, so the status line says it.
+   * @param {HTMLElement} notice the notice whileOffline made
+   * @returns {void}
+   */
+  function sayHeld(notice) {
+    if (!dom.held) dom.held = el('div', { class: 'held-notes stack stack-sm', attrs: { id: 'held-notes' } });
+    const pinned = !!state.active && isNearBottom();
+    dom.held.appendChild(notice);
+    placeHeld();
+    if (pinned) scrollToBottom();
+    announce(notice.textContent);
+  }
+
+  /**
    * Report the other person: a reason picker, optional detail, and a clear
    * note that the report is kept for review. Offers block-and-unmatch after.
    * @param {Object} match the active MatchView
@@ -1853,15 +1905,16 @@
     // staying, it was filed about 60 ms after the connection came back. So the
     // report asks before the page is left for as long as it is on its way, as a
     // held message does, and says what it is waiting for while the browser is
-    // offline. The browser's word is all the page has on the connection: with
-    // the server out of reach and the browser saying it is online, nothing is
-    // said, and leaving still asks.
+    // offline, in the page rather than over it (see sayHeld). The browser's
+    // word is all the page has on the connection: with the server out of reach
+    // and the browser saying it is online, nothing is said, and leaving still
+    // asks.
     startAsking();
     try {
       const filing = ZC.store.reportUser(state.me.uid, match.otherUid, select.value, details);
       if (ZC.app && typeof ZC.app.whileOffline === 'function') {
         ZC.app.whileOffline(filing, 'You are offline. Your report about ' + name +
-          ' is waiting for the connection to come back. Keep this page open until it is filed.');
+          ' is waiting for the connection to come back. Keep this page open until it is filed.', sayHeld);
       }
       const filed = await filing;
       toast(filed && filed.duplicate

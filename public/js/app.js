@@ -759,17 +759,36 @@
    * browser says it is back online, comes back if the connection goes again
    * while `pending` still waits, and goes for good once `pending` settles,
    * whichever way.
+   *
+   * That is right over a loading skeleton, where there is nothing to press,
+   * and wrong over a page in use. A report held in a conversation is said this
+   * way too, and on a phone the notice sat on the composer for as long as the
+   * connection was gone, so the box and Send could not be pressed (sayHeld in
+   * matches.js has what was measured). So a page in use passes `place`, and
+   * the notice is an inline one (.notice) that `place` puts in the page, where
+   * it takes room of its own rather than covering anything. Its page may move
+   * it about, so it has no role of its own: `place` says it where it should be
+   * said.
    * @param {Promise} pending what the page is waiting on
    * @param {string} message what to say while it waits
+   * @param {Function} [place] called with the notice each time it is shown, to
+   *   put it in the page instead of the toast host
    * @returns {Promise} `pending` itself
    */
-  function whileOffline(pending, message) {
-    if (!ZC.store || ZC.store.mode !== 'firebase' || !ZC.ui || typeof ZC.ui.mountToastHost !== 'function') {
+  function whileOffline(pending, message, place) {
+    const inPage = typeof place === 'function';
+    if (!ZC.store || ZC.store.mode !== 'firebase' ||
+      (!inPage && (!ZC.ui || typeof ZC.ui.mountToastHost !== 'function'))) {
       return pending;
     }
     let notice = null;
     const show = function () {
       if (notice || !window.navigator || window.navigator.onLine !== false) return;
+      if (inPage) {
+        notice = el('div', { class: 'notice notice-warn', text: message });
+        place(notice);
+        return;
+      }
       notice = el('div', { class: 'toast toast-warn', text: message, attrs: { role: 'status' } });
       ZC.ui.mountToastHost().appendChild(notice);
     };

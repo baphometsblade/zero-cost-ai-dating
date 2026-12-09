@@ -1167,6 +1167,18 @@ module.exports = {
       // candidate. The browser goes offline here, as a person's does, where the
       // checks above use the SDK's own switch: the page hears the one and not
       // the other, and what it says while a report waits rests on hearing it.
+      //
+      // What it says has no timer, so where it says it matters. Over the page,
+      // in the toast host, it covered the composer of this 390x844 phone for as
+      // long as the connection was gone: a press at the box's centre left focus
+      // on the page and what was typed went nowhere, and Send could not be
+      // clicked. With the conversation's menu open, four of its five buttons
+      // were under it, and at 800x1000, where the host sits top right, the
+      // menu's own button. So with a report held, the composer, the menu's
+      // buttons and the conversation at 800x1000 must each take a press where
+      // they are drawn, Back must find the notice at the top of the list, and
+      // the notice taking room in the conversation must leave it at its newest
+      // message.
       const reporterEmail = 'e2e-reporter-' + Date.now() + '@example.com';
       const reporterMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
         { email: reporterEmail, password: password, returnSecureToken: true });
@@ -1186,6 +1198,15 @@ module.exports = {
       await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + reportPair + '/messages/m1', { fields: encodeFields({
         id: 'm1', from: reportedWho.uid, text: THREAT, createdAt: '2026-08-02T00:00:01.000Z'
       }) });
+      // Two dozen lines before it, so the conversation scrolls, and the notice
+      // taking room from it has something to push out of sight.
+      for (let line = 1; line <= 24; line += 1) {
+        const id = 'e' + String(line).padStart(2, '0');
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + reportPair + '/messages/' + id, { fields: encodeFields({
+          id: id, from: line % 2 ? reportedWho.uid : reporter.uid, text: 'Earlier, line ' + line + '.',
+          createdAt: '2026-08-01T23:' + String(line).padStart(2, '0') + ':00.000Z'
+        }) });
+      }
       const reportThread = base + '/matches.html?m=' + encodeURIComponent(reportPair);
       const reporting = await h.openSession(ctx.session.context.browser(), ctx.viewport,
         { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
@@ -1195,8 +1216,9 @@ module.exports = {
           return ((document.getElementById('chat-log') || {}).textContent || '').indexOf(want) !== -1;
         }, THREAT);
       };
-      // What the page shows: everything in the toast host, and the title of any
-      // dialog that is open.
+      // What the page shows: everything in the toast host, every notice in the
+      // box the page says a held report in (#held-notes), each with its kind,
+      // and the title of any dialog that is open.
       const reportShown = function () {
         return rpage.evaluate(function () {
           const title = document.querySelector('.modal-backdrop .modal-title');
@@ -1204,7 +1226,50 @@ module.exports = {
             toasts: Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
               return node.className.replace('toast toast-', '') + ': ' + node.textContent.trim();
             }),
+            notes: Array.prototype.map.call(document.querySelectorAll('#held-notes .notice'), function (node) {
+              return (node.classList.contains('notice-warn') ? 'warn' : node.className) + ': ' + node.textContent.trim();
+            }),
             dialog: title ? title.textContent.trim() : ''
+          };
+        });
+      };
+      // Whether a press at the middle of each element these select lands on
+      // it: what elementFromPoint finds there is the element or inside it.
+      // Anything else is named, as what a finger there would press instead.
+      const pressable = function (selectors) {
+        return rpage.evaluate(function (list) {
+          const found = {};
+          list.forEach(function (selector) {
+            const nodes = document.querySelectorAll(selector);
+            if (!nodes.length) found[selector] = 'missing';
+            Array.prototype.forEach.call(nodes, function (node) {
+              const key = nodes.length > 1 ? selector + ' ' + JSON.stringify((node.textContent || '').trim().slice(0, 20)) : selector;
+              const box = node.getBoundingClientRect();
+              const hit = box.width && box.height ? document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) : null;
+              found[key] = !hit ? 'nothing' : hit === node || node.contains(hit) ? 'itself'
+                : hit.tagName.toLowerCase() + (typeof hit.className === 'string' && hit.className ? '.' + hit.className.trim().split(/\s+/).join('.') : '');
+            });
+          });
+          return found;
+        }, selectors);
+      };
+      const allPressable = function (found, atLeast) {
+        const keys = found ? Object.keys(found) : [];
+        return keys.length >= atLeast && keys.every(function (key) { return found[key] === 'itself'; });
+      };
+      // The conversation's scroll: at its newest message or not, whether the
+      // newest bubble is in sight in it, and the height it has.
+      const logAt = function () {
+        return rpage.evaluate(function () {
+          const log = document.getElementById('chat-log');
+          const bubbles = log ? log.querySelectorAll('.msg') : [];
+          const newest = bubbles.length ? bubbles[bubbles.length - 1].getBoundingClientRect() : null;
+          const frame = log ? log.getBoundingClientRect() : null;
+          return {
+            scrolls: !!log && log.scrollHeight > log.clientHeight + 1,
+            atNewest: !!log && log.scrollHeight - log.scrollTop - log.clientHeight < 2,
+            newestInSight: !!newest && newest.top >= frame.top - 1 && newest.bottom <= frame.bottom + 1,
+            height: log ? log.clientHeight : 0
           };
         });
       };
@@ -1226,7 +1291,7 @@ module.exports = {
         await rpage.fill('.modal-backdrop textarea.textarea', REPORTED);
         await h.clickModalAction(rpage, 'Send report');
         await rpage.waitForFunction(function () {
-          return Array.prototype.some.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+          return Array.prototype.some.call(document.querySelectorAll('.toast-host .toast, #held-notes .notice'), function (node) {
             return /waiting for the connection/.test(node.textContent || '');
           });
         }, null, { timeout: 5000 }).catch(function () {});
@@ -1236,6 +1301,12 @@ module.exports = {
       const recordReportAsked = function (dialog) { reportAsked.push(dialog.type()); };
       rpage.on('dialog', recordReportAsked);
       let leftHeld = null;
+      let logBefore = null;
+      let logHeld = null;
+      let composerHeld = null;
+      let menuHeld = null;
+      let wideHeld = null;
+      let listHeld = null;
       let askedHeld = null;
       let keptHeld = null;
       let filedShown = null;
@@ -1254,8 +1325,61 @@ module.exports = {
         try {
           // Left with the report held. The session accepts the prompt, so the
           // page goes, and the report with it, as it would for a person who
-          // chose to leave.
+          // chose to leave. Before it goes, what can still be pressed.
+          logBefore = await logAt();
           leftHeld = await reportOffline();
+          logHeld = await logAt();
+          // The composer as a finger finds it: a press at the box's centre,
+          // then typing, then Send, which Playwright's trial click passes only
+          // when nothing else would take the click. Nothing is sent.
+          composerHeld = { at: await pressable(['#chat-input', '#chat-send']) };
+          await rpage.evaluate(function () {
+            if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur();
+          });
+          const boxMiddle = await rpage.evaluate(function () {
+            const box = document.getElementById('chat-input').getBoundingClientRect();
+            return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+          });
+          await rpage.mouse.click(boxMiddle.x, boxMiddle.y);
+          await rpage.keyboard.type('Still here.');
+          composerHeld.typed = await rpage.evaluate(function () {
+            const active = document.activeElement;
+            return {
+              focus: active ? active.tagName.toLowerCase() + (active.id ? '#' + active.id : '') : null,
+              box: document.getElementById('chat-input').value
+            };
+          });
+          composerHeld.send = await rpage.click('#chat-send', { trial: true, timeout: 2000 }).then(function () {
+            return 'takes the click';
+          }, function (err) { return String(err && err.message || err).split('\n')[0].slice(0, 80); });
+          await rpage.fill('#chat-input', '');
+          // The conversation's menu, a sheet along the bottom of a phone.
+          await rpage.click('#chat-menu');
+          await rpage.waitForSelector('.modal-backdrop .modal-foot button');
+          menuHeld = await pressable(['.modal-backdrop .modal-foot button']);
+          await rpage.keyboard.press('Escape');
+          await rpage.waitForSelector('.modal-backdrop', { state: 'detached' });
+          // 800x1000: still one pane, and the toast host sits top right, where
+          // the conversation's header is.
+          await rpage.setViewportSize({ width: 800, height: 1000 });
+          await rpage.waitForFunction(function () { return window.innerWidth === 800; });
+          wideHeld = await pressable(['#chat-back', '#chat-menu', '#chat-input', '#chat-send']);
+          await rpage.setViewportSize({ width: ctx.viewport.width, height: ctx.viewport.height });
+          await rpage.waitForFunction(function (width) { return window.innerWidth === width; }, ctx.viewport.width);
+          // Back, which on a phone hides the conversation and shows the list.
+          await rpage.click('#chat-back');
+          await rpage.waitForSelector('#chat.hidden', { state: 'attached' });
+          await rpage.evaluate(function () { window.scrollTo(0, 0); });
+          listHeld = await rpage.evaluate(function () {
+            const box = document.getElementById('held-notes');
+            const frame = box ? box.getBoundingClientRect() : null;
+            return {
+              in: box && box.parentElement ? '#' + box.parentElement.id : null,
+              first: !!box && box.previousElementSibling === document.getElementById('list-heading'),
+              inSight: !!frame && frame.height > 0 && frame.top >= 0 && frame.bottom <= window.innerHeight
+            };
+          });
+          listHeld.at = await pressable(['#match-list .match-row', '.tabbar a']);
           await rpage.goto('about:blank');
           askedHeld = reportAsked.splice(0);
           await reporting.context.setOffline(false);
@@ -1286,12 +1410,16 @@ module.exports = {
         await rpage.goto('about:blank').catch(function () {});
         await reporting.context.close();
       }
+      // Said once, as a warning, wherever it is said: the checks after these
+      // say where it must be.
       const waitingSaid = function (shown) {
-        return !!shown && shown.toasts.length === 1 && /^warn: You are offline\. /.test(shown.toasts[0]) &&
-          shown.toasts[0].indexOf('Your report about ' + reportedWho.name + ' is waiting for the connection') !== -1;
+        const said = shown ? shown.toasts.concat(shown.notes) : [];
+        return said.length === 1 && /^warn: You are offline\. /.test(said[0]) &&
+          said[0].indexOf('Your report about ' + reportedWho.name + ' is waiting for the connection') !== -1;
       };
       const briefly = function (shown) {
         return !shown ? 'nothing read' : 'shown ' + JSON.stringify(shown.toasts.map(function (line) { return line.slice(0, 34); })) +
+          (shown.notes.length ? ', in the page ' + JSON.stringify(shown.notes.map(function (line) { return line.slice(0, 34); })) : '') +
           (shown.dialog ? ', dialog ' + JSON.stringify(shown.dialog) : '');
       };
       // Short, because the runner prints only the first 160 characters.
@@ -1301,13 +1429,41 @@ module.exports = {
       t.check('and kept open until the connection is back, it is filed, the notice goes, and the block is offered',
         !!keptHeld && keptHeld.heard === 'unavailable' && !keptHeld.stored && !!filedShown &&
           filedShown.toasts.length === 1 && filedShown.toasts[0] === 'success: Thanks — the report has been filed.' &&
-          filedShown.dialog === 'Block ' + reportedWho.name + '?' &&
+          filedShown.notes.length === 0 && filedShown.dialog === 'Block ' + reportedWho.name + '?' &&
           !!filedDoc && filedDoc.reason === 'harassment' && filedDoc.details === REPORTED,
         (keptHeld ? 'held: ' + !keptHeld.stored : 'never sent') + '; then ' + briefly(filedShown) +
           '; stored: ' + (filedDoc ? filedDoc.reason + ' ' + JSON.stringify(filedDoc.details) : 'nothing'));
       t.check('leaving with a report still on its way asks first, and leaving once it is filed does not',
         JSON.stringify(askedHeld) === '["beforeunload"]' && JSON.stringify(askedFiled) === '[]',
         JSON.stringify({ oneHeld: askedHeld, nonePending: askedFiled }));
+      // Only what a press finds instead of the element, if anything does.
+      const underPress = function (found) {
+        if (!found) return 'not measured';
+        const keys = Object.keys(found);
+        const off = keys.filter(function (key) { return found[key] !== 'itself'; });
+        return off.length ? off.map(function (key) { return key + ' -> ' + found[key]; }).join(', ') : 'all ' + keys.length + ' take it';
+      };
+      const scrolled = function (at) {
+        return !at ? 'not measured' : (at.scrolls ? 'scrolls, ' : 'fits, ') + (at.atNewest ? 'at newest' : 'not at newest') +
+          (at.newestInSight ? ', newest in sight, ' : ', newest out of sight, ') + at.height + 'px';
+      };
+      t.check('with a report held, the composer takes a press: the box gets focus and what is typed, and Send the click',
+        !!composerHeld && allPressable(composerHeld.at, 2) && !!composerHeld.typed &&
+          composerHeld.typed.focus === 'textarea#chat-input' && composerHeld.typed.box === 'Still here.' &&
+          composerHeld.send === 'takes the click',
+        !composerHeld ? 'never measured' : underPress(composerHeld.at) + '; focus ' + (composerHeld.typed && composerHeld.typed.focus) +
+          ', box ' + JSON.stringify(composerHeld.typed && composerHeld.typed.box) + '; Send: ' + composerHeld.send);
+      t.check('and so does each button of the conversation\'s menu, a sheet along the bottom of the phone',
+        allPressable(menuHeld, 5), underPress(menuHeld));
+      t.check('and at 800x1000, where the toast host sits top right, so does each control of the conversation',
+        allPressable(wideHeld, 4), underPress(wideHeld));
+      t.check('and Back finds the notice at the top of the list, in sight, with the list and the tab bar pressable',
+        !!listHeld && listHeld.in === '#list-pane' && listHeld.first && listHeld.inSight && allPressable(listHeld.at, 5),
+        !listHeld ? 'never measured' : 'in ' + listHeld.in + (listHeld.first ? ', first' : ', not first') +
+          (listHeld.inSight ? ', in sight; ' : ', out of sight; ') + underPress(listHeld.at));
+      t.check('and the conversation, at its newest message when the report was sent, is kept there as the notice takes room',
+        !!logBefore && logBefore.scrolls && logBefore.atNewest && !!logHeld && logHeld.atNewest && logHeld.newestInSight,
+        'before: ' + scrolled(logBefore) + '; held: ' + scrolled(logHeld));
       t.check('and the reporting session logs nothing else', reporting.errors.length === 0,
         reporting.errors.slice(0, 3).join(' | ') || 'nothing');
 

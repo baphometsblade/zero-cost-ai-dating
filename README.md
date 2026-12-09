@@ -910,10 +910,12 @@ These are real, and worth knowing before you show this to anyone:
   was not sent.
 
   A report sent with no connection waits the same way, after its dialog has closed. While the
-  browser says it is offline the page says the report is waiting for the connection; leaving
-  asks first until the report is filed, with the same exceptions, and the offer to block comes
-  once it is. With the server out of reach and the browser saying it is online, nothing says
-  the report is waiting, though leaving still asks.
+  browser says it is offline the page says the report is waiting for the connection, in the
+  page rather than over it: at the foot of the open conversation, above the composer, or at the
+  top of the list while no conversation is open, so the box, Send and the conversation's menu
+  can still be used. Leaving asks first until the report is filed, with the same exceptions,
+  and the offer to block comes once it is. With the server out of reach and the browser saying
+  it is online, nothing says the report is waiting, though leaving still asks.
 - **An unsaved profile edit goes when the session does.** The profile editor asks before it is
   left with an edit unsaved, except when it leaves because the account signed out, here or in
   another tab, or another account signed in in another tab. The edit belonged to the account

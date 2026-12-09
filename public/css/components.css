@@ -907,6 +907,21 @@
   box-shadow: none;
 }
 
+/* Where a report waiting for the connection says so (matches.js, sayHeld and
+   placeHeld): at the foot of the open conversation, above the composer, or at
+   the top of the list. In the page, not over it, where it sat on the composer
+   of a phone: here the messages give up the room it takes and scroll in what
+   is left, and the composer stays where it was. Empty, it takes no room. */
+.held-notes:empty {
+  display: none;
+}
+
+.chat > .held-notes {
+  flex: 0 0 auto;
+  padding: 0 var(--space-4) var(--space-3);
+  background: var(--bg);
+}
+
 /* --------------------------------------------------------------------------
    7. Match list + new matches strip
    -------------------------------------------------------------------------- */
