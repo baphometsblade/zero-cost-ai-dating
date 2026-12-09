@@ -67,6 +67,9 @@
     11. The deck's places go to people in reach. Distance was left to the
         engine, which drops a hard fail without putting anybody in its place,
         so a page of newer people out of reach used to be the whole deck.
+    12. A deck too sparse to fill reads on, and asks about the people in
+        reach on each page as it reads it, ten at a time: a page holding more
+        than ten of them costs more than one lookup.
    ========================================================================== */
 'use strict';
 
@@ -684,5 +687,56 @@ module.exports = {
       ' in reach are ' + (1 + onPage + Math.ceil(inReach.length / BATCH)) + ' in ' +
       (2 + Math.ceil(inReach.length / BATCH)) + '. Handing the places to the newest made it ' +
       (1 + onPage + Math.ceil(LIMIT / BATCH)) + ', asking about ' + LIMIT + ' people the engine then dropped');
+
+    /* ---- 12. what a deck too sparse to fill pays ----------------------- */
+
+    // With fewer people in reach than the deck has places, the walk reads on,
+    // to the end of the collection or, at the app's sixty, to its scan cap, and
+    // asks about the people each page holds in reach as it reads that page, ten
+    // at a time. The README said such a load costs the cap "plus a lookup for
+    // each page that held anyone in reach". That holds while no page holds more
+    // than ten: twenty in reach through 2,000 people, sixteen of them on
+    // thirteen of the pages the walk reads, cost 1,574. At the app's sixty,
+    // sixteen, twenty-five and fifty-nine in reach, all on the walk's first
+    // page, cost 1,563, 1,564 and 1,567, where that gave 1,562 each time, and
+    // fifteen on the first page with three on the second cost 1,564.
+    //
+    // Here, two pages, everybody on them in New York but eleven on the first,
+    // of PAGE, and three on the second and last, of fifty. Eleven because it is
+    // the fewest that are more than ten: asked about eleven or more at a time,
+    // they would cost one lookup, while check 3's twenty people cost two for
+    // any batch from ten to nineteen. With the batch at eleven, this is the one
+    // check in the store suite that fails.
+    await k.env.clearFirestore();
+    const sparse = 'deck-sparse';
+    await k.admin.set('users', sparse, k.h.userDoc(sparse, {
+      preferences: Object.assign({}, k.h.userDoc(sparse).preferences, { maxDistanceKm: 50 })
+    }));
+    const lastPage = 50;
+    const firstNear = [];
+    for (let i = 0; i < 11; i += 1) firstNear.push(5 * i);
+    const lastNear = [PAGE + 10, PAGE + 25, PAGE + 40];
+    const thinNear = [];
+    const thinDocs = [];
+    // Rank 0 is the newest, so the walk's first page is ranks 0 to PAGE - 1.
+    for (let rank = 0; rank < PAGE + lastPage; rank += 1) {
+      const uid = 'deck-sparse-' + String(rank).padStart(3, '0');
+      const near = firstNear.indexOf(rank) !== -1 || lastNear.indexOf(rank) !== -1;
+      if (near) thinNear.push(uid);
+      thinDocs.push(placedAt(uid, 1000 - rank, near ? {} : { location: newYork }));
+    }
+    await k.admin.setMany('discovery', thinDocs);
+
+    const thin = await measure(function () { return k.store.listCandidates(sparse, { limit: LIMIT }); });
+    k.ctx.drainWarnings();
+    const thinLookups = Math.ceil(firstNear.length / BATCH) + Math.ceil(lastNear.length / BATCH);
+    const thinExpected = 1 + PAGE + lastPage + thinLookups;
+    t.check('a deck too sparse to fill deals everybody in reach on the pages it reads, for a lookup per ten of them, or part of ten, on each page',
+      k.same(uidsOf(thin.value), thinNear.slice().sort()) && thin.reads === thinExpected,
+      thin.value.length + ' of the ' + thinNear.length + ' in reach dealt; ' + thin.reads + ' read(s) in ' + thin.calls +
+      ' get(s), where users/' + sparse + ', the pages of ' + PAGE + ' and ' + lastPage + ', and ' + thinLookups +
+      ' lookups for the ' + firstNear.length + ' and the ' + lastNear.length + ' in reach on them are ' + thinExpected +
+      ' in ' + (3 + thinLookups) + '. A lookup for each page that held anyone would make it ' +
+      (1 + PAGE + lastPage + 2) + ', and so would one for every ten in reach over the whole walk');
   }
 };

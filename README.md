@@ -933,11 +933,13 @@ These are real, and worth knowing before you show this to anyone:
   had just read. Reading past the people a viewer's filters rule out costs reads: five in
   reach behind 300 out of it cost 307, where the empty deck cost 127. With nobody, or fewer
   than sixty, in reach among the newest 1,500 or so, a load reads to the scan cap, 1,561,
-  plus a lookup for each page that held anyone in reach: twenty in reach spread through
-  2,000 people, sixteen of them among the newest 1,560, cost 1,574 and dealt those sixteen,
-  where the deck used to cost 127 and deal one. Such a viewer pays for that walk on every
-  load and every "Check again". With nobody in reach the deck is still empty — as it already
-  was, at the same price, for a viewer whose gender or age filters ruled out that many.
+  plus a lookup for every ten in reach, or part of ten, on each page that held any: twenty
+  in reach spread through 2,000 people, sixteen of them among the newest 1,560, on thirteen
+  pages, cost 1,574 and dealt those sixteen, where the deck used to cost 127 and deal one,
+  and fifty-nine in reach, all on the first page the walk reads, cost 1,567. Such a viewer
+  pays for that walk on every load and every "Check again". With nobody in reach the deck
+  is still empty — as it already was, at the same price, for a viewer whose gender or age
+  filters ruled out that many.
 
   What that walk **costs to read** was, for a long time, the thing this bullet did not
   mention — it measured the CPU and nothing measured the bill. Excluding people you have
