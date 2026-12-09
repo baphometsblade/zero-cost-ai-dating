@@ -259,9 +259,16 @@
     card.appendChild(el('span', { class: 'swipe-stamp stamp-nope', text: 'Nope', attrs: { 'aria-hidden': 'true' } }));
     card.appendChild(el('span', { class: 'swipe-stamp stamp-super', text: 'Super', attrs: { 'aria-hidden': 'true' } }));
 
-    // Name, age and the quick facts.
+    // Name, age and the quick facts. The name and the bio below are drawn in
+    // their own direction, with dir="auto" (see buildMessage in matches.js).
+    // With the page's left-to-right, a name written the way the seed writes
+    // its names, "נועה ל.", had its period drawn first, at the right edge,
+    // where a right-to-left reader starts, and a Hebrew bio read from its last
+    // clause to its first. The name has a span of its own, as in the profile
+    // preview, so the age stays after it in the page's direction.
     const info = el('div', { class: 'swipe-info' });
-    info.appendChild(el('h3', { class: 'swipe-name', text: name }, [
+    info.appendChild(el('h3', { class: 'swipe-name' }, [
+      el('span', { text: name, attrs: { dir: 'auto' } }),
       age === null ? null : el('span', { class: 'swipe-age', text: String(age) })
     ]));
 
@@ -275,7 +282,7 @@
     if (meta.childNodes.length) info.appendChild(meta);
 
     if (typeof p.bio === 'string' && p.bio.trim()) {
-      info.appendChild(el('p', { class: 'swipe-bio', text: p.bio.trim() }));
+      info.appendChild(el('p', { class: 'swipe-bio', text: p.bio.trim(), attrs: { dir: 'auto' } }));
     }
 
     // Interest chips, shared ones first.

@@ -122,6 +122,112 @@ module.exports = {
     }, text);
     t.check('the sent message survives a reload', persisted);
 
+    /* ---- right-to-left words are drawn in their own direction ---- */
+
+    // Nothing that shows what somebody wrote set a direction, so it all took
+    // the page's left-to-right, and a right-to-left sentence was laid out in
+    // that order: "אני אוהבת jazz וגם קפה!" ("I love jazz and coffee!") had its
+    // "!" at the right edge, where a right-to-left reader starts, and its
+    // clauses in reverse order, in its bubble and as a bio on a card, and the
+    // box it was typed in stayed left-to-right. A name written the way the
+    // seed writes its names, "נועה ל.", had its period drawn first. Each
+    // word's place is measured with a DOM Range and read from the right, as
+    // its reader reads it, so this holds the order on screen and not an
+    // attribute. The box has no text to measure, so its computed direction is
+    // read instead: right-to-left while it holds the sentence, and the page's
+    // again once the send has emptied it. The card is the match's full card,
+    // with Devin given that name and bio through the store; they are put back
+    // before the sections after this one, which find his conversation by his
+    // name.
+    const RTL_TEXT = 'אני אוהבת jazz וגם קפה!';
+    const RTL_NAME = 'נועה ל.';
+    // In the page: the words of the first text under `node` in the order they
+    // were typed, and in the order a right-to-left reader meets them.
+    const readFromTheRight = function (node) {
+      const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode();
+      const words = [];
+      const pattern = /[^\s!?.]+|[!?.]/g;
+      let found;
+      while ((found = pattern.exec(text.data))) {
+        const range = document.createRange();
+        range.setStart(text, found.index);
+        range.setEnd(text, found.index + found[0].length);
+        const box = range.getBoundingClientRect();
+        words.push({ word: found[0], top: box.top, left: box.left });
+      }
+      const onScreen = words.slice().sort(function (a, b) {
+        return Math.abs(a.top - b.top) > 2 ? a.top - b.top : b.left - a.left;
+      });
+      return {
+        typed: words.map(function (w) { return w.word; }).join(' '),
+        read: onScreen.map(function (w) { return w.word; }).join(' ')
+      };
+    };
+    const boxDirection = function () {
+      return page.evaluate(function () { return getComputedStyle(document.getElementById('chat-input')).direction; });
+    };
+    await page.fill('#chat-input', RTL_TEXT);
+    const typing = await boxDirection();
+    await page.click('#chat-send');
+    const rtlSent = await page.waitForFunction(function (want) {
+      return Array.prototype.some.call(document.querySelectorAll('#chat-log .msg-me .msg-text'), function (node) {
+        return node.textContent === want;
+      });
+    }, RTL_TEXT, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const emptied = await boxDirection();
+    let rtlBubble = null;
+    if (rtlSent) {
+      await page.evaluate(function (want) {
+        const bubbles = Array.prototype.filter.call(document.querySelectorAll('#chat-log .msg-me .msg-text'),
+          function (node) { return node.textContent === want; });
+        bubbles[bubbles.length - 1].dataset.zcRtl = '1';
+      }, RTL_TEXT);
+      rtlBubble = await page.$eval('#chat-log .msg-text[data-zc-rtl="1"]', readFromTheRight);
+    }
+    const devinWas = await page.evaluate(function () {
+      return window.ZC.store.getUser('devin-alvarez').then(function (doc) {
+        return { displayName: doc.displayName, bio: doc.profile.bio };
+      });
+    });
+    let rtlCard = null;
+    try {
+      await page.evaluate(function (want) {
+        return window.ZC.store.updateUser('devin-alvarez', { displayName: want.name, profile: { bio: want.bio } });
+      }, { name: RTL_NAME, bio: RTL_TEXT });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#chat:not(.hidden) #chat-log .msg');
+      await page.click('#chat-menu');
+      await h.clickModalAction(page, 'View profile');
+      await page.waitForSelector('.modal-backdrop .swipe-card .swipe-bio');
+      rtlCard = {
+        name: await page.$eval('.modal-backdrop .swipe-card .swipe-name', readFromTheRight),
+        bio: await page.$eval('.modal-backdrop .swipe-card .swipe-bio', readFromTheRight)
+      };
+      await h.clickModalAction(page, 'Close');
+      await page.waitForSelector('.modal-backdrop', { state: 'detached' });
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      rtlCard = { error: String(err && err.message || err).split('\n')[0] };
+    } finally {
+      await page.evaluate(function (was) {
+        return window.ZC.store.updateUser('devin-alvarez', { displayName: was.displayName, profile: { bio: was.bio } });
+      }, devinWas);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#chat:not(.hidden) #chat-log .msg');
+    }
+    // The words measured have to be the ones written, or a node holding one
+    // word, or nothing but the age, would read the same from either side.
+    const fromTheRight = function (read, written) {
+      return !!read && read.typed === written.match(/[^\s!?.]+|[!?.]/g).join(' ') && read.read === read.typed;
+    };
+    const shown = function (read) { return read ? JSON.stringify(read.read) : 'not drawn'; };
+    t.check('right-to-left words are drawn in their own direction: in the box as they are typed, in the bubble, and as a name and a bio on a card',
+      typing === 'rtl' && emptied === 'ltr' && fromTheRight(rtlBubble, RTL_TEXT) &&
+        !!rtlCard && fromTheRight(rtlCard.name, RTL_NAME) && fromTheRight(rtlCard.bio, RTL_TEXT),
+      'box ' + typing + ', ' + emptied + ' once sent; read from the right: bubble ' + shown(rtlBubble) +
+        ', name ' + shown(rtlCard && rtlCard.name) + ', bio ' + shown(rtlCard && rtlCard.bio) +
+        (rtlCard && rtlCard.error ? '; ' + rtlCard.error : ''));
+
     /* ---- Escape on a dialog belongs to the dialog ---- */
 
     // Below the two-pane width, Escape also backs out of an open conversation,

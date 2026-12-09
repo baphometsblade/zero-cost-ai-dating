@@ -729,6 +729,20 @@
   /**
    * One message bubble. `text` is the only user-authored string on this page
    * that a reader ever sees at full length, and it goes in as text content.
+   *
+   * It is drawn in its own direction: dir="auto" takes the direction of the
+   * text's first letter that has one, so Hebrew or Arabic is laid out right to
+   * left and English as before. Every bubble used to take the page's
+   * left-to-right, and a right-to-left sentence was laid out in that order.
+   * Measured word by word with a DOM Range, "אני אוהבת jazz וגם קפה!" ("I love
+   * jazz and coffee!") had its "!" at the bubble's right edge, where a
+   * right-to-left reader starts, and "וגם קפה" to the right of "jazz", so it
+   * read from its last clause to its first; "מה שלומך?" put its question mark
+   * first. The bubble's side and its corner come from .msg-me and .msg-them,
+   * not from the direction, so a right-to-left message of mine stays on the
+   * right. The composer, the bios and the names on the cards (here, in
+   * dashboard.js and in the profile preview) are given their own direction
+   * the same way.
    * @param {Object} message a MessageDoc
    * @returns {HTMLElement}
    */
@@ -740,7 +754,7 @@
       class: 'msg ' + (mine ? 'msg-me' : 'msg-them'),
       dataset: { id: String(message.id || ''), at: String(message.createdAt || '') }
     }, [
-      el('p', { class: 'msg-text', text: String(message.text || '') }),
+      el('p', { class: 'msg-text', text: String(message.text || ''), attrs: { dir: 'auto' } }),
       el('span', {
         class: 'msg-time',
         text: (mine ? 'You · ' : '') + stampText(message),
@@ -1642,8 +1656,12 @@
       }, [ring, el('span', { text: 'match' })]));
     }
 
+    // The name and the bio are drawn in their own direction, as the bubbles
+    // are (see buildMessage). The name has a span of its own, as in the
+    // profile preview, so the age stays after it in the page's direction.
     const info = el('div', { class: 'swipe-info' }, [
-      el('h3', { class: 'swipe-name', text: name }, [
+      el('h3', { class: 'swipe-name' }, [
+        el('span', { text: name, attrs: { dir: 'auto' } }),
         age === null ? null : el('span', { class: 'swipe-age', text: String(age) })
       ])
     ]);
@@ -1656,7 +1674,7 @@
     if (meta.childNodes.length) info.appendChild(meta);
 
     if (typeof p.bio === 'string' && p.bio.trim()) {
-      info.appendChild(el('p', { class: 'swipe-bio', text: p.bio.trim() }));
+      info.appendChild(el('p', { class: 'swipe-bio', text: p.bio.trim(), attrs: { dir: 'auto' } }));
     }
 
     const interests = Array.isArray(p.interests) ? p.interests : [];
