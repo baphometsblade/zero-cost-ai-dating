@@ -1937,8 +1937,9 @@
    * holds only what this page has read or written itself. Measured against the
    * emulator with the network disabled: a filed report, five swipes and a match,
    * none of them read by this client before, all came back as nothing at all.
-   * For a list whose emptiness somebody is shown as a fact, that answer has to
-   * be a failure.
+   * For a list whose emptiness somebody is shown as a fact, or that account
+   * deletion takes for everything there is to delete, that answer has to be a
+   * failure.
    * @param {Object} snap a QuerySnapshot
    * @param {string} what what was being read, for the error
    * @returns {Object} the same snapshot, when it came from the server
@@ -1998,7 +1999,12 @@
 
   async function deleteMatchMessages(matchRef) {
     for (;;) {
-      const snap = await matchRef.collection('messages').limit(200).get();
+      // The server's answer, never the cache's (see fromServer). An empty
+      // answer from the cache had the caller delete the match over messages
+      // this page had never read, and firestore.rules leaves messages under a
+      // deleted match unreadable and undeletable for good. unmatch and account
+      // deletion both read the conversation here.
+      const snap = fromServer(await matchRef.collection('messages').limit(200).get(), 'This conversation');
       if (snap.empty) return;
       await batchDelete(snap.docs.map(function (doc) { return doc.ref; }));
       if (snap.size < 200) return;
@@ -3927,7 +3933,23 @@
       // needed to retry always survives, and deleting an already-deleted
       // document succeeds, so a second run finishes what the first started.
       // `settings.js` tells the user exactly that, in those words.
-      const reports = await db().collection('reports').where('from', '==', uid).get();
+      //
+      // Every read here is the server's, through fromServer. With no
+      // connection a query does not fail: it answers from this page's cache,
+      // which holds only what a listener on the page happens to hold.
+      // Measured against the emulators, with Settings open and the connection
+      // gone: the reports, the swipes and the likes aimed at the account came
+      // back empty, and the matches came back as the one match the nav badge
+      // listens to, with none of its messages. So the purge deleted that match
+      // and the account's two documents and nothing else, none of it reaching
+      // the server until the connection came back; then Auth deleted the
+      // account, and Settings said "Your account and its data have been
+      // deleted." over its own swipe, the like aimed at it, its filed report
+      // and the conversation's message, stranded under the deleted match. An
+      // answer from the cache now fails the purge like any other failed read:
+      // the first read fails before anything is deleted, and a connection lost
+      // part-way stops the walk where it is, for a retry.
+      const reports = fromServer(await db().collection('reports').where('from', '==', uid).get(), 'Your reports');
       await batchDelete(reports.docs.map(function (doc) { return doc.ref; }));
 
       // Swipes in both directions: the ones this account made, and the likes
@@ -3959,18 +3981,19 @@
         swipes.where('to', '==', uid).where('action', 'in', ['like', 'super'])
       ];
       for (let q = 0; q < queries.length; q += 1) {
-        const snap = await queries[q].get();
+        const what = q === 0 ? 'Your swipes' : 'The likes aimed at you';
+        const snap = fromServer(await queries[q].get(), what);
         try {
           await batchDelete(snap.docs.map(function (doc) { return doc.ref; }));
         } catch (err) {
           if (q === 0 || !isPermissionDenied(err)) throw err;
-          const again = await queries[q].get();
+          const again = fromServer(await queries[q].get(), what);
           await batchDelete(again.docs.map(function (doc) { return doc.ref; }));
         }
       }
 
       // Every match this account is in, messages first (see unmatch).
-      const matches = await db().collection('matches').where('users', 'array-contains', uid).get();
+      const matches = fromServer(await db().collection('matches').where('users', 'array-contains', uid).get(), 'Your matches');
       for (let i = 0; i < matches.docs.length; i += 1) {
         await deleteMatchMessages(matches.docs[i].ref);
         await matches.docs[i].ref.delete();

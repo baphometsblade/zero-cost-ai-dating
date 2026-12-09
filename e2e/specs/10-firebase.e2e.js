@@ -1370,6 +1370,180 @@ module.exports = {
         await deleting.context.close();
       }
 
+      /* ---- deleting the account with no connection ---- */
+
+      // The purge is a walk of queries, each one's documents deleted before the
+      // next is asked, and with no connection a query does not fail: it answers
+      // from the page's cache. Measured against the emulators before the store
+      // refused those answers, with Settings open and the connection gone: the
+      // purge found no reports, no swipes and no likes, and of the matches only
+      // the one the nav badge listens to, with none of its messages. Nothing
+      // it deleted reached the server before the connection came back, the
+      // button saying "Deleting…" all that time; then its deletes committed,
+      // Auth deleted the account, and Settings said "Your account and its data
+      // have been deleted." over the account's own swipe, the like aimed at it,
+      // its filed report and the conversation's message, stranded under a
+      // match that was gone. A session of its own, with an
+      // account of its own that has something in each of those places, and the
+      // first candidate as the other half of them.
+      const offlineEmail = 'e2e-offline-' + Date.now() + '@example.com';
+      const offlineMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: offlineEmail, password: password, returnSecureToken: true });
+      const offlineWho = { uid: offlineMade.body && offlineMade.body.localId, name: 'Nell Offline', age: 31, gender: 'woman' };
+      const otherHalf = CANDIDATES[0];
+      const offlinePair = [offlineWho.uid, otherHalf.uid].sort().join('_');
+      const offlineAt = new Date().toISOString();
+      const owed = {};
+      owed[offlineWho.uid] = 1;
+      owed[otherHalf.uid] = 0;
+      const footprint = {
+        users: ['users/' + offlineWho.uid, Object.assign(userDoc(offlineWho), { email: offlineEmail })],
+        discovery: ['discovery/' + offlineWho.uid, discoveryDoc(offlineWho)],
+        swipe: ['swipes/' + offlineWho.uid + '_' + otherHalf.uid,
+          { id: offlineWho.uid + '_' + otherHalf.uid, from: offlineWho.uid, to: otherHalf.uid, action: 'like', createdAt: offlineAt }],
+        likeAtIt: ['swipes/' + otherHalf.uid + '_' + offlineWho.uid,
+          { id: otherHalf.uid + '_' + offlineWho.uid, from: otherHalf.uid, to: offlineWho.uid, action: 'like', createdAt: offlineAt }],
+        report: ['reports/' + offlineWho.uid + '_' + otherHalf.uid,
+          { id: offlineWho.uid + '_' + otherHalf.uid, from: offlineWho.uid, about: otherHalf.uid, reason: 'spam', details: '', createdAt: offlineAt }],
+        match: ['matches/' + offlinePair,
+          { id: offlinePair, users: [offlineWho.uid, otherHalf.uid].sort(), createdAt: offlineAt,
+            lastMessage: 'Coffee on Sunday?', lastMessageAt: offlineAt, unread: owed }],
+        message: ['matches/' + offlinePair + '/messages/m1',
+          { id: 'm1', from: otherHalf.uid, text: 'Coffee on Sunday?', createdAt: offlineAt }]
+      };
+      for (const what of Object.keys(footprint)) {
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/' + footprint[what][0], { fields: encodeFields(footprint[what][1]) });
+      }
+      // What of the account is stored, its sign-in included.
+      const stillThere = async function () {
+        const listed = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:query', {});
+        const out = {
+          signIn: ((listed.body && listed.body.userInfo) || []).some(function (account) { return account.localId === offlineWho.uid; })
+        };
+        for (const what of Object.keys(footprint)) out[what] = !!(await readDoc(footprint[what][0]));
+        return out;
+      };
+      const kept = function (state) {
+        return Object.keys(state).filter(function (what) { return state[what]; });
+      };
+      const whole = Object.keys(footprint).length + 1;
+      const offline = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const op = offline.page;
+      let offlineBefore = null;
+      let offlineHeard = '';
+      let offlineSaid = null;
+      let offlineKept = null;
+      let offlineFinal = null;
+      let offlineRetried = false;
+      try {
+        await op.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await op.waitForSelector('#auth-form');
+        await op.fill('#input-email', offlineEmail);
+        await op.fill('#input-password', password);
+        await op.click('#submit-btn');
+        await op.waitForURL(h.pageUrl('settings'));
+        await settingsReady(op);
+        // The report listed and the match counted, both read from the server;
+        // the badge's listener keeps that match in the page's cache.
+        await op.waitForSelector('#reports-list li');
+        await op.waitForFunction(function () {
+          const count = document.querySelector('.nav-badge[data-badge="matches"]');
+          return !!count && count.textContent.trim() === '1';
+        });
+        offlineBefore = await stillThere();
+        offline.expectNetworkErrors(true);
+        offline.expectConsoleError(/Could not reach Cloud Firestore backend/);
+        try {
+          await offline.context.setOffline(true);
+          // Until the SDK has heard too: a read of a document nothing on the
+          // page holds then fails, where before it went to the server.
+          offlineHeard = await op.evaluate(function () {
+            return window.ZC.firebase.db.collection('discovery').doc('e2e-held-by-nobody').get()
+              .then(function () { return 'answered'; }, function (err) { return String(err && err.code); });
+          });
+          await op.fill('#delete-confirm', 'DELETE');
+          await op.click('#delete-account');
+          // Bounded: a purge that waits for the connection never says anything.
+          await op.waitForFunction(function () {
+            const error = document.getElementById('error-delete');
+            return !!error && error.textContent.trim() !== '';
+          }, null, { timeout: 10000 }).catch(function () {});
+          offlineSaid = await op.evaluate(function () {
+            const error = document.getElementById('error-delete');
+            const button = document.getElementById('delete-account');
+            return {
+              error: error ? error.textContent.trim() : '',
+              button: button ? button.textContent.trim() + (button.disabled ? ' (disabled)' : '') : '',
+              toasts: Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+                return node.className.replace('toast toast-', '') + ': ' + node.textContent.trim();
+              })
+            };
+          });
+        } finally {
+          await offline.context.setOffline(false);
+        }
+        // Back online, once the SDK has heard it too: a read from the server
+        // answers. Every write the page was holding is then sent, and anything
+        // the purge left waiting for the connection is in what is read next.
+        // The page leaves for the landing page if a held purge goes on to
+        // delete the sign-in, and nothing more can be asked of it then.
+        await op.evaluate(async function (uid) {
+          const db = window.ZC.firebase.db;
+          for (let i = 0; i < 100; i += 1) {
+            const answered = await db.collection('users').doc(uid).get({ source: 'server' })
+              .then(function () { return true; }, function () { return false; });
+            if (answered) break;
+            await new Promise(function (resolve) { setTimeout(resolve, 200); });
+          }
+          await db.waitForPendingWrites();
+        }, offlineWho.uid).catch(function () {});
+        offline.expectConsoleError(null);
+        offline.expectNetworkErrors(false);
+        offlineKept = await stillThere();
+        // Run again, as the message says, if it said so.
+        if (!!offlineSaid && /^Deletion did not finish/.test(offlineSaid.error) && h.pageUrl('settings').test(op.url())) {
+          offlineRetried = true;
+          await op.fill('#delete-confirm', 'DELETE');
+          await op.click('#delete-account');
+        }
+        await op.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () {});
+        offlineFinal = await stillThere();
+      } finally {
+        await offline.context.close();
+      }
+      t.check('deleting the account with no connection says the deletion did not finish, and leaves the button to run it again',
+        offlineHeard === 'unavailable' && !!offlineSaid && /^Deletion did not finish/.test(offlineSaid.error) &&
+          offlineSaid.button === 'Delete my account' &&
+          offlineSaid.toasts.length === 1 && /^error: Deletion did not finish/.test(offlineSaid.toasts[0]),
+        // Short, because the runner prints only the first 160 characters.
+        'SDK offline: ' + offlineHeard + (!offlineSaid ? '' : '; said ' + JSON.stringify(offlineSaid.error.slice(0, 26)) +
+          '; button ' + JSON.stringify(offlineSaid.button) + '; toasts ' +
+          JSON.stringify(offlineSaid.toasts.map(function (toast) { return toast.slice(0, 32); }))));
+      t.check('and nothing of the account is deleted behind that message, its sign-in included, even once the connection is back',
+        !!offlineBefore && kept(offlineBefore).length === whole && !!offlineKept && kept(offlineKept).length === whole,
+        'before: ' + (offlineBefore ? kept(offlineBefore).length : 0) + ' of ' + whole +
+          '; after the connection came back, kept: ' + (offlineKept ? kept(offlineKept).join(' ') : 'nothing read'));
+      t.check('and run again with the connection back, it deletes the sign-in and every document of the account',
+        offlineRetried && h.pageUrl('index').test(op.url()) && !!offlineFinal && kept(offlineFinal).length === 0,
+        (offlineRetried ? 'run again' : 'never run again: the page had left Settings') + '; at ' + op.url().replace(base, '') +
+          '; left: ' + (offlineFinal ? kept(offlineFinal).join(' ') || 'nothing' : 'nothing read'));
+      // The one error the page logs is the failure it reported, which names
+      // the read the server did not answer; Settings logs every failed
+      // deletion. Nothing else, offline or after.
+      const deletionFailures = offline.errors.filter(function (line) {
+        return line.indexOf('[zc] Account deletion failed') !== -1;
+      });
+      const offlineOthers = offline.errors.filter(function (line) {
+        return line.indexOf('[zc] Account deletion failed') === -1;
+      });
+      t.check('and the session logs that failure once, as the server not being reached, and nothing else',
+        deletionFailures.length === 1 && deletionFailures[0].indexOf('the server was not reached') !== -1 &&
+          offlineOthers.length === 0,
+        deletionFailures.length + ' failure(s) logged' + (deletionFailures.length
+          ? ' (' + deletionFailures[0].slice(deletionFailures[0].indexOf('failed: ') + 8).split('\n')[0].slice(0, 70) + ')' : '') +
+          '; other errors: ' + (offlineOthers.slice(0, 2).join(' | ') || 'none'));
+
       /* ---- a saved config Firebase refuses still has a way back ---- */
 
       // Settings checks that a pasted config has its four keys and no

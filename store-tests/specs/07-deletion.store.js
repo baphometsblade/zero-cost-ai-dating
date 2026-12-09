@@ -28,10 +28,13 @@
    account: firestore.rules keeps a pass private to its author, so the account
    can neither read, find nor delete one, and it stays with the account that
    made it.
-   The sweep seeds none; the two sections that run the purge under the real
-   rules do — the second with a pass its author makes while the purge is
-   running. The last section is what can follow a purge: a save from another
-   device still signed in to the account, which must not build it again.
+   The sweep seeds none; the first two sections that run the purge under the
+   real rules do — the second with a pass its author makes while the purge is
+   running. The third takes the connection away for one of the purge's reads,
+   which must stop the purge there rather than let it finish past what that
+   read could not see. The last section is what can follow a purge: a save
+   from another device still signed in to the account, which must not build it
+   again.
    ========================================================================== */
 'use strict';
 
@@ -367,6 +370,122 @@ module.exports = {
     t.check('and the retry does',
       retried === true && Object.keys(afterRetry).every(function (path) { return afterRetry[path] === false; }),
       'returned ' + k.show(retried) + '; left ' + k.show(afterRetry));
+
+    /* ---- a read the server does not answer stops the purge -------------- */
+
+    // With no connection a query does not fail: it answers from the cache,
+    // which holds only what a listener on the page happens to hold, and the
+    // purge took that answer for everything there was. Measured in a browser
+    // against the emulators, with the connection gone (e2e/specs/10-firebase
+    // runs it): it found no reports, swipes or likes, and of the matches only
+    // the one the nav badge listens to, with none of its messages. Its deletes
+    // waited for the connection, and then Settings said the account and its
+    // data were deleted over its own swipe, the like aimed at it, its report,
+    // and the message, stranded under a match that was gone. Each case here
+    // takes the connection away, with the SDK's own switch, for one of the
+    // purge's reads alone, and gives it back the moment that read has
+    // answered, so whatever the purge does next it does online: that is how
+    // an answer from the cache let it finish. Run as the account, under the
+    // real rules, with one document in each place the purge reads.
+    //
+    // The purge's reads, in the order it makes them, each with the name its
+    // failure gives.
+    const READS = [
+      ['reports', 'Your reports'],
+      ['swipes', 'Your swipes'],
+      ['likes', 'The likes aimed at you'],
+      ['matches', 'Your matches'],
+      ['messages', 'This conversation']
+    ];
+    async function cutOneRead(n) {
+      const leaver = 'purge-cut-' + n;
+      const other = leaver + '-other';
+      const named = {
+        users: 'users/' + leaver,
+        discovery: 'discovery/' + leaver,
+        report: 'reports/' + leaver + '_' + other,
+        swipe: 'swipes/' + leaver + '_' + other,
+        like: 'swipes/' + other + '_' + leaver,
+        match: 'matches/' + k.h.pairId(leaver, other)
+      };
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        const db = rdb(c);
+        await k.fs.setDoc(k.fs.doc(db, named.users), k.h.userDoc(leaver));
+        await k.fs.setDoc(k.fs.doc(db, named.discovery), k.h.discoveryDoc(leaver));
+        await k.fs.setDoc(k.fs.doc(db, named.report), k.h.reportDoc(leaver, other));
+        await k.fs.setDoc(k.fs.doc(db, named.swipe), k.h.swipeDoc(leaver, other, 'like'));
+        await k.fs.setDoc(k.fs.doc(db, named.like), k.h.swipeDoc(other, leaver, 'like'));
+        await k.fs.setDoc(k.fs.doc(db, named.match), k.h.matchDoc(leaver, other));
+        await k.fs.setDoc(k.fs.doc(db, named.match + '/messages/m1'), k.h.messageDoc(other));
+      });
+      const left = async function () {
+        const out = [];
+        await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+          const db = rdb(c);
+          for (const name of Object.keys(named)) {
+            if ((await k.fs.getDoc(k.fs.doc(db, named[name]))).exists()) out.push(name);
+          }
+          if (!(await k.fs.getDocs(k.fs.collection(db, named.match + '/messages'))).empty) out.push('message');
+        });
+        return out;
+      };
+      const own = k.rulesEnv.authenticatedContext(leaver).firestore();
+      const run = async function () {
+        try {
+          k.ctx.ZC.firebase.db = own;
+          return await k.store.deleteAccountData(leaver).catch(function (err) {
+            return { rejected: (err && err.code) || String(err), said: String((err && err.message) || '') };
+          });
+        } finally {
+          k.ctx.ZC.firebase.db = real;
+          k.ctx.drainWarnings();
+        }
+      };
+      // Every read the purge makes is a query's get(), and the compat SDK has
+      // one class for every query, a subcollection's included.
+      const queryProto = Object.getPrototypeOf(own.collection('swipes').limit(1));
+      const realGet = queryProto.get;
+      let reads = 0;
+      queryProto.get = function () {
+        const query = this;
+        const args = arguments;
+        reads += 1;
+        if (reads !== n) return realGet.apply(query, args);
+        return own.disableNetwork()
+          .then(function () { return realGet.apply(query, args); })
+          .finally(function () { return own.enableNetwork(); });
+      };
+      let outcome;
+      try {
+        outcome = await run();
+      } finally {
+        queryProto.get = realGet;
+      }
+      const kept = await left();
+      // And again, as Settings tells the person to, with the connection there.
+      const again = await run();
+      return { outcome: outcome, kept: kept, again: again, after: await left() };
+    }
+    const cuts = [];
+    for (let n = 1; n <= READS.length; n += 1) cuts.push(await cutOneRead(n));
+    const eachCut = function (say) {
+      return cuts.map(function (cut, i) { return READS[i][0] + ': ' + say(cut); }).join(' · ');
+    };
+    const essential = ['users', 'discovery', 'match', 'message'];
+
+    t.check('a purge whose connection goes for any one of its reads fails at that read, its documents and its conversation still there',
+      cuts.every(function (cut, i) {
+        return !!cut.outcome && cut.outcome.rejected === 'unavailable' && cut.outcome.said.indexOf(READS[i][1]) === 0 &&
+          essential.every(function (name) { return cut.kept.indexOf(name) !== -1; });
+      }),
+      eachCut(function (cut) {
+        const lost = essential.filter(function (name) { return cut.kept.indexOf(name) === -1; });
+        return ((cut.outcome && cut.outcome.rejected) || k.show(cut.outcome)) + (lost.length ? ', lost ' + lost.join(' ') : '');
+      }));
+
+    t.check('and run again with the connection there, each leaves nothing of the account, its message included',
+      cuts.every(function (cut) { return cut.again === true && cut.after.length === 0; }),
+      eachCut(function (cut) { return (cut.again === true ? 'true' : k.show(cut.again)) + ', left ' + (cut.after.join(' ') || 'nothing'); }));
 
     /* ---- and a save from another device does not bring it back ---------- */
 
