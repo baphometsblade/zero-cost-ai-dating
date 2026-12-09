@@ -1432,9 +1432,9 @@ module.exports = {
           wideHeld = await pressable(['#chat-back', '#chat-menu', '#chat-input', '#chat-send']);
           // 320x460: a phone 320px wide with its browser bars, where the
           // conversation is held to its least, 320px, and a draft of five
-          // lines grows the box. The page is scrolled to its foot first, as a
-          // person scrolls to reach the composer. The press is made only where
-          // the box is drawn: anywhere else it could land on the tab bar.
+          // lines grows the text box. The page is scrolled to its foot first, as
+          // a person scrolls to reach the composer. The press is made only where
+          // the text box is drawn: anywhere else it could land on the tab bar.
           await rpage.setViewportSize({ width: 320, height: 460 });
           await rpage.waitForFunction(function () { return window.innerWidth === 320; });
           await rpage.fill('#chat-input', ['One', 'two', 'three', 'four', 'five'].join('\n'));
@@ -1595,7 +1595,7 @@ module.exports = {
         allPressable(menuHeld, 5), underPress(menuHeld));
       t.check('and at 800x1000, where the toast host sits top right, so does each control of the conversation',
         allPressable(wideHeld, 4), underPress(wideHeld));
-      t.check('and on a phone 320px wide with its browser bars, the notice sits above the composer and leaves it its room: with a draft of five lines the box takes a press and what is typed, and Send is where it is drawn',
+      t.check('and on a phone 320px wide with its browser bars, the notice sits above the composer and leaves it usable: with a draft of five lines the text box takes a press and what is typed, and Send is where it is drawn',
         !!shortHeld && shortHeld.above && shortHeld.inSight > 0 && allPressable(shortHeld.at, 2) &&
           shortHeld.typed.focus === 'textarea#chat-input' && shortHeld.typed.took,
         !shortHeld ? 'never measured' : (shortHeld.above ? 'above the composer, ' : 'not above the composer, ') +

@@ -696,7 +696,7 @@ module.exports = {
     // at a time. The README said such a load costs the cap "plus a lookup for
     // each page that held anyone in reach". That holds while no page holds more
     // than ten: twenty in reach through 2,000 people, sixteen of them on
-    // thirteen of the pages the walk reads, cost 1,574. At the app's sixty,
+    // the thirteen pages the walk reads, cost 1,574. At the app's sixty,
     // sixteen, twenty-five and fifty-nine in reach, all on the walk's first
     // page, cost 1,563, 1,564 and 1,567, where that gave 1,562 each time, and
     // fifteen on the first page with three on the second cost 1,564.

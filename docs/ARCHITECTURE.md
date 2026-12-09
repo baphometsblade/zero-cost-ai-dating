@@ -525,7 +525,7 @@ history — `getSwipes(uid)`, one read per swipe ever made, on every deck load, 
 swipe ids are derived from the pair, so `swipes where __name__ in [ids]` answers the
 question for ten people at a time and a key query bills what it returns with a floor of
 one. The cost becomes the account, the pages walked, and one lookup per ten candidates
-considered, each billed a read for every swipe it finds or one if it finds none — with the
+considered on each page, or part of ten, each billed a read for every swipe it finds or one if it finds none — with the
 swipe lookup moved to LAST among the filters, so somebody the mutual age or gender filter
 or the distance limit excludes is never asked about. This said the cost stopped depending
 on the history. It stopped depending on history the walk no longer reaches; a swipe on
@@ -810,8 +810,8 @@ Cross-page state travels in the URL, not in globals: `matches.html?m=<matchId>&d
 followed through `safePath`, which keeps it on this site. A `draft` only ever goes into the box
 of the conversation its `m` names: when that conversation is not in the list's first delivery,
 the page says so and drops the draft with the `m`, and a list that fails before it delivers
-keeps both for the first delivery of its Try again. `history.replaceState` keeps the match id
-current without adding history entries.
+keeps both for the next first delivery: its Try again's, or, when the tab is shown again, the
+new stream's. `history.replaceState` keeps the match id current without adding history entries.
 
 ---
 

@@ -951,17 +951,18 @@ These are real, and worth knowing before you show this to anyone:
   that the exclusion "cannot do that one id at a time". It can. Swipe ids are derived from
   the pair, so the ids are known without reading anything, and a key query bills the
   documents it returns with a floor of one: the deck now asks about people ten at a time and
-  costs **the account, the pages it walks, and one lookup per ten candidates**, each lookup
-  billed a read for every swipe it finds, or one if it finds none. The swipes it finds are
-  where the history still costs, and this bullet used to say it did not: "flat at 127 …
-  whether the history behind it is fifty swipes or two hundred". That held for the history
-  in that measurement, swipes on people outside the pool. A deck's swipes land on the people
-  it showed, the most recently active, which is where the walk starts, and each of them is
-  read again on every load while they stay among the newest: a lookup read for the swipe,
-  and a page more of profiles for every page of them, about two reads a swipe. Measured the
-  same way, **127 fresh, 187 after sixty such swipes, 367 after 120, 507 after 200**, and
-  127 again once those people go quiet. `store-tests/specs/18-deck-cost.store.js` pins both
-  cases as scaling properties rather than numbers.
+  costs **the account, the pages it walks, and one lookup per ten candidates on each page,
+  or part of ten**, each lookup billed a read for every swipe it finds, or one if it finds
+  none. The swipes it finds are where the history still costs, and this bullet used to say
+  it did not: "flat at 127 … whether the history behind it is fifty swipes or two hundred".
+  That held for the history in that measurement, swipes on people outside the pool. A deck's
+  swipes land on the people it showed, the most recently active, which is where the walk
+  starts, and each of them is read again on every load while they stay among the newest: a
+  lookup read for the swipe, and a page more of profiles for every page of them, about two
+  reads a swipe. Measured the same way, **127 fresh, 187 after sixty such swipes, 367 after
+  120, 507 after 200**, and 127 again once those people go quiet.
+  `store-tests/specs/18-deck-cost.store.js` pins both cases as scaling properties rather
+  than numbers.
 
   Ten at a time because the binding limit is not Firestore's ceiling of thirty but this
   project's own rules budget: the swipes read rule is evaluated once per value in an `in`
