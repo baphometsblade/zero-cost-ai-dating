@@ -151,6 +151,8 @@
     planPremium: document.getElementById('plan-premium'),
     freeFeatures: document.getElementById('free-features'),
     premiumFeatures: document.getElementById('premium-features'),
+    freeName: document.getElementById('free-name'),
+    premiumName: document.getElementById('premium-name'),
     freeCta: document.getElementById('free-cta'),
     premiumCta: document.getElementById('premium-cta'),
     featureRows: document.getElementById('feature-rows')
@@ -161,6 +163,12 @@
 
   /** Plan switches this page has out (see onAccountDoc). */
   let switching = 0;
+
+  /**
+   * The button of the switch this page has out, and whether it showed its
+   * focus ring when the switch was confirmed (see renderPlanCards), or null.
+   */
+  let pressed = null;
 
   /**
    * Fire a toast when the overlay layer is present.
@@ -186,6 +194,28 @@
       return;
     }
     button.disabled = !!on;
+  }
+
+  /**
+   * Whether the focused element shows its focus ring. The page hands the
+   * focus on from a control that went away to its neighbour only when it
+   * does, because then the person can see where it went. In Chromium 158 the
+   * ring shows on what Tab has focused and on what a script focuses after a
+   * key press, such as the button a confirmation answered from the keyboard
+   * gives the focus back to. It does not show on a button a click, a tap or a
+   * screen reader's activation has just focused (Chromium focuses all three
+   * as a mouse press), nor on what a script focuses after that, nor on
+   * anything while the window or tab is not in front. A browser that does
+   * not know :focus-visible throws on it, and is answered no.
+   * @param {Element|null} node the focused element
+   * @returns {boolean}
+   */
+  function showsRing(node) {
+    try {
+      return !!node && node !== document.body && node.matches(':focus-visible');
+    } catch (err) {
+      return false;
+    }
   }
 
   /**
@@ -337,6 +367,35 @@
    */
   function renderPlanCards() {
     const premium = me.plan === 'premium';
+    // The button that switched the plan becomes "Your current plan", which is
+    // disabled, just after the confirmation has given the focus back to it. A
+    // disabled button cannot keep the focus, so Chromium dropped it on <body>,
+    // switching either way, and a screen reader was moved to the document.
+    // The focus goes to the other plan's button, which this enables, and the
+    // page moves only as far as it takes to show that button. On a phone the
+    // plans are stacked, and focus() centres what it focuses: it pulled the
+    // page 406px up after a switch to Premium. Read before disabling, because
+    // Chromium 141 has the focus on <body> within the task that disables it.
+    // Only when that focus shows its ring (see showsRing), as it does after a
+    // switch confirmed from the keyboard: confirmed with the mouse, the focus
+    // went unseen to the other plan's button, and the Space a mouse user
+    // presses to scroll the page opened that switch's confirmation instead.
+    // Confirmed with no ring, the focus goes to the name of the plan switched
+    // to, a heading no key presses, and not to <body>: a screen reader's
+    // activation is such a confirmation, Chromium focusing what it activates
+    // as a mouse press does, and on <body> the screen reader was moved to the
+    // document again. On the heading the Space still scrolls the page.
+    //
+    // The ring is the one the switch's button showed when the switch was
+    // confirmed (onUpgrade, onDowngrade). Read here, after the switch's round
+    // trip, it was the ring of whatever window was in front by then, and a
+    // window that is not in front shows none: in Chromium's full build, with
+    // the switch's call held while another tab was in front, a switch
+    // confirmed from the keyboard was not handed on, and the focus was on
+    // <body> when the page came back. In firebase mode the network holds the
+    // call.
+    const focused = document.activeElement;
+    const keyed = pressed && pressed.button === focused ? pressed.ring : showsRing(focused);
 
     dom.planFree.classList.toggle('is-current', !premium);
     dom.planPremium.classList.toggle('is-current', premium);
@@ -348,6 +407,17 @@
     dom.premiumCta.textContent = premium ? 'Your current plan' : 'Switch to Premium (no payment)';
     dom.premiumCta.disabled = premium;
     dom.premiumCta.setAttribute('aria-disabled', String(premium));
+
+    const gone = focused === dom.freeCta && dom.freeCta.disabled ? dom.freeCta
+      : focused === dom.premiumCta && dom.premiumCta.disabled ? dom.premiumCta : null;
+    if (!gone) return;
+    const other = gone === dom.freeCta ? dom.premiumCta : dom.freeCta;
+    if (keyed) {
+      other.focus({ preventScroll: true });
+      other.scrollIntoView({ block: 'nearest' });
+    } else {
+      (gone === dom.freeCta ? dom.freeName : dom.premiumName).focus({ preventScroll: true });
+    }
   }
 
   /**
@@ -485,6 +555,9 @@
       )
       : true;
     if (!confirmed) return;
+    // The ring, read while the page has the press, before any round trip
+    // (see renderPlanCards).
+    pressed = { button: dom.premiumCta, ring: showsRing(dom.premiumCta) };
 
     busy(dom.premiumCta, true, 'Switching…');
     try {
@@ -496,6 +569,7 @@
     } finally {
       busy(dom.premiumCta, false);
       renderPlanCards();
+      pressed = null;
     }
   }
 
@@ -516,6 +590,9 @@
       )
       : true;
     if (!confirmed) return;
+    // The ring, read while the page has the press, before any round trip
+    // (see renderPlanCards).
+    pressed = { button: dom.freeCta, ring: showsRing(dom.freeCta) };
 
     busy(dom.freeCta, true, 'Switching…');
     try {
@@ -527,6 +604,7 @@
     } finally {
       busy(dom.freeCta, false);
       renderPlanCards();
+      pressed = null;
     }
   }
 
@@ -573,6 +651,19 @@
       await refresh();
       dom.premiumCta.addEventListener('click', onUpgrade);
       dom.freeCta.addEventListener('click', onDowngrade);
+      // One press, one switch. Holding a key makes the operating system send
+      // its keydown again, many times a second, with `repeat` set, and
+      // Chromium clicks a focused button again on every repeat. With the
+      // focus handed to the other plan's button (see renderPlanCards), a held
+      // Enter on "Switch back to Free" in the confirmation went on to press
+      // "Switch to Premium", and to answer its confirmation, which opens on the
+      // switch: the account ended on Premium. The repeats are swallowed, as
+      // the deck swallows them.
+      const onePress = function (event) {
+        if (event.repeat && event.key === 'Enter') event.preventDefault();
+      };
+      dom.premiumCta.addEventListener('keydown', onePress);
+      dom.freeCta.addEventListener('keydown', onePress);
       if (typeof ZC.auth.onChange === 'function') ZC.auth.onChange(onAccountDoc);
     } catch (err) {
       console.error('[zc] The plans page could not start:', err);

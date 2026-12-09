@@ -174,6 +174,28 @@
   }
 
   /**
+   * Whether the focused element shows its focus ring. The page hands the
+   * focus on from a control that went away to its neighbour only when it
+   * does, because then the person can see where it went. In Chromium 158 the
+   * ring shows on what Tab has focused and on what a script focuses after a
+   * key press, such as the button a confirmation answered from the keyboard
+   * gives the focus back to. It does not show on a button a click, a tap or a
+   * screen reader's activation has just focused (Chromium focuses all three
+   * as a mouse press), nor on what a script focuses after that, nor on
+   * anything while the window or tab is not in front. A browser that does
+   * not know :focus-visible throws on it, and is answered no.
+   * @param {Element|null} node the focused element
+   * @returns {boolean}
+   */
+  function showsRing(node) {
+    try {
+      return !!node && node !== document.body && node.matches(':focus-visible');
+    } catch (err) {
+      return false;
+    }
+  }
+
+  /**
    * Join a short list into English prose: 'a', 'a and b', 'a, b and c'.
    * @param {string[]} items phrases to join
    * @returns {string}
@@ -290,6 +312,7 @@
     showAge: id('toggle-show-age'),
     showDistance: id('toggle-show-distance'),
 
+    saveRow: id('save-row'),
     saveStatus: id('save-status'),
     save: id('save-btn'),
     discard: id('discard-btn'),
@@ -400,7 +423,28 @@
     // Only write when it actually changed: this is a live region, and it runs
     // on every keystroke.
     if (refs.saveStatus.textContent !== text) refs.saveStatus.textContent = text;
+    // Discard is disabled once there is nothing to discard, and confirming it
+    // gives the focus back to it just before that happens: a disabled button
+    // cannot keep the focus, so Chromium dropped it on <body>. It goes to
+    // Save, Discard's neighbour in the bar. Read before disabling, because
+    // Chromium 141 has the focus on <body> within the task that disables it.
+    // Only when the focus given back shows its ring (see showsRing), as it
+    // does after a confirmation answered from the keyboard: answered with the
+    // mouse, the focus went to Save unseen, and the Space a mouse user presses
+    // to scroll the page pressed Save instead, a write nobody asked for.
+    // Answered with no ring showing, it goes to the save bar, a group named by
+    // its status line that no key presses (profile.html), and not to <body>:
+    // a screen reader's activation is such an answer too, Chromium focusing
+    // what it activates as a mouse press does, and left on <body> the screen
+    // reader was moved to the document. On the bar the Space still scrolls
+    // the page.
+    const onDiscard = document.activeElement === refs.discard;
+    const keyed = onDiscard && showsRing(refs.discard);
     refs.discard.disabled = !state.dirty;
+    if (onDiscard && refs.discard.disabled) {
+      if (keyed) refs.save.focus();
+      else refs.saveRow.focus({ preventScroll: true });
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -484,7 +528,12 @@
       [refs.gender, 'value', state.gender, 'gender'],
       [refs.pronouns, 'value', state.pronouns, 'pronouns'],
       [refs.bio, 'value', state.bio, 'bio'],
+      // The picker's value comes from the label and the coordinates both (see
+      // citySelectValue), so it is listed under each. Under the label alone, a
+      // save that took up other coordinates stored under the same label in
+      // another tab left the picker on that city.
       [refs.city, 'value', citySelectValue(), 'locationLabel'],
+      [refs.city, 'value', citySelectValue(), 'coords'],
       [refs.location, 'value', state.locationLabel, 'locationLabel'],
       [refs.showAge, 'checked', state.showAge, 'showAge'],
       [refs.showDistance, 'checked', state.showDistance, 'showDistance']
@@ -503,10 +552,10 @@
 
   /**
    * Write the state into every control but the photo-link box, which holds
-   * only what is being typed before Add, and clear every error. Used on load
-   * and on discard, where all of it is meant to go back to the stored
-   * document; a save that takes up fields changed elsewhere writes only those
-   * (see rebase).
+   * only what is being typed before Add, and clear every error but the one a
+   * stored birthdate earns. Used on load and on discard, where all of it is
+   * meant to go back to the stored document; a save that takes up fields
+   * changed elsewhere writes only those (see rebase).
    * @returns {void}
    */
   function paintForm() {
@@ -517,6 +566,13 @@
     updateAxisOutputs();
     updateLocationStatus();
     clearErrors();
+    // A stored birthdate that a save would be refused over is said so now,
+    // under its box. This page used to save a year typed short (0090-06-15
+    // for 06/15/90) and now refuses one, so an account saved that way had
+    // every save refused over it, a bio included, with nothing on screen
+    // before the refusal to say the year was the matter. An empty one is
+    // left for a save to ask for: that is every new account's first visit.
+    if (state.birthdate) setError('birthdate', birthdateError(state.birthdate));
   }
 
   /* ------------------------------------------------------------------------
@@ -683,10 +739,36 @@
 
   /**
    * Draw the six photo slots: filled ones preview the link and offer a remove
-   * button, empty ones show as dashed placeholders.
+   * button, empty ones show as dashed placeholders. A keyboard focus the
+   * redraw takes away is handed to the nearest control left.
    * @returns {void}
    */
   function renderPhotos() {
+    // Every redraw rebuilds the slots, which removes the Remove button a
+    // keyboard user was standing on, and the sixth photo disables the link box
+    // and Add photo under whichever of them added it. Nothing put the focus
+    // anywhere else, so Chromium dropped it on <body> and a screen reader was
+    // moved to the document: after Remove photo 2, and after the sixth photo,
+    // added with Enter in the box or with Add photo. Read before anything is
+    // rebuilt or disabled, because Chromium 141 has the focus on <body> within
+    // the task that disables a control (see updateControls in dashboard.js).
+    //
+    // Only a press on a control that shows its focus ring, as one reached
+    // from the keyboard does, is handed on to the next control (see
+    // showsRing). A click focuses the button it lands on too, without a ring,
+    // and handed on from a click the focus went unseen to the next Remove
+    // button: the Space a mouse user presses to scroll the page removed that
+    // photo instead, and the one after a sixth photo added with Add photo
+    // removed the sixth. Nor is it left on <body>: a screen reader's
+    // activation reaches the page as exactly such a click, Chromium focusing
+    // what it activates as a mouse press does, and on <body> the screen
+    // reader was moved to the document again. A press with no ring leaves the
+    // focus on the grid, a group named with the count of photos that no key
+    // presses (profile.html), where the Space still scrolls the page.
+    const active = document.activeElement;
+    const keyed = showsRing(active);
+    const removedAt = Array.prototype.indexOf.call(refs.photoGrid.querySelectorAll('.photo-remove'), active);
+    const adding = active === refs.photoInput || active === refs.photoAdd;
     clearNode(refs.photoGrid);
 
     for (let i = 0; i < MAX_PHOTOS; i += 1) {
@@ -711,8 +793,22 @@
     }
 
     refs.photoBadge.textContent = state.photos.length + ' / ' + MAX_PHOTOS;
+    refs.photoGrid.setAttribute('aria-label', 'Photos, ' + state.photos.length + ' of ' + MAX_PHOTOS);
     refs.photoInput.disabled = state.photos.length >= MAX_PHOTOS;
     refs.photoAdd.disabled = state.photos.length >= MAX_PHOTOS;
+
+    // The Remove button now in the slot that had the focus, which is the photo
+    // after the one removed; the one before it when the last was removed; and
+    // Add photo when none are left. Not the link box: someone removing photos
+    // one after another from the keyboard would have their next Enter land in
+    // an empty box, which asks for a link. A sixth photo goes to its own
+    // Remove button, the nearest control the add row leaves.
+    const removes = refs.photoGrid.querySelectorAll('.photo-remove');
+    let next = null;
+    if (removedAt !== -1) next = removes[Math.min(removedAt, removes.length - 1)] || refs.photoAdd;
+    else if (adding && refs.photoAdd.disabled) next = removes[removes.length - 1] || null;
+    if (next && !keyed) refs.photoGrid.focus({ preventScroll: true });
+    else if (next) next.focus();
   }
 
   /**
@@ -810,21 +906,41 @@
   }
 
   /**
-   * The city picker's value for the saved label: the bundled city it names,
-   * or '' for none.
+   * The city picker's value: the bundled city the label names, when the
+   * coordinates in use are that city's, or '' for none.
+   *
+   * The label alone used to decide it, and typing in the label box never moves
+   * the coordinates. So typing "Tokyo, JP" over a Portland location turned the
+   * picker to Tokyo, JP while the coordinates stayed Portland's, and only the
+   * status line under the box still said 45.52°N, 122.68°W; after a reload the
+   * picker showed Tokyo, JP as the city chosen again. Saved, that is still the
+   * label "Tokyo, JP" at Portland's coordinates, since the label is free text
+   * and is saved as typed, and every deck measures from the coordinates: a
+   * viewer in Tokyo with a 50 km radius has the account 7797 km away and never
+   * sees it, and one in Portland sees a Tokyo, JP card 0 km away. What changed
+   * is the picker, which names a city only while the coordinates in use are
+   * that city's: it stays on "Choose a city…" until a city is picked from it,
+   * which moves the coordinates there, or until the label is typed back to the
+   * name of the city whose coordinates are in use. A position from "Use my
+   * location" is no bundled city's coordinates either, so the picker shows
+   * "Choose a city…" after it too, where it showed Portland, OR for a position
+   * under a kilometre from Portland's centre.
    * @returns {string}
    */
   function citySelectValue() {
     const label = state.locationLabel.trim().toLowerCase();
+    const coords = state.coords;
     let match = '';
     CITIES.forEach(function (city, index) {
-      if (city.label.toLowerCase() === label) match = String(index);
+      const here = !!coords && coords.lat === city.lat && coords.lng === city.lng;
+      if (here && city.label.toLowerCase() === label) match = String(index);
     });
     return match;
   }
 
   /**
-   * Select the bundled city that matches the saved label, if any.
+   * Select the bundled city the label names, when the coordinates in use are
+   * that city's (see citySelectValue).
    * @returns {void}
    */
   function syncCitySelect() {
@@ -1089,6 +1205,32 @@
   }
 
   /**
+   * What a save would say under the birthdate box about this value, or ''
+   * when it would let it through.
+   * @param {string} value 'YYYY-MM-DD', or '' for none
+   * @returns {string}
+   */
+  function birthdateError(value) {
+    if (!value) return 'Add your birthdate so your age can be shown and matched on.';
+    const age = util.ageFromBirthdate(value);
+    if (age === null) {
+      // No age for a date in the past means one over 130 years back. A year
+      // typed as two digits comes out of the box as 0008: read as 1908 it
+      // was an age of 118, which passed and was saved, and read as written
+      // it is one of these. It is a date, and its year is what is wrong.
+      // Comparing with the box's min instead would turn away everyone aged
+      // 120 but on the birthday itself, whom the age check lets in.
+      const born = util.toDate(value);
+      return born && born.getTime() < Date.now()
+        ? 'Please check that year — it puts you over ' + MAX_AGE + '.'
+        : 'That is not a date we can read. Use the date picker.';
+    }
+    if (age < MIN_AGE) return 'You have to be ' + MIN_AGE + ' or over to use this app.';
+    if (age > MAX_AGE) return 'Please check that year — it puts you over ' + MAX_AGE + '.';
+    return '';
+  }
+
+  /**
    * Check everything the Save button is about to write.
    * @returns {Object} map of field key to message; empty when the form is good
    */
@@ -1100,14 +1242,8 @@
       errors.name = 'Use a display name between ' + NAME_MIN + ' and ' + NAME_MAX + ' characters.';
     }
 
-    if (!state.birthdate) {
-      errors.birthdate = 'Add your birthdate so your age can be shown and matched on.';
-    } else {
-      const age = util.ageFromBirthdate(state.birthdate);
-      if (age === null) errors.birthdate = 'That is not a date we can read. Use the date picker.';
-      else if (age < MIN_AGE) errors.birthdate = 'You have to be ' + MIN_AGE + ' or over to use this app.';
-      else if (age > MAX_AGE) errors.birthdate = 'Please check that year — it puts you over ' + MAX_AGE + '.';
-    }
+    const birthdate = birthdateError(state.birthdate);
+    if (birthdate) errors.birthdate = birthdate;
 
     if (state.pronouns.trim().length > PRONOUN_MAX) {
       errors.pronouns = 'Pronouns are capped at ' + PRONOUN_MAX + ' characters.';
@@ -1406,6 +1542,20 @@
      ------------------------------------------------------------------------ */
 
   /**
+   * Swallow the repeats of a held Enter, so one press is one action. Holding a
+   * key makes the operating system send its keydown again, many times a
+   * second, with `repeat` set, and Chromium clicks a focused button again on
+   * every repeat. That matters where this page hands the focus on to the next
+   * button after the one pressed went away (renderPhotos, markDirty): the
+   * repeats pressed it too. The deck swallows them the same way.
+   * @param {KeyboardEvent} event keydown on a button
+   * @returns {void}
+   */
+  function onePress(event) {
+    if (event.repeat && event.key === 'Enter') event.preventDefault();
+  }
+
+  /**
    * Bind every control to the state. Called once, before the document loads,
    * so a slow network cannot leave a control dead.
    * @returns {void}
@@ -1461,7 +1611,8 @@
       // to Portland, OR, with nothing on screen saying so until the label
       // changed. '' means "no bundled city", the same thing `syncCitySelect`
       // means by it; it changes nothing, and the picker goes back to showing
-      // the city the label actually names. "Clear location" is the way to clear.
+      // the city the location actually is, if it is one. "Clear location" is
+      // the way to clear.
       if (refs.city.value === '') {
         syncCitySelect();
         return;
@@ -1487,6 +1638,13 @@
       event.preventDefault();
       addPhoto();
     });
+    // With the focus handed on, a held Enter on Remove photo 1 removed all
+    // five photos, where it used to remove one; a sixth photo added with a
+    // held Enter went with the five before it; and once the last photo was
+    // gone, the repeats pressed Add photo, which asked for a link nobody had
+    // tried to add.
+    refs.photoGrid.addEventListener('keydown', onePress);
+    refs.photoAdd.addEventListener('keydown', onePress);
 
     refs.showAge.addEventListener('change', function () {
       state.showAge = refs.showAge.checked;
@@ -1502,6 +1660,9 @@
       save();
     });
     refs.discard.addEventListener('click', discard);
+    // And Discard confirmed with a held Enter went on to save the profile
+    // once for every repeat, ten saves for ten repeats.
+    refs.save.addEventListener('keydown', onePress);
     refs.start.addEventListener('click', startMatching);
     refs.retry.addEventListener('click', function () { load(); });
 

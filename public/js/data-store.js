@@ -307,6 +307,43 @@
   }
 
   /**
+   * The age a stored birthdate gives today. `profile.age` is derived through
+   * this on every read (normalizeUser) and on every presence touch
+   * (`ageToday`).
+   *
+   * A year from 0 to 99 is read as 1900 to 1999, the way the profile page read
+   * it when it saved it. A birthdate typed with a two-digit year comes out of
+   * the date box as 0090-06-15, and util.toDate used to hand its parts to the
+   * Date constructor, which reads those years that way. So the page saved such
+   * a date with the age of a 1990 birth, and this file went on deriving that
+   * age, a year older after each birthday. toDate now takes the year as
+   * written, which gives no age, and the page refuses a year typed short. Read
+   * as written here as well, an account saved that way kept the age of its
+   * last save: normalizeUser left the stored age alone and the touch sent
+   * none, so after a birthday every other deck had them a year younger.
+   * Measured with 0092-11-09 saved at 33 and a birthday before the next visit:
+   * that visit left 33 in getUser and in discovery/{uid}, where 1992 gives 34.
+   *
+   * Only while that age is one the rules accept, 18 to 120. Read that way,
+   * 0000 to 0008 are 1900 to 1908, where the short-year bug put people born
+   * from 2000 to 2008, at 118 to 120, and their birthdays take them past 120.
+   * updateUser writes the whole document, the age with it, so an age past 120
+   * would have the rules refuse every save the account makes, a block or a
+   * Settings change among them. Measured: 0005-01-01 stored at 120 reads as
+   * 121 that way, and a Settings save came back permission-denied. Past 120 it
+   * gives no age, and the stored one stands until the owner types the year in
+   * full.
+   * @param {*} birthdate the stored `profile.birthdate`
+   * @returns {number|null} whole years, or null when it gives none
+   */
+  function ageFromStoredBirthdate(birthdate) {
+    const short = typeof birthdate === 'string' ? /^00(\d\d)(-\d\d-\d\d)$/.exec(birthdate) : null;
+    if (!short) return util.ageFromBirthdate(birthdate);
+    const age = util.ageFromBirthdate('19' + short[1] + short[2]);
+    return age !== null && age >= 18 && age <= 120 ? age : null;
+  }
+
+  /**
    * Fill a raw record out to the full UserDoc shape.
    * @param {Object} doc partial user document
    * @returns {Object} complete UserDoc
@@ -324,7 +361,7 @@
     if (!isPlainObject(user.learning.interestAffinity)) user.learning.interestAffinity = {};
     // Age is denormalised for filtering — keep it consistent with the birthdate.
     if (user.profile.birthdate && util.ageFromBirthdate) {
-      const derived = util.ageFromBirthdate(user.profile.birthdate);
+      const derived = ageFromStoredBirthdate(user.profile.birthdate);
       if (derived !== null) user.profile.age = derived;
     }
     user.usage = normalizeUsage(user.usage);
@@ -2222,7 +2259,8 @@
   /**
    * The account's age by this device's date, for the presence touch to
    * publish, or null when no birthdate is known or the age it gives is not
-   * one the rules accept (18 to 120).
+   * one the rules accept (18 to 120). Derived as every read derives it
+   * (`ageFromStoredBirthdate`), a year saved short included.
    *
    * Every time, and not only when it differs from the age the private
    * document stored. That comparison was what this used to make, and the
@@ -2241,7 +2279,7 @@
   function ageToday(uid) {
     const known = ageOnRecord[uid];
     if (!known || !known.birthdate || !util.ageFromBirthdate) return null;
-    const age = util.ageFromBirthdate(known.birthdate);
+    const age = ageFromStoredBirthdate(known.birthdate);
     // Inside the bounds discovery's rules put on `age`, or the refusal would
     // take the timestamp down with it.
     if (age === null || age < 18 || age > 120) return null;
@@ -4001,12 +4039,12 @@
       // answer from the cache now fails the purge like any other failed read:
       // the first read fails before anything is deleted, and a read the server
       // does not answer later in the walk stops it there, for a retry. A write
-      // in flight when the connection goes waits for it instead: the SDK holds
+      // made while the connection is gone waits for it instead: the SDK holds
       // the write, and the walk goes on once the connection is back. Measured
-      // in a browser against the emulators, with the connection gone for six
-      // seconds while the reports were being deleted, and again while a
-      // conversation's messages were: the button said "Deleting…" until it
-      // came back, and then the whole account was deleted.
+      // in a browser against the emulators, with the connection cut for six
+      // seconds just after the reports' read had answered, and again just
+      // after a conversation's messages' had: the button said "Deleting…"
+      // until it came back, and then the whole account was deleted.
       const reports = fromServer(await db().collection('reports').where('from', '==', uid).get(), 'Your reports');
       await batchDelete(reports.docs.map(function (doc) { return doc.ref; }));
 

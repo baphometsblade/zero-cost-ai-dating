@@ -99,6 +99,7 @@
     saveFirebase: document.getElementById('save-firebase'),
     resetFirebase: document.getElementById('reset-firebase'),
 
+    reportsHeading: document.getElementById('reports-heading'),
     reportsStatus: document.getElementById('reports-status'),
     reportsList: document.getElementById('reports-list'),
 
@@ -117,6 +118,10 @@
 
   /** Notification saves this page has started and not yet seen settle. */
   let notificationsSaving = 0;
+
+  /** Notifications clicks so far, and whether the latest one's save failed. */
+  let notificationsClicks = 0;
+  let notificationsFailed = false;
 
   /** Theme saves this page has started and not yet seen settle. */
   let themeSaving = 0;
@@ -164,6 +169,28 @@
   }
 
   /**
+   * Whether the focused element shows its focus ring. The page hands the
+   * focus on from a control that went away to its neighbour only when it
+   * does, because then the person can see where it went. In Chromium 158 the
+   * ring shows on what Tab has focused and on what a script focuses after a
+   * key press, such as the button a confirmation answered from the keyboard
+   * gives the focus back to. It does not show on a button a click, a tap or a
+   * screen reader's activation has just focused (Chromium focuses all three
+   * as a mouse press), nor on what a script focuses after that, nor on
+   * anything while the window or tab is not in front. A browser that does
+   * not know :focus-visible throws on it, and is answered no.
+   * @param {Element|null} node the focused element
+   * @returns {boolean}
+   */
+  function showsRing(node) {
+    try {
+      return !!node && node !== document.body && node.matches(':focus-visible');
+    } catch (err) {
+      return false;
+    }
+  }
+
+  /**
    * Write a short confirmation into one of the section status lines.
    * @param {HTMLElement} node the live region
    * @param {string} message text to announce
@@ -178,26 +205,32 @@
    * @param {HTMLElement} field the .field wrapper
    * @param {HTMLElement} error the .field-error node
    * @param {string} message what is wrong
-   * @param {HTMLElement} [input] control to flag with aria-invalid
+   * @param {HTMLElement|HTMLElement[]} [input] control to flag with
+   *   aria-invalid, or every control of a group whose error it is
    * @returns {void}
    */
   function setFieldError(field, error, message, input) {
     if (field) field.classList.add('has-error');
     if (error) error.textContent = message;
-    if (input) input.setAttribute('aria-invalid', 'true');
+    (Array.isArray(input) ? input : [input]).forEach(function (control) {
+      if (control) control.setAttribute('aria-invalid', 'true');
+    });
   }
 
   /**
    * Clear a field's invalid state.
    * @param {HTMLElement} field the .field wrapper
    * @param {HTMLElement} error the .field-error node
-   * @param {HTMLElement} [input] control to unflag
+   * @param {HTMLElement|HTMLElement[]} [input] control to unflag, or every
+   *   control of a group
    * @returns {void}
    */
   function clearFieldError(field, error, input) {
     if (field) field.classList.remove('has-error');
     if (error) error.textContent = '';
-    if (input) input.removeAttribute('aria-invalid');
+    (Array.isArray(input) ? input : [input]).forEach(function (control) {
+      if (control) control.removeAttribute('aria-invalid');
+    });
   }
 
   /**
@@ -439,12 +472,20 @@
    */
   async function onSaveDiscovery(event) {
     event.preventDefault();
-    clearFieldError(dom.interestedField, dom.interestedError);
+    clearFieldError(dom.interestedField, dom.interestedError, genderBoxes());
     setStatus(dom.discoveryStatus, '');
 
     if (!selectedGenders().length) {
+      // The error belongs to the group, so every box is marked invalid, and
+      // each box names the error as its description in settings.html, as the
+      // page's other fields name theirs. Neither used to be done. The focus
+      // landed on the first box, and Chromium 158's accessibility tree gave it
+      // the name "Women", no description and invalid "false", and the "Show
+      // me" group no description either, while no live region was written
+      // to: nothing a screen reader reads said why the focus had moved, or
+      // that the save had been refused.
       setFieldError(dom.interestedField, dom.interestedError,
-        'Pick at least one — otherwise your deck has nobody in it.');
+        'Pick at least one — otherwise your deck has nobody in it.', genderBoxes());
       genderBoxes()[0].focus();
       return;
     }
@@ -641,25 +682,50 @@
    */
   async function onNotificationsChange(enabled) {
     setStatus(dom.appearanceStatus, enabled ? 'In-app notifications on.' : 'In-app notifications off.');
+    notificationsClicks += 1;
+    const click = notificationsClicks;
     notificationsSaving += 1;
     try {
       await saveUser({ preferences: { notifications: !!enabled } });
+      if (click === notificationsClicks) notificationsFailed = false;
       // saveUser re-read the document for this tab's own badge; this has the
       // other open tabs of this browser re-read it for theirs.
       if (ZC.app && typeof ZC.app.accountChanged === 'function') ZC.app.accountChanged();
     } catch (err) {
       console.error('[zc] Could not save the notification preference:', err);
-      // Put the control back where the stored value says it should be — and the
-      // status line with it. It had already announced the change, and unlike the
-      // toast it stays on the page, so leaving it alone kept stating a setting
-      // the switch beside it no longer showed.
-      dom.notifications.checked = !enabled;
-      setStatus(dom.appearanceStatus,
-        'Could not save that, so in-app notifications are still ' + (enabled ? 'off' : 'on') + '.');
-      toast('Could not save that preference. Please try again.', 'error');
+      if (click === notificationsClicks) notificationsFailed = true;
     } finally {
       notificationsSaving -= 1;
+      // Decided once this page's last notifications save has settled, from
+      // the latest click's outcome, as the theme's is. Each failed save put
+      // the switch back from its own click alone. Turned off and back on with
+      // both saves failing, the first one first, which is the order two saves
+      // made with no connection failed in firebase mode, the second turned
+      // the switch off and said notifications were "still off" while they
+      // were stored on.
+      if (notificationsSaving === 0 && notificationsFailed) putNotificationsBack();
     }
+  }
+
+  /**
+   * Put the switch back where the stored value says it should be — and the
+   * status line with it — once the latest notifications click's save has
+   * failed and none is left out. The line had already announced the change,
+   * and unlike the toast it stays on the page, so leaving it alone kept
+   * stating a setting the switch beside it no longer showed. The stored value
+   * is read off the copy this page holds by now, which an earlier click's
+   * save that went through has updated. The toast is raised here too:
+   * raised by each failed save, it asked for a click to be tried again after
+   * a later click had replaced it and been saved.
+   * @returns {void}
+   */
+  function putNotificationsBack() {
+    notificationsFailed = false;
+    const on = notificationsOn(me);
+    dom.notifications.checked = on;
+    setStatus(dom.appearanceStatus,
+      'Could not save that, so in-app notifications are still ' + (on ? 'on' : 'off') + '.');
+    toast('Could not save that preference. Please try again.', 'error');
   }
 
   /**
@@ -684,8 +750,15 @@
     fillTheme(doc);
     // A copy read while this tab's own switch is still saving can be from
     // before that save, and painting it would put the switch back under the
-    // click that is being saved. When the save settles, the switch shows what
-    // was clicked, or, if it failed, what it had before.
+    // click that is being saved. When its last save settles, the switch shows
+    // the latest click if that one was saved (onNotificationsChange). If it
+    // was not, it shows the value in the copy of the account this page holds
+    // by then (putNotificationsBack), which is what the page last read: this
+    // page's own saves have it read the account again, and so does a theme,
+    // notifications or plan change or a demo reset made in another tab of
+    // this browser (app.js accountChanged), but a change made on another
+    // device since then is not in it, because no such ping reaches this page
+    // from there.
     if (notificationsSaving > 0) return;
     const on = notificationsOn(doc);
     if (dom.notifications.checked === on) return;
@@ -866,6 +939,9 @@
     return 'Reported';
   }
 
+  // Which report each Retract button takes back, for renderReports.
+  const retractAbout = new WeakMap();
+
   /**
    * Build one list row for a filed report: who, why, when, and the button
    * that takes it back. Every string here is user-authored or derived from
@@ -889,6 +965,7 @@
       attrs: { type: 'button' },
       on: { click: function () { onRetractReport(report, name, button); } }
     });
+    retractAbout.set(button, report.about);
     return util.el('li', { class: 'spread' }, [body, button]);
   }
 
@@ -897,13 +974,53 @@
    * never a blank hole.
    * @param {Object[]} reports ReportDocs, newest first
    * @param {Array<Object|null>} subjects public profile (or null) per report
+   * @param {{about:string, ring:boolean}} [pressed] the report a Retract
+   *   press was for, whether or not the retraction went through, and whether
+   *   its button showed its focus ring when the press was confirmed (see
+   *   onRetractReport)
    * @returns {void}
    */
-  function renderReports(reports, subjects) {
+  function renderReports(reports, subjects, pressed) {
+    // Every repaint rebuilds the rows, so retracting a report removed the
+    // Retract button a keyboard user was standing on, whether other reports
+    // were left or not, and nothing put the focus anywhere else: Chromium
+    // dropped it on <body>, and a screen reader was moved to the document.
+    // The row it was in is noted first, and the focus goes to the Retract
+    // button now in that row, the one before it when that was the last, or
+    // to this panel's heading when none are left. Only when that focus shows
+    // its ring (see showsRing), as it does after a retraction confirmed from
+    // the keyboard: confirmed with the mouse, the focus went unseen to the
+    // next report's Retract, and the Space a mouse user presses to scroll the
+    // page opened that report's confirmation instead. Confirmed with no ring,
+    // the focus goes to the heading, which no key presses, and not to <body>:
+    // a screen reader's activation is such a confirmation, Chromium focusing
+    // what it activates as a mouse press does, and on <body> the screen
+    // reader was moved to the document again. On the heading the Space still
+    // scrolls the page.
+    //
+    // The ring is the one the press showed, read when its confirmation was
+    // answered. Read here, after the retraction's round trip, it was the ring
+    // of whatever window was in front by then, and a window that is not in
+    // front shows none: in Chromium's full build, with the retraction held
+    // while another tab was in front, a retraction confirmed from the
+    // keyboard was not handed on, and the focus was on <body> when the page
+    // came back. In firebase mode the network holds the call.
+    //
+    // A Retract button whose report is still listed keeps the focus on that
+    // report's new button: the focus moved to another report's Retract while
+    // the retraction was out, or the button of a retraction that failed. Taken
+    // by its row instead, the focus moved with Tab from Cy's retraction to
+    // Bea's Retract, with Cy, Bea and Ada listed, ended on Ada's.
+    const active = document.activeElement;
+    const focusedRow = Array.prototype.indexOf.call(dom.reportsList.querySelectorAll('button'), active);
+    const focusedAbout = focusedRow === -1 ? null : retractAbout.get(active);
+    const keyed = focusedRow !== -1 && (pressed && pressed.about === focusedAbout ? pressed.ring : showsRing(active));
     dom.reportsList.textContent = '';
     if (!reports.length) {
       dom.reportsList.classList.add('hidden');
       setStatus(dom.reportsStatus, 'You have not reported anyone.');
+      if (keyed) dom.reportsHeading.focus();
+      else if (focusedRow !== -1) dom.reportsHeading.focus({ preventScroll: true });
       return;
     }
     setStatus(dom.reportsStatus, '');
@@ -918,14 +1035,22 @@
       const name = (subject && subject.displayName) || 'an account you can no longer see';
       dom.reportsList.appendChild(reportRow(report, name));
     });
+    if (focusedRow === -1) return;
+    const buttons = Array.prototype.slice.call(dom.reportsList.querySelectorAll('button'));
+    const same = buttons.filter(function (button) { return retractAbout.get(button) === focusedAbout; })[0];
+    if (same) same.focus();
+    else if (keyed) buttons[Math.min(focusedRow, buttons.length - 1)].focus();
+    else dom.reportsHeading.focus({ preventScroll: true });
   }
 
   /**
    * Load the reports this account has filed and resolve each subject's public
    * name, then paint the panel. Called on boot and after every retraction.
+   * @param {{about:string, ring:boolean}} [pressed] the retraction this
+   *   follows (see renderReports)
    * @returns {Promise<void>}
    */
-  async function loadReports() {
+  async function loadReports(pressed) {
     setStatus(dom.reportsStatus, 'Loading your reports…');
     try {
       const reports = await ZC.store.getMyReports(me.uid);
@@ -935,7 +1060,7 @@
       const faces = await ZC.store.getPublicProfiles(reports.map(function (report) { return report.about; }))
         .catch(function () { return {}; });
       const subjects = reports.map(function (report) { return faces[report.about] || null; });
-      renderReports(reports, subjects);
+      renderReports(reports, subjects, pressed);
     } catch (err) {
       console.error('[zc] Could not load your reports:', err);
       setStatus(dom.reportsStatus, 'Could not load your reports. Reload the page to try again.');
@@ -957,6 +1082,9 @@
       )
       : true;
     if (!ok) return;
+    // The ring, read while the page has the press, before any round trip
+    // (see renderReports).
+    const pressed = { about: report.about, ring: showsRing(button) };
 
     busy(button, true, 'Retracting…');
     try {
@@ -968,7 +1096,7 @@
     } finally {
       busy(button, false);
     }
-    await loadReports();
+    await loadReports(pressed);
   }
 
   /* ------------------------------------------------------------------------
@@ -1347,7 +1475,7 @@
     dom.discoveryForm.addEventListener('submit', onSaveDiscovery);
     genderBoxes().forEach(function (box) {
       box.addEventListener('change', function () {
-        clearFieldError(dom.interestedField, dom.interestedError);
+        clearFieldError(dom.interestedField, dom.interestedError, genderBoxes());
         setStatus(dom.discoveryStatus, '');
       });
     });
@@ -1381,6 +1509,16 @@
     // shipped `style-src 'self' 'unsafe-inline'` would allow style="...", and a
     // CSSOM write is not governed by `style-src` either way.
     dom.reportsList.style.setProperty('list-style', 'none');
+    // One press, one confirmation. Holding a key makes the operating system
+    // send its keydown again, many times a second, with `repeat` set, and
+    // Chromium clicks a focused button again on every repeat. With the focus
+    // handed to the next report's Retract button (see renderReports), a held
+    // Enter on "Retract it" opened that report's confirmation, Cancel closed
+    // it, and it opened again until the key came up: five times in ten
+    // repeats. The repeats are swallowed, as the deck swallows them.
+    dom.reportsList.addEventListener('keydown', function (event) {
+      if (event.repeat && event.key === 'Enter') event.preventDefault();
+    });
 
     dom.exportData.addEventListener('click', onExport);
     dom.resetDemo.addEventListener('click', onResetDemo);

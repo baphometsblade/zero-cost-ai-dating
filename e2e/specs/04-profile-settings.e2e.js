@@ -67,6 +67,85 @@ module.exports = {
     t.check('the profile loads its existing bio', loaded.bio.length > 0, 'bio chars=' + loaded.bio.length);
     t.check('the profile loads its existing interests', loaded.interests > 0, 'interests=' + loaded.interests);
 
+    /* ---- right-to-left words in the preview ---- */
+
+    // The preview is the deck's card for the person writing it, and its name
+    // and bio took the page's left-to-right: typed in, "נועה ל." had its period
+    // drawn first, at the right edge where its reader starts, and "אני אוהבת
+    // jazz וגם קפה!" ("I love jazz and coffee!") read from its "!" and its last
+    // clause. Each word's place is measured and read from the right
+    // (harness.drawnAsWritten). The boxes get back what they held before
+    // anything is saved.
+    const RTL_TEXT = 'אני אוהבת jazz וגם קפה!';
+    const RTL_NAME = 'נועה ל.';
+    const preview = {};
+    try {
+      await page.fill('#input-name', RTL_NAME);
+      await page.fill('#input-bio', RTL_TEXT);
+      preview.shown = await page.waitForFunction(function (want) {
+        return document.getElementById('preview-name').textContent === want.name &&
+          document.getElementById('preview-bio').textContent === want.bio;
+      }, { name: RTL_NAME, bio: RTL_TEXT }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      preview.name = await h.drawnAsWritten(page, '#preview-name', RTL_NAME);
+      preview.bio = await h.drawnAsWritten(page, '#preview-bio', RTL_TEXT);
+    } finally {
+      await page.fill('#input-name', loaded.name);
+      await page.fill('#input-bio', loaded.bio);
+    }
+    const shownInPreview = function (drawn) {
+      return drawn && drawn.read.length ? JSON.stringify(drawn.read.join(' / ')) : 'not drawn';
+    };
+    t.check('right-to-left words are drawn in their own direction in the preview: a name and a bio typed into the editor',
+      preview.shown && !!preview.name && preview.name.ok && !!preview.bio && preview.bio.ok,
+      'read from the right: name ' + shownInPreview(preview.name) + ', bio ' + shownInPreview(preview.bio) +
+        (preview.shown ? '' : '; the preview never showed what was typed'));
+
+    // And a bio typed as two lines, one in each direction. The box keeps the
+    // line break, but the preview drew the bio as one paragraph, in the
+    // direction its first line gave the whole of it: under "שלום!", "See you
+    // at the cafe, ok?" had its "?" first, and under "Hi, I am Noa!" the
+    // Hebrew line read from its last clause. Each line is read from the side
+    // its own first letter starts it on, and the box gets back what it held.
+    const TWO_LINE_BIOS = ['שלום!\nSee you at the cafe, ok?', 'Hi, I am Noa!\n' + RTL_TEXT];
+    const previewLines = [];
+    try {
+      for (let i = 0; i < TWO_LINE_BIOS.length; i += 1) {
+        await page.fill('#input-bio', TWO_LINE_BIOS[i]);
+        const shownLines = await page.waitForFunction(function (want) {
+          return document.getElementById('preview-bio').textContent === want;
+        }, TWO_LINE_BIOS[i], { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        previewLines.push(shownLines ? await h.drawnAsWritten(page, '#preview-bio', TWO_LINE_BIOS[i]) : null);
+      }
+    } finally {
+      await page.fill('#input-bio', loaded.bio);
+    }
+    t.check('and a bio typed as two lines, one in each direction, has each line drawn in its own direction in the preview',
+      previewLines.length === TWO_LINE_BIOS.length && previewLines.every(function (drawn) { return !!drawn && drawn.ok; }),
+      'each line read from its own side: ' + previewLines.map(function (drawn) {
+        return drawn && drawn.read.length ? JSON.stringify(drawn.read) : 'not drawn';
+      }).join(', '));
+
+    // And a name written left to right, the way the seed writes its names, is
+    // drawn as before, its period at its end. The check of right-to-left words
+    // holds only that half: with dir="rtl" in place of "auto" on the
+    // preview's name, it still passed, and "Maya O." read ". Maya O" from
+    // the left, its period first. Read from the left, and the box gets back
+    // what it held.
+    const LTR_NAME = 'Maya O.';
+    let previewLtr = null;
+    try {
+      await page.fill('#input-name', LTR_NAME);
+      const shownLtr = await page.waitForFunction(function (want) {
+        return document.getElementById('preview-name').textContent === want;
+      }, LTR_NAME, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      previewLtr = shownLtr ? await h.drawnAsWritten(page, '#preview-name', LTR_NAME) : null;
+    } finally {
+      await page.fill('#input-name', loaded.name);
+    }
+    t.check('and a name written left to right is drawn as before in the preview, its period at its end',
+      !!previewLtr && previewLtr.ok,
+      'read from the left: ' + shownInPreview(previewLtr) + (previewLtr ? '' : '; the preview never showed what was typed'));
+
     await page.fill('#input-bio', loaded.bio + MARKER);
     await page.click('#save-btn');
     // Anchored, because the edited form reads "Unsaved changes." and /saved/i
@@ -234,6 +313,115 @@ module.exports = {
     } finally {
       await olderTab.close();
     }
+
+    /* ---- a birthdate typed with a two-digit year ---- */
+
+    // Typed as month, day and a two-digit year, the way a date is written by
+    // hand, the box holds year 00YY, not 20YY (0007, not 2007, in 2026). The
+    // browser flags that as under the box's min, and this form is novalidate.
+    // The Date constructor reads a year from 0 to 99 as 1900 to 1999, so the
+    // page took it for 19YY: "119 years old" on the card, inside the
+    // 18-to-120 check, saved and published. No age range anyone can set
+    // reaches 119, so the deck emptied and the account left everyone else's.
+    // The year is that of someone 19 this year, which read as 19xx is 119 in
+    // every year of this century. The keys fill the box's fields in the order
+    // the browser lays them out, and month and day are both 01, so either
+    // order of those two takes them, but the year has to come last, as it
+    // does in the en-US layout the browser has here. The headless shell lays
+    // the box out in its own language, which it takes from LANG and LANGUAGE
+    // in the environment the run starts it in, not from --lang or a context's
+    // locale (measured with Chromium 158): started with them set to Japanese,
+    // Swedish or Chinese, it puts the year first, the first four keys fill
+    // the year (0101-07-19), the box holds no two-digit year, and the check
+    // below fails saying it tested nothing. German, day first, takes the keys
+    // as en-US does.
+    const shortYear = String((new Date().getFullYear() - 19) % 100).padStart(2, '0');
+    const storedBeforeShort = await page.evaluate(async function () {
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return { birthdate: doc.profile.birthdate, age: doc.profile.age };
+    });
+    await page.focus('#input-birthdate');
+    for (const key of ('0101' + shortYear).split('')) await page.keyboard.press(key);
+    await page.click('#save-btn');
+    // A save the form lets through marks the button busy before its first
+    // await, so this waits that save out; a refused one is never busy.
+    await page.waitForFunction(function () {
+      return !document.getElementById('save-btn').hasAttribute('aria-busy');
+    }, null, { timeout: 5000 }).catch(function () {});
+    const typedShort = await page.evaluate(async function () {
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return {
+        box: document.getElementById('input-birthdate').value,
+        error: document.getElementById('error-birthdate').textContent.trim(),
+        status: document.getElementById('save-status').textContent.trim(),
+        stored: { birthdate: doc.profile.birthdate, age: doc.profile.age },
+        heroMeta: document.getElementById('hero-meta').textContent.trim(),
+        previewAge: document.getElementById('preview-age').textContent.trim()
+      };
+    });
+    const tookShortYear = typedShort.box === '00' + shortYear + '-01-01';
+    t.check('a birthdate typed with a two-digit year is refused with the message to check the year, and nothing is stored',
+      tookShortYear && typedShort.error === 'Please check that year — it puts you over 120.' &&
+        typedShort.stored.birthdate === storedBeforeShort.birthdate && typedShort.stored.age === storedBeforeShort.age,
+      (tookShortYear ? '' : 'the box did not take a two-digit year, so this tested nothing — ') +
+        JSON.stringify({ before: storedBeforeShort, after: typedShort }));
+    t.check('and the header and the card being edited show no age for it, where they read it as 119',
+      tookShortYear && !/years old/.test(typedShort.heroMeta) && typedShort.previewAge === '',
+      JSON.stringify({ box: typedShort.box, heroMeta: typedShort.heroMeta, previewAge: typedShort.previewAge }));
+    // The stored date back in the box, and saved back if the short one was
+    // stored: at 119 the deck is empty, and what follows needs a card in it.
+    await page.fill('#input-birthdate', storedBeforeShort.birthdate);
+    if (typedShort.stored.birthdate !== storedBeforeShort.birthdate) await savedProfile(page);
+
+    /* ---- a birthdate stored with a two-digit year ---- */
+
+    // Before this page refused a year typed short it saved one, and an account
+    // saved that way still has it: this account's own birthdate with its year
+    // cut to two digits, which is what the page stored when that was typed.
+    // Every save from the editor is refused over it, a bio included, and
+    // nothing on screen said so until a save was refused. The store reads it as
+    // the page did (1900 to 1999), so the age stays what it was.
+    const savedShort = /^19\d\d-/.test(storedBeforeShort.birthdate)
+      ? '00' + storedBeforeShort.birthdate.slice(2)
+      : null;
+    if (savedShort) {
+      await page.evaluate(async function (birthdate) {
+        await window.ZC.store.updateUser(window.ZC.auth.current.uid, { profile: { birthdate: birthdate } });
+      }, savedShort);
+    }
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#profile-main:not(.hidden)');
+    const editorOnShort = await page.evaluate(async function () {
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return {
+        box: document.getElementById('input-birthdate').value,
+        error: document.getElementById('error-birthdate').textContent.trim(),
+        invalid: document.getElementById('input-birthdate').getAttribute('aria-invalid'),
+        status: document.getElementById('save-status').textContent.trim(),
+        stored: { birthdate: doc.profile.birthdate, age: doc.profile.age }
+      };
+    });
+    t.check('a birthdate stored with a two-digit year is flagged under its box as soon as the editor opens, before any save',
+      !!savedShort && editorOnShort.box === savedShort &&
+        editorOnShort.error === 'Please check that year — it puts you over 120.' && editorOnShort.invalid === 'true' &&
+        editorOnShort.status === 'Everything here is saved.' && editorOnShort.stored.age === storedBeforeShort.age,
+      (savedShort ? '' : 'the stored birthdate is not in the 1900s, so this tested nothing — ') +
+        JSON.stringify({ before: storedBeforeShort, editor: editorOnShort }));
+    // Typed in full, the flag goes, and the save stores the year in full.
+    await page.fill('#input-birthdate', storedBeforeShort.birthdate);
+    const errorOnceTyped = (await page.textContent('#error-birthdate')).trim();
+    await savedProfile(page);
+    const correctedShort = await page.evaluate(async function () {
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return {
+        error: document.getElementById('error-birthdate').textContent.trim(),
+        stored: { birthdate: doc.profile.birthdate, age: doc.profile.age }
+      };
+    });
+    t.check('and typing the year in full takes the flag away, and the save stores that year at its age',
+      errorOnceTyped === '' && correctedShort.error === '' &&
+        correctedShort.stored.birthdate === storedBeforeShort.birthdate && correctedShort.stored.age === storedBeforeShort.age,
+      JSON.stringify({ errorOnceTyped: errorOnceTyped, after: correctedShort }));
 
     /* ---- what Back brings back is what is stored, and what Save writes ---- */
 
@@ -469,6 +657,106 @@ module.exports = {
       afterBlank.label === 'Seattle, WA' && !/45\.5/.test(afterBlank.status), JSON.stringify(afterBlank));
     t.check('and the picker goes back to naming the city the location still is',
       afterBlank.picker === 'Seattle, WA', afterBlank.picker);
+
+    /* ---- a listed city's name typed into the label box ---- */
+
+    // Typing in the label box never moves the coordinates; picking a city and
+    // "Use my location" do. The picker used to follow the label alone, so a
+    // listed city's name typed over another city turned it to the city typed
+    // while the coordinates stayed where they were, with only the status line
+    // under the box saying so, and after a reload the picker showed the city
+    // typed as the one chosen too. Saved, that is still one city's name at
+    // another's coordinates, which every deck measures from: the label is
+    // free text, and the check after the reload holds that it is stored as
+    // typed, at the coordinates picked. Reloaded first, so the
+    // photo link added above is not saved with it, then Seattle picked again.
+    // Only the coordinates of the status line are kept: they are all a check
+    // reads of it, and the rest pushed the picker off the end of the line a
+    // check prints.
+    const placeShown = function () {
+      return page.evaluate(function () {
+        const select = document.getElementById('select-city');
+        return {
+          label: document.getElementById('input-location').value,
+          picker: select.options[select.selectedIndex] ? select.options[select.selectedIndex].text : '',
+          status: document.getElementById('location-status').textContent.split(' — ')[0].trim()
+        };
+      });
+    };
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#profile-main:not(.hidden)');
+    await page.selectOption('#select-city', { label: 'Seattle, WA' });
+    await page.fill('#input-location', 'Tokyo, JP');
+    const typedCity = await placeShown();
+    await savedProfile(page);
+    const storedTyped = await page.evaluate(async function () {
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return (doc && doc.profile && doc.profile.location) || null;
+    });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#profile-main:not(.hidden)');
+    const reloadedCity = await placeShown();
+    t.check('a listed city\'s name typed into the label box leaves the picker on "Choose a city…" while the coordinates are another city\'s',
+      typedCity.label === 'Tokyo, JP' && typedCity.picker === 'Choose a city…' &&
+        typedCity.status === 'Using 47.61°N, 122.33°W',
+      JSON.stringify(typedCity));
+    t.check('and saved that way, "Tokyo, JP" at Seattle\'s coordinates opens with the picker on "Choose a city…"',
+      reloadedCity.label === 'Tokyo, JP' && reloadedCity.picker === 'Choose a city…' &&
+        reloadedCity.status === 'Using 47.61°N, 122.33°W' &&
+        !!storedTyped && storedTyped.label === 'Tokyo, JP' && storedTyped.lat === 47.6062,
+      JSON.stringify({ reloaded: reloadedCity, stored: storedTyped }));
+
+    // The same goes for coordinates that change under a label that does not.
+    // A save takes up what another tab stored meanwhile, and here that tab
+    // stored a position about 2 km from Seattle's centre as "Seattle, WA", the
+    // name "Use my location" gives one. The save that took it up left the
+    // picker on Seattle, WA.
+    await page.selectOption('#select-city', { label: 'Seattle, WA' });
+    await savedProfile(page);
+    const pickedSaved = await placeShown();
+    await page.evaluate(async function () {
+      await window.ZC.store.updateUser(window.ZC.auth.current.uid,
+        { profile: { location: { label: 'Seattle, WA', lat: 47.62, lng: -122.35 } } });
+    });
+    await page.fill('#input-bio', (await page.inputValue('#input-bio')) + ' Saved after a move.');
+    await savedProfile(page);
+    const tookUpPlace = await placeShown();
+    t.check('and a save that takes up other coordinates stored under the same label in another tab moves the picker to "Choose a city…"',
+      pickedSaved.picker === 'Seattle, WA' && tookUpPlace.label === 'Seattle, WA' &&
+        tookUpPlace.picker === 'Choose a city…' && tookUpPlace.status === 'Using 47.62°N, 122.35°W',
+      JSON.stringify({ after: tookUpPlace, pickedFirst: pickedSaved.picker }));
+
+    // With no coordinates at all, the name typed turned the picker to that city
+    // as well, and Save was refused with "Pick a city from the list" under a
+    // picker already showing it. Left unsaved: the next load drops it.
+    await page.click('#btn-clear-location');
+    await page.fill('#input-location', 'Seattle, WA');
+    await page.click('#save-btn');
+    const unplaced = await placeShown();
+    const unplacedError = (await page.textContent('#error-location')).trim();
+    t.check('and with the location cleared, the same name typed leaves the picker on "Choose a city…" beside the error asking for one',
+      unplaced.label === 'Seattle, WA' && unplaced.picker === 'Choose a city…' &&
+        /^No location set\./.test(unplaced.status) && /^Pick a city from the list/.test(unplacedError),
+      JSON.stringify({ picker: unplaced.picker, label: unplaced.label, error: unplacedError }));
+
+    // And "Use my location", which names a position within 25 km of a listed
+    // city after it, the city's own name for one, while the coordinates stay
+    // the position's, rounded to two decimals. The picker followed the name
+    // and showed that city for a position 2 km from its centre. Played
+    // through the browser's own answer: the permission granted and the
+    // position set on the context, 47.62, -122.35, which the page names
+    // "Seattle, WA". Left unsaved, like the cleared location before it.
+    await ctx.session.context.grantPermissions(['geolocation'], { origin: ctx.base });
+    await ctx.session.context.setGeolocation({ latitude: 47.62, longitude: -122.35 });
+    await page.click('#btn-locate');
+    await page.waitForFunction(function () {
+      return /^Using /.test(document.getElementById('location-status').textContent) &&
+        !document.getElementById('btn-locate').hasAttribute('aria-busy');
+    }, null, { timeout: 5000 }).catch(function () {});
+    const located = await placeShown();
+    t.check('and a position from "Use my location", named for the city it is near, leaves the picker on "Choose a city…"',
+      located.label === 'Seattle, WA' && located.picker === 'Choose a city…' && located.status === 'Using 47.62°N, 122.35°W',
+      JSON.stringify(located));
 
     /* ---- a save while the interest list is missing ---- */
 
@@ -963,8 +1251,151 @@ module.exports = {
       notifyFailed.status.indexOf('still ' + (notifyBefore ? 'on' : 'off')) !== -1,
       'switch ' + (notifyFailed.checked ? 'on' : 'off') + ', status ' + JSON.stringify(notifyFailed.status));
 
+    // Turned off and back on before the first save settles, both saves
+    // refused, the first one first. That is the order in which two saves made
+    // with no connection failed in firebase mode, against the emulators. Each
+    // failed save put the switch back from its own click alone, so the second
+    // turned it off and said notifications were "still off" while they were
+    // stored on, and nothing re-read the account to put that right. Both
+    // saves are held at the facade and refused in that order, each refusal
+    // run through before the next. In a Settings tab of its own, closed
+    // after, so a switch left wrong there is reported here and not by the
+    // checks below, which go on from this page's switch.
+    const overlapTab = ctx.session.watch(await ctx.session.context.newPage());
+    await overlapTab.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+    await overlapTab.waitForFunction(function () {
+      return document.getElementById('input-name').value !== '';
+    });
+    ctx.session.expectConsoleError(/Could not save the notification preference/);
+    await overlapTab.evaluate(function () {
+      const store = window.ZC.store;
+      const real = store.updateUser;
+      window.__e2eNotifyGates = [];
+      store.updateUser = function () {
+        const args = arguments;
+        return new Promise(function (resolve, reject) {
+          window.__e2eNotifyGates.push({
+            pass: function () { resolve(real.apply(store, args)); },
+            refuse: function () { reject(new Error('That preference could not be saved.')); }
+          });
+        });
+      };
+    });
+    await overlapTab.click('label.switch:has(#switch-notifications)');
+    await overlapTab.click('label.switch:has(#switch-notifications)');
+    const notifyBothHeld = await overlapTab.waitForFunction(function () {
+      return window.__e2eNotifyGates.length === 2;
+    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    // A refusal's catch and finally run in microtasks, all of them before the
+    // next task, so one task after each is enough to read what it left.
+    const notifyOverlap = await overlapTab.evaluate(async function () {
+      const afterEach = [];
+      const gates = window.__e2eNotifyGates;
+      for (let i = 0; i < gates.length; i += 1) {
+        gates[i].refuse();
+        await new Promise(function (resolve) { setTimeout(resolve, 0); });
+        afterEach.push({
+          checked: document.getElementById('switch-notifications').checked,
+          status: document.getElementById('appearance-status').textContent.trim()
+        });
+      }
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return {
+        afterEach: afterEach,
+        stored: !(doc && doc.preferences && doc.preferences.notifications === false)
+      };
+    });
+    ctx.session.expectConsoleError(null);
+    await overlapTab.close();
+    const notifyAfterBoth = notifyOverlap.afterEach[notifyOverlap.afterEach.length - 1] || {};
+    t.check('and two changes whose saves both fail, the first one first, leave the switch as stored and say so',
+      notifyBothHeld && notifyOverlap.stored === notifyBefore && notifyAfterBoth.checked === notifyBefore &&
+        notifyAfterBoth.status ===
+          'Could not save that, so in-app notifications are still ' + (notifyBefore ? 'on' : 'off') + '.',
+      (notifyBothHeld ? '' : 'the two saves were not both held, so this tested nothing — ') +
+        JSON.stringify(notifyOverlap));
+    // And nothing is decided while the latest click's save is still out: read
+    // after the first refusal, with the second save held, the switch and the
+    // line beside it are still the second click's. A put-back made by each
+    // failed save for itself, from the page's copy of the account, passes the
+    // check above, since both saves fail there and that copy holds what is
+    // stored; it is the deferral this holds.
+    const notifyAfterFirst = notifyOverlap.afterEach[0] || {};
+    t.check('and the first refusal, with the second click\'s save still out, leaves the switch and its line on that second click',
+      notifyBothHeld && notifyAfterFirst.checked === notifyBefore &&
+        notifyAfterFirst.status === 'In-app notifications ' + (notifyBefore ? 'on' : 'off') + '.',
+      (notifyBothHeld ? '' : 'the two saves were not both held, so this tested nothing — ') +
+        JSON.stringify(notifyAfterFirst));
+
+    // The second save refused before the first goes through, the order the
+    // theme's check above holds. A put-back made by the second's refusal, the
+    // first still out, went by the page's copy of the account, which did not
+    // have the first click yet, and the first save going through after it
+    // left the switch where that put it: back where it was before both
+    // clicks, with users/{uid} holding the first click's value. The ping the
+    // save that goes through sends the other tabs is held in this tab, and
+    // the stored value is put back after, so the tabs the checks below read
+    // are told nothing of it.
+    const orderTab = ctx.session.watch(await ctx.session.context.newPage());
+    await orderTab.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+    await orderTab.waitForFunction(function () {
+      return document.getElementById('input-name').value !== '';
+    });
+    ctx.session.expectConsoleError(/Could not save the notification preference/);
+    await orderTab.evaluate(function () {
+      const store = window.ZC.store;
+      const real = store.updateUser;
+      window.__e2eNotifyGates = [];
+      window.__e2ePings = 0;
+      window.ZC.app.accountChanged = function () { window.__e2ePings += 1; };
+      store.updateUser = function () {
+        const args = arguments;
+        return new Promise(function (resolve, reject) {
+          window.__e2eNotifyGates.push({
+            pass: function () { resolve(real.apply(store, args)); },
+            refuse: function () { reject(new Error('That preference could not be saved.')); }
+          });
+        });
+      };
+    });
+    await orderTab.click('label.switch:has(#switch-notifications)');
+    await orderTab.click('label.switch:has(#switch-notifications)');
+    const orderBothHeld = await orderTab.waitForFunction(function () {
+      return window.__e2eNotifyGates.length === 2;
+    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    if (orderBothHeld) {
+      await orderTab.evaluate(function () { window.__e2eNotifyGates[1].refuse(); });
+      await orderTab.evaluate(function () { window.__e2eNotifyGates[0].pass(); });
+    }
+    const firstStored = 'Could not save that, so in-app notifications are still ' + (notifyBefore ? 'off' : 'on') + '.';
+    await orderTab.waitForFunction(function (want) {
+      return document.getElementById('appearance-status').textContent.trim() === want;
+    }, firstStored, { timeout: 5000 }).catch(function () {});
+    const notifyFirstThrough = await orderTab.evaluate(async function () {
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return {
+        checked: document.getElementById('switch-notifications').checked,
+        status: document.getElementById('appearance-status').textContent.trim(),
+        stored: !(doc && doc.preferences && doc.preferences.notifications === false),
+        pings: window.__e2ePings
+      };
+    });
+    ctx.session.expectConsoleError(null);
+    // Put back through the held facade, its gate passed at once.
+    await orderTab.evaluate(function (was) {
+      const back = window.ZC.store.updateUser(window.ZC.auth.current.uid, { preferences: { notifications: was } });
+      window.__e2eNotifyGates[window.__e2eNotifyGates.length - 1].pass();
+      return back.then(function () { return true; });
+    }, notifyBefore);
+    await orderTab.close();
+    t.check('and two changes whose second save fails before the first goes through leave the switch as the first one stored it, and say so',
+      orderBothHeld && notifyFirstThrough.stored === !notifyBefore && notifyFirstThrough.checked === !notifyBefore &&
+        notifyFirstThrough.status === firstStored,
+      (orderBothHeld ? '' : 'the two saves were not both held, so this tested nothing — ') +
+        JSON.stringify(notifyFirstThrough));
+
     // The control: the same click with the store back saves and is announced as
-    // made — a handler that only ever said "could not" would pass the check above.
+    // made — a handler that only ever said "could not" would pass the checks above.
     await page.click('label.switch:has(#switch-notifications)');
     const notifyStored = await page.evaluate(async function (want) {
       const uid = window.ZC.auth.current.uid;

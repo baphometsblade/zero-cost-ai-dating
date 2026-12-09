@@ -77,11 +77,14 @@
 
           <fieldset class="field" id="field-interested">
             <legend class="field-label">Show me</legend>
+            <!-- aria-describedby: settings.js writes the error below when a
+                 save has none of these ticked, and puts the focus on the
+                 first box. -->
             <div class="stack stack-sm">
-              <label class="checkbox"><input type="checkbox" id="interested-woman" data-gender="woman"> Women</label>
-              <label class="checkbox"><input type="checkbox" id="interested-man" data-gender="man"> Men</label>
-              <label class="checkbox"><input type="checkbox" id="interested-nonbinary" data-gender="nonbinary"> Non-binary people</label>
-              <label class="checkbox"><input type="checkbox" id="interested-other" data-gender="other"> Everyone else</label>
+              <label class="checkbox"><input type="checkbox" id="interested-woman" data-gender="woman" aria-describedby="error-interested"> Women</label>
+              <label class="checkbox"><input type="checkbox" id="interested-man" data-gender="man" aria-describedby="error-interested"> Men</label>
+              <label class="checkbox"><input type="checkbox" id="interested-nonbinary" data-gender="nonbinary" aria-describedby="error-interested"> Non-binary people</label>
+              <label class="checkbox"><input type="checkbox" id="interested-other" data-gender="other" aria-describedby="error-interested"> Everyone else</label>
             </div>
             <p class="field-hint">
               This filter is mutual: you only see people whose own “show me” list includes your gender.
@@ -201,7 +204,11 @@
       <!-- 5. Your reports ----------------------------------------------------- -->
       <section class="card" aria-labelledby="reports-heading">
         <div class="card-head">
-          <h2 id="reports-heading">Your reports</h2>
+          <!-- tabindex="-1": settings.js puts the focus here when a report is
+               retracted with no focus ring showing, by a click, a tap or a
+               screen reader, and when the last one is retracted from the
+               keyboard and its row goes. -->
+          <h2 id="reports-heading" tabindex="-1">Your reports</h2>
         </div>
         <div class="card-body stack">
           <p class="field-hint">Reports you have filed. Only you and the project owner can see these.</p>

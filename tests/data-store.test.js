@@ -310,6 +310,34 @@ test('updateUser on a missing document starts from the signed-in account\'s iden
   }
 });
 
+// The profile page used to save a birthdate typed with a two-digit year: the
+// date box holds 03/14/92 as 0092-03-14, and util.toDate read a year below 100
+// as 1900 to 1999, so it was saved with the age of a 1992 birth, and every read
+// derived that age again, a year more after each birthday. toDate now takes the
+// year as written, which gives no age, and normalizeUser then kept whatever age
+// the record held: the one from the year it was saved, until its owner typed the
+// year in full.
+test('a birthdate stored with a two-digit year is read as the page that saved it read it, up to 120', async function () {
+  await resetWorld();
+  const users = raw(KEYS.users);
+  // Stored a year or more ago, at an age that is no longer the one it gives.
+  users.alice = { uid: 'alice', displayName: 'Alice', profile: { birthdate: '0092-03-14', age: 30 } };
+  // 1900 to 1908 are where the short-year bug put people born from 2000 to
+  // 2008, at 118 to 120. Read that way this one is past 120, an age the rules
+  // refuse on every write of the document, so the age it was stored at stands.
+  users.bob = { uid: 'bob', displayName: 'Bob', profile: { birthdate: '0005-01-01', age: 120 } };
+  writeRaw(KEYS.users, users);
+
+  const alice = await store.getUser('alice');
+  assert.equal(alice.profile.age, util.ageFromBirthdate('1992-03-14'), 'read as 1992, as it was saved');
+  assert.equal(alice.profile.birthdate, '0092-03-14', 'the year itself is left for its owner to type in full');
+  assert.equal(util.ageFromBirthdate('0092-03-14'), null, 'which the page asks for: as written, it gives no age');
+
+  const as1905 = util.ageFromBirthdate('1905-01-01');
+  assert.ok(as1905 === null || as1905 > 120, 'the fixture gives no age the rules accept read as 1905: ' + as1905);
+  assert.equal((await store.getUser('bob')).profile.age, 120);
+});
+
 /* ------------------------------------------------------------------------
    3. learning.interestAffinity is atomic (the pruning regression)
    ------------------------------------------------------------------------ */

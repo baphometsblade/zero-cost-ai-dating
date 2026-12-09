@@ -289,8 +289,15 @@
     const str = String(value);
     const plain = PLAIN_DATE_RE.exec(str);
     // Bare YYYY-MM-DD is parsed as UTC by the spec; treat it as a local calendar day.
+    // The parts go in through setFullYear, not the Date constructor, which
+    // reads a year from 0 to 99 as 1900 to 1999. A birthdate typed with a
+    // two-digit year comes out of the date box as 0008-06-15, and the
+    // constructor made that 15 June 1908: an age of 118, which the profile
+    // saved and published. setFullYear takes the year as written and rolls
+    // an impossible month or day over the same way the constructor does.
     if (plain) {
-      const local = new Date(Number(plain[1]), Number(plain[2]) - 1, Number(plain[3]));
+      const local = new Date(2000, 0, 1);
+      local.setFullYear(Number(plain[1]), Number(plain[2]) - 1, Number(plain[3]));
       return isNaN(local.getTime()) ? null : local;
     }
     const parsed = new Date(str);
@@ -855,9 +862,40 @@
   // Original button children are parked here so labels with icons survive.
   const busyContents = new WeakMap();
 
+  // The last button that had the keyboard focus when it went busy, until it
+  // comes out of its busy state again (see setBusy).
+  let busyFocus = null;
+
+  // The buttons setBusy has had, each given onePress once.
+  const onePressButtons = new WeakSet();
+
+  /**
+   * Swallow the repeats of a held Enter on a button setBusy has had, so one
+   * press is one action. Holding a key makes the operating system send its
+   * keydown again, many times a second, with `repeat` set, and Chromium
+   * clicks a focused button again on every repeated Enter. setBusy gives the
+   * focus back to the button once its work is done (see below), and the
+   * repeats then pressed it again, once each time it came out of its busy
+   * state: against the emulator, Enter held for two seconds on the sign-in
+   * page's Send reset link sent 43 reset emails on a desktop and 42 on a
+   * phone, and on Settings' Save account saved 17 and 21 times, where the
+   * focus left on <body> had let the repeats press nothing. The deck, the
+   * plans page, the profile's photos and Settings' reports list swallow them
+   * the same way (dashboard.js, subscription.js, profile.js, settings.js).
+   * @param {KeyboardEvent} event keydown on the button
+   * @returns {void}
+   */
+  function onePress(event) {
+    if (event.repeat && event.key === 'Enter') event.preventDefault();
+  }
+
   /**
    * Put a button into (or out of) its loading state: disabled, spinner shown,
-   * original label restored afterwards.
+   * original label restored afterwards, and the keyboard focus given back to
+   * it, without scrolling the page, when it had the focus as it went busy, no
+   * button has gone busy with the focus since, and the focus is on <body>
+   * when it comes out. A held Enter's repeats are swallowed on it from its
+   * first busy state on (see onePress).
    * @param {HTMLElement} buttonEl the button
    * @param {boolean} busy true to start, false to finish
    * @param {string} [busyLabel] text shown while busy
@@ -866,6 +904,10 @@
   function setBusy(buttonEl, busy, busyLabel) {
     if (!buttonEl) return;
     if (busy) {
+      if (!onePressButtons.has(buttonEl)) {
+        onePressButtons.add(buttonEl);
+        buttonEl.addEventListener('keydown', onePress);
+      }
       if (busyContents.has(buttonEl)) return;
       busyContents.set(buttonEl, Array.prototype.slice.call(buttonEl.childNodes));
       const label = busyLabel || buttonEl.textContent.trim() || 'Working…';
@@ -874,6 +916,20 @@
       buttonEl.appendChild(document.createTextNode(label));
       buttonEl.classList.add('is-loading');
       buttonEl.setAttribute('aria-busy', 'true');
+      // A disabled button cannot keep the keyboard focus, and nothing gave it
+      // back. Chromium 158 leaves the focus on the button until after the next
+      // layout and then drops it on <body>, so a press whose work spans a
+      // layout ended with the button enabled again and the focus on <body>:
+      // Enter no longer pressed it, and a screen reader was moved to the
+      // document. Every save and the reset link wait on the network in
+      // firebase mode (busy for 12 to 341 ms against the emulator), and "Use
+      // my location" waits on the browser's answer in either mode: in demo
+      // mode, with the permission granted, pressed from the keyboard, it
+      // ended on <body> too. A demo save settles before any layout, so there
+      // the focus never left. Read before the button is disabled, because
+      // Chromium 141 has the focus on <body> within the task that disables it
+      // (see updateControls in dashboard.js).
+      if (document.activeElement === buttonEl) busyFocus = buttonEl;
       buttonEl.disabled = true;
       return;
     }
@@ -885,6 +941,26 @@
     buttonEl.classList.remove('is-loading');
     buttonEl.removeAttribute('aria-busy');
     buttonEl.disabled = false;
+    // Given back only to the last button that went busy with the focus, since
+    // a button pressed after this one is where the person went next, and only
+    // from <body>, where Chromium drops it. Focus still on the button never
+    // left it, and focus anywhere else has been put there since, by the person
+    // or by the page. <body> does not say where the focus fell from: a
+    // control the person moved on to, disabled by the page while the work was
+    // out, leaves it there as well, and it is given back here all the same.
+    // And given back without scrolling, so the page is left where the person
+    // put it, as it is when the focus never leaves: focus() scrolls the button
+    // into view, so a page scrolled while the save was out, with the wheel, a
+    // finger or the keyboard, was pulled back to the button when the save
+    // landed. Against the emulator, Settings scrolled down with the wheel
+    // while Save preferences was out went back to the button, to 971px on a
+    // desktop and 1238px on a phone, and in demo mode with the save held,
+    // scrolled to the top, it went back down the same way.
+    if (busyFocus === buttonEl) {
+      busyFocus = null;
+      const active = document.activeElement;
+      if (!active || active === document.body) buttonEl.focus({ preventScroll: true });
+    }
   }
 
   /**

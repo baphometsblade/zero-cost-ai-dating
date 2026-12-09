@@ -87,8 +87,12 @@
         <h2 class="sr-only" id="plans-heading">Free and Premium</h2>
         <div class="plans" id="plans">
 
+          <!-- Each plan's name takes the focus but no key press (tabindex="-1"):
+               subscription.js puts the focus on the name of the plan switched
+               to when the switch was confirmed with no focus ring showing, by
+               a click, a tap or a screen reader, and its button is disabled. -->
           <article class="plan" id="plan-free" aria-labelledby="free-name">
-            <h3 class="plan-name" id="free-name">Free</h3>
+            <h3 class="plan-name" id="free-name" tabindex="-1">Free</h3>
             <p class="plan-price">$0<span class="plan-period">forever, genuinely</span></p>
             <ul class="plan-features" id="free-features"></ul>
             <div class="plan-cta">
@@ -98,7 +102,7 @@
 
           <article class="plan is-featured" id="plan-premium" aria-labelledby="premium-name">
             <span class="plan-ribbon" id="premium-ribbon">Simulated</span>
-            <h3 class="plan-name" id="premium-name">Premium</h3>
+            <h3 class="plan-name" id="premium-name" tabindex="-1">Premium</h3>
             <p class="plan-price">$0<span class="plan-period">nothing is charged, ever</span></p>
             <ul class="plan-features" id="premium-features"></ul>
             <div class="plan-cta">

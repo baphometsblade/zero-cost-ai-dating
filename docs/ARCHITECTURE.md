@@ -253,7 +253,14 @@ age and never the birthdate, a birthday changes nothing in it by itself: every p
 writes the age its device's date gives into the same `discovery/{uid}` update as
 `lastActiveAt`, so the new age reaches other decks on the person's next visit, and an age
 published by a device whose date was behind (a slow clock, or a time zone the birthday has not
-reached) is put right by the next visit from one whose date is not. Email,
+reached) is put right by the next visit from one whose date is not. A birthdate the profile
+page saved with a two-digit year, before it refused one (the date box holds 06/15/90 as
+`0090-06-15`), is read as 1990 by that touch and by every read, as the page read it when it
+saved it, so its age goes on following its birthdays until the owner types the year in full;
+the editor asks for that under the box as soon as it opens. Read that way `0000` to `0008`
+are 1900 to 1908, and their birthdays take them past 120, an age the rules refuse on every
+write of the document, so past 120 the stored age stands (`ageFromStoredBirthdate` in
+`public/js/data-store.js`, `store-tests/specs/06-projection-order.store.js`). Email,
 birthdate, block lists, usage counters and learned affinities never leave the private
 document, and the rules close the projection's key list with `hasOnly` so a tampered client
 cannot widen it.
@@ -518,7 +525,7 @@ history — `getSwipes(uid)`, one read per swipe ever made, on every deck load, 
 swipe ids are derived from the pair, so `swipes where __name__ in [ids]` answers the
 question for ten people at a time and a key query bills what it returns with a floor of
 one. The cost becomes the account, the pages walked, and one lookup per ten candidates
-considered, each billed a read for every swipe it finds or one if it finds none — with the
+considered on each page, or part of ten, each billed a read for every swipe it finds or one if it finds none — with the
 swipe lookup moved to LAST among the filters, so somebody the mutual age or gender filter
 or the distance limit excludes is never asked about. This said the cost stopped depending
 on the history. It stopped depending on history the walk no longer reaches; a swipe on
@@ -803,8 +810,8 @@ Cross-page state travels in the URL, not in globals: `matches.html?m=<matchId>&d
 followed through `safePath`, which keeps it on this site. A `draft` only ever goes into the box
 of the conversation its `m` names: when that conversation is not in the list's first delivery,
 the page says so and drops the draft with the `m`, and a list that fails before it delivers
-keeps both for the first delivery of its Try again. `history.replaceState` keeps the match id
-current without adding history entries.
+keeps both for the next first delivery: its Try again's, or, when the tab is shown again, the
+new stream's. `history.replaceState` keeps the match id current without adding history entries.
 
 ---
 
