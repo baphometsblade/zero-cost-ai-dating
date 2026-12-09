@@ -851,6 +851,53 @@ module.exports = {
         themeAfterRefusal.status === 'Could not save that, so the theme is still light.',
       JSON.stringify(themeAfterRefusal));
 
+    // Two clicks before the first save settles, the second refused first and
+    // the first saved after it. Each save decided for itself when it failed:
+    // the second's skipped the put-back, the first still being out, and the
+    // first's success had nothing to put back, so the page stayed on the
+    // second, never saved, under "Theme set to system." Both saves are held
+    // at the facade and let go in that order.
+    await page.evaluate(function () {
+      const store = window.ZC.store;
+      const real = store.updateUser;
+      window.__zcRealUpdateUser = real;
+      window.__e2eThemeGates = [];
+      store.updateUser = function () {
+        const args = arguments;
+        return new Promise(function (resolve, reject) {
+          window.__e2eThemeGates.push({
+            pass: function () { resolve(real.apply(store, args)); },
+            refuse: function () { reject(new Error('That preference could not be saved.')); }
+          });
+        });
+      };
+    });
+    await page.click('label.chip[for="theme-dark"]');
+    await page.click('label.chip[for="theme-system"]');
+    const bothHeld = await page.waitForFunction(function () { return window.__e2eThemeGates.length === 2; },
+      null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    if (bothHeld) {
+      await page.evaluate(function () { window.__e2eThemeGates[1].refuse(); });
+      await page.evaluate(function () { window.__e2eThemeGates[0].pass(); });
+    }
+    const overlapSettled = await page.waitForFunction(function () {
+      return /could not/i.test(document.getElementById('appearance-status').textContent);
+    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    await page.evaluate(function () { window.ZC.store.updateUser = window.__zcRealUpdateUser; });
+    const themeAfterOverlap = Object.assign(await themeShown(page), {
+      remembered: await page.evaluate(function () { return window.localStorage.getItem('zc.theme'); }),
+      stored: await storedTheme(page)
+    });
+    t.check('and two clicks whose second save fails before the first goes through leave the theme that went through',
+      bothHeld && overlapSettled && themeAfterOverlap.stored === 'dark' && themeAfterOverlap.page === 'dark' &&
+        themeAfterOverlap.radio === 'dark' && themeAfterOverlap.remembered === 'dark' &&
+        themeAfterOverlap.status === 'Could not save that, so the theme is still dark.',
+      (bothHeld ? '' : 'the two saves were not both held, so this tested nothing — ') + JSON.stringify(themeAfterOverlap));
+    // Back to light, as the checks below were written against.
+    await page.click('label.chip[for="theme-light"]');
+    await themed('light');
+    await themeStored(page, 'light');
+
     /* ---- a notifications change that did not save is not announced as made ---- */
 
     // `#appearance-status` is a live region, and unlike the toast it stays on the
@@ -1294,6 +1341,57 @@ module.exports = {
     t.check('and the profile page\'s own Sign out, with an edit unsaved, goes to the landing page without asking',
       ownAsked.length === 0 && h.pageUrl('index').test(signedOutTo),
       JSON.stringify({ asked: ownAsked, at: signedOutTo.replace(ctx.base, '') }));
+
+    /* ---- a demo reset reaches the tabs already open ---- */
+
+    // "Reset demo data" rebuilds the account from the seed and reloads the
+    // page it was pressed on. The other open tabs held their own copy of the
+    // account, so a plans page went on showing a Premium plan the reset had
+    // put back to the seed's Free. In a session of its own, because the
+    // reset wipes what this one has made.
+    const wiped = await h.openSession(ctx.session.context.browser(), ctx.viewport, { serviceWorkers: 'block' });
+    try {
+      const resetter = wiped.page;
+      await h.signIn(resetter, ctx.base);
+      await resetter.evaluate(function () {
+        return window.ZC.store.updateUser(window.ZC.auth.current.uid, {
+          plan: 'premium', planSince: new Date().toISOString()
+        });
+      });
+      const plansTab = wiped.watch(await wiped.context.newPage());
+      await plansTab.goto(ctx.base + '/subscription.html', { waitUntil: 'domcontentloaded' });
+      const planShown = function () {
+        return plansTab.evaluate(function () {
+          return {
+            card: document.getElementById('plan-badge').textContent.trim(),
+            premiumButton: document.getElementById('premium-cta').textContent.trim()
+          };
+        });
+      };
+      const premiumFirst = await plansTab.waitForFunction(function () {
+        return document.getElementById('plan-badge').textContent.trim() === 'Premium (simulated)';
+      }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      await resetter.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await resetter.waitForFunction(function () {
+        return document.getElementById('input-name').value !== '';
+      });
+      const reloaded = resetter.waitForEvent('load', { timeout: 10000 })
+        .then(function () { return true; }, function () { return false; });
+      await resetter.click('#reset-demo');
+      await h.clickModalAction(resetter, 'Reset it');
+      const resetDone = await reloaded;
+      // Bounded, and the answer is the check.
+      const freeAfter = await plansTab.waitForFunction(function () {
+        return document.getElementById('plan-badge').textContent.trim() === 'Free' &&
+          document.getElementById('premium-cta').textContent.trim() === 'Switch to Premium (no payment)';
+      }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      const shownAfter = await planShown();
+      t.check('a demo reset in Settings reaches a plans page already open, which shows the seed\'s Free plan, and nothing logs an error',
+        premiumFirst && resetDone && freeAfter && wiped.errors.length === 0,
+        JSON.stringify({ premiumFirst: premiumFirst, reloaded: resetDone, after: shownAfter, errors: wiped.errors.slice(0, 3) }));
+    } finally {
+      await wiped.context.close();
+    }
 
     /**
      * Rename the account from Settings in a tab of its own, as somebody with

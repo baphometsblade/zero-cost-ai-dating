@@ -121,6 +121,10 @@
   /** Theme saves this page has started and not yet seen settle. */
   let themeSaving = 0;
 
+  /** Theme clicks so far, and whether the latest one's save failed. */
+  let themeClicks = 0;
+  let themeFailed = false;
+
   // The discovery preferences as the form last showed them stored, field by
   // field, as discoveryFields() writes them: painted from the document on
   // load and after Back or Forward, and taken up again after every discovery
@@ -538,9 +542,12 @@
       : value;
     markThemeChoice(applied);
     setStatus(dom.appearanceStatus, 'Theme set to ' + applied + '.');
+    themeClicks += 1;
+    const click = themeClicks;
     themeSaving += 1;
     try {
       await saveUser({ preferences: { theme: applied } });
+      if (click === themeClicks) themeFailed = false;
       // The other open tabs re-read the account and app.js there applies the
       // theme of the copy, as it does on every page: one read of users/{uid}
       // in each per change, as a notifications or plan switch costs. They
@@ -552,23 +559,35 @@
       // on every tab, this one included.
       if (ZC.app && typeof ZC.app.accountChanged === 'function') ZC.app.accountChanged();
     } catch (err) {
-      console.warn('[zc] Could not save the theme to the profile, so it was put back.', err);
-      // Put back the theme the profile has, as the notifications switch puts
-      // itself back. Left on, the clicked theme lasted only until this page
-      // took up a copy of the account again, a reload included, beside a line
-      // saying it was "applied in this browser"; and the next page load
-      // painted it first, from the choice app.js had stored, before the
-      // account's copy turned the page back. Not while a later click is being
-      // saved, or once one has been: that one decides.
-      if (themeSaving === 1 && chosenTheme() === applied) {
-        const saved = themeOf(me);
-        const back = (ZC.app && typeof ZC.app.applyTheme === 'function') ? ZC.app.applyTheme(saved) : saved;
-        markThemeChoice(back);
-        setStatus(dom.appearanceStatus, 'Could not save that, so the theme is still ' + back + '.');
-      }
+      console.warn('[zc] Could not save the theme to the profile.', err);
+      if (click === themeClicks) themeFailed = true;
     } finally {
       themeSaving -= 1;
+      // Decided once this page's last theme save has settled, from the latest
+      // click's outcome: each save deciding for itself when it failed missed
+      // two clicks out at once, the second refused first and the first saved
+      // after it, which left the page on the second, never saved.
+      if (themeSaving === 0 && themeFailed) putThemeBack();
     }
+  }
+
+  /**
+   * Put back the theme the profile has, as the notifications switch puts
+   * itself back, once the latest theme click's save has failed and none is
+   * left out. Left on, the clicked theme lasted only until this page took up
+   * a copy of the account again, a reload included, beside a line saying it
+   * was "applied in this browser"; and the next page load painted it first,
+   * from the choice app.js had stored, before the account's copy turned the
+   * page back. The profile's theme is read off the copy this page holds by
+   * now, which an earlier click's save that went through has updated.
+   * @returns {void}
+   */
+  function putThemeBack() {
+    themeFailed = false;
+    const saved = themeOf(me);
+    const back = (ZC.app && typeof ZC.app.applyTheme === 'function') ? ZC.app.applyTheme(saved) : saved;
+    markThemeChoice(back);
+    setStatus(dom.appearanceStatus, 'Could not save that, so the theme is still ' + back + '.');
   }
 
   /**
@@ -1068,8 +1087,9 @@
      ------------------------------------------------------------------------ */
 
   /**
-   * Wipe and re-seed the demo database, then reload so every page is looking
-   * at the same data again.
+   * Wipe and re-seed the demo database, then reload this page. The browser's
+   * other tabs are told to re-read the account, whose document the reset
+   * rebuilt from the seed; their live lists already follow the store.
    * @returns {Promise<void>}
    */
   async function onResetDemo() {
@@ -1084,6 +1104,11 @@
     busy(dom.resetDemo, true, 'Resetting…');
     try {
       await ZC.store.resetDemo();
+      // This page reloads; the other open tabs held their copy of the
+      // account, so a plans page went on showing a Premium plan the reset had
+      // put back to the seed's Free, and its nav the likes badge with it. The
+      // re-read costs nothing here: demo mode reads this browser's storage.
+      if (ZC.app && typeof ZC.app.accountChanged === 'function') ZC.app.accountChanged();
       toast('Demo data reset. Reloading…', 'success');
       window.setTimeout(function () { window.location.reload(); }, 700);
     } catch (err) {
