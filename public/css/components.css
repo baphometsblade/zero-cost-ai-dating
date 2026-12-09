@@ -817,6 +817,11 @@
   font-size: var(--fs-sm);
   line-height: 1.45;
   white-space: pre-wrap;
+  /* Each line of a message takes the direction of its own first letter that
+     has one, as it did in the box it was typed in: the browser's stylesheet
+     gives a textarea with dir="auto" this value, and the bubble carries
+     dir="auto" as the box does (see buildMessage in js/matches.js). */
+  unicode-bidi: plaintext;
   overflow-wrap: anywhere;
 }
 

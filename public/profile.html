@@ -341,13 +341,15 @@
                 <article class="swipe-card" id="preview-card">
                   <img class="swipe-photo" id="preview-photo" src="data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27/%3E" alt="">
                   <div class="swipe-gradient" aria-hidden="true"></div>
+                  <!-- The name and the bio are drawn in their own direction, as on
+                       the deck's cards (see buildMessage in js/matches.js). -->
                   <div class="swipe-info">
                     <p class="swipe-name">
-                      <span id="preview-name">Your name</span>
+                      <span id="preview-name" dir="auto">Your name</span>
                       <span class="swipe-age" id="preview-age"></span>
                     </p>
                     <div class="swipe-meta" id="preview-meta"></div>
-                    <p class="swipe-bio" id="preview-bio"></p>
+                    <p class="swipe-bio" id="preview-bio" dir="auto"></p>
                     <div class="swipe-tags" id="preview-tags"></div>
                   </div>
                 </article>

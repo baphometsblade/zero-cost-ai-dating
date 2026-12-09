@@ -707,6 +707,81 @@ async function clickModalAction(page, label) {
   await page.locator('.modal-foot button', { hasText: exact }).first().click();
 }
 
+/**
+ * Whether the text in `selector` is drawn in the order it was written, read
+ * the way its own reader reads it.
+ *
+ * Each word's place is measured with a DOM Range, so this holds the order on
+ * the screen and not an attribute. `written` is the text as it was typed, a
+ * line break between paragraphs. A paragraph whose first letter with a
+ * direction is Hebrew is read from the right and any other from the left,
+ * line after line where it wraps, and its words, each punctuation mark
+ * counting as one, have to be met in the order they were typed. The words
+ * measured have to be the ones written, too: a node holding one word, or
+ * nothing but the age beside a name, would read the same from either side.
+ * Only the first text under the first match is read, which on a card is the
+ * name and not the age after it. The specs write in English and Hebrew, so
+ * those are the two scripts told apart.
+ * @param {Object} page a Playwright Page
+ * @param {string} selector the element holding the text
+ * @param {string} written the text as it was typed
+ * @returns {Promise<{ok:boolean, read:string[]}>} whether every paragraph
+ *   reads as typed, and each paragraph's words in the order its reader meets
+ *   them; `read` is empty when nothing matches or nothing is drawn
+ */
+async function drawnAsWritten(page, selector, written) {
+  const WORD = /[^\s!?.,]+|[!?.,]/g;
+  const words = await page.$$eval(selector, function (nodes, source) {
+    const text = nodes.length ? document.createTreeWalker(nodes[0], NodeFilter.SHOW_TEXT).nextNode() : null;
+    const found = [];
+    if (!text) return found;
+    const pattern = new RegExp(source, 'g');
+    let match;
+    while ((match = pattern.exec(text.data))) {
+      const range = document.createRange();
+      range.setStart(text, match.index);
+      range.setEnd(text, match.index + match[0].length);
+      const box = range.getBoundingClientRect();
+      found.push({
+        word: match[0],
+        paragraph: text.data.slice(0, match.index).split('\n').length - 1,
+        middle: (box.top + box.bottom) / 2,
+        left: box.left,
+        drawn: box.width > 0 && box.height > 0
+      });
+    }
+    return found;
+  }, WORD.source);
+  const paragraphs = String(written).split('\n');
+  let ok = words.length > 0 && words.every(function (word) { return word.drawn; }) &&
+    words[words.length - 1].paragraph === paragraphs.length - 1;
+  const read = paragraphs.map(function (paragraph, index) {
+    const mine = words.filter(function (word) { return word.paragraph === index; });
+    const fromTheRight = /^[^A-Za-z\u0590-\u05FF]*[\u0590-\u05FF]/.test(paragraph);
+    // Its lines, top to bottom. Measured in a bubble, the words of one line
+    // had the same middle whichever font drew them, Hebrew or Latin, and the
+    // next line's was 20px lower.
+    const lines = [];
+    mine.forEach(function (word) {
+      let line = lines.filter(function (l) { return Math.abs(l.middle - word.middle) < 5; })[0];
+      if (!line) {
+        line = { middle: word.middle, words: [] };
+        lines.push(line);
+      }
+      line.words.push(word);
+    });
+    lines.sort(function (a, b) { return a.middle - b.middle; });
+    const met = lines.map(function (line) {
+      return line.words.slice().sort(function (a, b) { return fromTheRight ? b.left - a.left : a.left - b.left; })
+        .map(function (word) { return word.word; }).join(' ');
+    }).join(' ');
+    const typed = mine.map(function (word) { return word.word; }).join(' ');
+    if (typed !== (paragraph.match(WORD) || []).join(' ') || met !== typed) ok = false;
+    return met;
+  });
+  return { ok: ok, read: words.length ? read : [] };
+}
+
 module.exports = {
   PUBLIC_DIR: PUBLIC_DIR,
   INSTALL_HINT: INSTALL_HINT,
@@ -720,5 +795,6 @@ module.exports = {
   topCardName: topCardName,
   pressDeckKey: pressDeckKey,
   closeBurst: closeBurst,
-  clickModalAction: clickModalAction
+  clickModalAction: clickModalAction,
+  drawnAsWritten: drawnAsWritten
 };

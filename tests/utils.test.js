@@ -367,6 +367,27 @@ test('toDate accepts Dates, epochs, Timestamps and ISO strings, and rejects the 
   assert.equal(rolled.getMonth(), 1, 'month 13 + day 45 rolls into February 2027');
 });
 
+test('toDate keeps a year below 100 as written, where the Date constructor moved it to the 1900s', function () {
+  // A birthdate typed with a two-digit year comes out of the date box as
+  // 0008-06-15. The constructor reads a year from 0 to 99 as 1900 to 1999, and
+  // the local-day branch handed it the parts, so this was 15 June 1908.
+  const short = util.toDate('0008-06-15');
+  assert.equal(short.getFullYear(), 8, 'year 8, not 1908');
+  assert.equal(short.getMonth(), 5);
+  assert.equal(short.getDate(), 15);
+  assert.equal(short.getHours(), 0, 'still local midnight');
+  assert.equal(util.toDate('0000-01-01').getFullYear(), 0);
+  assert.equal(util.toDate('0099-12-31').getFullYear(), 99);
+  assert.equal(util.toDate('0100-01-01').getFullYear(), 100, 'the first year the constructor left alone');
+
+  // Rolling over still starts from the year as written: month 13 of year 8 is
+  // in year 9, where the constructor made it 1909.
+  const rolled = util.toDate('0008-13-45');
+  assert.equal(rolled.getFullYear(), 9);
+  assert.equal(rolled.getMonth(), 1, 'month 13 + day 45 rolls into February of year 9');
+  assert.equal(rolled.getDate(), 14);
+});
+
 test('todayKey is a local YYYY-MM-DD and falls back to today for anything unusable', function () {
   const key = util.todayKey();
   assert.match(key, /^\d{4}-\d{2}-\d{2}$/);
@@ -434,6 +455,19 @@ test('ageFromBirthdate returns null for unparseable, future and absurd dates', f
   assert.equal(util.ageFromBirthdate(isoDay(new Date(now.getFullYear() + 1, 0, 1))), null,
     'a birthdate in the future is refused, not negated');
   assert.equal(util.ageFromBirthdate(isoDay(now)), 0, 'a newborn is 0, not null');
+});
+
+test('ageFromBirthdate has no age for a year typed as two digits, where it gave one from the 1900s', function () {
+  // The year of someone who is 19 this year, typed short: 07 in 2026, which
+  // the date box holds as 0007. Read as 1907 it was an age of 119, inside the
+  // profile's 18-to-120 check, so it was saved and published, and no one's age
+  // range (100 at most) reached it. Read as written it is over 130 years back.
+  // Computed from today, so that it reads as 119 in every year of this century.
+  const year = new Date().getFullYear() - 19;
+  const typedShort = String(year % 100).padStart(4, '0') + '-01-01';
+  assert.equal(util.ageFromBirthdate(typedShort), null, typedShort + ' is no age');
+  assert.equal(util.ageFromBirthdate(year + '-01-01'), 19, 'the same day with its year in full is 19');
+  assert.equal(util.ageFromBirthdate('0008-06-15'), null, 'the date the box held when 06/15/08 was typed');
 });
 
 /* ------------------------------------------------------------------------

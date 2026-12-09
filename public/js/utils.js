@@ -289,8 +289,15 @@
     const str = String(value);
     const plain = PLAIN_DATE_RE.exec(str);
     // Bare YYYY-MM-DD is parsed as UTC by the spec; treat it as a local calendar day.
+    // The parts go in through setFullYear, not the Date constructor, which
+    // reads a year from 0 to 99 as 1900 to 1999. A birthdate typed with a
+    // two-digit year comes out of the date box as 0008-06-15, and the
+    // constructor made that 15 June 1908: an age of 118, which the profile
+    // saved and published. setFullYear takes the year as written and rolls
+    // an impossible month or day over the same way the constructor does.
     if (plain) {
-      const local = new Date(Number(plain[1]), Number(plain[2]) - 1, Number(plain[3]));
+      const local = new Date(2000, 0, 1);
+      local.setFullYear(Number(plain[1]), Number(plain[2]) - 1, Number(plain[3]));
       return isNaN(local.getTime()) ? null : local;
     }
     const parsed = new Date(str);
@@ -855,9 +862,14 @@
   // Original button children are parked here so labels with icons survive.
   const busyContents = new WeakMap();
 
+  // The last button that had the keyboard focus when it went busy, until it
+  // comes out of its busy state again (see setBusy).
+  let busyFocus = null;
+
   /**
    * Put a button into (or out of) its loading state: disabled, spinner shown,
-   * original label restored afterwards.
+   * original label restored afterwards, and the keyboard focus given back if
+   * being disabled took it.
    * @param {HTMLElement} buttonEl the button
    * @param {boolean} busy true to start, false to finish
    * @param {string} [busyLabel] text shown while busy
@@ -874,6 +886,17 @@
       buttonEl.appendChild(document.createTextNode(label));
       buttonEl.classList.add('is-loading');
       buttonEl.setAttribute('aria-busy', 'true');
+      // A disabled button cannot keep the keyboard focus, and nothing gave it
+      // back. Chromium 158 leaves the focus on the button until after the next
+      // layout and then drops it on <body>, so a press whose work waits on the
+      // network, as every save and the reset link do in firebase mode (busy
+      // for 12 to 341 ms against the emulator), ended with the button enabled
+      // again and the focus on <body>: Enter no longer pressed it, and a screen
+      // reader was moved to the document. A demo save settles before any
+      // layout, so there the focus never left. Read before the button is
+      // disabled, because Chromium 141 has the focus on <body> within the task
+      // that disables it (see updateControls in dashboard.js).
+      if (document.activeElement === buttonEl) busyFocus = buttonEl;
       buttonEl.disabled = true;
       return;
     }
@@ -885,6 +908,22 @@
     buttonEl.classList.remove('is-loading');
     buttonEl.removeAttribute('aria-busy');
     buttonEl.disabled = false;
+    // Given back only to the last button that went busy with the focus, since
+    // a button pressed after this one is where the person went next, and only
+    // from <body>, where Chromium drops it. Focus still on the button never
+    // left it, and focus anywhere else has been put there since, by the person
+    // or by the page. And given back without scrolling, so the page is left
+    // where the person put it, as it is when the focus never leaves: focus()
+    // scrolls the button into view, so a page scrolled while the save was out,
+    // with the wheel, a finger or the keyboard, was pulled back to the button
+    // when the save landed. Against the emulator, Settings scrolled to the top
+    // while Save preferences was out went back down to the button, 971px on a
+    // desktop and 1238px on a phone.
+    if (busyFocus === buttonEl) {
+      busyFocus = null;
+      const active = document.activeElement;
+      if (!active || active === document.body) buttonEl.focus({ preventScroll: true });
+    }
   }
 
   /**

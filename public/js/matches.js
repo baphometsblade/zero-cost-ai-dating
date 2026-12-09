@@ -763,6 +763,35 @@
   /**
    * One message bubble. `text` is the only user-authored string on this page
    * that a reader ever sees at full length, and it goes in as text content.
+   *
+   * It is drawn in its own direction, a line at a time, as the box it was
+   * typed in draws it. The browser's stylesheet gives the composer, a
+   * textarea with dir="auto", `unicode-bidi: plaintext`, and the bubble gets
+   * the same two: dir="auto" here, and the plaintext on .msg-text
+   * (css/components.css). Plaintext lays each line out in the direction of
+   * its own first letter that has one, so Hebrew or Arabic runs right to left
+   * and English as before; dir="auto" gives the bubble as a whole the
+   * direction of the message's first such letter. In Chromium the lines are
+   * drawn the same without the attribute, measured, a line with no such
+   * letter, "12:30?", included: plaintext lays that out left to right either
+   * way, as it does in the box.
+   *
+   * Every bubble used to take the page's left-to-right, and a right-to-left
+   * sentence was laid out in that order. Measured word by word with a DOM
+   * Range, "אני אוהבת jazz וגם קפה!" ("I love jazz and coffee!") had its "!"
+   * at the bubble's right edge, where a right-to-left reader starts, and
+   * "וגם קפה" to the right of "jazz", so it read from its last clause to its
+   * first; "מה שלומך?" put its question mark first. With dir="auto" alone, a
+   * message's first line chose for all of its lines: under "שלום!", "See you
+   * at the cafe, ok?" had its "?" first, at its left edge, and under "Hi
+   * Devin!" the Hebrew sentence read from its last clause, while the box had
+   * laid out each line in its own direction. The bubble's side and its corner
+   * come from .msg-me and .msg-them, not from the direction, so a
+   * right-to-left message of mine stays on the right. The composer, and the
+   * names and the bios on the cards (here, in dashboard.js and in the profile
+   * preview) and in the deck's "Why this card, in full" (dashboard.js), are
+   * given their own direction with dir="auto" as well. A name or a bio is
+   * drawn without its line breaks, so one direction serves the whole of it.
    * @param {Object} message a MessageDoc
    * @returns {HTMLElement}
    */
@@ -774,7 +803,7 @@
       class: 'msg ' + (mine ? 'msg-me' : 'msg-them'),
       dataset: { id: String(message.id || ''), at: String(message.createdAt || '') }
     }, [
-      el('p', { class: 'msg-text', text: String(message.text || '') }),
+      el('p', { class: 'msg-text', text: String(message.text || ''), attrs: { dir: 'auto' } }),
       el('span', {
         class: 'msg-time',
         text: (mine ? 'You · ' : '') + stampText(message),
@@ -1702,8 +1731,12 @@
       }, [ring, el('span', { text: 'match' })]));
     }
 
+    // The name and the bio are drawn in their own direction, as the bubbles
+    // are (see buildMessage). The name has a span of its own, as in the
+    // profile preview, so the age stays after it in the page's direction.
     const info = el('div', { class: 'swipe-info' }, [
-      el('h3', { class: 'swipe-name', text: name }, [
+      el('h3', { class: 'swipe-name' }, [
+        el('span', { text: name, attrs: { dir: 'auto' } }),
         age === null ? null : el('span', { class: 'swipe-age', text: String(age) })
       ])
     ]);
@@ -1716,7 +1749,7 @@
     if (meta.childNodes.length) info.appendChild(meta);
 
     if (typeof p.bio === 'string' && p.bio.trim()) {
-      info.appendChild(el('p', { class: 'swipe-bio', text: p.bio.trim() }));
+      info.appendChild(el('p', { class: 'swipe-bio', text: p.bio.trim(), attrs: { dir: 'auto' } }));
     }
 
     const interests = Array.isArray(p.interests) ? p.interests : [];

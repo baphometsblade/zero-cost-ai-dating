@@ -253,7 +253,14 @@ age and never the birthdate, a birthday changes nothing in it by itself: every p
 writes the age its device's date gives into the same `discovery/{uid}` update as
 `lastActiveAt`, so the new age reaches other decks on the person's next visit, and an age
 published by a device whose date was behind (a slow clock, or a time zone the birthday has not
-reached) is put right by the next visit from one whose date is not. Email,
+reached) is put right by the next visit from one whose date is not. A birthdate the profile
+page saved with a two-digit year, before it refused one (the date box holds 06/15/90 as
+`0090-06-15`), is read as 1990 by that touch and by every read, as the page read it when it
+saved it, so its age goes on following its birthdays until the owner types the year in full;
+the editor asks for that under the box as soon as it opens. Read that way `0000` to `0008`
+pass 120, an age the rules refuse on every write of the document, so past 120 the stored age
+stands (`ageFromStoredBirthdate` in `public/js/data-store.js`,
+`store-tests/specs/06-projection-order.store.js`). Email,
 birthdate, block lists, usage counters and learned affinities never leave the private
 document, and the rules close the projection's key list with `hasOnly` so a tampered client
 cannot widen it.
