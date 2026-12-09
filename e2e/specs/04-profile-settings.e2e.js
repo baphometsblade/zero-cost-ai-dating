@@ -607,9 +607,11 @@ module.exports = {
     // "Use my location" do. The picker used to follow the label alone, so a
     // listed city's name typed over another city turned it to the city typed
     // while the coordinates stayed where they were, with only the status line
-    // under the box saying so. Saved, that was one city's name at another's
-    // coordinates, which every deck measures from, and the picker showed the
-    // city typed as the one chosen after a reload too. Reloaded first, so the
+    // under the box saying so, and after a reload the picker showed the city
+    // typed as the one chosen too. Saved, that is still one city's name at
+    // another's coordinates, which every deck measures from: the label is
+    // free text, and the check after the reload holds that it is stored as
+    // typed, at the coordinates picked. Reloaded first, so the
     // photo link added above is not saved with it, then Seattle picked again.
     // Only the coordinates of the status line are kept: they are all a check
     // reads of it, and the rest pushed the picker off the end of the line a

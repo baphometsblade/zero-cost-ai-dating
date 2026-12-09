@@ -912,17 +912,19 @@
    * The label alone used to decide it, and typing in the label box never moves
    * the coordinates. So typing "Tokyo, JP" over a Portland location turned the
    * picker to Tokyo, JP while the coordinates stayed Portland's, and only the
-   * status line under the box still said 45.52°N, 122.68°W. Saved, that was
-   * the label "Tokyo, JP" at Portland's coordinates, and after a reload the
-   * picker showed Tokyo, JP as the city chosen again. Every deck measures from
-   * the coordinates: a viewer in Tokyo with a 50 km radius had the account
-   * 7797 km away and never saw it, and one in Portland saw a Tokyo, JP card
-   * 0 km away. The label is still free text and is saved as typed, but the
-   * picker now stays on "Choose a city…" until a city is picked from it, which
-   * moves the coordinates there. A position from "Use my location" is no
-   * bundled city's coordinates either, so the picker shows "Choose a city…"
-   * after it too, where it showed Portland, OR for a position under a
-   * kilometre from Portland's centre.
+   * status line under the box still said 45.52°N, 122.68°W; after a reload the
+   * picker showed Tokyo, JP as the city chosen again. Saved, that is still the
+   * label "Tokyo, JP" at Portland's coordinates, since the label is free text
+   * and is saved as typed, and every deck measures from the coordinates: a
+   * viewer in Tokyo with a 50 km radius has the account 7797 km away and never
+   * sees it, and one in Portland sees a Tokyo, JP card 0 km away. What changed
+   * is the picker, which names a city only while the coordinates in use are
+   * that city's: it stays on "Choose a city…" until a city is picked from it,
+   * which moves the coordinates there, or until the label is typed back to the
+   * name of the city whose coordinates are in use. A position from "Use my
+   * location" is no bundled city's coordinates either, so the picker shows
+   * "Choose a city…" after it too, where it showed Portland, OR for a position
+   * under a kilometre from Portland's centre.
    * @returns {string}
    */
   function citySelectValue() {
