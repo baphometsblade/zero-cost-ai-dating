@@ -32,9 +32,11 @@
    real rules do — the second with a pass its author makes while the purge is
    running. The third takes the connection away for one of the purge's reads,
    which must stop the purge there rather than let it finish past what that
-   read could not see. The last two sections are what can follow a purge on
-   another device still signed in to the account: a save, which must not build
-   it again, and a swipe from a deck left open there, which must not be stored.
+   read could not see. The last three sections are what another device still
+   signed in to the account can do around a purge: a save after it, which must
+   not build it again; one landing while it deletes the account's two
+   documents, which must not leave the account in other people's decks; and a
+   swipe from a deck left open there, which must not be stored.
    ========================================================================== */
 'use strict';
 
@@ -565,6 +567,149 @@ module.exports = {
       askedBefore === 3 && asked.every(function (uid) { return uid === ghost; }) &&
         storedSave === 'saved' && asked.length === askedBefore,
       'asked about ' + k.show(asked) + ' over four saves; the last ' + k.show(storedSave));
+
+    /* ---- nor does one that lands while the purge deletes them ----------- */
+
+    // The purge deleted discovery/{uid} and then users/{uid}, one write after
+    // the other, and a save from that device landing between the two found
+    // users/{uid} still there. So it asked nothing, and wrote the projection
+    // back from it, profileComplete and discoverable true; the second delete
+    // left that projection with no account behind it, and another account's
+    // deck dealt it. The two are deleted in one batch now. Each case holds the
+    // purge at one of its writes while the other device saves through
+    // updateUser, both as the account under the real rules, with Firebase
+    // answering that the account is live, as it does until Settings deletes
+    // the sign-in after the purge: just before the write that deletes
+    // users/{uid}, and just after the one that deletes discovery/{uid}, which
+    // were the same moment while the two went one after the other. Another
+    // account's deck is dealt before and after.
+    const viewer = 'purge-midway-viewer';
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      await k.fs.setDoc(k.fs.doc(rdb(c), 'users', viewer), k.h.userDoc(viewer));
+      await k.fs.setDoc(k.fs.doc(rdb(c), 'discovery', viewer), k.h.discoveryDoc(viewer));
+    });
+    const dealt = async function (uid) {
+      try {
+        k.ctx.ZC.firebase.db = k.rulesEnv.authenticatedContext(viewer).firestore();
+        const deck = await k.store.listCandidates(viewer, { limit: 60 });
+        return deck.some(function (card) { return card.uid === uid; });
+      } finally {
+        k.ctx.ZC.firebase.db = real;
+        k.ctx.drainWarnings();
+      }
+    };
+    // The purging device's database, which hands each write to `hold` with
+    // the documents it deletes, before it is sent and once it has been
+    // answered: a document's delete(), or a batch's commit().
+    const holding = function (own, hold) {
+      const around = async function (paths, write) {
+        await hold('before', paths);
+        const out = await write();
+        await hold('after', paths);
+        return out;
+      };
+      const doc = function (ref) {
+        return new Proxy(ref, {
+          get: function (obj, prop) {
+            const value = obj[prop];
+            if (typeof value !== 'function') return value;
+            if (prop !== 'delete') return value.bind(obj);
+            return function () { return around([obj.path], value.bind(obj)); };
+          }
+        });
+      };
+      const collection = function (col) {
+        return new Proxy(col, {
+          get: function (obj, prop) {
+            const value = obj[prop];
+            if (typeof value !== 'function') return value;
+            if (prop !== 'doc') return value.bind(obj);
+            return function () { return doc(value.apply(obj, arguments)); };
+          }
+        });
+      };
+      return new Proxy(own, {
+        get: function (obj, prop) {
+          const value = obj[prop];
+          if (typeof value !== 'function') return value;
+          if (prop === 'collection') return function () { return collection(value.apply(obj, arguments)); };
+          if (prop !== 'batch') return value.bind(obj);
+          return function () {
+            const batch = value.apply(obj, arguments);
+            const paths = [];
+            const remove = batch.delete.bind(batch);
+            const commit = batch.commit.bind(batch);
+            batch.delete = function (ref) { paths.push(ref.path); return remove(ref); };
+            batch.commit = function () { return around(paths, commit); };
+            return batch;
+          };
+        }
+      });
+    };
+    // One purge, with the other device's save held to `when` ('before' or
+    // 'after') the write that deletes `name`/{uid}.
+    const midway = async function (leaver, when, name) {
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        await k.fs.setDoc(k.fs.doc(rdb(c), 'users', leaver), k.h.userDoc(leaver));
+        await k.fs.setDoc(k.fs.doc(rdb(c), 'discovery', leaver), k.h.discoveryDoc(leaver));
+      });
+      const out = { dealtBefore: await dealt(leaver), saved: null, asked: 0 };
+      const email = leaver + '@example.com';
+      k.ctx.ZC.auth = {
+        current: { uid: leaver, email: email, displayName: 'Midway' },
+        accountState: async function () { out.asked += 1; return 'live'; }
+      };
+      const purging = holding(k.rulesEnv.authenticatedContext(leaver).firestore(), async function (at, paths) {
+        if (out.saved !== null || at !== when || paths.indexOf(name + '/' + leaver) === -1) return;
+        k.ctx.ZC.firebase.db = k.rulesEnv.authenticatedContext(leaver, { email: email }).firestore();
+        try {
+          out.saved = await k.store.updateUser(leaver, { preferences: { notifications: false } }).then(
+            function () { return 'saved'; },
+            function (err) { return (err && err.code) || String(err); });
+        } finally {
+          k.ctx.ZC.firebase.db = purging;
+        }
+      });
+      try {
+        k.ctx.ZC.firebase.db = purging;
+        out.outcome = await k.store.deleteAccountData(leaver).catch(function (err) {
+          return { rejected: (err && err.code) || String(err) };
+        });
+      } finally {
+        k.ctx.ZC.firebase.db = real;
+        k.ctx.ZC.auth = priorAuth;
+        k.ctx.drainWarnings();
+      }
+      out.left = {};
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        for (const kept of ['users', 'discovery']) {
+          const snap = await k.fs.getDoc(k.fs.doc(rdb(c), kept, leaver));
+          out.left[kept] = snap.exists() ? { profileComplete: snap.data().profileComplete } : false;
+        }
+      });
+      out.dealtAfter = await dealt(leaver);
+      return out;
+    };
+    const savedBefore = await midway('purge-midway-before', 'before', 'users');
+    const savedAfter = await midway('purge-midway-after', 'after', 'discovery');
+
+    t.check('a save from that device landing while the purge deletes the account\'s two documents leaves it in no other account\'s deck',
+      [savedBefore, savedAfter].every(function (run) {
+        return run.outcome === true && run.saved === 'saved' && run.dealtBefore === true && run.dealtAfter === false &&
+          !(run.left.discovery && run.left.discovery.profileComplete);
+      }),
+      'just before users/{uid} went: ' + k.show(savedBefore) + '; just after discovery/{uid} went: ' + k.show(savedAfter));
+
+    // Before the batch, the save writes into the documents the batch then
+    // deletes. After it, the save finds users/{uid} gone and asks, as one made
+    // after the purge does, and told the account is live, it builds both
+    // again from the bare account, profileComplete false, which no deck
+    // deals. Nobody can sign in as the uid to delete those once Settings has
+    // deleted the sign-in.
+    t.check('landing just before the batch, its writes go with the account; just after, it finds users/{uid} gone and asks Firebase first',
+      !savedBefore.left.users && !savedBefore.left.discovery && savedBefore.asked === 0 && savedAfter.asked === 1,
+      'before: asked ' + savedBefore.asked + ', left ' + k.show(savedBefore.left) +
+        '; after: asked ' + savedAfter.asked + ', left ' + k.show(savedAfter.left));
 
     /* ---- nor does a swipe from a deck left open there ------------------- */
 

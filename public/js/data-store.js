@@ -4210,24 +4210,47 @@
         await matches.docs[i].ref.delete();
       }
 
-      // The public projection, then the private document — and in that order,
-      // with nothing swallowed between them.
+      // The public projection and the private document, in one batch, with
+      // nothing swallowed.
       //
       // discovery/{uid} is the half of an account other people read: display
       // name, photo, the profile fields the deck needs. It used to be deleted
       // inside a .catch that warned and carried on, so a rejected delete still
-      // reached the line below, removed the private document, and returned
-      // true. That is the worst outcome this function has: the person is told
-      // their account is gone, the document they could have retried from is
-      // the one that went, and what survives is the copy every signed-in user
-      // can read.
+      // went on to delete the private document, and returned true. That is
+      // the worst outcome this function has: the person is told their
+      // account is gone, the document they could have retried from is the
+      // one that went, and what survives is the copy every signed-in user can
+      // read.
       //
       // Failing here instead leaves the account whole and the error visible,
       // which is a state somebody can act on. store-tests/specs/07-deletion
       // proves the purge reaches everything; this makes a purge that could not
       // say so.
-      await db().collection('discovery').doc(uid).delete();
-      await db().collection('users').doc(uid).delete();
+      //
+      // One batch, because the two went one after the other, the projection
+      // first, and a save landing between them put the account back in other
+      // people's decks. Another device still signed in to the account saves
+      // through updateUser, which found users/{uid} still there, so asked
+      // Firebase nothing (confirmAccount), and wrote discovery/{uid} again
+      // from it, profileComplete and discoverable true; the second delete
+      // then took users/{uid} and left that projection with no account
+      // behind it. Measured against the emulators, as the account under the
+      // real rules, with the other device's save started as the purge sent
+      // the projection's delete: 32 purges in 40 left it, and another
+      // account's deck dealt it. A batch deletes both or neither, so a save
+      // lands before it, and the batch deletes what the save wrote, or after
+      // it, and finds users/{uid} gone. Firebase answers that the account is
+      // live until Settings deletes the sign-in, which it does next, so a
+      // save in that gap builds both documents again from the bare account
+      // (missingUserBase), with profileComplete false, which no deck deals,
+      // and which nothing can delete once the sign-in has gone. Run the same
+      // way with the batch, 39 of the 40 saves did that and one went with
+      // the account, and no deck dealt any of them. The same two writes as
+      // before, in one round trip.
+      const last = db().batch();
+      last.delete(db().collection('discovery').doc(uid));
+      last.delete(db().collection('users').doc(uid));
+      await last.commit();
       return true;
     },
 
