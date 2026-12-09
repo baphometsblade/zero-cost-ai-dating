@@ -552,8 +552,20 @@
       // on every tab, this one included.
       if (ZC.app && typeof ZC.app.accountChanged === 'function') ZC.app.accountChanged();
     } catch (err) {
-      console.warn('[zc] Theme applied but not saved to the profile.', err);
-      setStatus(dom.appearanceStatus, 'Theme applied in this browser, but it could not be saved to your profile.');
+      console.warn('[zc] Could not save the theme to the profile, so it was put back.', err);
+      // Put back the theme the profile has, as the notifications switch puts
+      // itself back. Left on, the clicked theme lasted only until this page
+      // took up a copy of the account again, a reload included, beside a line
+      // saying it was "applied in this browser"; and the next page load
+      // painted it first, from the choice app.js had stored, before the
+      // account's copy turned the page back. Not while a later click is being
+      // saved, or once one has been: that one decides.
+      if (themeSaving === 1 && chosenTheme() === applied) {
+        const saved = themeOf(me);
+        const back = (ZC.app && typeof ZC.app.applyTheme === 'function') ? ZC.app.applyTheme(saved) : saved;
+        markThemeChoice(back);
+        setStatus(dom.appearanceStatus, 'Could not save that, so the theme is still ' + back + '.');
+      }
     } finally {
       themeSaving -= 1;
     }
@@ -577,8 +589,8 @@
     // the same, and in demo mode it hears each copy after this page does, so
     // the theme being saved goes back on once every listener has had this
     // one: in a microtask, which runs before anything is drawn. When the save
-    // settles, the page and its radios show the theme that was clicked:
-    // saved, or applied in this browser only.
+    // settles, the page and its radios show the theme that was clicked if it
+    // was saved, and the profile's if it was not (onThemeChange).
     if (themeSaving > 0) {
       Promise.resolve().then(function () {
         const chosen = chosenTheme();
