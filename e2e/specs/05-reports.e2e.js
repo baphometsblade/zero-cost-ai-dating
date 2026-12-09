@@ -273,6 +273,106 @@ module.exports = {
       JSON.stringify(noticeLost) + '; the block ' + (offeredStill ? 'offered' : 'not offered') +
         '; ' + filedAnyway + ' report(s) stored');
 
+    /* ---- reports that settle together offer the block one at a time ---- */
+
+    // In firebase mode with no connection, a report sent and then another, about
+    // someone else, are both held until it comes back, and then settle together.
+    // Each offered the block at once: both dialogs opened, the second over the
+    // first, and the focus trap of each pulled the focus back into its own, which
+    // fired the other's, until the page threw "Maximum call stack size exceeded".
+    // Demo mode holds nothing, so both are held at the facade, as the send above
+    // was, and let go together. Then one more is let go while the Report dialog
+    // for the other person is open, since an offer can settle over any dialog.
+    // The one offer accepted has its confirmation cancelled and the others are
+    // turned down, so nothing here is stored and nobody is blocked.
+    await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#match-list .match-row');
+    const both = await page.evaluate(function () {
+      window.__zcHeld = [];
+      window.ZC.store.reportUser = function () {
+        return new Promise(function (resolve) { window.__zcHeld.push(resolve); });
+      };
+      return Array.prototype.map.call(document.querySelectorAll('#match-list .match-row .match-row-name'), function (node) {
+        return node.textContent.trim();
+      });
+    });
+    const openReport = async function (name) {
+      if (await page.locator('#chat-back').isVisible()) await page.click('#chat-back');
+      await page.locator('#match-list .match-row', { hasText: name }).first().click();
+      await page.waitForSelector('#chat:not(.hidden)');
+      await page.click('#chat-menu');
+      await h.clickModalAction(page, 'Report');
+      await page.waitForSelector('.modal-backdrop select.select');
+    };
+    const sendHeld = async function (name) {
+      await openReport(name);
+      await page.selectOption('.modal-backdrop select.select', { index: 1 });
+      await h.clickModalAction(page, 'Send report');
+      await page.waitForSelector('.modal-backdrop', { state: 'detached' });
+    };
+    const letGo = function () {
+      return page.evaluate(function () {
+        window.__zcHeld.splice(0).forEach(function (resolve) { resolve({ duplicate: false }); });
+      });
+    };
+    // Each dialog open at each turn, top last, as its title and the first word
+    // of its body (an offer's "Also", the confirmation's "Blocking"), answered
+    // on top as `pick` says, until none is left. Bounded: a turn with no dialog
+    // ends it.
+    const inTurn = async function (pick) {
+      const turns = [];
+      for (let turn = 0; turn < 6; turn += 1) {
+        const any = await page.waitForSelector('.modal-backdrop .modal-foot', { timeout: 1500 })
+          .then(function () { return true; }, function () { return false; });
+        if (!any) break;
+        const open = await page.evaluate(function () {
+          return Array.prototype.map.call(document.querySelectorAll('.modal-backdrop .modal'), function (node) {
+            return node.querySelector('.modal-title').textContent.trim() + ' ' +
+              node.querySelector('.modal-body').textContent.trim().split(' ')[0];
+          });
+        });
+        turns.push(open);
+        const tops = await page.$$('.modal-backdrop');
+        const top = tops[tops.length - 1];
+        const label = pick(open[open.length - 1]);
+        await page.locator('.modal-backdrop').nth(tops.length - 1)
+          .locator('.modal-foot button', { hasText: new RegExp('^' + label + '$') }).click();
+        await page.waitForFunction(function (node) { return !node.isConnected; }, top);
+      }
+      return turns;
+    };
+    const oneAtATime = function (turns, want) {
+      return turns.length === want.length && turns.every(function (open, i) {
+        return open.length === 1 && open[0] === want[i];
+      });
+    };
+    const first = both[0];
+    const second = both[1];
+    let errorsBefore = ctx.session.errors.length;
+    await sendHeld(first);
+    await sendHeld(second);
+    await letGo();
+    // The first person's offer is accepted, so the confirmation it leads to is
+    // the next dialog, and cancelled.
+    const together = await inTurn(function (top) {
+      return top === 'Block ' + first + '? Also' ? 'Block and unmatch' : 'Cancel';
+    });
+    const togetherErrors = ctx.session.errors.length - errorsBefore;
+    t.check('two reports that settle together offer the block one at a time: the first person, the confirmation accepting that asks, then the second person',
+      oneAtATime(together, ['Block ' + first + '? Also', 'Block ' + first + '? Blocking', 'Block ' + second + '? Also']) &&
+        togetherErrors === 0,
+      JSON.stringify(together) + '; ' + togetherErrors + ' error(s)');
+
+    errorsBefore = ctx.session.errors.length;
+    await sendHeld(first);
+    await openReport(second);
+    await letGo();
+    const overDialog = await inTurn(function () { return 'Cancel'; });
+    const overErrors = ctx.session.errors.length - errorsBefore;
+    t.check('an offer to block that settles while another dialog is open waits for that one to close, rather than opening over it',
+      oneAtATime(overDialog, ['Report ' + second + ' Tell', 'Block ' + first + '? Also']) && overErrors === 0,
+      JSON.stringify(overDialog) + '; ' + overErrors + ' error(s)');
+
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');

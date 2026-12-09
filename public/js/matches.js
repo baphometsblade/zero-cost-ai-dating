@@ -96,7 +96,8 @@
     firstPaint: true,    // suppresses "new message" announcements on open
     gotFirst: false,     // whether the live list has delivered at least once
     ended: false,        // the open conversation was ended by the other side
-    readRefused: null    // matchId whose unread counter the store last refused to clear
+    readRefused: null,   // matchId whose unread counter the store last refused to clear
+    offering: null       // the last offer to block, settled once it is answered and its block made (see offerBlock)
   };
 
   // Wide enough for both panes at once — the same breakpoint .two-pane uses.
@@ -1989,14 +1990,40 @@
     }
 
     // Most people who report also want distance; offer it without forcing it.
-    const alsoBlock = ZC.ui && typeof ZC.ui.confirm === 'function'
-      ? await ZC.ui.confirm('Also block ' + name + ' and remove this conversation?', {
-        title: 'Block ' + name + '?',
-        confirmLabel: 'Block and unmatch',
-        variant: 'danger'
-      })
-      : false;
-    if (alsoBlock) await endMatch(match, true);
+    await offerBlock(match, name);
+  }
+
+  /**
+   * Offer to block someone just reported, once every offer made before it has
+   * been answered and the block it led to made. Two reports held for the
+   * connection settle together when it comes back, and each offered the block
+   * at once. Measured in demo mode with both held at the store and let go
+   * together: both dialogs opened, and their focus traps fought until the page
+   * threw (see ZC.ui.modal). Taken one at a time by the dialog alone, the
+   * offer accepted first was followed by the other person's offer, and its own
+   * confirmation came after that. So an offer waits for the one before it
+   * and for the confirmation and the block that accepting it leads to (see
+   * endMatch). Each person gets an offer of their own, rather than one folded
+   * into the first: a block is permanent and confirmed on its own, and one
+   * answer would have decided it for both.
+   * @param {Object} match the reported MatchView
+   * @param {string} name their name as the page shows it
+   * @returns {Promise<void>}
+   */
+  function offerBlock(match, name) {
+    const turn = Promise.resolve(state.offering).then(async function () {
+      const alsoBlock = ZC.ui && typeof ZC.ui.confirm === 'function'
+        ? await ZC.ui.confirm('Also block ' + name + ' and remove this conversation?', {
+          title: 'Block ' + name + '?',
+          confirmLabel: 'Block and unmatch',
+          variant: 'danger'
+        })
+        : false;
+      if (alsoBlock) await endMatch(match, true);
+    });
+    // The next offer waits for this one whichever way it ends.
+    state.offering = turn.catch(function () {});
+    return turn;
   }
 
   /**

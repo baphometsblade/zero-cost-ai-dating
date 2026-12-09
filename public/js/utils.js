@@ -651,6 +651,8 @@
   const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
   let openModals = 0;
   let savedOverflow = '';
+  // The answer of the dialog that is open, while one is (see modal).
+  let showing = null;
 
   function lockScroll() {
     openModals += 1;
@@ -690,7 +692,8 @@
   /**
    * Open a modal dialog and resolve with the id of the action the user chose,
    * or null when they dismissed it (Escape, backdrop, close button).
-   * Traps focus while open and restores focus to the opener on close.
+   * Traps focus while open and restores focus to the opener on close. Only
+   * one is ever open: one asked for meanwhile opens when it has closed.
    * @param {Object} options dialog options
    * @param {string} [options.title] heading text
    * @param {string|Node} [options.body] body content (strings are inserted as text)
@@ -699,13 +702,23 @@
    * @returns {Promise<string|null>}
    */
   function modal(options) {
+    // One at a time: a dialog asked for while another is open waits for that
+    // one to close, and opens on whatever the focus went back to. Two open at
+    // once fought over the focus. Each one's trap (enforceFocus) pulled it
+    // into its own dialog, which fired the other's, until the page threw
+    // "Maximum call stack size exceeded", twice as the second opened and twice
+    // more at the next press. Measured on the matches page in demo mode, with
+    // a report held at the store and let go while the conversation's menu, its
+    // Report dialog or the profile card was open: the offer to block opened
+    // over it.
+    if (showing) return showing.then(function () { return modal(options); });
     const opts = options || {};
     const dismissible = opts.dismissible !== false;
     const actions = Array.isArray(opts.actions) && opts.actions.length
       ? opts.actions
       : [{ id: 'ok', label: 'OK', variant: 'primary' }];
 
-    return new Promise(function (resolve) {
+    showing = new Promise(function (resolve) {
       const opener = document.activeElement;
       const titleId = 'zc-modal-' + uid();
       let settled = false;
@@ -797,6 +810,7 @@
         document.removeEventListener('focus', enforceFocus, true);
         if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
         unlockScroll();
+        showing = null;
         // Give focus back to whatever opened the dialog.
         if (opener && typeof opener.focus === 'function' && document.contains(opener)) opener.focus();
         resolve(result);
@@ -829,6 +843,7 @@
       if (start && typeof start.focus === 'function') start.focus();
       else dialog.focus();
     });
+    return showing;
   }
 
   /**
