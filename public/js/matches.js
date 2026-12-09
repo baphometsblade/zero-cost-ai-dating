@@ -278,10 +278,12 @@
    * person is: in the open conversation, between its messages and its
    * composer, and at the top of the list while no conversation is open. In
    * the conversation it takes its height from the messages, which scroll
-   * above it, so the header and the composer stay where they were. Left in
-   * the conversation, it would go out of sight with it on a phone, where Back
-   * hides the conversation, while the report still waits. Called by
-   * applyPanes, so it follows the panes.
+   * above it, and components.css holds it to a quarter of the conversation,
+   * where it scrolls itself, so the header and the composer stay where they
+   * were even in a conversation 320px tall. Left in the conversation, it
+   * would go out of sight with it on a phone, where Back hides the
+   * conversation, while the report still waits. Called by applyPanes, so it
+   * follows the panes.
    * @returns {void}
    */
   function placeHeld() {

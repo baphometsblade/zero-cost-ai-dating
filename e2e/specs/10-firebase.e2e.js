@@ -1306,6 +1306,7 @@ module.exports = {
       let composerHeld = null;
       let menuHeld = null;
       let wideHeld = null;
+      let shortHeld = null;
       let listHeld = null;
       let askedHeld = null;
       let keptHeld = null;
@@ -1364,6 +1365,44 @@ module.exports = {
           await rpage.setViewportSize({ width: 800, height: 1000 });
           await rpage.waitForFunction(function () { return window.innerWidth === 800; });
           wideHeld = await pressable(['#chat-back', '#chat-menu', '#chat-input', '#chat-send']);
+          // 320x460: a phone 320px wide with its browser bars, where the
+          // conversation is held to its least, 320px, and a draft of five
+          // lines grows the box. The page is scrolled to its foot first, as a
+          // person scrolls to reach the composer. The press is made only where
+          // the box is drawn: anywhere else it could land on the tab bar.
+          await rpage.setViewportSize({ width: 320, height: 460 });
+          await rpage.waitForFunction(function () { return window.innerWidth === 320; });
+          await rpage.fill('#chat-input', ['One', 'two', 'three', 'four', 'five'].join('\n'));
+          shortHeld = await rpage.evaluate(function () {
+            window.scrollTo(0, document.documentElement.scrollHeight);
+            if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur();
+            const chat = document.getElementById('chat').getBoundingClientRect();
+            const box = document.getElementById('held-notes');
+            const frame = box ? box.getBoundingClientRect() : null;
+            return {
+              above: !!box && box.parentNode === document.getElementById('chat') &&
+                box.nextElementSibling === document.getElementById('chat-form'),
+              inSight: frame ? Math.max(0, Math.round(Math.min(frame.bottom, chat.bottom) - Math.max(frame.top, chat.top))) : 0
+            };
+          });
+          shortHeld.at = await pressable(['#chat-input', '#chat-send']);
+          shortHeld.typed = { focus: null, took: false };
+          if (shortHeld.at['#chat-input'] === 'itself') {
+            const shortMiddle = await rpage.evaluate(function () {
+              const box = document.getElementById('chat-input').getBoundingClientRect();
+              return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+            });
+            await rpage.mouse.click(shortMiddle.x, shortMiddle.y);
+            await rpage.keyboard.type(' more');
+            shortHeld.typed = await rpage.evaluate(function () {
+              const active = document.activeElement;
+              return {
+                focus: active ? active.tagName.toLowerCase() + (active.id ? '#' + active.id : '') : null,
+                took: document.getElementById('chat-input').value.indexOf(' more') !== -1
+              };
+            });
+          }
+          await rpage.fill('#chat-input', '');
           await rpage.setViewportSize({ width: ctx.viewport.width, height: ctx.viewport.height });
           await rpage.waitForFunction(function (width) { return window.innerWidth === width; }, ctx.viewport.width);
           // Back, which on a phone hides the conversation and shows the list.
@@ -1457,6 +1496,12 @@ module.exports = {
         allPressable(menuHeld, 5), underPress(menuHeld));
       t.check('and at 800x1000, where the toast host sits top right, so does each control of the conversation',
         allPressable(wideHeld, 4), underPress(wideHeld));
+      t.check('and on a phone 320px wide with its browser bars, the notice sits above the composer and leaves it its room: with a draft of five lines the box takes a press and what is typed, and Send is where it is drawn',
+        !!shortHeld && shortHeld.above && shortHeld.inSight > 0 && allPressable(shortHeld.at, 2) &&
+          shortHeld.typed.focus === 'textarea#chat-input' && shortHeld.typed.took,
+        !shortHeld ? 'never measured' : (shortHeld.above ? 'above the composer, ' : 'not above the composer, ') +
+          shortHeld.inSight + 'px of it in sight; ' + underPress(shortHeld.at) + '; focus ' + shortHeld.typed.focus +
+          (shortHeld.typed.took ? ', typing landed' : ', typing lost'));
       t.check('and Back finds the notice at the top of the list, in sight, with the list and the tab bar pressable',
         !!listHeld && listHeld.in === '#list-pane' && listHeld.first && listHeld.inSight && allPressable(listHeld.at, 5),
         !listHeld ? 'never measured' : 'in ' + listHeld.in + (listHeld.first ? ', first' : ', not first') +
