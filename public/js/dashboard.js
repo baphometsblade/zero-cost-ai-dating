@@ -744,9 +744,12 @@
 
   /**
    * Re-read every counter and repaint the hint, the banner and the buttons.
-   * @returns {Promise<void>}
+   * @param {{learning?:boolean}} [options] also ask the same read for the
+   *   stored affinity table (persistSwipe)
+   * @returns {Promise<Object|null>} the stored table when asked for and read,
+   *   else null
    */
-  async function refreshBudgets() {
+  async function refreshBudgets(options) {
     const token = budgetRead + 1;
     budgetRead = token;
     // Taken when the question is asked, not when the answer comes back, so it
@@ -762,14 +765,16 @@
     // most expensive thing the deck did — and it ran after every swipe.
     let all = null;
     try {
-      all = await ZC.store.canSpendAll(state.me.uid);
+      all = await ZC.store.canSpendAll(state.me.uid, options && options.learning ? { learning: true } : undefined);
     } catch (err) {
       console.warn('[zc] Could not read the daily limits:', err);
     }
+    const learning = all && all.learning && typeof all.learning === 'object' ? all.learning : null;
     // A read overtaken by a newer one gives nothing back: the newer one was
     // asked for later, so it includes everything this one would have, and
-    // gives it back if it is applied with a real answer.
-    if (token !== budgetRead) return;
+    // gives it back if it is applied with a real answer. Its table is still
+    // as new as the read.
+    if (token !== budgetRead) return learning;
     fields.forEach(function (field) {
       const answer = all && all[field];
       state.budget[field] = isBudget(answer) ? answer : estimatedBudget();
@@ -777,6 +782,7 @@
     });
     paintBudgets();
     watchDay();
+    return learning;
   }
 
   /**
@@ -1293,10 +1299,14 @@
     // applied: the one below, or the budget check of a swipe pressed while the
     // learning map saves, whichever comes back first.
     settleReservation(entry.field);
-    // Then the learning map, after the bump rather than across it. The deck is
-    // still not waiting: commit() left persistSwipe unawaited long ago.
-    if (!earlier) await persistLearning(entry.result.profile, entry.action);
-    await refreshBudgets();
+    // Then the budgets' read, and the learning map after it, both after the
+    // bump rather than across it. The read comes first so the map can be built
+    // on the table it holds: built on the copy this page loaded with, a swipe
+    // here replaced whatever another tab or device had saved since, its likes
+    // and its interest updates with it. One read either way, as before; the
+    // deck is still not waiting, since commit() left persistSwipe unawaited.
+    const stored = await refreshBudgets({ learning: !earlier });
+    if (!earlier) await persistLearning(entry.result.profile, entry.action, stored);
   }
 
   /** Undo a failed swipe locally so the deck matches what was actually stored. */
@@ -1314,13 +1324,15 @@
    * affinity map only changes future ranking.
    * @param {Object} candidateDoc the swiped UserDoc
    * @param {'like'|'pass'|'super'} action what happened
+   * @param {Object|null} [stored] the table as stored, read after this
+   *   swipe's count; the copy in memory stands in when it could not be read
    * @returns {Promise<void>} settles when the save has landed, or given up
    */
-  function persistLearning(candidateDoc, action) {
+  function persistLearning(candidateDoc, action, stored) {
     if (!ZC.matching || typeof ZC.matching.updateLearning !== 'function') return Promise.resolve();
     let learning;
     try {
-      learning = ZC.matching.updateLearning(state.me.learning, candidateDoc, action);
+      learning = ZC.matching.updateLearning(stored || state.me.learning, candidateDoc, action);
     } catch (err) {
       console.warn('[zc] Learning update skipped:', err);
       return Promise.resolve();

@@ -652,8 +652,8 @@ module.exports = {
     // And a like pressed while the one before it had been counted but not yet
     // re-read was measured against a counter that already held the first like
     // AND the first like's reservation: with two left it was refused as over
-    // the limit. The learning save comes between the count and the re-read, so
-    // holding it open holds the deck in that window for as long as it takes.
+    // the limit. Holding the re-read open (the budgets' read a swipe makes
+    // after its count) holds the deck in that window for as long as it takes.
     //
     // In a session of its own, because each check spends the last of a day's
     // likes and a few cards, and by this point this page's deck has too few
@@ -795,21 +795,20 @@ module.exports = {
       const pair = await stackOf();
       await p.evaluate(function () {
         const store = window.ZC.store;
-        const held = { saveLearning: store.saveLearning, release: null };
+        const held = { canSpendAll: store.canSpendAll, release: null };
         window.__zcHeld = held;
-        // Only the first like's save is held. The second like's bookkeeping
-        // runs after the first one's, so it reaches its own save once this is
-        // let go.
-        store.saveLearning = function () {
+        // Only the first like's re-read is held. The second like's bookkeeping
+        // runs after the first one's, so it reaches its own once this is let go.
+        store.canSpendAll = function () {
           const args = arguments;
-          store.saveLearning = held.saveLearning;
+          store.canSpendAll = held.canSpendAll;
           return new Promise(function (resolve) { held.release = resolve; })
-            .then(function () { return held.saveLearning.apply(store, args); });
+            .then(function () { return held.canSpendAll.apply(store, args); });
         };
       });
       await p.keyboard.press('ArrowRight');
-      // `persistSwipe` saves the learning map after the count has landed, so a
-      // held save means the first like is counted and not yet re-read.
+      // `persistSwipe` re-reads the budgets after the count has landed, so a
+      // held re-read means the first like is counted and not yet re-read.
       const between = inWindow && await movedOff(p, pair[0]) &&
         await becomes(p, function () { return !!window.__zcHeld.release; });
       if (between) await p.keyboard.press('ArrowRight');
@@ -817,7 +816,7 @@ module.exports = {
       const refused = await said();
       await p.evaluate(function () {
         const held = window.__zcHeld;
-        window.ZC.store.saveLearning = held.saveLearning;
+        window.ZC.store.canSpendAll = held.canSpendAll;
         delete window.__zcHeld;
         if (held.release) held.release();
       });
@@ -826,7 +825,7 @@ module.exports = {
       t.check('and a like pressed while the one before it is between its count and the re-read is measured against that like once, not twice',
         tookSecond && secondStored === 'like' && spentBoth.likes === spentBoth.limit,
         (inWindow ? '' : 'the deck never showed two likes left with somebody who has not liked us on top; ') +
-        (between ? '' : 'the first like never reached its learning save; ') +
+        (between ? '' : 'the first like never reached its re-read; ') +
         'the second like ' + (tookSecond ? 'was taken and stored as ' + (secondStored || 'nothing') : 'left its card on top') +
         ', said ' + JSON.stringify(refused) + '; likes ' + spentBoth.likes + ' of ' + spentBoth.limit + ' spent');
       await h.closeBurst(p);
@@ -835,6 +834,60 @@ module.exports = {
     }
     t.check('and that session logged no console errors, page errors or unhandled rejections',
       spare.errors.length === 0, spare.errors.slice(0, 3).join(' | '));
+
+    // Two decks open at once. Each built a swipe's learning on the copy of the
+    // affinity table it loaded with and saved that over the stored one, so a
+    // deck opened before another tab's like wiped what the like had taught:
+    // measured, the stored like count went back to 0 on the other deck's next
+    // pass. It is built on the table the swipe's own re-read holds now. In a
+    // session of its own, because it spends a like and passes cards.
+    const twin = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const first = twin.page;
+      await h.signIn(first, ctx.base);
+      const owner = await first.evaluate(function () { return window.ZC.auth.current.uid; });
+      const second = twin.watch(await twin.context.newPage());
+      await second.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+      await second.waitForSelector('#deck-stack .swipe-card');
+      const learned = function (tab, test) {
+        return tab.evaluate(async function (args) {
+          const read = function () {
+            return window.ZC.store.getUser(args.uid).then(function (doc) {
+              const table = (doc && doc.learning) || {};
+              return { likes: table.likeCount || 0, passes: table.passCount || 0 };
+            });
+          };
+          let now = await read();
+          for (let i = 0; i < 50 && args.want && !(now.likes === args.want.likes && now.passes === args.want.passes); i += 1) {
+            await new Promise(function (r) { setTimeout(r, 100); });
+            now = await read();
+          }
+          return now;
+        }, { uid: owner, want: test || null });
+      };
+      const before = await learned(first);
+      await first.bringToFront();
+      const liked = (await topCard(first)).uid;
+      await h.pressDeckKey(first, 'ArrowRight', await h.topCardName(first));
+      await h.closeBurst(first);
+      const afterLike = await learned(first, { likes: before.likes + 1, passes: before.passes });
+      // The other deck still has that card on top: a press on it is told the
+      // like stands and teaches nothing. The pass after it is its own.
+      await second.bringToFront();
+      for (let i = 0; i < 3 && (await topCard(second)).uid === liked; i += 1) {
+        await h.pressDeckKey(second, 'ArrowLeft', await h.topCardName(second));
+        await h.closeBurst(second);
+      }
+      const passedOwn = (await topCard(second)).uid;
+      await h.pressDeckKey(second, 'ArrowLeft', await h.topCardName(second));
+      const afterPass = await learned(second, { likes: before.likes + 1, passes: before.passes + 1 });
+      t.check('a deck opened before another tab\'s like builds its own swipe on what that like taught, rather than over it',
+        afterLike.likes === before.likes + 1 && passedOwn !== liked && passedOwn !== '' &&
+          afterPass.likes === before.likes + 1 && afterPass.passes === before.passes + 1 && twin.errors.length === 0,
+        JSON.stringify({ before: before, afterLike: afterLike, afterPass: afterPass, errors: twin.errors.slice(0, 3) }));
+    } finally {
+      await twin.context.close();
+    }
 
     /* ---- the shortcuts modal ---- */
     await page.click('#btn-shortcuts');

@@ -787,6 +787,25 @@ test('canSpendAll answers for an account that does not exist, as canSpend does',
   assert.equal(await store.getUser('nobody'), null, 'and invents no account on the way');
 });
 
+// The deck builds a swipe's learning on the table as stored, read by the same
+// call it makes for its budgets after every swipe, rather than on the copy it
+// loaded with, which another tab or device may have saved over since.
+test('canSpendAll hands back the stored affinity table from the same read, only when asked', async function () {
+  await resetWorld();
+  await store.createUser('alice', {});
+  await store.saveLearning('alice', { interestAffinity: { hiking: 0.25 }, likeCount: 3, passCount: 1 });
+  const plain = await store.canSpendAll('alice');
+  assert.equal('learning' in plain, false, 'not asked for, not there');
+  const asked = await store.canSpendAll('alice', { learning: true });
+  assert.equal(asked.learning.likeCount, 3);
+  assert.equal(asked.learning.passCount, 1);
+  assert.equal(asked.learning.interestAffinity.hiking, 0.25);
+  assert.deepEqual(asked.likes, plain.likes, 'beside the same budgets');
+  asked.learning.likeCount = 99;
+  assert.equal((await store.getUser('alice')).learning.likeCount, 3, 'a copy, not the stored table');
+  assert.equal((await store.canSpendAll('nobody', { learning: true })).learning, null, 'no account, no table');
+});
+
 /* ------------------------------------------------------------------------
    8. Reports
    ------------------------------------------------------------------------ */
