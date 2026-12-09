@@ -1218,7 +1218,9 @@ module.exports = {
       };
       // What the page shows: everything in the toast host, every notice in the
       // box the page says a held report in (#held-notes), each with its kind,
-      // and the title of any dialog that is open.
+      // the title of any dialog that is open, and what the page's status line
+      // says, which is how a screen reader hears a notice in that box: the
+      // notice has no role of its own.
       const reportShown = function () {
         return rpage.evaluate(function () {
           const title = document.querySelector('.modal-backdrop .modal-title');
@@ -1229,7 +1231,8 @@ module.exports = {
             notes: Array.prototype.map.call(document.querySelectorAll('#held-notes .notice'), function (node) {
               return (node.classList.contains('notice-warn') ? 'warn' : node.className) + ': ' + node.textContent.trim();
             }),
-            dialog: title ? title.textContent.trim() : ''
+            dialog: title ? title.textContent.trim() : '',
+            status: ((document.getElementById('chat-status') || {}).textContent || '').trim()
           };
         });
       };
@@ -1456,6 +1459,16 @@ module.exports = {
         return said.length === 1 && /^warn: You are offline\. /.test(said[0]) &&
           said[0].indexOf('Your report about ' + reportedWho.name + ' is waiting for the connection') !== -1;
       };
+      // And said to a screen reader. A notice in the toast host is in its
+      // live region and says itself; one in the page has no role, and the
+      // page's status line has to say it. The first check once took a notice
+      // in either place, and with the line that says it taken out of sayHeld
+      // the whole spec still passed.
+      const waitingHeard = function (shown) {
+        const inHost = !!shown && shown.toasts.some(function (line) { return /waiting for the connection/.test(line); });
+        return inHost || (!!shown &&
+          shown.status.indexOf('Your report about ' + reportedWho.name + ' is waiting for the connection') !== -1);
+      };
       const briefly = function (shown) {
         return !shown ? 'nothing read' : 'shown ' + JSON.stringify(shown.toasts.map(function (line) { return line.slice(0, 34); })) +
           (shown.notes.length ? ', in the page ' + JSON.stringify(shown.notes.map(function (line) { return line.slice(0, 34); })) : '') +
@@ -1463,8 +1476,10 @@ module.exports = {
       };
       // Short, because the runner prints only the first 160 characters.
       t.check('a report sent with no connection says it is waiting for the connection, and nothing says it was filed',
-        !!leftHeld && leftHeld.heard === 'unavailable' && waitingSaid(leftHeld) && leftHeld.dialog === '' && !leftHeld.stored,
-        !leftHeld ? 'never sent' : 'SDK offline: ' + leftHeld.heard + '; ' + briefly(leftHeld) + '; stored: ' + leftHeld.stored);
+        !!leftHeld && leftHeld.heard === 'unavailable' && waitingSaid(leftHeld) && waitingHeard(leftHeld) &&
+          leftHeld.dialog === '' && !leftHeld.stored,
+        !leftHeld ? 'never sent' : 'SDK offline: ' + leftHeld.heard + '; ' + briefly(leftHeld) + '; stored: ' + leftHeld.stored +
+          (waitingHeard(leftHeld) ? '' : '; the status line says ' + JSON.stringify(leftHeld.status.slice(0, 30))));
       t.check('and kept open until the connection is back, it is filed, the notice goes, and the block is offered',
         !!keptHeld && keptHeld.heard === 'unavailable' && !keptHeld.stored && !!filedShown &&
           filedShown.toasts.length === 1 && filedShown.toasts[0] === 'success: Thanks — the report has been filed.' &&
