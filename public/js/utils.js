@@ -781,6 +781,18 @@
 
       // Escape to dismiss, Tab to cycle inside the dialog.
       backdrop.addEventListener('keydown', function (event) {
+        // A repeat is not a fresh press, by the rule the deck and its match
+        // overlay keep (dashboard.js). A dialog that waited for another (see
+        // showing) opens during the keydown that closes that one, so the first
+        // repeat of an Escape held a moment too long closed it as well, before
+        // anybody had read it: measured on the matches page, with an offer to
+        // block waiting behind the conversation's menu. The repeat stops here,
+        // so it reaches nothing behind the dialog either.
+        if (event.key === 'Escape' && event.repeat) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (event.key === 'Escape' && dismissible) {
           // The Escape was spent closing this dialog, so it stops here. Left to
           // bubble, it reached the document after close() had already removed

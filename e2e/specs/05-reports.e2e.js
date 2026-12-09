@@ -433,6 +433,37 @@ module.exports = {
         pressErrors + ' error(s); before it ' + JSON.stringify(beforePress) +
         (onBackdrop ? '' : '; the press was not on the backdrop'));
 
+    // An Escape held down on the dialog an offer waits behind, here the
+    // conversation's menu. The press closes the menu and the offer opens
+    // during that same keydown, so the repeats that follow land on the offer,
+    // and the first of them closed it too, before anybody had read it. Held as
+    // 02-match-burst holds it: a second keydown before the keyup is sent with
+    // `repeat` set, the way the operating system repeats a key held down.
+    errorsBefore = ctx.session.errors.length;
+    await sendHeld(first);
+    if (await page.locator('#chat-back').isVisible()) await page.click('#chat-back');
+    await page.locator('#match-list .match-row', { hasText: second }).first().click();
+    await page.waitForSelector('#chat:not(.hidden)');
+    await page.click('#chat-menu');
+    await page.waitForSelector('.modal-backdrop .modal-foot');
+    await letGo();
+    const behindMenu = await layers();
+    await page.keyboard.down('Escape');
+    const afterPressed = await layers();
+    await page.keyboard.down('Escape');
+    const afterRepeat = await layers();
+    await page.keyboard.up('Escape');
+    if (await page.locator('.modal-backdrop').count()) await inTurn(function () { return 'Cancel'; });
+    const heldErrors = ctx.session.errors.length - errorsBefore;
+    const waited = 'Block ' + first + '? Also';
+    t.check('an Escape held on the dialog an offer waits behind closes that dialog, and its repeat leaves the offer up with the focus in it',
+      behindMenu.open.length === 1 && behindMenu.open[0] === second + ' Read' &&
+        afterPressed.open.length === 1 && afterPressed.open[0] === waited &&
+        afterRepeat.open.length === 1 && afterRepeat.open[0] === waited &&
+        afterRepeat.focus === '"Cancel" in Block ' + first + '?' && heldErrors === 0,
+      'after the press ' + JSON.stringify(afterPressed) + ', after its repeat ' + JSON.stringify(afterRepeat.open) + ', ' +
+        heldErrors + ' error(s); before it ' + JSON.stringify(behindMenu.open));
+
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');
