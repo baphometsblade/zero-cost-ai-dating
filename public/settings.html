@@ -201,7 +201,9 @@
       <!-- 5. Your reports ----------------------------------------------------- -->
       <section class="card" aria-labelledby="reports-heading">
         <div class="card-head">
-          <h2 id="reports-heading">Your reports</h2>
+          <!-- tabindex="-1": settings.js puts the focus here when the last
+               report is retracted from the keyboard and its row goes. -->
+          <h2 id="reports-heading" tabindex="-1">Your reports</h2>
         </div>
         <div class="card-body stack">
           <p class="field-hint">Reports you have filed. Only you and the project owner can see these.</p>

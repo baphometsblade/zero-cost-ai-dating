@@ -876,6 +876,340 @@ module.exports = {
         'scrolled to y ' + scrolledAway.scrolledTo + ' while the save was out, at y ' + scrolledAway.scrollYAfter +
         ' once it was done, the focus on ' + scrolledAway.active + ' — ' + JSON.stringify(scrolledAway));
 
+    /* ---- a control its own press removes or disables hands the focus on ---- */
+
+    // Five presses take away the very control that has the focus. Remove
+    // photo redraws every slot; the sixth photo disables the link box and Add
+    // photo; confirming Discard gives the focus back to Discard just before the
+    // repaint disables it; retracting a report repaints the list without its
+    // row; and a plan's switch becomes "Your current plan", which is disabled.
+    // Nothing put the focus anywhere else, so Chromium dropped it on <body>
+    // and a screen reader was moved to the document. Each is pressed from the
+    // keyboard here, in a session of its own because they change its photos,
+    // reports and plan, and the focus is read two frames after the press has
+    // settled, by which time Chromium has dropped a focus nobody handed on.
+    const handed = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = handed.page;
+      await h.signIn(p, ctx.base);
+      const focusOn = function () {
+        return p.evaluate(function () {
+          const node = document.activeElement;
+          if (!node || node === document.body) return 'BODY';
+          return node.tagName + (node.id ? '#' + node.id : '') + ' "' +
+            (node.getAttribute('aria-label') || node.textContent || '').trim().slice(0, 40) + '"' +
+            (node.disabled ? ' [disabled]' : '');
+        });
+      };
+      // Enter on whatever has the focus, then the focus once `done` holds in
+      // the page and two frames have passed. A press that never settles is
+      // said in the result, rather than stopping the spec.
+      const enterUntil = async function (done, arg) {
+        await p.keyboard.press('Enter');
+        const settled = await p.waitForFunction(done, arg === undefined ? null : arg, { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        await p.evaluate(twoFrames);
+        return (settled ? '' : 'never settled, ') + await focusOn();
+      };
+      const photosAre = function (n) {
+        return document.querySelectorAll('#photo-grid .photo-remove').length === n;
+      };
+      const addPhotos = async function (from, to) {
+        for (let i = from; i <= to; i += 1) {
+          await p.fill('#input-photo', 'https://example.com/handed-' + i + '.jpg');
+          await p.press('#input-photo', 'Enter');
+        }
+        await p.waitForFunction(photosAre, to);
+      };
+      const removeButton = function (n) { return '#photo-grid .photo-remove[aria-label="Remove photo ' + n + '"]'; };
+      const openProfile = async function () {
+        await p.goto(ctx.base + '/profile.html', { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#profile-main:not(.hidden)');
+      };
+      // Discard with an edit to discard, the confirmation answered from the
+      // keyboard: it opens on Cancel, and Tab moves to Discard.
+      const openDiscard = async function () {
+        await p.focus('#input-bio');
+        await p.keyboard.type(' Typed to be discarded.');
+        await p.focus('#discard-btn');
+        await p.keyboard.press('Enter');
+        await p.waitForSelector('.modal-backdrop .modal-foot');
+        await p.keyboard.press('Tab');
+        return focusOn();
+      };
+      const noDialog = function () { return !document.querySelector('.modal-backdrop'); };
+
+      await openProfile();
+      // Photo 2 of three, then the second of the two left, which is now the
+      // last, then the only one.
+      await addPhotos(1, 3);
+      await p.focus(removeButton(2));
+      const fromMiddle = await enterUntil(photosAre, 2);
+      await p.focus(removeButton(2));
+      const fromLast = await enterUntil(photosAre, 1);
+      await p.focus(removeButton(1));
+      const fromOnly = await enterUntil(photosAre, 0);
+      t.check('Remove photo, pressed from the keyboard, leaves the focus on the photo that took its place, on the one before when it was the last, and on Add photo when none are left',
+        fromMiddle === 'BUTTON "Remove photo 2"' && fromLast === 'BUTTON "Remove photo 1"' &&
+          fromOnly === 'BUTTON#btn-add-photo "Add photo"',
+        JSON.stringify({ secondOfThree: fromMiddle, lastOfTwo: fromLast, only: fromOnly }));
+
+      // The sixth photo, added once with Enter in the box and once with Add
+      // photo, each of which it disables.
+      await addPhotos(1, 5);
+      await p.fill('#input-photo', 'https://example.com/handed-6.jpg');
+      await p.focus('#input-photo');
+      const sixthFromBox = await enterUntil(photosAre, 6);
+      await p.focus(removeButton(6));
+      await enterUntil(photosAre, 5);
+      await p.fill('#input-photo', 'https://example.com/handed-7.jpg');
+      await p.focus('#btn-add-photo');
+      const sixthFromButton = await enterUntil(photosAre, 6);
+      t.check('adding the sixth photo, which disables the link box and Add photo, leaves the focus on that photo\'s Remove button, from the box or from Add photo',
+        sixthFromBox === 'BUTTON "Remove photo 6"' && sixthFromButton === 'BUTTON "Remove photo 6"',
+        JSON.stringify({ fromTheBox: sixthFromBox, fromAddPhoto: sixthFromButton }));
+
+      // Discard takes the six unsaved photos away with the edit.
+      const confirming = await openDiscard();
+      const discarded = await enterUntil(noDialog);
+      const afterDiscard = await p.evaluate(function () {
+        return { discardOff: document.getElementById('discard-btn').disabled, photos: document.querySelectorAll('#photo-grid .photo-remove').length };
+      });
+      t.check('Discard changes, confirmed from the keyboard, leaves the focus on Save changes, not on the document',
+        confirming === 'BUTTON "Discard"' && afterDiscard.discardOff && discarded === 'BUTTON#save-btn "Save changes"',
+        JSON.stringify(Object.assign({ confirmedFrom: confirming, focus: discarded }, afterDiscard)));
+
+      // Two reports, so the first retraction leaves a row behind.
+      const fileTwoReports = function () {
+        return p.evaluate(function () {
+          const store = window.ZC.store;
+          const me = window.ZC.auth.current.uid;
+          const others = window.ZC.SEED_PROFILES.map(function (doc) { return doc.uid; })
+            .filter(function (uid) { return uid !== me; });
+          return store.reportUser(me, others[0], 'other', '').then(function () {
+            return store.reportUser(me, others[1], 'other', '');
+          });
+        });
+      };
+      const rowsAre = function (n) { return document.querySelectorAll('#reports-list li').length === n; };
+      const openRetract = async function () {
+        await p.locator('#reports-list li button').first().focus();
+        await p.keyboard.press('Enter');
+        await p.waitForSelector('.modal-backdrop .modal-foot');
+        await p.keyboard.press('Tab');
+      };
+      await fileTwoReports();
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(rowsAre, 2);
+      await openRetract();
+      const oneLeft = await enterUntil(rowsAre, 1);
+      await openRetract();
+      const noneLeft = await enterUntil(rowsAre, 0);
+      t.check('retracting a report from the keyboard leaves the focus on the Retract button of the report now in its row, and on the panel\'s heading once none are left',
+        oneLeft === 'BUTTON "Retract"' && noneLeft === 'H2#reports-heading "Your reports"',
+        JSON.stringify({ oneLeft: oneLeft, noneLeft: noneLeft }));
+
+      // Either plan's switch. The upgrade's confirmation opens on its switch,
+      // the downgrade's on Cancel. Under reduced motion, so a scroll lands at
+      // once and is read without waiting for html's smooth scrolling to end.
+      await p.emulateMedia({ reducedMotion: 'reduce' });
+      const openPlans = async function (cta) {
+        await p.goto(ctx.base + '/subscription.html', { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector(cta + ':not([disabled])');
+        await p.waitForFunction(function () {
+          return !/Loading/.test(document.getElementById('plan-summary').textContent);
+        });
+      };
+      const currentPlan = function (cta) {
+        return document.getElementById(cta).textContent.trim() === 'Your current plan';
+      };
+      await openPlans('#premium-cta');
+      await p.focus('#premium-cta');
+      const yBefore = await p.evaluate(function () { return window.scrollY; });
+      await p.keyboard.press('Enter');
+      await p.waitForSelector('.modal-backdrop .modal-foot');
+      const upgraded = await enterUntil(currentPlan, 'premium-cta');
+      // Where that leaves the button and the page. On a phone the plans are
+      // stacked and Switch back to Free is above the one pressed; on a desktop
+      // they are side by side and it is in view already.
+      const shown = await p.evaluate(function (y) {
+        const box = document.activeElement.getBoundingClientRect();
+        const style = getComputedStyle(document.documentElement);
+        const top = parseFloat(style.scrollPaddingTop) || 0;
+        const bottom = window.innerHeight - (parseFloat(style.scrollPaddingBottom) || 0);
+        return {
+          moved: Math.round(window.scrollY - y),
+          inView: box.top >= top - 1 && box.bottom <= bottom + 1,
+          atAnEdge: Math.abs(box.top - top) <= 2 || Math.abs(box.bottom - bottom) <= 2,
+          top: Math.round(box.top),
+          clearOfHeaderFrom: Math.round(top)
+        };
+      }, yBefore);
+      await p.focus('#free-cta');
+      await p.keyboard.press('Enter');
+      await p.waitForSelector('.modal-backdrop .modal-foot');
+      await p.keyboard.press('Tab');
+      const downgraded = await enterUntil(currentPlan, 'free-cta');
+      t.check('switching plans from the keyboard leaves the focus on the other plan\'s button, either way, not on the document',
+        upgraded === 'BUTTON#free-cta "Switch back to Free"' &&
+          downgraded === 'BUTTON#premium-cta "Switch to Premium (no payment)"',
+        JSON.stringify({ toPremium: upgraded, backToFree: downgraded }));
+      // focus() centres what it focuses, which on a phone pulled the page 406px
+      // up to Switch back to Free. Moved only as far as showing it takes, the
+      // button is left at the edge of the page it came in from, clear of the
+      // header; where it was in view already, the page does not move at all.
+      t.check('and the page moves only as far as it takes to show that button, rather than centring it',
+        upgraded === 'BUTTON#free-cta "Switch back to Free"' && shown.inView && (shown.moved === 0 || shown.atAnEdge),
+        JSON.stringify(shown));
+
+      // And a held Enter presses none of the controls the focus is handed to.
+      // Holding a key makes the operating system send its keydown again, many
+      // times a second, with `repeat` set, and Chromium clicks a focused button
+      // again on every repeat; Playwright's keyboard.down on a key already down
+      // sends exactly that. So the first press is let settle, as the operating
+      // system waits before it repeats, and then five repeats follow it. The
+      // repeats the page saw are counted, so that a Playwright that stopped
+      // sending them could not pass this by sending nothing, and so are the
+      // confirmations they open. Handed on with nothing to stop the repeats,
+      // a held Enter on Remove photo removed every photo, and Discard
+      // confirmed with one saved the profile once for every repeat.
+      const holdEnter = async function (done, arg) {
+        await p.evaluate(function () {
+          window.__zcRepeats = 0;
+          window.__zcOpened = 0;
+          if (window.__zcHeldWatched) return;
+          window.__zcHeldWatched = true;
+          window.addEventListener('keydown', function (event) { if (event.repeat) window.__zcRepeats += 1; }, true);
+          new MutationObserver(function (records) {
+            records.forEach(function (record) {
+              Array.prototype.forEach.call(record.addedNodes, function (node) {
+                if (node.classList && node.classList.contains('modal-backdrop')) window.__zcOpened += 1;
+              });
+            });
+          }).observe(document.body, { childList: true });
+        });
+        await p.keyboard.down('Enter');
+        const settled = await p.waitForFunction(done, arg === undefined ? null : arg, { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        await p.evaluate(twoFrames);
+        await p.evaluate(function () { window.__zcOpened = 0; });
+        for (let i = 0; i < 5; i += 1) await p.keyboard.down('Enter');
+        await p.keyboard.up('Enter');
+        await p.evaluate(twoFrames);
+        return Object.assign({ settled: settled }, await p.evaluate(function () {
+          return { repeats: window.__zcRepeats, opened: window.__zcOpened };
+        }));
+      };
+      const held = {};
+      await openProfile();
+      await p.evaluate(function () {
+        const store = window.ZC.store;
+        const real = store.updateUser;
+        window.__zcSaves = 0;
+        store.updateUser = function () {
+          window.__zcSaves += 1;
+          return real.apply(store, arguments);
+        };
+      });
+      await addPhotos(1, 2);
+      await p.focus(removeButton(1));
+      held.removeOfTwo = await holdEnter(photosAre, 1);
+      held.removeOfTwo.photos = await p.evaluate(function () { return document.querySelectorAll('#photo-grid .photo-remove').length; });
+      // Repeats that took the other photo too leave none for the next hold.
+      if (held.removeOfTwo.photos === 0) await addPhotos(1, 1);
+      await p.focus(removeButton(1));
+      held.removeOnly = await holdEnter(photosAre, 0);
+      held.removeOnly.photoError = await p.evaluate(function () { return document.getElementById('error-photo').textContent.trim(); });
+      await openDiscard();
+      held.discard = await holdEnter(noDialog);
+      held.discard.saves = await p.evaluate(function () { return window.__zcSaves; });
+      await fileTwoReports();
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(rowsAre, 2);
+      await openRetract();
+      held.retract = await holdEnter(rowsAre, 1);
+      held.retract.rows = await p.evaluate(function () { return document.querySelectorAll('#reports-list li').length; });
+      await p.evaluate(function () {
+        return window.ZC.store.updateUser(window.ZC.auth.current.uid, { plan: 'premium', planSince: new Date().toISOString() });
+      });
+      await openPlans('#free-cta');
+      await p.focus('#free-cta');
+      await p.keyboard.press('Enter');
+      await p.waitForSelector('.modal-backdrop .modal-foot');
+      await p.keyboard.press('Tab');
+      held.backToFree = await holdEnter(currentPlan, 'free-cta');
+      held.backToFree.plan = await p.evaluate(function () {
+        return window.ZC.store.getUser(window.ZC.auth.current.uid).then(function (doc) { return doc && doc.plan; });
+      });
+      const allHeld = Object.keys(held).every(function (key) { return held[key].settled && held[key].repeats === 5; });
+      t.check('and a held Enter presses none of the controls the focus is handed to: one photo goes, nothing is saved, no confirmation opens and the plan stays switched',
+        allHeld && held.removeOfTwo.photos === 1 && held.removeOnly.photoError === '' && held.discard.saves === 0 &&
+          held.retract.rows === 1 && held.retract.opened === 0 && held.backToFree.plan === 'free' && held.backToFree.opened === 0,
+        (allHeld ? '' : 'a press did not settle or the repeats were not all sent, so this tested nothing — ') +
+          'photos left ' + held.removeOfTwo.photos + ', then ' + (held.removeOnly.photoError ? 'an error' : 'no error') +
+          '; saves ' + held.discard.saves +
+          '; reports left ' + held.retract.rows + ', opened ' + held.retract.opened + '; plan ' + held.backToFree.plan +
+          ', opened ' + held.backToFree.opened + '; repeats ' + Object.keys(held).map(function (key) {
+          return (held[key].settled ? '' : 'unsettled ') + held[key].repeats;
+        }).join('/'));
+
+      // Those see the focus dropped the way the Chromium running them drops
+      // it. Chromium 141 (in Playwright 1.56) has it on <body> within the task
+      // that disables a button, so each of the three that disable one reads
+      // the focus before disabling it. Here the buttons' `disabled` setter
+      // takes the focus off a button in the step that disables it, and the
+      // older way is checked whichever Chromium runs this.
+      const dropAtOnce = function () {
+        return p.evaluate(function () {
+          const native = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, 'disabled');
+          window.__zcDroppedAtOnce = 0;
+          Object.defineProperty(HTMLButtonElement.prototype, 'disabled', {
+            configurable: true,
+            enumerable: native.enumerable,
+            get: native.get,
+            set: function (value) {
+              const had = document.activeElement === this;
+              native.set.call(this, value);
+              if (!had || !value) return;
+              if (document.activeElement === this) this.blur();
+              if (document.activeElement === document.body) window.__zcDroppedAtOnce += 1;
+            }
+          });
+        });
+      };
+      const droppedAtOnce = function () { return p.evaluate(function () { return window.__zcDroppedAtOnce; }); };
+      await p.emulateMedia({ reducedMotion: null });
+      await openProfile();
+      await dropAtOnce();
+      await addPhotos(1, 5);
+      await p.fill('#input-photo', 'https://example.com/handed-6.jpg');
+      await p.focus('#btn-add-photo');
+      const atOnce = { sixth: await enterUntil(photosAre, 6) };
+      await openDiscard();
+      atOnce.discard = await enterUntil(noDialog);
+      atOnce.droppedOnTheProfile = await droppedAtOnce();
+      // On Free whatever the repeats above did to the plan.
+      await p.evaluate(function () {
+        return window.ZC.store.updateUser(window.ZC.auth.current.uid, { plan: 'free', planSince: null });
+      });
+      await openPlans('#premium-cta');
+      await dropAtOnce();
+      await p.focus('#premium-cta');
+      await p.keyboard.press('Enter');
+      await p.waitForSelector('.modal-backdrop .modal-foot');
+      atOnce.toPremium = await enterUntil(currentPlan, 'premium-cta');
+      atOnce.droppedOnThePlans = await droppedAtOnce();
+      t.check('and so they do where the focus is dropped on <body> the moment a button is disabled',
+        atOnce.droppedOnTheProfile >= 2 && atOnce.droppedOnThePlans >= 1 &&
+          atOnce.sixth === 'BUTTON "Remove photo 6"' && atOnce.discard === 'BUTTON#save-btn "Save changes"' &&
+          atOnce.toPremium === 'BUTTON#free-cta "Switch back to Free"',
+        JSON.stringify(atOnce));
+      t.check('and the session that pressed them logs no errors', handed.errors.length === 0,
+        handed.errors.slice(0, 3).join(' | '));
+    } finally {
+      await handed.context.close();
+    }
+
     /* ---- the pane swap that was stranding people ---- */
 
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });

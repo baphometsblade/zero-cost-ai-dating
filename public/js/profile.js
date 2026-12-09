@@ -400,7 +400,14 @@
     // Only write when it actually changed: this is a live region, and it runs
     // on every keystroke.
     if (refs.saveStatus.textContent !== text) refs.saveStatus.textContent = text;
+    // Discard is disabled once there is nothing to discard, and confirming it
+    // gives the focus back to it just before that happens: a disabled button
+    // cannot keep the focus, so Chromium dropped it on <body>. It goes to
+    // Save, Discard's neighbour in the bar. Read before disabling, because
+    // Chromium 141 has the focus on <body> within the task that disables it.
+    const onDiscard = document.activeElement === refs.discard;
     refs.discard.disabled = !state.dirty;
+    if (onDiscard && refs.discard.disabled) refs.save.focus();
   }
 
   /* ------------------------------------------------------------------------
@@ -683,10 +690,22 @@
 
   /**
    * Draw the six photo slots: filled ones preview the link and offer a remove
-   * button, empty ones show as dashed placeholders.
+   * button, empty ones show as dashed placeholders. A keyboard focus the
+   * redraw takes away is handed to the nearest control left.
    * @returns {void}
    */
   function renderPhotos() {
+    // Every redraw rebuilds the slots, which removes the Remove button a
+    // keyboard user was standing on, and the sixth photo disables the link box
+    // and Add photo under whichever of them added it. Nothing put the focus
+    // anywhere else, so Chromium dropped it on <body> and a screen reader was
+    // moved to the document: after Remove photo 2, and after the sixth photo,
+    // added with Enter in the box or with Add photo. Read before anything is
+    // rebuilt or disabled, because Chromium 141 has the focus on <body> within
+    // the task that disables a control (see updateControls in dashboard.js).
+    const active = document.activeElement;
+    const removedAt = Array.prototype.indexOf.call(refs.photoGrid.querySelectorAll('.photo-remove'), active);
+    const adding = active === refs.photoInput || active === refs.photoAdd;
     clearNode(refs.photoGrid);
 
     for (let i = 0; i < MAX_PHOTOS; i += 1) {
@@ -713,6 +732,18 @@
     refs.photoBadge.textContent = state.photos.length + ' / ' + MAX_PHOTOS;
     refs.photoInput.disabled = state.photos.length >= MAX_PHOTOS;
     refs.photoAdd.disabled = state.photos.length >= MAX_PHOTOS;
+
+    // The Remove button now in the slot that had the focus, which is the photo
+    // after the one removed; the one before it when the last was removed; and
+    // Add photo when none are left. Not the link box: a tap focuses a Remove
+    // button as a key does, and a text box given the focus opens a phone's
+    // keyboard nobody asked for. A sixth photo goes to its own Remove button,
+    // the nearest control the add row leaves.
+    const removes = refs.photoGrid.querySelectorAll('.photo-remove');
+    let next = null;
+    if (removedAt !== -1) next = removes[Math.min(removedAt, removes.length - 1)] || refs.photoAdd;
+    else if (adding && refs.photoAdd.disabled) next = removes[removes.length - 1] || null;
+    if (next) next.focus();
   }
 
   /**
@@ -1404,6 +1435,20 @@
      ------------------------------------------------------------------------ */
 
   /**
+   * Swallow the repeats of a held Enter, so one press is one action. Holding a
+   * key makes the operating system send its keydown again, many times a
+   * second, with `repeat` set, and Chromium clicks a focused button again on
+   * every repeat. That matters where this page hands the focus on to the next
+   * button after the one pressed went away (renderPhotos, markDirty): the
+   * repeats pressed it too. The deck swallows them the same way.
+   * @param {KeyboardEvent} event keydown on a button
+   * @returns {void}
+   */
+  function onePress(event) {
+    if (event.repeat && event.key === 'Enter') event.preventDefault();
+  }
+
+  /**
    * Bind every control to the state. Called once, before the document loads,
    * so a slow network cannot leave a control dead.
    * @returns {void}
@@ -1485,6 +1530,13 @@
       event.preventDefault();
       addPhoto();
     });
+    // With the focus handed on, a held Enter on Remove photo 1 removed all
+    // five photos, where it used to remove one; a sixth photo added with a
+    // held Enter went with the five before it; and once the last photo was
+    // gone, the repeats pressed Add photo, which asked for a link nobody had
+    // tried to add.
+    refs.photoGrid.addEventListener('keydown', onePress);
+    refs.photoAdd.addEventListener('keydown', onePress);
 
     refs.showAge.addEventListener('change', function () {
       state.showAge = refs.showAge.checked;
@@ -1500,6 +1552,9 @@
       save();
     });
     refs.discard.addEventListener('click', discard);
+    // And Discard confirmed with a held Enter went on to save the profile
+    // once for every repeat, ten saves for ten repeats.
+    refs.save.addEventListener('keydown', onePress);
     refs.start.addEventListener('click', startMatching);
     refs.retry.addEventListener('click', function () { load(); });
 

@@ -337,6 +337,17 @@
    */
   function renderPlanCards() {
     const premium = me.plan === 'premium';
+    // The button that switched the plan becomes "Your current plan", which is
+    // disabled, just after the confirmation has given the focus back to it. A
+    // disabled button cannot keep the focus, so Chromium dropped it on <body>,
+    // switching either way, and a screen reader was moved to the document.
+    // The focus goes to the other plan's button, which this enables, and the
+    // page moves only as far as it takes to show that button. On a phone the
+    // plans are stacked, and focus() centres what it focuses: it pulled the
+    // page 406px up after a switch to Premium, for a tap as much as for a key,
+    // since a tap focuses the button too. Read before disabling, because
+    // Chromium 141 has the focus on <body> within the task that disables it.
+    const focused = document.activeElement;
 
     dom.planFree.classList.toggle('is-current', !premium);
     dom.planPremium.classList.toggle('is-current', premium);
@@ -348,6 +359,13 @@
     dom.premiumCta.textContent = premium ? 'Your current plan' : 'Switch to Premium (no payment)';
     dom.premiumCta.disabled = premium;
     dom.premiumCta.setAttribute('aria-disabled', String(premium));
+
+    const other = focused === dom.freeCta && dom.freeCta.disabled ? dom.premiumCta
+      : focused === dom.premiumCta && dom.premiumCta.disabled ? dom.freeCta : null;
+    if (other) {
+      other.focus({ preventScroll: true });
+      other.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   /**
@@ -573,6 +591,19 @@
       await refresh();
       dom.premiumCta.addEventListener('click', onUpgrade);
       dom.freeCta.addEventListener('click', onDowngrade);
+      // One press, one switch. Holding a key makes the operating system send
+      // its keydown again, many times a second, with `repeat` set, and
+      // Chromium clicks a focused button again on every repeat. With the
+      // focus handed to the other plan's button (see renderPlanCards), a held
+      // Enter on "Switch back to Free" in the confirmation went on to press
+      // "Switch to Premium", and to answer its confirmation, which opens on the
+      // switch: the account ended on Premium. The repeats are swallowed, as
+      // the deck swallows them.
+      const onePress = function (event) {
+        if (event.repeat && event.key === 'Enter') event.preventDefault();
+      };
+      dom.premiumCta.addEventListener('keydown', onePress);
+      dom.freeCta.addEventListener('keydown', onePress);
       if (typeof ZC.auth.onChange === 'function') ZC.auth.onChange(onAccountDoc);
     } catch (err) {
       console.error('[zc] The plans page could not start:', err);

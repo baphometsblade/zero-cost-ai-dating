@@ -99,6 +99,7 @@
     saveFirebase: document.getElementById('save-firebase'),
     resetFirebase: document.getElementById('reset-firebase'),
 
+    reportsHeading: document.getElementById('reports-heading'),
     reportsStatus: document.getElementById('reports-status'),
     reportsList: document.getElementById('reports-list'),
 
@@ -930,10 +931,19 @@
    * @returns {void}
    */
   function renderReports(reports, subjects) {
+    // Every repaint rebuilds the rows, so retracting a report removed the
+    // Retract button a keyboard user was standing on, whether other reports
+    // were left or not, and nothing put the focus anywhere else: Chromium
+    // dropped it on <body>, and a screen reader was moved to the document.
+    // The row it was in is noted first, and the focus goes to the Retract
+    // button now in that row, the one before it when that was the last, or
+    // to this panel's heading when none are left.
+    const focusedRow = Array.prototype.indexOf.call(dom.reportsList.querySelectorAll('button'), document.activeElement);
     dom.reportsList.textContent = '';
     if (!reports.length) {
       dom.reportsList.classList.add('hidden');
       setStatus(dom.reportsStatus, 'You have not reported anyone.');
+      if (focusedRow !== -1) dom.reportsHeading.focus();
       return;
     }
     setStatus(dom.reportsStatus, '');
@@ -948,6 +958,10 @@
       const name = (subject && subject.displayName) || 'an account you can no longer see';
       dom.reportsList.appendChild(reportRow(report, name));
     });
+    if (focusedRow !== -1) {
+      const buttons = dom.reportsList.querySelectorAll('button');
+      buttons[Math.min(focusedRow, buttons.length - 1)].focus();
+    }
   }
 
   /**
@@ -1411,6 +1425,16 @@
     // shipped `style-src 'self' 'unsafe-inline'` would allow style="...", and a
     // CSSOM write is not governed by `style-src` either way.
     dom.reportsList.style.setProperty('list-style', 'none');
+    // One press, one confirmation. Holding a key makes the operating system
+    // send its keydown again, many times a second, with `repeat` set, and
+    // Chromium clicks a focused button again on every repeat. With the focus
+    // handed to the next report's Retract button (see renderReports), a held
+    // Enter on "Retract it" opened that report's confirmation, Cancel closed
+    // it, and it opened again until the key came up: five times in ten
+    // repeats. The repeats are swallowed, as the deck swallows them.
+    dom.reportsList.addEventListener('keydown', function (event) {
+      if (event.repeat && event.key === 'Enter') event.preventDefault();
+    });
 
     dom.exportData.addEventListener('click', onExport);
     dom.resetDemo.addEventListener('click', onResetDemo);
