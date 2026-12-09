@@ -203,26 +203,32 @@
    * @param {HTMLElement} field the .field wrapper
    * @param {HTMLElement} error the .field-error node
    * @param {string} message what is wrong
-   * @param {HTMLElement} [input] control to flag with aria-invalid
+   * @param {HTMLElement|HTMLElement[]} [input] control to flag with
+   *   aria-invalid, or every control of a group whose error it is
    * @returns {void}
    */
   function setFieldError(field, error, message, input) {
     if (field) field.classList.add('has-error');
     if (error) error.textContent = message;
-    if (input) input.setAttribute('aria-invalid', 'true');
+    (Array.isArray(input) ? input : [input]).forEach(function (control) {
+      if (control) control.setAttribute('aria-invalid', 'true');
+    });
   }
 
   /**
    * Clear a field's invalid state.
    * @param {HTMLElement} field the .field wrapper
    * @param {HTMLElement} error the .field-error node
-   * @param {HTMLElement} [input] control to unflag
+   * @param {HTMLElement|HTMLElement[]} [input] control to unflag, or every
+   *   control of a group
    * @returns {void}
    */
   function clearFieldError(field, error, input) {
     if (field) field.classList.remove('has-error');
     if (error) error.textContent = '';
-    if (input) input.removeAttribute('aria-invalid');
+    (Array.isArray(input) ? input : [input]).forEach(function (control) {
+      if (control) control.removeAttribute('aria-invalid');
+    });
   }
 
   /**
@@ -464,12 +470,20 @@
    */
   async function onSaveDiscovery(event) {
     event.preventDefault();
-    clearFieldError(dom.interestedField, dom.interestedError);
+    clearFieldError(dom.interestedField, dom.interestedError, genderBoxes());
     setStatus(dom.discoveryStatus, '');
 
     if (!selectedGenders().length) {
+      // The error belongs to the group, so every box is marked invalid, and
+      // each box names the error as its description in settings.html, as the
+      // page's other fields name theirs. Neither used to be done. The focus
+      // landed on the first box, and Chromium 158's accessibility tree gave it
+      // the name "Women", no description and invalid "false", and the "Show
+      // me" group no description either, while no live region was written
+      // to: nothing a screen reader reads said why the focus had moved, or
+      // that the save had been refused.
       setFieldError(dom.interestedField, dom.interestedError,
-        'Pick at least one — otherwise your deck has nobody in it.');
+        'Pick at least one — otherwise your deck has nobody in it.', genderBoxes());
       genderBoxes()[0].focus();
       return;
     }
@@ -1416,7 +1430,7 @@
     dom.discoveryForm.addEventListener('submit', onSaveDiscovery);
     genderBoxes().forEach(function (box) {
       box.addEventListener('change', function () {
-        clearFieldError(dom.interestedField, dom.interestedError);
+        clearFieldError(dom.interestedField, dom.interestedError, genderBoxes());
         setStatus(dom.discoveryStatus, '');
       });
     });

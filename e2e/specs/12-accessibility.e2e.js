@@ -87,6 +87,40 @@ async function axChildRoles(page, selector) {
 }
 
 /**
+ * What the browser's own accessibility tree says of one element: its name,
+ * the description a screen reader reads after it, and whether it is invalid.
+ * Read over CDP, as axChildRoles reads roles.
+ * @param {Object} page Playwright page
+ * @param {string} selector the element to read
+ * @returns {Promise<{name:string, description:string, invalid:string}|null>}
+ *   null when nothing matches the selector, or when the browser's answer
+ *   holds no node for the match. Otherwise what the match's node in the tree
+ *   holds, with '' for anything it has no value for; invalid is the tree's
+ *   own token, 'false' for a control that is not invalid and 'true' for one
+ *   that is.
+ */
+async function axDescription(page, selector) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const doc = await cdp.send('DOM.getDocument', { depth: 0 });
+    const found = await cdp.send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: selector });
+    if (!found.nodeId) return null;
+    const described = await cdp.send('DOM.describeNode', { nodeId: found.nodeId });
+    const tree = await cdp.send('Accessibility.getPartialAXTree', { nodeId: found.nodeId, fetchRelatives: false });
+    const self = tree.nodes.filter(function (node) { return node.backendDOMNodeId === described.node.backendNodeId; })[0];
+    if (!self) return null;
+    const invalid = (self.properties || []).filter(function (prop) { return prop.name === 'invalid'; })[0];
+    return {
+      name: self.name ? self.name.value : '',
+      description: self.description ? self.description.value : '',
+      invalid: invalid && invalid.value ? String(invalid.value.value) : ''
+    };
+  } finally {
+    await cdp.detach();
+  }
+}
+
+/**
  * Describe whatever currently has focus, in terms a failure message can use.
  * @param {Object} page Playwright page
  * @returns {Promise<Object>} tag, accessible-ish name, and where it sits
@@ -1631,6 +1665,69 @@ module.exports = {
     t.check('and focus moved back out of it into <main> is still kept clear of the header',
       returns.length === 2 && returns.every(function (r) { return r.ok; }),
       returns.map(function (r) { return r.text; }).join('; '));
+
+    /* ---- a save refused for want of a "Show me" box says why ---- */
+
+    // Save preferences with every "Show me" box unticked is refused: the
+    // error shows under the boxes and the focus moves to the first one. The
+    // error reached nothing a screen reader reads. Chromium 158's tree gave
+    // the focused box the name "Women", no description and invalid "false",
+    // the group no description either, and no live region was written to,
+    // where the page's other fields each name their error as a description
+    // and are marked invalid. So the boxes are unticked and the save pressed
+    // from the keyboard, and each box is read from the tree rather than from
+    // its attributes, which can name an id the page does not have.
+    const showMe = ['#interested-woman', '#interested-man', '#interested-nonbinary', '#interested-other'];
+    const readShowMe = async function () {
+      const got = await page.evaluate(function (boxes) {
+        const node = document.activeElement;
+        return {
+          focus: !node || node === document.body ? 'body' : (node.id ? '#' + node.id : node.tagName.toLowerCase()),
+          ticked: boxes.filter(function (box) { return document.querySelector(box).checked; }),
+          error: document.getElementById('error-interested').textContent
+        };
+      }, showMe);
+      got.boxes = [];
+      for (const box of showMe) got.boxes.push({ box: box, tree: await axDescription(page, box) });
+      return got;
+    };
+    await page.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(function () { return document.getElementById('input-email').value !== ''; });
+    for (const box of showMe) {
+      await page.focus(box);
+      if (await page.isChecked(box)) await page.keyboard.press('Space');
+    }
+    await page.focus('#save-discovery');
+    await page.keyboard.press('Enter');
+    // Allowed to time out: a save that shows no error is the failure the
+    // next check exists to report, by name.
+    await page.waitForFunction(function () {
+      return document.getElementById('error-interested').textContent !== '';
+    }, null, { timeout: 5000 }).catch(function () {});
+    const refusedShowMe = await readShowMe();
+    const showMeFlagged = refusedShowMe.error !== '' && refusedShowMe.focus === showMe[0] &&
+      refusedShowMe.boxes.every(function (b) {
+        return !!b.tree && b.tree.description.indexOf(refusedShowMe.error) !== -1 && b.tree.invalid === 'true';
+      });
+    t.check('Save preferences refused with no "Show me" box ticked leaves the focus on the first box, and the accessibility tree describes every box by the error and has it invalid',
+      showMeFlagged, JSON.stringify(refusedShowMe));
+
+    // And both come off with the error. Ticking a box clears it, and a box
+    // left invalid would go on telling a screen reader something is wrong
+    // after the page has stopped saying so. The Space ticks the box the
+    // focus was put on. Held to the boxes having been flagged above, or there
+    // was nothing to take off.
+    await page.keyboard.press('Space');
+    await page.waitForFunction(function () {
+      return document.getElementById('error-interested').textContent === '';
+    }, null, { timeout: 5000 }).catch(function () {});
+    const tickedShowMe = await readShowMe();
+    t.check('and ticking a box takes the error out of every box\'s description and none is left invalid',
+      showMeFlagged && tickedShowMe.ticked.length === 1 && tickedShowMe.error === '' &&
+        tickedShowMe.boxes.every(function (b) {
+          return !!b.tree && b.tree.description.indexOf(refusedShowMe.error) === -1 && b.tree.invalid !== 'true';
+        }),
+      JSON.stringify(tickedShowMe));
 
     /* ---- the daily-limit banner: said once, not once a second ---- */
 
