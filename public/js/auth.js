@@ -804,11 +804,35 @@
     } finally {
       pendingSeed.email = '';
       pendingSeed.displayName = '';
+      pendingSeed.made = null;
     }
   }
 
-  /** The identity a sign-up already knows, for the adoption that races it. */
-  const pendingSeed = { email: '', displayName: '' };
+  /**
+   * The identity a sign-up already knows, for the adoption that races it, and
+   * `made`: the uid its create call made, or null once that call is refused.
+   */
+  const pendingSeed = { email: '', displayName: '', made: null };
+
+  /**
+   * The seed for an account Firebase reports while a sign-up is out: its
+   * typed email and name, when the account is the one that sign-up made, and
+   * undefined for any other. Waits for the sign-up's create call when the
+   * email matches, since an account that already has the typed email can
+   * sign in in another tab while the call that Firebase will refuse for that
+   * very email is out; told apart by email alone, it took the typed name, on
+   * the page and in a blank stored name. The sign-up's own account is
+   * reported as its call returns, so for it the wait is a microtask.
+   * @param {Object} user firebase.User being reported
+   * @returns {Promise<{email:string, displayName:string}|undefined>}
+   */
+  async function signUpSeedFor(user) {
+    const typed = { email: pendingSeed.email, displayName: pendingSeed.displayName };
+    const made = pendingSeed.made;
+    if (!(typed.email || typed.displayName) || !made) return undefined;
+    if (normalizeEmail(user.email) !== normalizeEmail(typed.email)) return undefined;
+    return (await made) === user.uid ? typed : undefined;
+  }
 
   /**
    * The body of firebaseSignUp, with pendingSeed already published.
@@ -818,7 +842,12 @@
    * @returns {Promise<Object>} the UserDoc
    */
   async function signUpWithSeed(email, password, displayName) {
-    const credential = await fbAuth().createUserWithEmailAndPassword(email, password);
+    const creating = fbAuth().createUserWithEmailAndPassword(email, password);
+    pendingSeed.made = creating.then(
+      function (made) { return made && made.user ? made.user.uid : null; },
+      function () { return null; }
+    );
+    const credential = await creating;
     const user = credential.user;
     startedUid = user ? user.uid : null;
     if (displayName && user && typeof user.updateProfile === 'function') {
@@ -1451,16 +1480,12 @@
         // Use the sign-up's own seed when one is in flight: this callback runs
         // before updateProfile lands, so the auth record's displayName is
         // still empty and creating the document from it would be wrong. Only
-        // for the sign-up's own account, told by the email it was made with:
-        // any other account reported meanwhile (signed in in another tab) was
-        // published under this page's typed email and name, its stored email
-        // was "corrected" to the typed one, and a brand-new one was created
-        // with both.
-        const ownSignUp = !!(pendingSeed.displayName || pendingSeed.email) &&
-          normalizeEmail(user.email) === normalizeEmail(pendingSeed.email);
-        const seed = ownSignUp
-          ? { email: pendingSeed.email, displayName: pendingSeed.displayName }
-          : undefined;
+        // for the account that sign-up made (signUpSeedFor): any other
+        // account reported meanwhile (signed in in another tab) was published
+        // under this page's typed email and name, its stored email was
+        // "corrected" to the typed one, and a brand-new one was created with
+        // both.
+        const seed = await signUpSeedFor(user);
         await adopt(accountFromFirebase(user), seed);
       } else {
         setSignedOut();
