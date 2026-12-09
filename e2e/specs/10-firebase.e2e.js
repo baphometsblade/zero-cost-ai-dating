@@ -759,6 +759,65 @@ module.exports = {
         !!resetSays.known && resetSays.unknown === resetSays.known && !/password/i.test(resetSays.unknown),
         JSON.stringify(resetSays));
 
+      // One press, one email. Holding a key makes the operating system send its
+      // keydown again, many times a second, with `repeat` set, and Chromium
+      // clicks a focused button again on every repeated Enter. Send reset link
+      // is disabled while its request is out, which drops the focus on <body>,
+      // and setBusy gives the focus back to it once the answer is in: the
+      // repeats then pressed it again, once for every answer, and Enter held
+      // for two seconds sent 43 reset emails on a desktop and 42 on a phone,
+      // where the focus left on <body> had let them press nothing. Here the
+      // key goes down on the button, the first press is let be answered, as
+      // the operating system waits before it repeats, and ten repeats follow
+      // on the button the focus is back on. The reset codes the Auth emulator
+      // has issued for the address are what is counted, and the repeats the
+      // page saw, so that a Playwright that stopped sending them could not
+      // pass this by sending none.
+      const resetCodes = async function (address) {
+        const answer = await emulator(AUTH, 'GET', '/emulator/v1/projects/' + PROJECT + '/oobCodes');
+        return ((answer.body && answer.body.oobCodes) || []).filter(function (code) {
+          return code.email === address && code.requestType === 'PASSWORD_RESET';
+        }).length;
+      };
+      const resetBusy = function () { return document.getElementById('reset-submit').hasAttribute('aria-busy'); };
+      const codesBefore = await resetCodes(email);
+      await page.click('#forgot-btn');
+      await page.fill('#input-reset-email', email);
+      await page.evaluate(function () {
+        window.__e2eRepeats = 0;
+        window.addEventListener('keydown', function (event) { if (event.repeat) window.__e2eRepeats += 1; }, true);
+      });
+      await page.focus('#reset-submit');
+      await page.keyboard.down('Enter');
+      const resetAnswered = await page.waitForFunction(function () {
+        const box = document.getElementById('auth-alert');
+        return !document.getElementById('reset-submit').hasAttribute('aria-busy') &&
+          !!box && !box.classList.contains('hidden') && box.textContent.trim().length > 0;
+      }, null, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+      await page.evaluate(function () {
+        return new Promise(function (resolve) { requestAnimationFrame(function () { requestAnimationFrame(resolve); }); });
+      });
+      const resetFocusBack = await page.evaluate(function () {
+        return document.activeElement === document.getElementById('reset-submit');
+      });
+      for (let i = 0; i < 10; i += 1) await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+      // Whatever the repeats pressed is let be answered before the count.
+      await page.waitForFunction(function () { return !document.getElementById('reset-submit').hasAttribute('aria-busy'); },
+        null, { timeout: 10000 }).catch(function () {});
+      const resetHeld = {
+        answered: resetAnswered,
+        focusBack: resetFocusBack,
+        busyNow: await page.evaluate(resetBusy),
+        repeats: await page.evaluate(function () { return window.__e2eRepeats; }),
+        emails: (await resetCodes(email)) - codesBefore
+      };
+      await page.click('#reset-back');
+      t.check('and Enter held on Send reset link sends one reset email, its repeats pressing nothing once the focus is back on it',
+        resetHeld.answered && resetHeld.focusBack && resetHeld.repeats === 10 && resetHeld.emails === 1,
+        (resetHeld.answered && resetHeld.focusBack ? '' : 'the first press was not answered with the focus back on the button, so this tested nothing — ') +
+          JSON.stringify(resetHeld));
+
       // A sign-in in flight owns the form. The request is held at the network
       // until "Create account" has been clicked, then answered (wrong password,
       // so it fails). The tabs used to stay live: the view switched under the
