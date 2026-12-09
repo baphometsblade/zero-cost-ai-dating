@@ -612,6 +612,57 @@ test('listCandidates leaves eligibility filtering to the engine, which hard-fail
   assert.equal(fails['age-user'], 'age');
 });
 
+test('listCandidates gives the places at its limit to people in reach before people out of it', async function () {
+  await resetWorld();
+  // The Firestore walk's measurement, through this adapter: a viewer in
+  // Portland with a 50 km limit, sixty people in New York active more recently
+  // than five in Portland. The cut at the limit went to the sixty, and the deck
+  // the engine ranked from them held nobody from Portland.
+  await store.updateUser(YOU, { preferences: { maxDistanceKm: 50 } });
+  const now = Date.now();
+  const activeAt = {};
+  async function person(uid, location, minutesAgo) {
+    await store.createUser(uid, {
+      profileComplete: true,
+      profile: { age: 30, gender: 'man', location: location },
+      preferences: { interestedIn: ['woman'], maxDistanceKm: 500 }
+    });
+    activeAt[uid] = new Date(now - minutesAgo * 60000).toISOString();
+  }
+  const far = [];
+  const near = [];
+  for (let i = 0; i < 60; i += 1) {
+    far.push('far-' + i);
+    await person('far-' + i, { label: 'New York, NY', lat: 40.71, lng: -74.01 }, i);
+  }
+  for (let i = 0; i < 5; i += 1) {
+    near.push('near-' + i);
+    await person('near-' + i, { label: 'Portland, OR', lat: 45.52, lng: -122.68 }, 3 * 24 * 60 + i);
+  }
+  // createUser stamps everybody as active now; the order is the point here.
+  const users = raw(KEYS.users);
+  Object.keys(activeAt).forEach(function (uid) { users[uid].lastActiveAt = activeAt[uid]; });
+  writeRaw(KEYS.users, users);
+
+  const deck = await store.listCandidates(YOU, { limit: 60 });
+  const uids = deck.map(function (u) { return u.uid; });
+  assert.equal(deck.length, 60, 'the limit still caps the page');
+  near.forEach(function (uid) { assert.notEqual(uids.indexOf(uid), -1, uid + ' is in reach and has a place'); });
+  for (let i = 1; i < deck.length; i += 1) {
+    assert.ok(Date.parse(deck[i].lastActiveAt) <= Date.parse(deck[i - 1].lastActiveAt), 'activity sort holds');
+  }
+  const ranked = M.rankCandidates(await store.getUser(YOU), deck, { now: new Date().toISOString() })
+    .map(function (result) { return result.uid; });
+  near.forEach(function (uid) { assert.notEqual(ranked.indexOf(uid), -1, uid + ' reaches the ranked deck'); });
+
+  // Nobody is dropped here, only placed behind: with room for everyone, the
+  // sixty come back too, for the engine to rule out.
+  const all = (await store.listCandidates(YOU, { limit: 500 })).map(function (u) { return u.uid; });
+  far.concat(near).forEach(function (uid) {
+    assert.notEqual(all.indexOf(uid), -1, uid + ' still passes through while there is room');
+  });
+});
+
 test('getLikesReceived lists unanswered inbound likes and drops answered or blocked ones', async function () {
   await resetWorld();
   const likers = await store.getLikesReceived(YOU);

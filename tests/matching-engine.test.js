@@ -240,6 +240,35 @@
     assert.equal(M.scoreCandidate(anywhereMe, tightThem, OPTS).hardFail, 'distance');
   });
 
+  test('tooFar gives the distance filter\'s verdict, which the store\'s candidate walk acts on', function () {
+    // The walk drops whoever tooFar names before they can take one of the
+    // deck's places, so a tooFar stricter than scoreCandidate would hide people
+    // the deck would show. Each case above, and the two that pass, answered
+    // both ways.
+    const seattle = { label: 'Seattle', lat: 47.6062, lng: -122.3321 };
+    const anywhereMe = clone(ALEX);
+    anywhereMe.preferences.maxDistanceKm = 500;
+    const farAway = clone(RILEY);
+    farAway.profile.location = seattle;
+    const anywhereThem = clone(farAway);
+    anywhereThem.preferences.maxDistanceKm = 500;
+    const tightThem = clone(farAway);
+    tightThem.preferences.maxDistanceKm = 20;
+    const nowhere = clone(RILEY);
+    nowhere.profile.location = null;
+    [
+      { me: ALEX, them: farAway, far: true, why: 'past my limit' },
+      { me: anywhereMe, them: anywhereThem, far: false, why: '"anywhere" on both sides' },
+      { me: anywhereMe, them: farAway, far: true, why: 'one tight limit' },
+      { me: anywhereMe, them: tightThem, far: true, why: 'their own tighter limit' },
+      { me: ALEX, them: RILEY, far: false, why: 'the same city' },
+      { me: ALEX, them: nowhere, far: false, why: 'no location' }
+    ].forEach(function (pair) {
+      assert.equal(M.tooFar(pair.me, pair.them), pair.far, pair.why);
+      assert.equal(M.scoreCandidate(pair.me, pair.them, OPTS).hardFail === 'distance', pair.far, pair.why);
+    });
+  });
+
   test('hard filters are applied in the documented order', function () {
     const both = clone(RILEY);
     both.blocked = ['alex'];

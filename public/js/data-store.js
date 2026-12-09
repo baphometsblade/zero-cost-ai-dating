@@ -1284,10 +1284,23 @@
         if (candidate.blocked.indexOf(uid) !== -1) return;
         out.push(candidate);
       });
-      out.sort(function (a, b) {
+      const newestFirst = function (a, b) {
         return (Date.parse(b.lastActiveAt || 0) || 0) - (Date.parse(a.lastActiveAt || 0) || 0);
+      };
+      // The cut at `limit` is the deck's places, as the Firestore walk's is, and
+      // it went the same way: to the newest, whatever the engine would do with
+      // them. Given the walk's population, sixty people in New York newer than
+      // five in Portland, it returned the sixty, and the deck the engine ranked
+      // from them was empty. Everyone `takesPlace` refuses still comes back while
+      // there is room, because this adapter leaves eligibility to the engine
+      // (tests/data-store.test.js holds it to that), but behind everyone it
+      // accepts, so never in one of their places.
+      const placed = [];
+      const behind = [];
+      out.sort(newestFirst).forEach(function (candidate) {
+        (!me || takesPlace(me, candidate) ? placed : behind).push(candidate);
       });
-      return out.slice(0, limit);
+      return placed.concat(behind).slice(0, limit).sort(newestFirst);
     },
 
     async getSwipes(uid) {
@@ -1811,6 +1824,36 @@
       return true;
     }
     return open(a, b) && open(b, a);
+  }
+
+  /**
+   * Whether a candidate may take one of the deck's places: they pass the
+   * mutual gender/age filter above, and the engine's distance filter does not
+   * drop them.
+   *
+   * Distance used to stay with the engine, and it was the one filter the deck
+   * could not leave there: both adapters stop at `limit` candidates, and the
+   * engine drops a hard fail without anything taking its place. So the places
+   * went to whoever was newest, near or far. Measured against the emulator
+   * under the real rules: a viewer in Portland with a 50 km limit, sixty
+   * eligible people in New York active more recently than five in Portland.
+   * The walk returned the sixty, the engine dropped all sixty, and the deck
+   * said "You have seen every profile that fits your filters" while the five
+   * were on the page it had just read. "Check again" returned the same sixty,
+   * because nobody hidden this way is ever swiped.
+   *
+   * The engine is asked, rather than copied here as the gender/age filter is,
+   * so the two cannot disagree about who is too far. Without it, distance stays
+   * with the engine as it did before; dashboard.js, the one caller of
+   * `listCandidates`, does not start without it.
+   * @param {Object} me the viewer
+   * @param {Object} candidate the person considered
+   * @returns {boolean} true when neither filter rules them out
+   */
+  function takesPlace(me, candidate) {
+    if (!mutuallyEligible(me, candidate)) return false;
+    const engine = ZC.matching;
+    return !(engine && typeof engine.tooFar === 'function' && engine.tooFar(me, candidate));
   }
 
   /**
@@ -2587,8 +2630,11 @@
    *
    * `listCandidates` used to read the whole history too, and this comment used
    * to defend it — "it cannot do that one id at a time". It can, and it now
-   * does: `alreadySwiped` asks by derived key, ten at a time, so the deck's bill
-   * stopped growing with the history behind it as well.
+   * does: `alreadySwiped` asks by derived key, ten at a time, so the deck no
+   * longer reads the history behind it. Not that its bill stopped growing, as
+   * this said: a swipe on somebody still among the newest is found, and billed,
+   * again on every load, and that is where a deck's swipes land
+   * (`store-tests/specs/18-deck-cost.store.js` measures it).
    *
    * And so does this, which that paragraph used to imply and the code did not:
    * it went on asking one `get` per liker after the deck had moved to batches.
@@ -3125,11 +3171,11 @@
       const me = await firestoreAdapter.getUser(uid);
       const myBlocks = me ? me.blocked : [];
 
-      // Everyone recently active can be ineligible (already swiped, or failing
-      // the mutual filters), so a single newest-first slice would eventually
-      // report an empty deck while older eligible profiles still exist. Walk
-      // the collection with a cursor until the deck is full, the collection is
-      // exhausted, or a hard scan cap is hit.
+      // Everyone recently active can be ineligible (already swiped, failing
+      // the mutual filters, or out of reach), so a single newest-first slice
+      // would eventually report an empty deck while older eligible profiles
+      // still exist. Walk the collection with a cursor until the deck is full,
+      // the collection is exhausted, or a hard scan cap is hit.
       const out = [];
       const seen = {};
       let cursor = null;
@@ -3200,9 +3246,10 @@
           const candidate = docToUser(doc);
           if (!candidate) return;
           // Cheap mutual gender/age pre-filters (same semantics as the
-          // engine's hard filters) so ineligible profiles do not use up the
-          // page budget; distance and the rest stay with the engine.
-          if (me && !mutuallyEligible(me, candidate)) return;
+          // engine's hard filters) and the engine's own distance filter, so
+          // ineligible profiles do not use up the page budget or the deck's
+          // places; the rest stay with the engine. See `takesPlace`.
+          if (me && !takesPlace(me, candidate)) return;
           shortlist.push(candidate);
         });
 
