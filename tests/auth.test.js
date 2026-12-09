@@ -698,6 +698,24 @@ test('a refresh still out when the account signs out, or another signs in, publi
     await before;
     assert.equal(auth.doc, fresh, 'the copy the sign-in read stays published');
     assert.deepEqual(heard, [], 'and the older one is not handed to the page');
+
+    // From this account straight to another and back, with no sign-out in
+    // between: the read still out was of the first session, older than the
+    // copy the sign-in back read.
+    holdNext();
+    const across = auth.refresh();
+    const left2 = auth.doc;
+    const third = await auth.signUp('a.third@example.com', 'long enough', 'A Third');
+    assert.equal(third.ok, true);
+    assert.notEqual(auth.current.uid, DEMO_UID);
+    await auth.signInAsDemoUser();
+    const back = auth.doc;
+    assert.equal(auth.current.uid, DEMO_UID);
+    heard.length = 0;
+    release(Object.assign({}, left2, { plan: 'stale' }));
+    await across;
+    assert.equal(auth.doc, back, 'the copy the sign-in back read stays published');
+    assert.deepEqual(heard, [], 'and the older one is not handed to the page');
   } finally {
     store.getUser = real;
     stop();

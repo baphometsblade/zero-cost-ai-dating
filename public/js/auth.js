@@ -303,8 +303,8 @@
   /* Refreshes in the order they were asked for. Each takes the next number
      as it starts its read, and it publishes only if no refresh asked for
      after it has published already: `refreshFloor` is the number of the last
-     one that did. A sign-out raises it past every refresh still out, whose
-     reads were of the session that ended. */
+     one that did. A sign-out, or another account's sign-in, raises it past
+     every refresh still out, whose reads were of the session that ended. */
   let refreshesAsked = 0;
   let refreshFloor = 0;
 
@@ -435,6 +435,13 @@
    * @returns {Object|null} the doc, for chaining
    */
   function setSignedIn(account, doc) {
+    // Another account's session: every refresh still out read the one before
+    // it. From one account straight to another and back, a read of the first
+    // session passed the account check again and was published over the copy
+    // the sign-in back had read. The same account adopted again (the sign-up's
+    // second adoption, a re-read replacing an unread stand-in) leaves the
+    // floor alone, so a refresh asked for meanwhile can still publish.
+    if (!api.current || api.current.uid !== account.uid) refreshFloor = refreshesAsked;
     api.current = {
       uid: account.uid,
       email: account.email || '',
