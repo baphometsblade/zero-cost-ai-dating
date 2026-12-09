@@ -258,9 +258,9 @@ page saved with a two-digit year, before it refused one (the date box holds 06/1
 `0090-06-15`), is read as 1990 by that touch and by every read, as the page read it when it
 saved it, so its age goes on following its birthdays until the owner types the year in full;
 the editor asks for that under the box as soon as it opens. Read that way `0000` to `0008`
-pass 120, an age the rules refuse on every write of the document, so past 120 the stored age
-stands (`ageFromStoredBirthdate` in `public/js/data-store.js`,
-`store-tests/specs/06-projection-order.store.js`). Email,
+are 1900 to 1908, and their birthdays take them past 120, an age the rules refuse on every
+write of the document, so past 120 the stored age stands (`ageFromStoredBirthdate` in
+`public/js/data-store.js`, `store-tests/specs/06-projection-order.store.js`). Email,
 birthdate, block lists, usage counters and learned affinities never leave the private
 document, and the rules close the projection's key list with `hasOnly` so a tampered client
 cannot widen it.

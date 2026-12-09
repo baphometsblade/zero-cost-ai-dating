@@ -271,13 +271,24 @@ module.exports = {
     /* ---- a birthdate typed with a two-digit year ---- */
 
     // Typed as month, day and a two-digit year, the way a date is written by
-    // hand, the box holds year 0007, not 2007. The browser flags that as under
-    // the box's min, and this form is novalidate. The Date constructor reads a
-    // year from 0 to 99 as 1900 to 1999, so the page took it for 1907: "119
-    // years old" on the card, inside the 18-to-120 check, saved and published.
-    // No age range anyone can set reaches 119, so the deck emptied and the
-    // account left everyone else's. The year is that of someone 19 this year,
-    // which read as 19xx is 119 in every year of this century.
+    // hand, the box holds year 00YY, not 20YY (0007, not 2007, in 2026). The
+    // browser flags that as under the box's min, and this form is novalidate.
+    // The Date constructor reads a year from 0 to 99 as 1900 to 1999, so the
+    // page took it for 19YY: "119 years old" on the card, inside the
+    // 18-to-120 check, saved and published. No age range anyone can set
+    // reaches 119, so the deck emptied and the account left everyone else's.
+    // The year is that of someone 19 this year, which read as 19xx is 119 in
+    // every year of this century. The keys fill the box's fields in the order
+    // the browser lays them out, and month and day are both 01, so either
+    // order of those two takes them, but the year has to come last, as it
+    // does in the en-US layout the browser has here. The headless shell lays
+    // the box out in its own language, which it takes from LANG and LANGUAGE
+    // in the environment the run starts it in, not from --lang or a context's
+    // locale (measured with Chromium 158): started with them set to Japanese,
+    // Swedish or Chinese, it puts the year first, the first four keys fill
+    // the year (0101-07-19), the box holds no two-digit year, and the check
+    // below fails saying it tested nothing. German, day first, takes the keys
+    // as en-US does.
     const shortYear = String((new Date().getFullYear() - 19) % 100).padStart(2, '0');
     const storedBeforeShort = await page.evaluate(async function () {
       const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);

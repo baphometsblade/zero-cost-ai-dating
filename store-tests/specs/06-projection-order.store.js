@@ -44,8 +44,8 @@
    A birthdate the profile page saved with a two-digit year is the same
    invariant once more. The page read 0092 as 1992 and saved that age, so the
    store has to go on reading it that way, or the age of its last save stands
-   in every deck for good. But not past 120, where the rules would refuse every
-   later save of the account. */
+   in every deck until its owner types the year in full. But not past 120,
+   where the rules would refuse every later save of the account. */
 'use strict';
 
 const path = require('path');
@@ -279,7 +279,8 @@ module.exports = {
     // written, which gives no age, and the page refuses a year typed short. Read
     // that way in the store too, an account saved like this kept the age of its
     // last save, in its own reads and in every deck, because the touch sent none.
-    // 1992 is a leap year, so a run on 29 February names a date that exists.
+    // 1992 is a leap year, so a run thirty days after a 29 February, which
+    // names 02-29, names a date that exists.
     const short = 'projection-short-year';
     const monthDay = birthdayLastMonth(29).slice(4);
     const typedShort = '0092' + monthDay;

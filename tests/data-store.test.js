@@ -315,7 +315,8 @@ test('updateUser on a missing document starts from the signed-in account\'s iden
 // as 1900 to 1999, so it was saved with the age of a 1992 birth, and every read
 // derived that age again, a year more after each birthday. toDate now takes the
 // year as written, which gives no age, and normalizeUser then kept whatever age
-// the record held: the one from the year it was saved, for good.
+// the record held: the one from the year it was saved, until its owner typed the
+// year in full.
 test('a birthdate stored with a two-digit year is read as the page that saved it read it, up to 120', async function () {
   await resetWorld();
   const users = raw(KEYS.users);
