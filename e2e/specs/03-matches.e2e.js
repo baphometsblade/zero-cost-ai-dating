@@ -132,37 +132,15 @@ module.exports = {
     // box it was typed in stayed left-to-right. A name written the way the
     // seed writes its names, "נועה ל.", had its period drawn first. Each
     // word's place is measured with a DOM Range and read from the right, as
-    // its reader reads it, so this holds the order on screen and not an
-    // attribute. The box has no text to measure, so its computed direction is
-    // read instead: right-to-left while it holds the sentence, and the page's
-    // again once the send has emptied it. The card is the match's full card,
-    // with Devin given that name and bio through the store; they are put back
-    // before the sections after this one, which find his conversation by his
-    // name.
+    // its reader reads it (harness.drawnAsWritten), so this holds the order on
+    // screen and not an attribute. The box has no text to measure, so its
+    // computed direction is read instead: right-to-left while it holds the
+    // sentence, and the page's again once the send has emptied it. The card
+    // is the match's full card, with Devin given that name and bio through
+    // the store; they are put back before the sections after this one, which
+    // find his conversation by his name.
     const RTL_TEXT = 'אני אוהבת jazz וגם קפה!';
     const RTL_NAME = 'נועה ל.';
-    // In the page: the words of the first text under `node` in the order they
-    // were typed, and in the order a right-to-left reader meets them.
-    const readFromTheRight = function (node) {
-      const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode();
-      const words = [];
-      const pattern = /[^\s!?.]+|[!?.]/g;
-      let found;
-      while ((found = pattern.exec(text.data))) {
-        const range = document.createRange();
-        range.setStart(text, found.index);
-        range.setEnd(text, found.index + found[0].length);
-        const box = range.getBoundingClientRect();
-        words.push({ word: found[0], top: box.top, left: box.left });
-      }
-      const onScreen = words.slice().sort(function (a, b) {
-        return Math.abs(a.top - b.top) > 2 ? a.top - b.top : b.left - a.left;
-      });
-      return {
-        typed: words.map(function (w) { return w.word; }).join(' '),
-        read: onScreen.map(function (w) { return w.word; }).join(' ')
-      };
-    };
     const boxDirection = function () {
       return page.evaluate(function () { return getComputedStyle(document.getElementById('chat-input')).direction; });
     };
@@ -182,7 +160,7 @@ module.exports = {
           function (node) { return node.textContent === want; });
         bubbles[bubbles.length - 1].dataset.zcRtl = '1';
       }, RTL_TEXT);
-      rtlBubble = await page.$eval('#chat-log .msg-text[data-zc-rtl="1"]', readFromTheRight);
+      rtlBubble = await h.drawnAsWritten(page, '#chat-log .msg-text[data-zc-rtl="1"]', RTL_TEXT);
     }
     const devinWas = await page.evaluate(function () {
       return window.ZC.store.getUser('devin-alvarez').then(function (doc) {
@@ -200,8 +178,8 @@ module.exports = {
       await h.clickModalAction(page, 'View profile');
       await page.waitForSelector('.modal-backdrop .swipe-card .swipe-bio');
       rtlCard = {
-        name: await page.$eval('.modal-backdrop .swipe-card .swipe-name', readFromTheRight),
-        bio: await page.$eval('.modal-backdrop .swipe-card .swipe-bio', readFromTheRight)
+        name: await h.drawnAsWritten(page, '.modal-backdrop .swipe-card .swipe-name', RTL_NAME),
+        bio: await h.drawnAsWritten(page, '.modal-backdrop .swipe-card .swipe-bio', RTL_TEXT)
       };
       await h.clickModalAction(page, 'Close');
       await page.waitForSelector('.modal-backdrop', { state: 'detached' });
@@ -215,18 +193,55 @@ module.exports = {
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#chat:not(.hidden) #chat-log .msg');
     }
-    // The words measured have to be the ones written, or a node holding one
-    // word, or nothing but the age, would read the same from either side.
-    const fromTheRight = function (read, written) {
-      return !!read && read.typed === written.match(/[^\s!?.]+|[!?.]/g).join(' ') && read.read === read.typed;
+    const readsAsTyped = function (drawn) { return !!drawn && drawn.ok; };
+    const shown = function (drawn) {
+      return drawn && drawn.read.length ? JSON.stringify(drawn.read.join(' / ')) : 'not drawn';
     };
-    const shown = function (read) { return read ? JSON.stringify(read.read) : 'not drawn'; };
     t.check('right-to-left words are drawn in their own direction: in the box as they are typed, in the bubble, and as a name and a bio on a card',
-      typing === 'rtl' && emptied === 'ltr' && fromTheRight(rtlBubble, RTL_TEXT) &&
-        !!rtlCard && fromTheRight(rtlCard.name, RTL_NAME) && fromTheRight(rtlCard.bio, RTL_TEXT),
+      typing === 'rtl' && emptied === 'ltr' && readsAsTyped(rtlBubble) &&
+        !!rtlCard && readsAsTyped(rtlCard.name) && readsAsTyped(rtlCard.bio),
       'box ' + typing + ', ' + emptied + ' once sent; read from the right: bubble ' + shown(rtlBubble) +
         ', name ' + shown(rtlCard && rtlCard.name) + ', bio ' + shown(rtlCard && rtlCard.bio) +
         (rtlCard && rtlCard.error ? '; ' + rtlCard.error : ''));
+
+    /* ---- each line of a message in its own direction ---- */
+
+    // A message keeps its line breaks, and the box lays out each of its lines
+    // in its own direction: the browser's stylesheet gives a textarea with
+    // dir="auto" `unicode-bidi: plaintext`. The bubble, with dir="auto" alone,
+    // took its first line's direction for every line: under "שלום!", "See you
+    // at the cafe, ok?" had its "?" first, at its left edge, and under "Hi
+    // Devin!" the Hebrew sentence read from its last clause, where the box had
+    // laid out both lines of each message the way they were typed. With no
+    // direction of its own, the bubble got the English line right and the
+    // Hebrew one wrong, in either order. Each line is read from the side its
+    // own first letter starts it on.
+    const TWO_LINES = ['שלום!\nSee you at the cafe, ok?', 'Hi Devin!\n' + RTL_TEXT];
+    const twoLines = [];
+    for (let i = 0; i < TWO_LINES.length; i += 1) {
+      await page.fill('#chat-input', TWO_LINES[i]);
+      await page.click('#chat-send');
+      const sent = await page.waitForFunction(function (want) {
+        return Array.prototype.some.call(document.querySelectorAll('#chat-log .msg-me .msg-text'), function (node) {
+          return node.textContent === want;
+        });
+      }, TWO_LINES[i], { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      let drawn = null;
+      if (sent) {
+        await page.evaluate(function (want) {
+          const bubbles = Array.prototype.filter.call(document.querySelectorAll('#chat-log .msg-me .msg-text'),
+            function (node) { return node.textContent === want.text; });
+          bubbles[bubbles.length - 1].dataset.zcLines = String(want.index);
+        }, { text: TWO_LINES[i], index: i });
+        drawn = await h.drawnAsWritten(page, '#chat-log .msg-text[data-zc-lines="' + i + '"]', TWO_LINES[i]);
+      }
+      twoLines.push(drawn);
+    }
+    t.check('a message of two lines, one in each direction, has each line drawn in its own direction in its bubble',
+      twoLines.every(readsAsTyped),
+      'each line read from its own side: ' + twoLines.map(function (drawn) {
+        return drawn && drawn.read.length ? JSON.stringify(drawn.read) : 'not drawn';
+      }).join(', '));
 
     /* ---- Escape on a dialog belongs to the dialog ---- */
 

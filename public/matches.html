@@ -151,9 +151,11 @@
             <!-- Messages, oldest first, with day separators between them. -->
             <div class="chat-log" id="chat-log" role="log" aria-label="Messages" tabindex="0"></div>
 
-            <!-- dir="auto": the box takes the direction of what is typed in it, so a
-                 right-to-left message is laid out as its bubble will be (see buildMessage
-                 in js/matches.js). Empty, it keeps the page's direction. -->
+            <!-- dir="auto": the box takes the direction of what is typed in it, and the
+                 browser's stylesheet gives a textarea with dir="auto"
+                 `unicode-bidi: plaintext`, so each line of it takes its own. The bubble
+                 is given the same two (see buildMessage in js/matches.js), so a message is
+                 laid out there as it was here. Empty, it keeps the page's direction. -->
             <form class="chat-form" id="chat-form" novalidate>
               <label class="sr-only" for="chat-input">Write a message</label>
               <textarea class="chat-input" id="chat-input" name="message" rows="1" maxlength="1000"
