@@ -486,6 +486,142 @@ module.exports = {
       JSON.stringify(Object.assign({ droppedOnBodyAtOnce: droppedAtOnce }, spentAgain)));
     await h.closeBurst(page);
 
+    // The same pay-back serves three more presses that disable the button
+    // pressed: the day's last like from Like, a rewind that empties the
+    // history from Rewind, and a pass on the last card from Pass, which
+    // leaves no card for the focus to go to, only the empty deck's own
+    // controls. Each lost the focus under the old guard the same way. In a
+    // session of its own, because they spend this page's likes, change its
+    // plan and pass every card in its deck; and the focus is read two frames
+    // after the deck has moved, by which time Chromium has dropped a focus
+    // nobody paid back.
+    const own = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = own.page;
+      await h.signIn(p, ctx.base);
+      const mine = await p.evaluate(function () { return window.ZC.auth.current.uid; });
+      const onTopUid = function () {
+        return p.evaluate(function () {
+          const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+          return card ? card.dataset.uid : '';
+        });
+      };
+      /**
+       * Press a deck button from the keyboard, the press disabling that same
+       * button, and say where the focus is once the card on top has changed
+       * (or gone) and two frames have passed.
+       * @param {string} selector the button
+       * @returns {Promise<Object>} what was pressed and where the focus is
+       */
+      const pressDisabling = async function (selector) {
+        const before = await onTopUid();
+        await p.focus(selector);
+        const ready = await p.evaluate(function (sel) {
+          const button = document.querySelector(sel);
+          return !button.disabled && document.activeElement === button;
+        }, selector);
+        await p.keyboard.press('Enter');
+        const moved = await p.waitForFunction(function (uid) {
+          const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+          return (card ? card.dataset.uid : '') !== uid;
+        }, before, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        await p.evaluate(function () {
+          return new Promise(function (resolve) {
+            requestAnimationFrame(function () { requestAnimationFrame(function () { resolve(); }); });
+          });
+        });
+        return Object.assign({ pressedFromAnEnabledButton: ready, deckMoved: moved, left: before }, await p.evaluate(function (sel) {
+          const stack = document.getElementById('deck-stack');
+          const card = stack.querySelector('.swipe-card:not([data-exiting])');
+          const active = document.activeElement;
+          return {
+            disabled: document.querySelector(sel).disabled,
+            onTop: card ? card.dataset.uid : '',
+            onTopCard: !!card && active === card,
+            inDeck: !!active && active !== document.body && stack.contains(active) && !active.disabled,
+            active: !active || active === document.body ? 'BODY' : active.tagName + (active.id ? '#' + active.id : '') +
+              (active.textContent ? ' "' + active.textContent.trim().slice(0, 30) + '"' : ''),
+            burst: !!document.querySelector('.match-burst')
+          };
+        }, selector));
+      };
+      const reload = async function (hint) {
+        await p.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#deck-stack .swipe-card');
+        await p.waitForFunction(function (want) {
+          return new RegExp(want).test((document.getElementById('usage-hint') || {}).textContent || '');
+        }, hint, { timeout: 5000 }).catch(function () {});
+      };
+
+      // The day's last like. Liking someone who has already liked this
+      // account raises the match overlay, which takes the focus for itself,
+      // so the card on top is one of the others first.
+      await p.evaluate(function (uid) {
+        const store = window.ZC.store;
+        return Promise.all([store.canSpend(uid, 'likes'), store.getUsage(uid)]).then(function (got) {
+          const usage = got[1];
+          return store.updateUser(uid, {
+            usage: { date: usage.date, likes: got[0].limit - 1, superLikes: usage.superLikes, rewinds: usage.rewinds }
+          });
+        });
+      }, mine);
+      await reload('^1 of \\d+ likes left today');
+      const likers = await p.evaluate(function (uid) {
+        return window.ZC.store.getLikesReceived(uid).then(function (list) {
+          return list.map(function (doc) { return doc.uid; });
+        });
+      }, mine);
+      for (let i = 0; i < 10 && likers.indexOf(await onTopUid()) !== -1; i += 1) {
+        await h.pressDeckKey(p, 'ArrowLeft', await h.topCardName(p));
+      }
+      const lastLike = await pressDisabling('#btn-like');
+      t.check('spending the day\'s last like from its button leaves the focus on the next card, not on the document',
+        lastLike.pressedFromAnEnabledButton && lastLike.deckMoved && lastLike.disabled && lastLike.onTopCard && !lastLike.burst,
+        JSON.stringify(lastLike));
+      await h.closeBurst(p);
+
+      // A rewind that empties the history: one pass, then Rewind, on the
+      // plan whose rewinds go through.
+      await p.evaluate(function (uid) {
+        return window.ZC.store.updateUser(uid, { plan: 'premium', planSince: new Date().toISOString() });
+      }, mine);
+      await reload('· Premium$');
+      const passed = await onTopUid();
+      await h.pressDeckKey(p, 'ArrowLeft', await h.topCardName(p));
+      const rewound = await pressDisabling('#btn-rewind');
+      t.check('and so does a rewind that empties the history, from the Rewind button, onto the card it brings back',
+        rewound.pressedFromAnEnabledButton && rewound.deckMoved && rewound.disabled && rewound.onTopCard &&
+          rewound.onTop === passed,
+        JSON.stringify(Object.assign({ passed: passed }, rewound)));
+
+      // A pass on the last card. Every other profile the store would deal
+      // this account is passed in the store first, so the deck loads with
+      // the card it shows on top and nothing behind it.
+      const keep = await onTopUid();
+      await p.evaluate(function (args) {
+        const store = window.ZC.store;
+        return store.listCandidates(args.uid, { limit: 200 }).then(function (list) {
+          return list.reduce(function (chain, doc) {
+            if (doc.uid === args.keep) return chain;
+            return chain.then(function () { return store.recordSwipe(args.uid, doc.uid, 'pass'); });
+          }, Promise.resolve());
+        });
+      }, { uid: mine, keep: keep });
+      await reload('· Premium$');
+      const alone = await p.evaluate(function () {
+        return document.querySelectorAll('#deck-stack .swipe-card').length;
+      });
+      const lastPass = await pressDisabling('#btn-pass');
+      t.check('and so does a pass on the last card, from the Pass button, onto the empty deck\'s own controls',
+        alone === 1 && lastPass.left === keep && lastPass.pressedFromAnEnabledButton && lastPass.deckMoved &&
+          lastPass.disabled && lastPass.onTop === '' && lastPass.inDeck,
+        JSON.stringify(Object.assign({ cardsBefore: alone }, lastPass)));
+      t.check('and the session that pressed them logs no errors', own.errors.length === 0,
+        own.errors.slice(0, 3).join(' | '));
+    } finally {
+      await own.context.close();
+    }
+
     // Retry rebuilds the deck from nothing, and on the way it shows a skeleton
     // with no control in it: the button that had the focus is gone, and the
     // render that brought the cards back did not know anybody had been there.
