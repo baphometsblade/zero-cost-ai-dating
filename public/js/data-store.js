@@ -5021,10 +5021,16 @@
      * same snapshot of the counters, so they cannot disagree about what day it
      * is or how many likes are left the way three separate reads racing a swipe
      * could.
+     *
+     * With `learning`, the same read also hands back the account's stored
+     * affinity table, for the deck to build a swipe's learning on: the copy
+     * it loaded with is behind whatever another tab or device has saved since.
      * @param {string} uid user id
-     * @returns {Promise<Object>} `{likes, superLikes, rewinds}`, each a canSpend answer
+     * @param {{learning?:boolean}} [options] also return the stored table
+     * @returns {Promise<Object>} `{likes, superLikes, rewinds}`, each a canSpend
+     *   answer, and `learning` (the table, or null without an account) when asked
      */
-    async canSpendAll(uid) {
+    async canSpendAll(uid, options) {
       await ready;
       const user = uid ? await adapter.getUser(uid) : null;
       const usage = await usageFromUser(uid, user);
@@ -5032,6 +5038,7 @@
       Object.keys(LIMIT_FIELDS).forEach(function (field) {
         out[field] = spendAnswer(user, usage, field);
       });
+      if (options && options.learning) out.learning = user && user.learning ? cloneDeep(user.learning) : null;
       return out;
     },
 

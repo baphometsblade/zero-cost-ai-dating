@@ -718,6 +718,14 @@ bump's own transaction on the same document, so one of the two came back `FAILED
 on every single like; the SDK replayed it and the data was always right, which is why it went
 unnoticed. `saveLearning` is one field write, no read, nothing to lose.
 
+What it writes is built on the table as stored, not on the copy the page loaded with. The deck
+re-reads `users/{uid}` after every swipe for its budgets anyway (`canSpendAll`), so that read now
+comes before the learning save, with `{ learning: true }` asking it to hand the stored table back
+too, and the swipe is folded into that. Built on the loaded copy, a deck opened before another
+tab's or device's swipes saved over them: their likes and interest updates were gone on its next
+swipe. The cost is unchanged, one read and one write a swipe. Two saves landing in the moment
+between one deck's read and its write can still lose one of them.
+
 Weights, component formulas and the reason thresholds are documented in the
 [README](../README.md#how-the-matching-engine-works).
 
