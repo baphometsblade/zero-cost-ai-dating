@@ -1154,6 +1154,163 @@ module.exports = {
         page.off('dialog', recordDialog);
       }
 
+      /* ---- a report sent with no connection ---- */
+
+      // A report is held like a message: with no connection the SDK keeps the
+      // write in the page's memory until the server takes it. Measured against
+      // the emulators before the page said anything about it, with the browser
+      // offline: Send report closed its dialog, and then nothing on the page
+      // changed for as long as the connection was gone, 40 seconds in one run,
+      // with no toast and no offer to block. Leaving asked nothing and threw the
+      // report away, and nothing ever said it had not been filed. A session of
+      // its own, with an account of its own in a conversation with the first
+      // candidate. The browser goes offline here, as a person's does, where the
+      // checks above use the SDK's own switch: the page hears the one and not
+      // the other, and what it says while a report waits rests on hearing it.
+      const reporterEmail = 'e2e-reporter-' + Date.now() + '@example.com';
+      const reporterMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: reporterEmail, password: password, returnSecureToken: true });
+      const reporter = { uid: reporterMade.body && reporterMade.body.localId, name: 'Rae Reporter', age: 32, gender: 'woman' };
+      const reportedWho = CANDIDATES[0];
+      const reportPair = [reporter.uid, reportedWho.uid].sort().join('_');
+      const reportPath = 'reports/' + reporter.uid + '_' + reportedWho.uid;
+      const THREAT = 'Answer me, or else.';
+      const REPORTED = 'Threats, twice tonight.';
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + reporter.uid, { fields: encodeFields(discoveryDoc(reporter)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + reporter.uid,
+        { fields: encodeFields(Object.assign(userDoc(reporter), { email: reporterEmail })) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + reportPair, { fields: encodeFields({
+        id: reportPair, users: [reporter.uid, reportedWho.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+        lastMessage: THREAT, lastMessageAt: '2026-08-02T00:00:01.000Z', unread: { [reporter.uid]: 0, [reportedWho.uid]: 0 }
+      }) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + reportPair + '/messages/m1', { fields: encodeFields({
+        id: 'm1', from: reportedWho.uid, text: THREAT, createdAt: '2026-08-02T00:00:01.000Z'
+      }) });
+      const reportThread = base + '/matches.html?m=' + encodeURIComponent(reportPair);
+      const reporting = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const rpage = reporting.page;
+      const threadOpen = function () {
+        return rpage.waitForFunction(function (want) {
+          return ((document.getElementById('chat-log') || {}).textContent || '').indexOf(want) !== -1;
+        }, THREAT);
+      };
+      // What the page shows: everything in the toast host, and the title of any
+      // dialog that is open.
+      const reportShown = function () {
+        return rpage.evaluate(function () {
+          const title = document.querySelector('.modal-backdrop .modal-title');
+          return {
+            toasts: Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+              return node.className.replace('toast toast-', '') + ': ' + node.textContent.trim();
+            }),
+            dialog: title ? title.textContent.trim() : ''
+          };
+        });
+      };
+      // Offline, until the SDK has heard it too: a read of a document nothing
+      // on the page holds then fails, where before it went to the server. Then
+      // ⋯, Report, a reason and a line of detail, and Send report, and as long
+      // as five seconds for the page to say anything: before it said anything
+      // about a held report, it never did.
+      const reportOffline = async function () {
+        await reporting.context.setOffline(true);
+        const heard = await rpage.evaluate(function () {
+          return window.ZC.firebase.db.collection('discovery').doc('e2e-held-by-nobody').get()
+            .then(function () { return 'answered'; }, function (err) { return String(err && err.code); });
+        });
+        await rpage.click('#chat-menu');
+        await h.clickModalAction(rpage, 'Report');
+        await rpage.waitForSelector('.modal-backdrop select.select');
+        await rpage.selectOption('.modal-backdrop select.select', 'harassment');
+        await rpage.fill('.modal-backdrop textarea.textarea', REPORTED);
+        await h.clickModalAction(rpage, 'Send report');
+        await rpage.waitForFunction(function () {
+          return Array.prototype.some.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+            return /waiting for the connection/.test(node.textContent || '');
+          });
+        }, null, { timeout: 5000 }).catch(function () {});
+        return Object.assign({ heard: heard, stored: !!(await readDoc(reportPath)) }, await reportShown());
+      };
+      const reportAsked = [];
+      const recordReportAsked = function (dialog) { reportAsked.push(dialog.type()); };
+      rpage.on('dialog', recordReportAsked);
+      let leftHeld = null;
+      let askedHeld = null;
+      let keptHeld = null;
+      let filedShown = null;
+      let filedDoc = null;
+      let askedFiled = null;
+      try {
+        await rpage.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + reportPair), { waitUntil: 'domcontentloaded' });
+        await rpage.waitForSelector('#auth-form');
+        await rpage.fill('#input-email', reporterEmail);
+        await rpage.fill('#input-password', password);
+        await rpage.click('#submit-btn');
+        await rpage.waitForURL(h.pageUrl('matches'));
+        await threadOpen();
+        reporting.expectNetworkErrors(true);
+        reporting.expectConsoleError(/Could not reach Cloud Firestore backend/);
+        try {
+          // Left with the report held. The session accepts the prompt, so the
+          // page goes, and the report with it, as it would for a person who
+          // chose to leave.
+          leftHeld = await reportOffline();
+          await rpage.goto('about:blank');
+          askedHeld = reportAsked.splice(0);
+          await reporting.context.setOffline(false);
+          // Sent again, and kept open until the connection is back.
+          await rpage.goto(reportThread, { waitUntil: 'domcontentloaded' });
+          await threadOpen();
+          keptHeld = await reportOffline();
+        } finally {
+          await reporting.context.setOffline(false);
+        }
+        // The block is offered once the filing has settled, whichever way.
+        await rpage.waitForSelector('.modal-backdrop .modal-title', { timeout: 15000 }).catch(function () {});
+        filedShown = await reportShown();
+        filedDoc = await readDoc(reportPath);
+        reporting.expectConsoleError(null);
+        reporting.expectNetworkErrors(false);
+        if (filedShown.dialog) {
+          await h.clickModalAction(rpage, 'Cancel');
+          await rpage.waitForSelector('.modal-backdrop', { state: 'detached' });
+        }
+        // Nothing is on its way now, so leaving does not ask.
+        await rpage.goto(reportThread, { waitUntil: 'domcontentloaded' });
+        await threadOpen();
+        askedFiled = reportAsked.splice(0);
+      } finally {
+        rpage.off('dialog', recordReportAsked);
+        // Off this spec's server before it stops: see the end of the spec.
+        await rpage.goto('about:blank').catch(function () {});
+        await reporting.context.close();
+      }
+      const waitingSaid = function (shown) {
+        return !!shown && shown.toasts.length === 1 && /^warn: You are offline\. /.test(shown.toasts[0]) &&
+          shown.toasts[0].indexOf('Your report about ' + reportedWho.name + ' is waiting for the connection') !== -1;
+      };
+      const briefly = function (shown) {
+        return !shown ? 'nothing read' : 'shown ' + JSON.stringify(shown.toasts.map(function (line) { return line.slice(0, 34); })) +
+          (shown.dialog ? ', dialog ' + JSON.stringify(shown.dialog) : '');
+      };
+      // Short, because the runner prints only the first 160 characters.
+      t.check('a report sent with no connection says it is waiting for the connection, and nothing says it was filed',
+        !!leftHeld && leftHeld.heard === 'unavailable' && waitingSaid(leftHeld) && leftHeld.dialog === '' && !leftHeld.stored,
+        !leftHeld ? 'never sent' : 'SDK offline: ' + leftHeld.heard + '; ' + briefly(leftHeld) + '; stored: ' + leftHeld.stored);
+      t.check('and kept open until the connection is back, it is filed, the notice goes, and the block is offered',
+        !!keptHeld && keptHeld.heard === 'unavailable' && !keptHeld.stored && !!filedShown &&
+          filedShown.toasts.length === 1 && filedShown.toasts[0] === 'success: Thanks — the report has been filed.' &&
+          filedShown.dialog === 'Block ' + reportedWho.name + '?' &&
+          !!filedDoc && filedDoc.reason === 'harassment' && filedDoc.details === REPORTED,
+        (keptHeld ? 'held: ' + !keptHeld.stored : 'never sent') + '; then ' + briefly(filedShown) +
+          '; stored: ' + (filedDoc ? filedDoc.reason + ' ' + JSON.stringify(filedDoc.details) : 'nothing'));
+      t.check('leaving with a report still on its way asks first, and leaving once it is filed does not',
+        JSON.stringify(askedHeld) === '["beforeunload"]' && JSON.stringify(askedFiled) === '[]',
+        JSON.stringify({ oneHeld: askedHeld, nonePending: askedFiled }));
+      t.check('and the reporting session logs nothing else', reporting.errors.length === 0,
+        reporting.errors.slice(0, 3).join(' | ') || 'nothing');
+
       /* ---- the finding ---- */
 
       // Run after everything that reads this account's document, because it

@@ -187,6 +187,43 @@ module.exports = {
     // No reload here: the block below navigates to matches.html itself, and a fresh
     // document is what drops the injected `reportUser` along with everything else.
 
+    /* ---- a report that settles while a message is still sending ---- */
+
+    // A message and a report each ask before the page is left while they are on
+    // their way, and in firebase mode with no connection both wait for it, so both
+    // can be out at once. Each adding and taking away the one listener for itself
+    // would let the report, settling first, take the question away from the
+    // message still sending, and leaving would lose the message without asking. In
+    // demo mode nothing waits, so the send is held at the facade, the seam the
+    // failure above is injected at, and the report still fails at once.
+    ctx.session.expectConsoleError(/Could not file the report/);
+    await page.evaluate(function () {
+      window.ZC.store.sendMessage = function () { return new Promise(function () {}); };
+    });
+    await page.fill('#chat-input', 'Still on its way.');
+    await page.click('#chat-send');
+    await page.waitForSelector('#chat-send[aria-busy="true"]');
+    await page.click('#chat-menu');
+    await h.clickModalAction(page, 'Report');
+    await page.waitForSelector('.modal-backdrop select.select');
+    await page.selectOption('.modal-backdrop select.select', { index: 1 });
+    await h.clickModalAction(page, 'Send report');
+    // The block is offered once the report has settled.
+    await page.waitForSelector('.modal-backdrop .modal-title');
+    await h.clickModalAction(page, 'Cancel');
+    await page.waitForSelector('.modal-backdrop', { state: 'detached' });
+    ctx.session.expectConsoleError(null);
+    const stillAsked = [];
+    const recordAsked = function (dialog) { stillAsked.push(dialog.type()); };
+    page.on('dialog', recordAsked);
+    try {
+      await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+    } finally {
+      page.off('dialog', recordAsked);
+    }
+    t.check('a report that settles while a message is still sending leaves the page asking before it is left',
+      stillAsked.length === 1 && stillAsked[0] === 'beforeunload', JSON.stringify(stillAsked));
+
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');

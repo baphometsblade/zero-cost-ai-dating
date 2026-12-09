@@ -908,6 +908,12 @@ These are real, and worth knowing before you show this to anyone:
   written for, never to whichever conversation is open: with another one open, they wait for
   theirs to be opened again on that page, and if theirs has ended the page says the message
   was not sent.
+
+  A report sent with no connection waits the same way, after its dialog has closed. While the
+  browser says it is offline the page says the report is waiting for the connection; leaving
+  asks first until the report is filed, with the same exceptions, and the offer to block comes
+  once it is. With the server out of reach and the browser saying it is online, nothing says
+  the report is waiting, though leaving still asks.
 - **An unsaved profile edit goes when the session does.** The profile editor asks before it is
   left with an edit unsaved, except when it leaves because the account signed out, here or in
   another tab, or another account signed in in another tab. The edit belonged to the account

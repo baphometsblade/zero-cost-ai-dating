@@ -91,6 +91,7 @@
     loading: true,
     error: null,
     sending: false,
+    asking: 0,           // sends and reports still on their way, each asking before the page is left (see startAsking)
     firstPaint: true,    // suppresses "new message" announcements on open
     gotFirst: false,     // whether the live list has delivered at least once
     ended: false,        // the open conversation was ended by the other side
@@ -1134,20 +1135,44 @@
    * The bubble says 'Sending…' meanwhile. The question lasts until the whole
    * send has finished, which is a little longer than the message: the
    * conversation's preview and the other side's unread count are written after
-   * it, and leaving in between loses those. Browsers show their own wording;
-   * all this can do is ask for the prompt.
+   * it, and leaving in between loses those. A report is held the same way, and
+   * asks the same question while it is (see reportUser). Browsers show their
+   * own wording; all this can do is ask for the prompt.
    *
-   * sendMessage adds it for the length of a send and takes it away after,
-   * because a page with a `beforeunload` listener is never kept in Firefox's
-   * back-forward cache, and this page is built to be restored from it (see the
-   * `pageshow` handler). The app leaving the page itself takes it away too
-   * (see the `zc:leaving` handler in `wire`).
+   * startAsking adds it for the length of a send or a report and stopAsking
+   * takes it away after, because a page with a `beforeunload` listener is
+   * never kept in Firefox's back-forward cache, and this page is built to be
+   * restored from it (see the `pageshow` handler). The app leaving the page
+   * itself takes it away too (see the `zc:leaving` handler in `wire`).
    * @param {BeforeUnloadEvent} event the page is about to be left
    * @returns {void}
    */
   function askBeforeLeaving(event) {
     event.preventDefault();
     event.returnValue = '';
+  }
+
+  /**
+   * Ask before the page is left from now until the matching stopAsking. A send
+   * and a report each ask, and both can be on their way at once: with no
+   * connection each waits for it while the page goes on being used. Each adding
+   * and taking away the one listener for itself would let whichever finished
+   * first take the question away from the other, so they are counted, and the
+   * listener goes with the last of them.
+   * @returns {void}
+   */
+  function startAsking() {
+    state.asking += 1;
+    window.addEventListener('beforeunload', askBeforeLeaving);
+  }
+
+  /**
+   * A send or a report that asked with startAsking has finished, whichever way.
+   * @returns {void}
+   */
+  function stopAsking() {
+    state.asking = Math.max(0, state.asking - 1);
+    if (!state.asking) window.removeEventListener('beforeunload', askBeforeLeaving);
   }
 
   /**
@@ -1231,7 +1256,7 @@
     if (!text) return;
 
     state.sending = true;
-    window.addEventListener('beforeunload', askBeforeLeaving);
+    startAsking();
     setComposer('');
     if (dom.send) {
       dom.send.disabled = true;
@@ -1252,7 +1277,7 @@
       giveBack(match, text);
     } finally {
       state.sending = false;
-      window.removeEventListener('beforeunload', askBeforeLeaving);
+      stopAsking();
       if (dom.send) dom.send.removeAttribute('aria-busy');
       syncComposer();
     }
@@ -1818,8 +1843,27 @@
     });
     if (choice !== 'send') return;
 
+    // The dialog has closed by now, and in firebase mode with no connection the
+    // filing does not settle: the SDK holds the write in this page's memory
+    // until the server takes it, as it does a message. Measured against the
+    // emulators with the browser offline, nothing on the page changed for as
+    // long as the connection was gone, 40 seconds in one run: no toast, no
+    // offer to block, nothing in the status line. Leaving asked nothing and
+    // threw the report away, and nothing ever said it had not been filed;
+    // staying, it was filed about 60 ms after the connection came back. So the
+    // report asks before the page is left for as long as it is on its way, as a
+    // held message does, and says what it is waiting for while the browser is
+    // offline. The browser's word is all the page has on the connection: with
+    // the server out of reach and the browser saying it is online, nothing is
+    // said, and leaving still asks.
+    startAsking();
     try {
-      const filed = await ZC.store.reportUser(state.me.uid, match.otherUid, select.value, details);
+      const filing = ZC.store.reportUser(state.me.uid, match.otherUid, select.value, details);
+      if (ZC.app && typeof ZC.app.whileOffline === 'function') {
+        ZC.app.whileOffline(filing, 'You are offline. Your report about ' + name +
+          ' is waiting for the connection to come back. Keep this page open until it is filed.');
+      }
+      const filed = await filing;
       toast(filed && filed.duplicate
         ? 'You already reported ' + name + ' — it is in the review queue.'
         : 'Thanks — the report has been filed.', 'success');
@@ -1833,6 +1877,8 @@
       // on a refused write too.
       console.error('[zc] Could not file the report.', err);
       toast('The report could not be filed, but you can still block them.', 'error');
+    } finally {
+      stopAsking();
     }
 
     // Most people who report also want distance; offer it without forcing it.
@@ -2182,8 +2228,11 @@
     // made as has gone, and with it signed out the SDK went on holding the
     // write even once the connection was back, so the send's `finally` did not
     // come to take the question away. It stopped both of those, and every
-    // later way off the page, with the conversation still on screen.
+    // later way off the page, with the conversation still on screen. A held
+    // report asks the same question for the same account, so it goes too, and
+    // so does the count of what was asking (see startAsking).
     window.addEventListener('zc:leaving', function () {
+      state.asking = 0;
       window.removeEventListener('beforeunload', askBeforeLeaving);
     });
 
