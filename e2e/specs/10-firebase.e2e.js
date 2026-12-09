@@ -641,6 +641,116 @@ module.exports = {
         });
       }, uid);
 
+      /* ---- two quick saves, the first one's commit lost on the way ---- */
+      // The SDK retries a transaction whose commit is lost after a backoff of
+      // a second or so, and the retry reads users/{uid} afresh. Two quick
+      // clicks with the first one's commit cut off in transit had that retry
+      // come after the second click's save had committed, and it put the
+      // first click's value back over it: the page went on showing the second
+      // click above a document holding the first. Each control is clicked
+      // twice on a Settings page loaded afresh, the commit carrying the first
+      // click is cut off at the network, and every save is let settle, the
+      // retry included, before the document and the page are read.
+      const COMMIT = function (url) { return url.pathname.endsWith('/documents:commit'); };
+      // The retry settles last: the second click's save first, then the first's.
+      const retriedLast = function (order) { return order.join(',') === '2 saved,1 saved'; };
+      const replayedClicks = async function (first, second, lostMarker) {
+        await page.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+        await settingsReady(page);
+        const commits = [];
+        let cut = function () {};
+        const cutOff = new Promise(function (resolve) { cut = resolve; });
+        const loseFirst = function (route) {
+          const lost = !commits.some(function (c) { return c.lost; }) &&
+            (route.request().postData() || '').indexOf(lostMarker) !== -1;
+          commits.push({ lost: lost });
+          if (!lost) return route.fallback();
+          cut();
+          return route.abort('internetdisconnected');
+        };
+        // Each save as the page's facade hands it back, in the order they settle.
+        await page.evaluate(function () {
+          const store = window.ZC.store;
+          const real = store.updateUser;
+          let started = 0;
+          window.__zcRealUpdateUser = real;
+          window.__e2eSettled = [];
+          store.updateUser = function () {
+            const n = (started += 1);
+            const saving = real.apply(store, arguments);
+            saving.then(function () { window.__e2eSettled.push(n + ' saved'); },
+              function (err) { window.__e2eSettled.push(n + ' ' + ((err && err.code) || 'failed')); });
+            return saving;
+          };
+        });
+        ctx.session.expectConsoleError(/net::ERR_INTERNET_DISCONNECTED/);
+        await page.route(COMMIT, loseFirst);
+        let wasCut = false;
+        let settled = false;
+        try {
+          await page.click(first);
+          wasCut = await Promise.race([
+            cutOff.then(function () { return true; }),
+            new Promise(function (resolve) { setTimeout(resolve, 5000, false); })
+          ]);
+          await page.click(second);
+          settled = await page.waitForFunction(function () { return window.__e2eSettled.length === 2; },
+            null, { timeout: 20000 }).then(function () { return true; }, function () { return false; });
+        } finally {
+          await page.unroute(COMMIT, loseFirst);
+          ctx.session.expectConsoleError(null);
+        }
+        const stored = await readDoc('users/' + uid);
+        // The page has taken up what is stored once its copy of the account
+        // carries the stored stamp, which the last save's own re-read brings.
+        await page.waitForFunction(function (stamp) {
+          const doc = window.ZC.auth.doc;
+          return !!doc && doc.updatedAt === stamp;
+        }, stored && stored.updatedAt, { timeout: 5000 }).catch(function () {});
+        const shown = await page.evaluate(function () {
+          const ticked = document.querySelector('#theme-group input[name="theme"]:checked');
+          window.ZC.store.updateUser = window.__zcRealUpdateUser;
+          return {
+            settled: window.__e2eSettled.slice(),
+            switchOn: document.getElementById('switch-notifications').checked,
+            radio: ticked ? ticked.value : null,
+            page: document.documentElement.getAttribute('data-theme') || 'system',
+            status: document.getElementById('appearance-status').textContent.trim()
+          };
+        });
+        return {
+          replayedLast: wasCut && settled && commits.length === 3 && retriedLast(shown.settled),
+          commits: commits.length,
+          stored: stored && stored.preferences,
+          shown: shown
+        };
+      };
+
+      const switched = await replayedClicks('label.switch:has(#switch-notifications)',
+        'label.switch:has(#switch-notifications)', '"notifications":{"booleanValue":false}');
+      t.check('two quick clicks of the notifications switch, the first one\'s commit lost on the way and replayed after the second: users/{uid} keeps the second, as the switch says',
+        switched.replayedLast && !!switched.stored && switched.stored.notifications === true &&
+          switched.shown.switchOn === true && switched.shown.status === 'In-app notifications on.',
+        (switched.replayedLast ? '' : 'the first click\'s save was not replayed after the second\'s, so this tested nothing — ') +
+          JSON.stringify({ commits: switched.commits, settled: switched.shown.settled,
+            stored: switched.stored && switched.stored.notifications, switchOn: switched.shown.switchOn,
+            status: switched.shown.status }));
+      const themed = await replayedClicks('label.chip[for="theme-dark"]', 'label.chip[for="theme-light"]',
+        '"theme":{"stringValue":"dark"}');
+      t.check('and the theme radios, dark then light, the same: light stays stored, as the page and its radios show',
+        themed.replayedLast && !!themed.stored && themed.stored.theme === 'light' &&
+          themed.shown.radio === 'light' && themed.shown.page === 'light' && themed.shown.status === 'Theme set to light.',
+        (themed.replayedLast ? '' : 'the first click\'s save was not replayed after the second\'s, so this tested nothing — ') +
+          JSON.stringify({ commits: themed.commits, settled: themed.shown.settled,
+            stored: themed.stored && themed.stored.theme, radio: themed.shown.radio, page: themed.shown.page,
+            status: themed.shown.status }));
+      // Back to the system theme, picked on the page so that what app.js
+      // remembers for the next page load goes back with it.
+      await page.click('label.chip[for="theme-system"]');
+      await awaitDoc('users/' + uid, function (doc) {
+        return doc.preferences && doc.preferences.theme === 'system';
+      });
+
       /* ---- out, and back in ---- */
       // Every header this page shows on the way in is recorded, for the check
       // after the auth gate below. The recorder stays for this page's later
