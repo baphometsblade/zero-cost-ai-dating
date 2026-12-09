@@ -1295,6 +1295,57 @@ module.exports = {
       ownAsked.length === 0 && h.pageUrl('index').test(signedOutTo),
       JSON.stringify({ asked: ownAsked, at: signedOutTo.replace(ctx.base, '') }));
 
+    /* ---- a demo reset reaches the tabs already open ---- */
+
+    // "Reset demo data" rebuilds the account from the seed and reloads the
+    // page it was pressed on. The other open tabs held their own copy of the
+    // account, so a plans page went on showing a Premium plan the reset had
+    // put back to the seed's Free. In a session of its own, because the
+    // reset wipes what this one has made.
+    const wiped = await h.openSession(ctx.session.context.browser(), ctx.viewport, { serviceWorkers: 'block' });
+    try {
+      const resetter = wiped.page;
+      await h.signIn(resetter, ctx.base);
+      await resetter.evaluate(function () {
+        return window.ZC.store.updateUser(window.ZC.auth.current.uid, {
+          plan: 'premium', planSince: new Date().toISOString()
+        });
+      });
+      const plansTab = wiped.watch(await wiped.context.newPage());
+      await plansTab.goto(ctx.base + '/subscription.html', { waitUntil: 'domcontentloaded' });
+      const planShown = function () {
+        return plansTab.evaluate(function () {
+          return {
+            card: document.getElementById('plan-badge').textContent.trim(),
+            premiumButton: document.getElementById('premium-cta').textContent.trim()
+          };
+        });
+      };
+      const premiumFirst = await plansTab.waitForFunction(function () {
+        return document.getElementById('plan-badge').textContent.trim() === 'Premium (simulated)';
+      }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      await resetter.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await resetter.waitForFunction(function () {
+        return document.getElementById('input-name').value !== '';
+      });
+      const reloaded = resetter.waitForEvent('load', { timeout: 10000 })
+        .then(function () { return true; }, function () { return false; });
+      await resetter.click('#reset-demo');
+      await h.clickModalAction(resetter, 'Reset it');
+      const resetDone = await reloaded;
+      // Bounded, and the answer is the check.
+      const freeAfter = await plansTab.waitForFunction(function () {
+        return document.getElementById('plan-badge').textContent.trim() === 'Free' &&
+          document.getElementById('premium-cta').textContent.trim() === 'Switch to Premium (no payment)';
+      }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      const shownAfter = await planShown();
+      t.check('a demo reset in Settings reaches a plans page already open, which shows the seed\'s Free plan, and nothing logs an error',
+        premiumFirst && resetDone && freeAfter && wiped.errors.length === 0,
+        JSON.stringify({ premiumFirst: premiumFirst, reloaded: resetDone, after: shownAfter, errors: wiped.errors.slice(0, 3) }));
+    } finally {
+      await wiped.context.close();
+    }
+
     /**
      * Rename the account from Settings in a tab of its own, as somebody with
      * the profile editor open in another tab would, and close that tab.

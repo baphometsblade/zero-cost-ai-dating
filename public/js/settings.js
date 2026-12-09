@@ -1068,8 +1068,9 @@
      ------------------------------------------------------------------------ */
 
   /**
-   * Wipe and re-seed the demo database, then reload so every page is looking
-   * at the same data again.
+   * Wipe and re-seed the demo database, then reload this page. The browser's
+   * other tabs are told to re-read the account, whose document the reset
+   * rebuilt from the seed; their live lists already follow the store.
    * @returns {Promise<void>}
    */
   async function onResetDemo() {
@@ -1084,6 +1085,11 @@
     busy(dom.resetDemo, true, 'Resetting…');
     try {
       await ZC.store.resetDemo();
+      // This page reloads; the other open tabs held their copy of the
+      // account, so a plans page went on showing a Premium plan the reset had
+      // put back to the seed's Free, and its nav the likes badge with it. The
+      // re-read costs nothing here: demo mode reads this browser's storage.
+      if (ZC.app && typeof ZC.app.accountChanged === 'function') ZC.app.accountChanged();
       toast('Demo data reset. Reloading…', 'success');
       window.setTimeout(function () { window.location.reload(); }, 700);
     } catch (err) {
