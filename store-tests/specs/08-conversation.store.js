@@ -44,7 +44,9 @@
    demo adapter is held to the same in tests/data-store.test.js). It used to
    leave both likes under the deleted match, so a stale deck tab of either
    person's, a note on another device, or the other person at the console
-   wrote the conversation back.
+   wrote the conversation back. And it takes the messages or nothing (section
+   8): with no connection for its read of the conversation, it took the cache's
+   empty answer and deleted the match over them.
 
    The window in (1) is deliberately exceeded here rather than assumed. A test
    that seeds ten messages passes against both the broken and the fixed
@@ -467,5 +469,92 @@ module.exports = {
         !!cutSwipe && cutSwipe.action === 'pass',
       k.show({ writes: cutWrites, deck: cut.deck, likedYou: cut.likedYou, count: cut.likedYouCount,
         swipe: cutSwipe && cutSwipe.action }));
+
+    /* ---- 8. an unmatch whose read of the conversation is not answered -- */
+
+    // Before it deletes the match, unmatch reads the conversation's messages
+    // to delete them first (deleteMatchMessages), and with no connection that
+    // query does not fail: it answers from the cache, which holds none of the
+    // messages of a conversation the page never read. The match was then
+    // deleted over its messages, which the rules leave unreadable and
+    // undeletable once it is gone. Measured in a browser against the
+    // emulators, with the connection taken away for that read alone: unmatch
+    // resolved { ok: true, removed: true }, the match gone and its message
+    // left, and run again online it answered removed: false with the message
+    // still there. The read now refuses an answer from the cache (fromServer),
+    // as account deletion's reads do, which 07-deletion cuts one at a time the
+    // same way: the SDK's own switch, for this read alone, given back the
+    // moment it has answered. Run as the ender, under the real rules.
+    const unreadE = 'conv-unread-e';
+    const unreadO = 'conv-unread-o';
+    const unreadPair = k.h.pairId(unreadE, unreadO);
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const db = c.firestore();
+      await k.fs.setDoc(k.fs.doc(db, 'users', unreadE), k.h.userDoc(unreadE));
+      await k.fs.setDoc(k.fs.doc(db, 'users', unreadO), k.h.userDoc(unreadO));
+      await k.fs.setDoc(k.fs.doc(db, 'swipes', unreadE + '_' + unreadO), k.h.swipeDoc(unreadE, unreadO, 'like'));
+      await k.fs.setDoc(k.fs.doc(db, 'swipes', unreadO + '_' + unreadE), k.h.swipeDoc(unreadO, unreadE, 'like'));
+      await k.fs.setDoc(k.fs.doc(db, 'matches', unreadPair), k.h.matchDoc(unreadE, unreadO));
+      await k.fs.setDoc(k.fs.doc(db, 'matches', unreadPair, 'messages', 'm1'), k.h.messageDoc(unreadO));
+    });
+    const unreadLeft = async function () {
+      let messages = 0;
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        messages = (await k.fs.getDocs(k.fs.collection(c.firestore(), 'matches/' + unreadPair + '/messages'))).size;
+      });
+      const swipe = await stored('swipes/' + unreadE + '_' + unreadO);
+      return { match: (await stored('matches/' + unreadPair)) !== null, messages: messages, swipe: swipe && swipe.action };
+    };
+    const ending = signedIn(unreadE);
+    const unmatchAs = function () {
+      return k.store.unmatch(unreadPair, unreadE).catch(function (err) {
+        return { rejected: (err && err.code) || String(err), said: String((err && err.message) || '') };
+      });
+    };
+    // The match itself is a document's get(), and the pass a write; the one
+    // query unmatch makes is the conversation's, the compat SDK's Query.get.
+    const queryProto = Object.getPrototypeOf(ending.collection('swipes').limit(1));
+    const realGet = queryProto.get;
+    let queries = 0;
+    queryProto.get = function () {
+      const query = this;
+      const args = arguments;
+      queries += 1;
+      if (queries !== 1) return realGet.apply(query, args);
+      return ending.disableNetwork()
+        .then(function () { return realGet.apply(query, args); })
+        .finally(function () { return ending.enableNetwork(); });
+    };
+    const unread = {};
+    try {
+      k.ctx.ZC.firebase.db = ending;
+      unread.outcome = await unmatchAs();
+    } finally {
+      queryProto.get = realGet;
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    unread.kept = await unreadLeft();
+    // And again, with the connection there, as the person would.
+    try {
+      k.ctx.ZC.firebase.db = ending;
+      unread.again = await unmatchAs();
+    } finally {
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    unread.after = await unreadLeft();
+
+    t.check('an unmatch whose read of the conversation the server does not answer fails there, its match and message still there, with the pass on record',
+      queries >= 1 && !!unread.outcome && unread.outcome.rejected === 'unavailable' &&
+        unread.outcome.said.indexOf('This conversation') === 0 &&
+        unread.kept.match && unread.kept.messages === 1 && unread.kept.swipe === 'pass',
+      'unmatch ' + k.show(unread.outcome && unread.outcome.rejected ? unread.outcome.rejected : unread.outcome) +
+        '; left ' + k.show(unread.kept));
+
+    t.check('and run again with the connection there, it removes the match and the message',
+      !!unread.again && unread.again.ok === true && unread.again.removed === true &&
+        !unread.after.match && unread.after.messages === 0,
+      'unmatch ' + k.show(unread.again) + '; left ' + k.show(unread.after));
   }
 };
