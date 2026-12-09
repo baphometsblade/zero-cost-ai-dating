@@ -28,8 +28,10 @@
    account: firestore.rules keeps a pass private to its author, so the account
    can neither read, find nor delete one, and it stays with the account that
    made it.
-   The sweep seeds none; the last two sections, run under the real rules, do —
-   the second with a pass its author makes while the purge is running.
+   The sweep seeds none; the two sections that run the purge under the real
+   rules do — the second with a pass its author makes while the purge is
+   running. The last section is what can follow a purge: a save from another
+   device still signed in to the account, which must not build it again.
    ========================================================================== */
 'use strict';
 
@@ -365,5 +367,84 @@ module.exports = {
     t.check('and the retry does',
       retried === true && Object.keys(afterRetry).every(function (path) { return afterRetry[path] === false; }),
       'returned ' + k.show(retried) + '; left ' + k.show(afterRetry));
+
+    /* ---- and a save from another device does not bring it back ---------- */
+
+    // The purge goes before the sign-in, and another device signed in to the
+    // account keeps its session after both: its ID token stays good for up to
+    // an hour, and the rules let it write its own users/{uid}. A page left
+    // open there saved through updateUser, which found the document gone and
+    // built it again from the patch and the signed-in account's identity, with
+    // discovery/{uid} beside it; e2e/specs/10-firebase.e2e.js runs the two
+    // devices. updateUser asks auth.js first now, and each of the three
+    // answers auth.js can give is run here as the account, under the real
+    // rules, which accept the rebuild: nothing but the shipped code stands
+    // between such a save and the account coming back.
+    const ghost = 'purge-ghost';
+    const ghostEmail = ghost + '@example.com';
+    const asked = [];
+    const priorAuth = k.ctx.ZC.auth;
+    // Each save starts where the other device's purge left the account, with
+    // neither document there, unless it is to save into what is stored.
+    const saveAnswered = async function (answer, intoStored) {
+      if (!intoStored) {
+        await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+          await k.fs.deleteDoc(k.fs.doc(rdb(c), 'users', ghost));
+          await k.fs.deleteDoc(k.fs.doc(rdb(c), 'discovery', ghost));
+        });
+      }
+      k.ctx.ZC.auth = {
+        current: { uid: ghost, email: ghostEmail, displayName: 'Ghost' },
+        accountState: async function (uid) { asked.push(uid); return answer; }
+      };
+      try {
+        k.ctx.ZC.firebase.db = k.rulesEnv.authenticatedContext(ghost, { email: ghostEmail }).firestore();
+        return await k.store.updateUser(ghost, { preferences: { notifications: false } }).then(
+          function () { return 'saved'; },
+          function (err) { return (err && err.code) || String(err); });
+      } finally {
+        k.ctx.ZC.firebase.db = real;
+        k.ctx.ZC.auth = priorAuth;
+        k.ctx.drainWarnings();
+      }
+    };
+    const ghostDocs = async function () {
+      const out = {};
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        out.users = (await k.fs.getDoc(k.fs.doc(rdb(c), 'users', ghost))).exists();
+        out.discovery = (await k.fs.getDoc(k.fs.doc(rdb(c), 'discovery', ghost))).exists();
+      });
+      return out;
+    };
+
+    const goneSave = await saveAnswered('gone');
+    const afterGone = await ghostDocs();
+    t.check('a save from a device still signed in to an account deleted elsewhere builds neither of its documents again',
+      goneSave === 'zc/account-gone' && !afterGone.users && !afterGone.discovery,
+      'save ' + k.show(goneSave) + '; left ' + k.show(afterGone));
+
+    const unsureSave = await saveAnswered('unknown');
+    const afterUnsure = await ghostDocs();
+    t.check('nor does one made while Firebase cannot say whether the account still exists, which fails instead',
+      unsureSave === 'unavailable' && !afterUnsure.users && !afterUnsure.discovery,
+      'save ' + k.show(unsureSave) + '; left ' + k.show(afterUnsure));
+
+    // The counterweight, so neither check above can pass on rules that refuse
+    // the rebuild themselves.
+    const liveSave = await saveAnswered('live');
+    const afterLive = await ghostDocs();
+    t.check('while a live account whose documents went missing gets them back, under the same rules',
+      liveSave === 'saved' && afterLive.users && afterLive.discovery,
+      'save ' + k.show(liveSave) + '; left ' + k.show(afterLive));
+
+    // Asking is an Auth call, so it is made only when there is nothing to save
+    // into: told the account is gone, a save into the document that is there
+    // never hears it.
+    const askedBefore = asked.length;
+    const storedSave = await saveAnswered('gone', true);
+    t.check('and a save into a document that is there asks Firebase nothing',
+      askedBefore === 3 && asked.every(function (uid) { return uid === ghost; }) &&
+        storedSave === 'saved' && asked.length === askedBefore,
+      'asked about ' + k.show(asked) + ' over four saves; the last ' + k.show(storedSave));
   }
 };

@@ -1285,6 +1285,91 @@ module.exports = {
       // 403, 409 and 400 — and their own checks require there to be none: nothing
       // in this spec may lose a transaction to a write the same page made.
 
+      /* ---- a save from another device, after the account was deleted ---- */
+
+      // The rebuild above is for an account that is still signed in. Settings
+      // deletes an account's data and then its sign-in, and a second device
+      // signed in to it keeps its session: the ID token stays good for up to
+      // an hour. A page left open there saved through updateUser, which found
+      // users/{uid} gone and built it again, with discovery/{uid}, for a uid
+      // nobody can sign in as any more. Measured against the emulators before
+      // the store asked first: notifications switched off in that Settings
+      // after the deletion stored both documents again, email and name
+      // included, while the page said "In-app notifications off." and stayed
+      // signed in. Two sessions of their own stand for the two devices, with
+      // an account of its own, so nothing else in this spec rests on it.
+      const goneEmail = 'e2e-gone-' + Date.now() + '@example.com';
+      const goneMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: goneEmail, password: password, returnSecureToken: true });
+      const goneWho = { uid: goneMade.body && goneMade.body.localId, name: 'Gale Elsewhere', age: 30, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + goneWho.uid, { fields: encodeFields(discoveryDoc(goneWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + goneWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(goneWho), { email: goneEmail })) });
+      const deleting = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const leftOpen = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      try {
+        // Signed in through the form, which goes on to the Settings it was asked for.
+        const toSettings = async function (device) {
+          await device.page.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+          await device.page.waitForSelector('#auth-form');
+          await device.page.fill('#input-email', goneEmail);
+          await device.page.fill('#input-password', password);
+          await device.page.click('#submit-btn');
+          await device.page.waitForURL(h.pageUrl('settings'));
+          await settingsReady(device.page);
+        };
+        await toSettings(leftOpen);
+        await toSettings(deleting);
+        await deleting.page.fill('#delete-confirm', 'DELETE');
+        await deleting.page.click('#delete-account');
+        await deleting.page.waitForURL(h.pageUrl('index'), { timeout: 20000 });
+        const listed = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:query', {});
+        const deleted = {
+          users: !!(await readDoc('users/' + goneWho.uid)),
+          discovery: !!(await readDoc('discovery/' + goneWho.uid)),
+          accounts: ((listed.body && listed.body.userInfo) || []).filter(function (account) {
+            return account.email === goneEmail;
+          }).length
+        };
+        // The refused save is reported the way any failed save is, and
+        // Settings logs it as an error: tolerated by its words alone, and only
+        // until the page has gone.
+        leftOpen.expectConsoleError(/This account no longer exists/);
+        await leftOpen.page.click('label.switch:has(#switch-notifications)');
+        await leftOpen.page.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        const leftTo = leftOpen.page.url();
+        const leftAs = await leftOpen.page.evaluate(function () {
+          return window.ZC.auth.ready.then(function () {
+            const fb = window.ZC.firebase && window.ZC.firebase.auth;
+            return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
+          });
+        });
+        leftOpen.expectConsoleError(null);
+        const after = {
+          users: !!(await readDoc('users/' + goneWho.uid)),
+          discovery: !!(await readDoc('discovery/' + goneWho.uid))
+        };
+        t.check('a save from Settings left open on one device does not write back an account deleted on another',
+          !deleted.users && !deleted.discovery && deleted.accounts === 0 && !after.users && !after.discovery,
+          JSON.stringify({ deleted: deleted, after: after }));
+        t.check('and that page goes to the sign-in page, signed out',
+          h.pageUrl('auth').test(leftTo) && h.pageUrl('settings').test(new URL(leftTo).searchParams.get('next') || '') &&
+            !leftAs.signedIn && !leftAs.firebase,
+          JSON.stringify({ at: leftTo.replace(base, ''), as: leftAs }));
+        // Asking is one Auth lookup, which Firebase refuses for the deleted
+        // account, and the browser logs the refusal as a failed resource.
+        const lookups = drain(leftOpen.errors, 'accounts:lookup', 400);
+        t.check('and the two devices log nothing else',
+          lookups.length === 1 && leftOpen.errors.length === 0 && deleting.errors.length === 0,
+          lookups.length + ' refused lookup(s) set aside; ' +
+            (leftOpen.errors.concat(deleting.errors).slice(0, 3).join(' | ') || 'nothing else'));
+      } finally {
+        await leftOpen.context.close();
+        await deleting.context.close();
+      }
+
       /* ---- a saved config Firebase refuses still has a way back ---- */
 
       // Settings checks that a pasted config has its four keys and no

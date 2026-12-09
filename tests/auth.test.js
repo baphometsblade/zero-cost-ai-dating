@@ -2241,6 +2241,42 @@ test('an account found gone does not unpublish the account another tab signed in
   }
 });
 
+// A page already open never reads the profile afresh, and its next save
+// built a deleted account again (updateUser, from the signed-in identity).
+// So the store asks the same question through ZC.auth.accountState before it
+// builds a missing users/{uid}, and a "gone" answer has to end the session
+// here, which is what sends the page on: no page script handles it.
+test('the store\'s question before a save ends the session of an account deleted elsewhere, and the page leaves', async function () {
+  await resetWorld();
+  const gone = { now: false };
+  try {
+    const booted = await quiet(function () {
+      return bootFirebaseSession({ uid: 'fb-xia', email: 'xia@example.com', displayName: 'Xia' }, gone);
+    });
+    locationShim.pathname = '/settings.html';
+    locationShim.replaced.length = 0;
+    const doc = await booted.auth.requireAuth();
+    assert.equal(doc && doc.uid, 'fb-xia', 'the page is open as the account');
+    const asked = booted.handle.reloads;
+    assert.equal(await booted.auth.accountState('fb-xia'), 'live', 'asked while the account exists');
+    assert.equal(booted.handle.reloads, asked + 1, 'Firebase was asked');
+    assert.equal(booted.auth.current && booted.auth.current.uid, 'fb-xia', 'and the session is left as it is');
+    assert.deepEqual(locationShim.replaced, []);
+
+    // Deleted on another device.
+    gone.now = true;
+    assert.equal(await quiet(function () { return booted.auth.accountState('fb-xia'); }), 'gone');
+    await tick();
+    assert.equal(booted.handle.reloads, asked + 2, 'Firebase was asked again');
+    assert.equal(booted.auth.current, null, 'the session is over');
+    assert.equal(booted.auth.doc, null);
+    assert.deepEqual(locationShim.replaced, ['auth.html?next=%2Fsettings.html'],
+      'and the page leaves for the sign-in page');
+  } finally {
+    delete window.ZC.firebase;
+  }
+});
+
 // While a sign-up is out, auth.js holds the typed email and name for the
 // adoption that races it (onAuthStateChanged reports the new account before
 // updateProfile has run). It applied them to whatever account was reported

@@ -1215,8 +1215,10 @@
     // A field left out stays as stored, and when users/{uid} is gone nothing is:
     // a save from an editor opened before the data was deleted builds the
     // document again from this patch and the signed-in account's uid, email and
-    // name (missingUserBase in data-store.js). The flag used to go every time,
-    // so that rebuilt document said profileComplete: true, which is all
+    // name (missingUserBase in data-store.js), while the account itself still
+    // exists; one deleted outright is not built again (confirmAccount there),
+    // and its session ends instead. The flag used to go every time, so that
+    // rebuilt document said profileComplete: true, which is all
     // requireProfile() reads, with no birthdate and no age, and discovery/{uid}
     // was published that way. Left out, the rebuilt document is incomplete,
     // and the next page load sends the person through onboarding to fill it.

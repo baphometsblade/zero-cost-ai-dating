@@ -411,6 +411,47 @@
     return { uid: uid, email: current.email || '', displayName: current.displayName || '' };
   }
 
+  /**
+   * Ask, before updateUser builds a users/{uid} that is not there, whether the
+   * account it is for still exists: auth.js's accountState, which also ends
+   * the session when Firebase says the account is gone, and a guarded page
+   * then leaves for the sign-in page as it does for any session change.
+   * Resolves for a live account, and when no auth.js is loaded to ask, as in
+   * store-tests/; rejects otherwise, before anything is written.
+   *
+   * A device keeps its session for an account deleted on another one: its ID
+   * token stays good for up to an hour, and the rules let it write its own
+   * users/{uid}. auth.js asks this before it creates a profile it reads
+   * afresh, but a page already open saves through updateUser, which built
+   * the deleted account again from missingUserBase. Measured against the
+   * emulators, with Settings open on a second device: switching
+   * notifications off after the first device had deleted the account stored
+   * users/{uid} again, email and name included, and discovery/{uid} with
+   * discoverable true, while the page said "In-app notifications off." and
+   * stayed signed in. A profile save and a theme change did the same. Nobody
+   * can sign in as that uid again, so no session of the app could delete
+   * them.
+   *
+   * An answer that is neither live nor gone (the Auth service out of reach,
+   * say) is no licence either: a deleted account's leftover session is
+   * exactly what would be written back on it. A save then fails like any
+   * other, and can be tried again.
+   * @param {string} uid the document about to be built
+   * @returns {Promise<void>} rejects with code 'zc/account-gone', or
+   *   'unavailable' when Firebase could not say
+   */
+  async function confirmAccount(uid) {
+    const auth = ZC.auth;
+    if (!auth || typeof auth.accountState !== 'function') return;
+    const state = await auth.accountState(uid);
+    if (state === 'live') return;
+    const refused = state === 'gone'
+      ? new Error('This account no longer exists.')
+      : new Error('Firebase could not say whether this account still exists, so it is not built again on a guess.');
+    refused.code = state === 'gone' ? 'zc/account-gone' : 'unavailable';
+    throw refused;
+  }
+
   /** A stand-in doc for a match whose other half is missing from storage. */
   function placeholderUser(uid) {
     return normalizeUser({ uid: uid, displayName: 'Someone' });
@@ -2986,6 +3027,9 @@
       const save = function (stamped) {
         return db().runTransaction(async function (tx) {
           const snap = await tx.get(ref);
+          // Built again only for an account that still exists. A save into a
+          // document that is there asks Firebase nothing.
+          if (!snap.exists) await confirmAccount(uid);
           const base = snap.exists ? snap.data() || {} : missingUserBase(uid);
           const merged = normalizeUser(deepMerge(base, patch || {}));
           merged.uid = String(uid);
