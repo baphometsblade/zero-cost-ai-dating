@@ -1252,15 +1252,31 @@ module.exports = {
       held.backToFree.plan = await p.evaluate(function () {
         return window.ZC.store.getUser(window.ZC.auth.current.uid).then(function (doc) { return doc && doc.plan; });
       });
+      // And the other way, onto "Switch back to Free", in a page loaded
+      // afresh: a button that has been busy has setBusy's own guard against
+      // the repeats, and this one has not been, so the guard the page gives
+      // it is the one held. Without it, Enter held on "Switch it on (no
+      // payment)" opened the downgrade confirmation 3 times in the 5 repeats
+      // sent here.
+      await openPlans('#premium-cta');
+      await p.focus('#premium-cta');
+      await p.keyboard.press('Enter');
+      await p.waitForSelector('.modal-backdrop .modal-foot');
+      held.toPremium = await holdEnter(currentPlan, 'premium-cta');
+      held.toPremium.plan = await p.evaluate(function () {
+        return window.ZC.store.getUser(window.ZC.auth.current.uid).then(function (doc) { return doc && doc.plan; });
+      });
       const allHeld = Object.keys(held).every(function (key) { return held[key].settled && held[key].repeats === 5; });
       t.check('and a held Enter presses none of the controls the focus is handed to: one photo goes, nothing is saved, no confirmation opens and the plan stays switched',
         allHeld && held.removeOfTwo.photos === 1 && held.removeOnly.photoError === '' && held.discard.saves === 0 &&
-          held.retract.rows === 1 && held.retract.opened === 0 && held.backToFree.plan === 'free' && held.backToFree.opened === 0,
+          held.retract.rows === 1 && held.retract.opened === 0 && held.backToFree.plan === 'free' && held.backToFree.opened === 0 &&
+          held.toPremium.plan === 'premium' && held.toPremium.opened === 0,
         (allHeld ? '' : 'a press did not settle or the repeats were not all sent, so this tested nothing — ') +
           'photos left ' + held.removeOfTwo.photos + ', then ' + (held.removeOnly.photoError ? 'an error' : 'no error') +
           '; saves ' + held.discard.saves +
           '; reports left ' + held.retract.rows + ', opened ' + held.retract.opened + '; plan ' + held.backToFree.plan +
-          ', opened ' + held.backToFree.opened + '; repeats ' + Object.keys(held).map(function (key) {
+          ', opened ' + held.backToFree.opened + ', then ' + held.toPremium.plan + ', opened ' + held.toPremium.opened +
+          '; repeats ' + Object.keys(held).map(function (key) {
           return (held[key].settled ? '' : 'unsettled ') + held[key].repeats;
         }).join('/'));
 
