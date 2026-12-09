@@ -1336,7 +1336,9 @@ module.exports = {
           logHeld = await logAt();
           // The composer as a finger finds it: a press at the box's centre,
           // then typing, then Send, which Playwright's trial click passes only
-          // when nothing else would take the click. Nothing is sent.
+          // when, once it has scrolled Send into view, nothing else would take
+          // the click; pressable is what sees Send where it is drawn. Nothing
+          // is sent.
           composerHeld = { at: await pressable(['#chat-input', '#chat-send']) };
           await rpage.evaluate(function () {
             if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur();

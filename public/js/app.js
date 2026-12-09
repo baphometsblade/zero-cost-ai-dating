@@ -746,33 +746,43 @@
    * Say that the page is waiting for the connection, for as long as `pending`
    * has not settled and the browser says it is offline.
    *
-   * Opened with no connection in Firebase mode, a page cannot read the
-   * profile, and requireProfile waits for the read that coming back online
-   * starts (auth.js). The page showed its loading skeleton all that time with
-   * nothing to say why. Demo mode keeps everything in this browser, so nothing
-   * there waits for a connection, and nothing is said.
-   *
-   * The notice goes in the toast host, the live region the shell mounts when
-   * the page starts, and carries role=status, as a toast that is not an error
-   * does. Unlike a toast it has no timer, and a click does not dismiss it: it
-   * says how things stand, and stays for as long as they do. It goes when the
-   * browser says it is back online, comes back if the connection goes again
-   * while `pending` still waits, and goes for good once `pending` settles,
-   * whichever way.
-   *
-   * That is right over a loading skeleton, where there is nothing to press,
-   * and wrong over a page in use. A report held in a conversation is said this
-   * way too, and on a phone the notice sat on the composer for as long as the
-   * connection was gone, so the box and Send could not be pressed (sayHeld in
-   * matches.js has what was measured). So a page in use passes `place`, and
-   * the notice is an inline one (.notice) that `place` puts in the page, where
-   * it takes room of its own rather than covering anything. Its page may move
-   * it about, so it has no role of its own: `place` says it where it should be
+   * Two kinds of page wait for it. Opened with no connection in Firebase
+   * mode, a page cannot read the profile, and requireProfile waits for the
+   * read that coming back online starts (auth.js): the deck and the
+   * conversation list showed their loading skeletons all that time with
+   * nothing to say why. And a page in use can hold a write: a report sent
+   * from a conversation with no connection is held by the SDK until the
+   * server takes it (reportUser in matches.js). Demo mode keeps everything in
+   * this browser, so nothing there waits for a connection, and nothing is
    * said.
+   *
+   * Without `place`, for a page that is loading, the notice goes in the toast
+   * host, the live region the shell mounts when the page starts, and carries
+   * role=status, as a toast that is not an error does. Unlike a toast it has
+   * no timer, and a click does not dismiss it: it says how things stand, and
+   * stays for as long as they do. That is right over a loading skeleton,
+   * where there is nothing to press, and wrong over a page in use: a held
+   * report said that way sat on a phone's composer for as long as the
+   * connection was gone, so the box and Send could not be pressed (sayHeld
+   * in matches.js has what was measured).
+   *
+   * So a caller on a page in use passes `place`. The notice is then an inline
+   * one (.notice, with no role), and `place` is called with it each time it
+   * is shown, to put it in the page, where it takes room of its own rather
+   * than covering anything, and to say it. Its page may move it about, so it
+   * has no role of its own, and `place` has to say it in a live region that
+   * is rendered wherever the notice lands. matches.js's sayHeld puts it above
+   * the composer of the open conversation, or at the top of the list, and
+   * says it in the page's status line.
+   *
+   * Either way the notice goes when the browser says it is back online, comes
+   * back if the connection goes again while `pending` still waits, and goes
+   * for good once `pending` settles, whichever way.
    * @param {Promise} pending what the page is waiting on
    * @param {string} message what to say while it waits
-   * @param {Function} [place] called with the notice each time it is shown, to
-   *   put it in the page instead of the toast host
+   * @param {Function} [place] for a page in use: called with the notice each
+   *   time it is shown, to put it in the page and say it, instead of the
+   *   toast host
    * @returns {Promise} `pending` itself
    */
   function whileOffline(pending, message, place) {

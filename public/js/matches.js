@@ -76,7 +76,7 @@
     send: document.getElementById('chat-send'),
     count: document.getElementById('chat-count'),
     status: document.getElementById('chat-status'),
-    held: null           // where held reports say they are waiting, made on first use (see placeHeld)
+    held: null           // where held reports say they are waiting: made by sayHeld on first use, and kept where the person is by placeHeld
   };
 
   const state = {
