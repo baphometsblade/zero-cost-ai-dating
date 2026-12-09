@@ -380,8 +380,18 @@
   /**
    * Try again from wherever the deck failed.
    *
-   * A deck that started and then could not load runs `load()` again. One
-   * that never started has no profile for `load()` to rank against: it threw
+   * A deck that started and then could not load runs `load()` again, and
+   * reads the account first, as "Check again" does. The load that failed may
+   * have been a "Check again" whose re-read failed with it: with no
+   * connection, `ZC.auth.refresh()` takes no copy and says so only in a
+   * warning, and listCandidates fails on its own read of users/{uid}. Against
+   * the emulators, with the age range widened from 18 to 100 in another tab
+   * and "Check again" pressed offline, the Retry pressed once the connection
+   * was back ranked with the 18 the page had loaded with, and said nobody
+   * fits where a reload dealt three cards. It costs one read of users/{uid}
+   * a press, and a Retry only ever follows a failure.
+   *
+   * One that never started has no profile for `load()` to rank against: it threw
    * a TypeError on every click and left the error where it was. Its guard
    * cannot simply be asked again either. requireProfile rejects when the
    * profile could not be read while the browser is online and no read is out
@@ -392,7 +402,7 @@
    * @returns {void}
    */
   function retry() {
-    if (state.me) load();
+    if (state.me) load({ reread: true });
     else window.location.reload();
   }
 
@@ -789,18 +799,19 @@
    * Take up the plan of each newer copy of the account handed to this page,
    * and everything a load ranks with but the learning. The copies are the
    * re-read another tab's plan switch has it make (app.js `accountChanged`),
-   * and the one "Check again" makes (see `load`). The deck kept the plan it
-   * loaded with: its hint, its limit banner and its buttons went on with the
-   * old plan's budgets, so a free account out of likes that switched to
-   * Premium in another tab came back to a deck still refusing them, and the
-   * next load would have ranked on the old plan's weights. It kept the rest
-   * of the copy it loaded with as well, and every load ranks with that copy:
-   * the preferences, the profile, whose age, gender and place the engine's
-   * filters read because they are mutual, and the block list. A demo reset
-   * in another tab empties the list: with one person on it, "Check again"
-   * then ranked 14 and left her out, where a reload ranked 15 with her on
-   * top. The deck edits none of those three, so they are taken whole. The
-   * learning is this page's, ahead of any copy while a save of it is out.
+   * and the ones "Check again" and Retry make (see `load` and `retry`). The
+   * deck kept the plan it loaded with: its hint, its limit banner and its
+   * buttons went on with the old plan's budgets, so a free account out of
+   * likes that switched to Premium in another tab came back to a deck still
+   * refusing them, and the next load would have ranked on the old plan's
+   * weights. It kept the rest of the copy it loaded with as well, and every
+   * load ranks with that copy: the preferences, the profile, whose age,
+   * gender and place the engine's filters read because they are mutual, and
+   * the block list. A demo reset in another tab empties the list: with one
+   * person on it, "Check again" then ranked 14 and left her out, where a
+   * reload ranked 15 with her on top. The deck edits none of those three, so
+   * they are taken whole. The learning is this page's, ahead of any copy
+   * while a save of it is out.
    * The budgets are read again, as after a swipe: one read of users/{uid},
    * and only when the plan has changed. The cards on screen keep their order.
    * @param {Object|null} doc UserDoc, or null once signed out
@@ -1919,7 +1930,7 @@
    * Adaptive weighting is on only where the plan's limits say so — Premium,
    * as shipped — so free accounts are scored on the fixed weights only.
    * @param {{reread?:boolean}} [options] `reread` reads the account again
-   *   before ranking, which "Check again" asks for
+   *   before ranking, which "Check again" and Retry ask for
    * @returns {Promise<void>}
    */
   async function load(options) {
@@ -1950,7 +1961,8 @@
       // did the same. A save tells no other tab, and another device can tell
       // no tab at all, so "Check again" reads the account again first, one
       // read of users/{uid}, and `onAccountDoc` takes up what it holds. The
-      // first load ranks with the copy the page's guard has just read.
+      // first load ranks with the copy the page's guard has just read. A
+      // Retry reads the account again too; `retry` says why.
       if (options && options.reread && typeof ZC.auth.refresh === 'function') await ZC.auth.refresh();
       const candidates = await ZC.store.listCandidates(state.me.uid, { limit: CANDIDATE_LIMIT });
       const list = Array.isArray(candidates) ? candidates : [];

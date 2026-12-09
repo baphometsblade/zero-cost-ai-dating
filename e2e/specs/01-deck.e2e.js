@@ -988,6 +988,53 @@ module.exports = {
           '"; stored ' + narrowedTo + ', then ' + widenedTo + (pressed ? '' : '; there was no "Check again" to press') +
           errorsSaid());
 
+      // The same press, failing. With no connection, "Check again" fails at
+      // its re-read, which takes no copy and says so only in a warning, and
+      // again at listCandidates' own read of users/{uid}. The error's Retry
+      // called `load()` alone, so it ranked with the copy the page had loaded
+      // with: against the emulators, with the range widened and the press
+      // made offline, the Retry once the connection was back said nobody
+      // fits where a reload dealt three cards. Here the store's getUser and
+      // listCandidates reject once each: the two reads that fail with no
+      // connection.
+      const narrowedAgainTo = await saveAgeMax(18);
+      const narrowedAgain = await afterReload();
+      const widenedAgainTo = await saveAgeMax(100);
+      await deckTab.evaluate(function () {
+        const store = window.ZC.store;
+        ['getUser', 'listCandidates'].forEach(function (name) {
+          const real = store[name];
+          store[name] = function () {
+            store[name] = real;
+            return Promise.reject(new Error('e2e: no connection for ' + name));
+          };
+        });
+      });
+      widened.expectConsoleError(/The deck failed to load/);
+      const pressedToFail = await press('Check again');
+      const failedShown = pressedToFail && await settled();
+      const failed = await dealt();
+      // Still the range the page loaded with, or the re-read did not fail and
+      // the Retry below would test nothing.
+      const heldAfterFailure = await deckTab.evaluate(function () {
+        const prefs = (window.ZC.auth.doc && window.ZC.auth.doc.preferences) || {};
+        return prefs.ageMin + '-' + prefs.ageMax;
+      });
+      const retried = failedShown && await press('Retry');
+      const retryLoaded = retried && await settled();
+      widened.expectConsoleError(null);
+      const afterRetry = await dealt();
+      const reloadedAfterRetry = await afterReload();
+      t.check('and so does its Retry after a "Check again" whose re-read failed with it, as both reads do with no connection',
+        narrowedAgainTo === '18-18' && narrowedAgain.cards === 0 && widenedAgainTo === '18-100' &&
+          failed.empty === 'Your deck could not load' && heldAfterFailure === '18-18' && retryLoaded &&
+          afterRetry.cards > 0 && afterRetry.ranked === reloadedAfterRetry.ranked && widened.errors.length === 0,
+        (narrowedAgain.cards === 0 ? '' : 'the deck did not go empty under ' + narrowedAgainTo + ', so this tested nothing — ') +
+          (heldAfterFailure === '18-18' ? '' : 'the re-read did not fail, so this tested nothing — ') +
+          '"Check again" drew ' + JSON.stringify(failed.empty) + ' with ' + heldAfterFailure + ' held; after Retry ' +
+          afterRetry.cards + ' card(s), "' + afterRetry.said + '"; after a reload "' + reloadedAfterRetry.said + '"' +
+          (retried ? '' : '; there was no Retry to press') + errorsSaid());
+
       // The engine's filters are mutual, so they read the account's own age,
       // gender and place, in its profile, as well as its preferences, and the
       // deck took up only the preferences. With the birthdate saved as

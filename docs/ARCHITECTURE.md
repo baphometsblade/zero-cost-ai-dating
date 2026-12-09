@@ -566,11 +566,13 @@ each other open tab of that browser one read of `users/{uid}` (app.js `accountCh
 `storage` event), so those tabs drop or take up the badge, and put on the theme, without a
 reload. A tab taking the badge up subscribes it again, and pays for its first snapshot as a page
 load does; nothing is read on focus. A discovery or profile save tells no other tab. The empty
-deck's "Check again" reads `users/{uid}` itself before it ranks, one read a press, so it ranks
-with the account as stored, wherever it was changed: the filters, the profile's age, gender and
-place, which the filters read too because they are mutual, and the block list. It used to rank
-with the copy the page loaded with, and went on saying nobody fits after the filters had been
-widened, or the birthdate corrected, in another tab.
+deck's "Check again", and the Retry of a deck that could not load, read `users/{uid}` themselves
+before they rank, one read a press, so they rank with the account as stored, wherever it was
+changed: the filters, the profile's age, gender and place, which the filters read too because
+they are mutual, and the block list. "Check again" used to rank with the copy the page loaded
+with, and went on saying nobody fits after the filters had been widened, or the birthdate
+corrected, in another tab; and a Retry after a "Check again" made with no connection, whose
+re-read had failed with it, ranked with that copy again.
 
 Midnight is the part that was not only about reads. The roll-over is persisted, through the
 same transaction a bump takes, so three parallel `canSpend` calls each found the same stale
