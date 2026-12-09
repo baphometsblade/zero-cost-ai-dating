@@ -1316,6 +1316,71 @@ module.exports = {
           atOnce.toPremium === 'BUTTON#free-cta "Switch back to Free"',
         JSON.stringify(atOnce));
 
+      // And a press from the keyboard whose work lands while the window or tab
+      // is not in front is handed on all the same. :focus-visible is false on
+      // everything in a window that is not in front, and the ring was read
+      // when the work landed: in Chromium's full build, with the call held
+      // while another tab was in front, a plan switch or a retraction
+      // confirmed from the keyboard was not handed on, and the focus was on
+      // <body> when the page came back. The headless Chromium Playwright
+      // launches here keeps document.hasFocus() true with another page brought
+      // to the front, focus emulation off (measured), so the page cannot be
+      // put behind another. Instead the call the press waits on is held, and
+      // while it is, :focus-visible is answered no, the way Chromium answers
+      // it in a window that is not in front, until the work has landed and
+      // two frames have passed.
+      const holdCall = function (method) {
+        return p.evaluate(function (name) {
+          const store = window.ZC.store;
+          const real = store[name];
+          window.__zcCallHeld = false;
+          store[name] = function () {
+            const self = this;
+            const args = arguments;
+            store[name] = real;
+            window.__zcCallHeld = true;
+            return new Promise(function (resolve) { window.__zcLetGo = resolve; })
+              .then(function () { return real.apply(self, args); });
+          };
+        }, method);
+      };
+      const awayUntil = async function (done, arg) {
+        const held = await p.waitForFunction(function () { return window.__zcCallHeld === true; }, null, { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        await p.evaluate(function () {
+          const native = Element.prototype.matches;
+          window.__zcInFront = function () { Element.prototype.matches = native; };
+          Element.prototype.matches = function (selector) {
+            return selector === ':focus-visible' ? false : native.apply(this, arguments);
+          };
+          if (window.__zcLetGo) window.__zcLetGo();
+        });
+        const settled = await p.waitForFunction(done, arg === undefined ? null : arg, { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        await p.evaluate(twoFrames);
+        await p.evaluate(function () { window.__zcInFront(); });
+        return (held ? '' : 'never held, ') + (settled ? '' : 'never settled, ') + await focusOn();
+      };
+      const away = {};
+      await openPlans('#free-cta');
+      await holdCall('updateUser');
+      await p.focus('#free-cta');
+      await p.keyboard.press('Enter');
+      await p.waitForSelector('.modal-backdrop .modal-foot');
+      await p.keyboard.press('Tab');
+      await p.keyboard.press('Enter');
+      away.backToFree = await awayUntil(currentPlan, 'free-cta');
+      await fileTwoReports();
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(rowsAre, 2);
+      await holdCall('retractReport');
+      await openRetract();
+      await p.keyboard.press('Enter');
+      away.retract = await awayUntil(rowsAre, 1);
+      t.check('and so they are when the work lands with the window not in front, where no ring shows: a plan switch and a retraction confirmed from the keyboard',
+        away.backToFree === 'BUTTON#premium-cta "Switch to Premium (no payment)"' && away.retract === 'BUTTON "Retract"',
+        JSON.stringify(away));
+
       // A press made with the mouse is not handed on. A click focuses the
       // button it lands on too, without a ring, and handed on from a click
       // the focus went unseen to the next control: the Space a mouse user
