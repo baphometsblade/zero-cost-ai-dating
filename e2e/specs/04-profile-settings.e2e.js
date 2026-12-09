@@ -718,6 +718,25 @@ module.exports = {
         /^No location set\./.test(unplaced.status) && /^Pick a city from the list/.test(unplacedError),
       JSON.stringify({ picker: unplaced.picker, label: unplaced.label, error: unplacedError }));
 
+    // And "Use my location", which names a position within 25 km of a listed
+    // city after it, the city's own name for one, while the coordinates stay
+    // the position's, rounded to two decimals. The picker followed the name
+    // and showed that city for a position 2 km from its centre. Played
+    // through the browser's own answer: the permission granted and the
+    // position set on the context, 47.62, -122.35, which the page names
+    // "Seattle, WA". Left unsaved, like the cleared location before it.
+    await ctx.session.context.grantPermissions(['geolocation'], { origin: ctx.base });
+    await ctx.session.context.setGeolocation({ latitude: 47.62, longitude: -122.35 });
+    await page.click('#btn-locate');
+    await page.waitForFunction(function () {
+      return /^Using /.test(document.getElementById('location-status').textContent) &&
+        !document.getElementById('btn-locate').hasAttribute('aria-busy');
+    }, null, { timeout: 5000 }).catch(function () {});
+    const located = await placeShown();
+    t.check('and a position from "Use my location", named for the city it is near, leaves the picker on "Choose a city…"',
+      located.label === 'Seattle, WA' && located.picker === 'Choose a city…' && located.status === 'Using 47.62°N, 122.35°W',
+      JSON.stringify(located));
+
     /* ---- a save while the interest list is missing ---- */
 
     // Loading filters the stored interests through the list seed-data.js
