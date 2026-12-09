@@ -1249,6 +1249,73 @@ module.exports = {
       (notifyBothHeld ? '' : 'the two saves were not both held, so this tested nothing — ') +
         JSON.stringify(notifyAfterFirst));
 
+    // The second save refused before the first goes through, the order the
+    // theme's check above holds. A put-back made by the second's refusal, the
+    // first still out, went by the page's copy of the account, which did not
+    // have the first click yet, and the first save going through after it
+    // left the switch where that put it: back where it was before both
+    // clicks, with users/{uid} holding the first click's value. The ping the
+    // save that goes through sends the other tabs is held in this tab, and
+    // the stored value is put back after, so the tabs the checks below read
+    // are told nothing of it.
+    const orderTab = ctx.session.watch(await ctx.session.context.newPage());
+    await orderTab.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+    await orderTab.waitForFunction(function () {
+      return document.getElementById('input-name').value !== '';
+    });
+    ctx.session.expectConsoleError(/Could not save the notification preference/);
+    await orderTab.evaluate(function () {
+      const store = window.ZC.store;
+      const real = store.updateUser;
+      window.__e2eNotifyGates = [];
+      window.__e2ePings = 0;
+      window.ZC.app.accountChanged = function () { window.__e2ePings += 1; };
+      store.updateUser = function () {
+        const args = arguments;
+        return new Promise(function (resolve, reject) {
+          window.__e2eNotifyGates.push({
+            pass: function () { resolve(real.apply(store, args)); },
+            refuse: function () { reject(new Error('That preference could not be saved.')); }
+          });
+        });
+      };
+    });
+    await orderTab.click('label.switch:has(#switch-notifications)');
+    await orderTab.click('label.switch:has(#switch-notifications)');
+    const orderBothHeld = await orderTab.waitForFunction(function () {
+      return window.__e2eNotifyGates.length === 2;
+    }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    if (orderBothHeld) {
+      await orderTab.evaluate(function () { window.__e2eNotifyGates[1].refuse(); });
+      await orderTab.evaluate(function () { window.__e2eNotifyGates[0].pass(); });
+    }
+    const firstStored = 'Could not save that, so in-app notifications are still ' + (notifyBefore ? 'off' : 'on') + '.';
+    await orderTab.waitForFunction(function (want) {
+      return document.getElementById('appearance-status').textContent.trim() === want;
+    }, firstStored, { timeout: 5000 }).catch(function () {});
+    const notifyFirstThrough = await orderTab.evaluate(async function () {
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return {
+        checked: document.getElementById('switch-notifications').checked,
+        status: document.getElementById('appearance-status').textContent.trim(),
+        stored: !(doc && doc.preferences && doc.preferences.notifications === false),
+        pings: window.__e2ePings
+      };
+    });
+    ctx.session.expectConsoleError(null);
+    // Put back through the held facade, its gate passed at once.
+    await orderTab.evaluate(function (was) {
+      const back = window.ZC.store.updateUser(window.ZC.auth.current.uid, { preferences: { notifications: was } });
+      window.__e2eNotifyGates[window.__e2eNotifyGates.length - 1].pass();
+      return back.then(function () { return true; });
+    }, notifyBefore);
+    await orderTab.close();
+    t.check('and two changes whose second save fails before the first goes through leave the switch as the first one stored it, and say so',
+      orderBothHeld && notifyFirstThrough.stored === !notifyBefore && notifyFirstThrough.checked === !notifyBefore &&
+        notifyFirstThrough.status === firstStored,
+      (orderBothHeld ? '' : 'the two saves were not both held, so this tested nothing — ') +
+        JSON.stringify(notifyFirstThrough));
+
     // The control: the same click with the store back saves and is announced as
     // made — a handler that only ever said "could not" would pass the checks above.
     await page.click('label.switch:has(#switch-notifications)');
