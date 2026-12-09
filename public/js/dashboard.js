@@ -786,17 +786,21 @@
   }
 
   /**
-   * Take up the plan and the discovery filters of each newer copy of the
-   * account handed to this page, such as the re-read another tab's plan
-   * switch has it make (app.js `accountChanged`), or the one "Check again"
-   * makes (see `load`). The deck kept the plan it loaded with: its hint, its
-   * limit banner and its buttons went on with the old plan's budgets, so a
-   * free account out of likes that switched to Premium in another tab came
-   * back to a deck still refusing them, and the next load would have ranked
-   * on the old plan's weights. It kept the filters it loaded with as well,
-   * and every load ranks with the filters it holds. Only those two are
-   * taken: the deck edits no preference, and the rest of `state.me` is this
-   * page's, its learning ahead of any copy while a save of it is out.
+   * Take up the plan of each newer copy of the account handed to this page,
+   * and everything a load ranks with but the learning. The copies are the
+   * re-read another tab's plan switch has it make (app.js `accountChanged`),
+   * and the one "Check again" makes (see `load`). The deck kept the plan it
+   * loaded with: its hint, its limit banner and its buttons went on with the
+   * old plan's budgets, so a free account out of likes that switched to
+   * Premium in another tab came back to a deck still refusing them, and the
+   * next load would have ranked on the old plan's weights. It kept the rest
+   * of the copy it loaded with as well, and every load ranks with that copy:
+   * the preferences, the profile, whose age, gender and place the engine's
+   * filters read because they are mutual, and the block list. A demo reset
+   * in another tab empties the list: with one person on it, "Check again"
+   * then ranked 14 and left her out, where a reload ranked 15 with her on
+   * top. The deck edits none of those three, so they are taken whole. The
+   * learning is this page's, ahead of any copy while a save of it is out.
    * The budgets are read again, as after a swipe: one read of users/{uid},
    * and only when the plan has changed. The cards on screen keep their order.
    * @param {Object|null} doc UserDoc, or null once signed out
@@ -805,6 +809,8 @@
   function onAccountDoc(doc) {
     if (!doc || !state.me || doc.uid !== state.me.uid) return;
     if (doc.preferences) state.me.preferences = doc.preferences;
+    if (doc.profile) state.me.profile = doc.profile;
+    if (Array.isArray(doc.blocked)) state.me.blocked = doc.blocked;
     if (doc.plan === state.me.plan) return;
     state.me.plan = doc.plan;
     refreshBudgets();
@@ -1926,17 +1932,24 @@
     announce('Loading your deck…');
 
     try {
-      // The engine's age, gender and distance filters are the preferences in
-      // `state.me`, and nothing changed those after the page started. With the
-      // age range narrowed to 18 in Settings in another tab, the deck reloaded
-      // empty, and the range widened to 100 there, "Check again" went on
-      // saying "That is everyone for now", pressed twice, where a reload dealt
-      // three cards: in demo mode the engine dropped all 29 people the store
-      // handed it, 25 on age. Against the emulators it stayed empty the same
-      // way, and so it did with the range widened from a second device. A
-      // discovery save tells no other tab, and another device can tell no tab
-      // at all, so "Check again" reads the account again first, one read of
-      // users/{uid}, and `onAccountDoc` takes up the filters it holds. The
+      // The engine ranks with `state.me`, and nothing changed it after the
+      // page started. Its age, gender and distance filters are mutual, so they
+      // read the profile there (my age, gender and place) as well as the
+      // preferences. With the age range narrowed to 18 in Settings in another
+      // tab, the deck reloaded empty, and the range widened to 100 there,
+      // "Check again" went on saying "That is everyone for now", pressed twice,
+      // where a reload dealt three cards: in demo mode the engine dropped all
+      // 29 people the store handed it, 25 on age. Against the emulators it
+      // stayed empty the same way, and so it did with the range widened from
+      // a second device. Taking up the preferences alone left the profile
+      // behind. With the birthdate saved as 1927 in a profile tab (age 99,
+      // past every seed candidate's range), the deck reloaded empty, and the
+      // birthdate put back, the engine was still handed 99 and dropped all 29
+      // again; so it was with a gender changed and changed back, and with a
+      // place cleared under a 1 km limit. Against the emulators the birthdate
+      // did the same. A save tells no other tab, and another device can tell
+      // no tab at all, so "Check again" reads the account again first, one
+      // read of users/{uid}, and `onAccountDoc` takes up what it holds. The
       // first load ranks with the copy the page's guard has just read.
       if (options && options.reread && typeof ZC.auth.refresh === 'function') await ZC.auth.refresh();
       const candidates = await ZC.store.listCandidates(state.me.uid, { limit: CANDIDATE_LIMIT });

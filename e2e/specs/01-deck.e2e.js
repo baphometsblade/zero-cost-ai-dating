@@ -898,7 +898,8 @@ module.exports = {
     // for now", where a reload of the same tab dealt the deck. Settings tells
     // no other tab about a discovery save, and a save on another device
     // could not, so the deck has to read the account again by itself. In a
-    // session of its own, because it changes the account's filters.
+    // session of its own, because it changes the account's filters, and the
+    // checks after it its birthdate, and its block list through a demo reset.
     const widened = await h.openSession(page.context().browser(), ctx.viewport);
     try {
       const deckTab = widened.page;
@@ -948,23 +949,34 @@ module.exports = {
           };
         });
       };
+      // Press the button of the empty or error state on screen, marked
+      // `data-e2e-old` first so that `settled` waits for the state the press
+      // draws. Answered rather than thrown, for the reason `reached` gives.
+      const press = async function (label) {
+        await deckTab.bringToFront();
+        await deckTab.evaluate(function () {
+          const empty = document.querySelector('#deck-stack .empty');
+          if (empty) empty.setAttribute('data-e2e-old', '');
+        });
+        return deckTab.locator('#deck-stack .empty button', { hasText: label })
+          .click({ timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      };
+      // What a reload of the deck tab deals, once it has settled.
+      const afterReload = async function () {
+        await deckTab.reload({ waitUntil: 'domcontentloaded' });
+        await settled();
+        return dealt();
+      };
+      const errorsSaid = function () {
+        return widened.errors.length ? '; ' + widened.errors.slice(0, 3).join(' | ') : '';
+      };
       const narrowedTo = await saveAgeMax(18);
-      await deckTab.reload({ waitUntil: 'domcontentloaded' });
-      await settled();
-      const narrowed = await dealt();
+      const narrowed = await afterReload();
       const widenedTo = await saveAgeMax(100);
-      await deckTab.bringToFront();
-      await deckTab.evaluate(function () {
-        const empty = document.querySelector('#deck-stack .empty');
-        if (empty) empty.setAttribute('data-e2e-old', '');
-      });
-      const pressed = await deckTab.locator('#deck-stack .empty button', { hasText: 'Check again' })
-        .click({ timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      const pressed = await press('Check again');
       const loadedAgain = pressed && await settled();
       const checked = await dealt();
-      await deckTab.reload({ waitUntil: 'domcontentloaded' });
-      await settled();
-      const reloaded = await dealt();
+      const reloaded = await afterReload();
       // The deck going empty under 18 is what makes this a test: a deck that
       // still had cards would pass whatever "Check again" ranked with.
       t.check('"Check again" deals what a reload does once the filters the deck went empty under are widened in another tab',
@@ -974,7 +986,91 @@ module.exports = {
           ', so this tested nothing — ') +
           'after "Check again" ' + checked.cards + ' card(s), "' + checked.said + '"; after a reload "' + reloaded.said +
           '"; stored ' + narrowedTo + ', then ' + widenedTo + (pressed ? '' : '; there was no "Check again" to press') +
-          (widened.errors.length ? '; ' + widened.errors.slice(0, 3).join(' | ') : ''));
+          errorsSaid());
+
+      // The engine's filters are mutual, so they read the account's own age,
+      // gender and place, in its profile, as well as its preferences, and the
+      // deck took up only the preferences. With the birthdate saved as
+      // 1927-01-15 in a profile tab (age 99, past every seed candidate's own
+      // range), the deck reloaded empty, and the birthdate put back, "Check
+      // again" went on saying nobody fits: the engine was still handed 99.
+      // The year here moves with the calendar, so the age stays that far out.
+      const profileTab = widened.watch(await widened.context.newPage());
+      await profileTab.goto(ctx.base + '/profile.html', { waitUntil: 'domcontentloaded' });
+      await profileTab.waitForSelector('#profile-main:not(.hidden)');
+      const birthdate = await profileTab.inputValue('#input-birthdate');
+      // The answer is the age as stored once the save says so.
+      const saveBirthdate = async function (date) {
+        await profileTab.bringToFront();
+        await profileTab.fill('#input-birthdate', date);
+        await profileTab.evaluate(function () { document.getElementById('save-status').textContent = ''; });
+        await profileTab.click('#save-btn');
+        await becomes(profileTab, function () {
+          return !document.getElementById('save-btn').hasAttribute('aria-busy') &&
+            /^Saved/.test(document.getElementById('save-status').textContent.trim());
+        });
+        return profileTab.evaluate(async function () {
+          return (await window.ZC.store.getUser(window.ZC.auth.current.uid)).profile.age;
+        });
+      };
+      const bornAt = await profileTab.evaluate(async function () {
+        return (await window.ZC.store.getUser(window.ZC.auth.current.uid)).profile.age;
+      });
+      const agedTo = await saveBirthdate((new Date().getFullYear() - 99) + '-01-15');
+      const aged = await afterReload();
+      const correctedTo = await saveBirthdate(birthdate);
+      const pressedAged = await press('Check again');
+      const agedLoaded = pressedAged && await settled();
+      const checkedAged = await dealt();
+      const reloadedAged = await afterReload();
+      t.check('"Check again" deals what a reload does once a birthdate the deck went empty under is corrected in another tab',
+        !!birthdate && aged.cards === 0 && aged.empty !== null && correctedTo === bornAt && agedLoaded &&
+          checkedAged.cards > 0 && checkedAged.ranked === reloadedAged.ranked && widened.errors.length === 0,
+        (aged.cards === 0 && aged.empty !== null ? '' : 'the deck did not go empty at age ' + agedTo +
+          ', so this tested nothing — ') +
+          'after "Check again" ' + checkedAged.cards + ' card(s), "' + checkedAged.said + '"; after a reload "' +
+          reloadedAged.said + '"; stored age ' + bornAt + ', then ' + agedTo + ', then ' + correctedTo +
+          (pressedAged ? '' : '; there was no "Check again" to press') + errorsSaid());
+
+      // The block list is the last thing a load ranks with, and a demo reset,
+      // which rebuilds the account from the seed, empties it again. With Maya
+      // on it (what "Block and unmatch" writes, written here through the
+      // store), the range narrowed until the deck reloaded empty, and the
+      // demo data reset in Settings, "Check again" ranked 14 with Theo on top
+      // where a reload ranked 15 with Maya on top: the store handed Maya over
+      // and the engine dropped her on the list the page had loaded with.
+      const blockedBefore = await deckTab.evaluate(async function () {
+        const uid = window.ZC.auth.current.uid;
+        await window.ZC.store.updateUser(uid, { blocked: ['maya-okonkwo'] });
+        return (await window.ZC.store.getUser(uid)).blocked.join();
+      });
+      const narrowedToBlock = await saveAgeMax(18);
+      const blockedEmpty = await afterReload();
+      await settingsTab.bringToFront();
+      await settingsTab.click('#reset-demo');
+      const resetAsked = await settingsTab.locator('.modal[role="dialog"] button', { hasText: 'Reset it' })
+        .click({ timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      const resetDone = resetAsked && await becomes(settingsTab, function () {
+        return Array.prototype.some.call(document.querySelectorAll('.toast'), function (node) {
+          return /Demo data reset/.test(node.textContent);
+        });
+      });
+      const pressedReset = await press('Check again');
+      const resetLoaded = pressedReset && await settled();
+      const checkedReset = Object.assign(await dealt(), { top: (await topCard(deckTab)).uid });
+      const reloadedReset = Object.assign(await afterReload(), { top: (await topCard(deckTab)).uid });
+      // Maya on top of the reload is what makes this a test: a reset deck
+      // without her would pass whatever block list "Check again" ranked with.
+      t.check('and so does "Check again" after a demo reset in another tab empties the block list it loaded with',
+        blockedBefore === 'maya-okonkwo' && narrowedToBlock === '18-18' && blockedEmpty.cards === 0 && resetDone &&
+          resetLoaded && reloadedReset.top === 'maya-okonkwo' && checkedReset.cards > 0 &&
+          checkedReset.ranked === reloadedReset.ranked && checkedReset.top === reloadedReset.top &&
+          widened.errors.length === 0,
+        (reloadedReset.top === 'maya-okonkwo' ? '' : 'Maya was not on top of a reload after the reset, so this tested nothing — ') +
+          'blocked ' + JSON.stringify(blockedBefore) + ', ' + (blockedEmpty.cards === 0 ? 'empty' : 'not empty') +
+          ' under ' + narrowedToBlock + ', reset ' + (resetDone ? 'done' : 'not done') + '; after "Check again" "' +
+          checkedReset.said + '" (' + (checkedReset.top || 'no card') + ' on top); after a reload "' + reloadedReset.said +
+          '"' + (pressedReset ? '' : '; there was no "Check again" to press') + errorsSaid());
     } finally {
       await widened.context.close();
     }
