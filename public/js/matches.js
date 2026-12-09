@@ -1914,9 +1914,18 @@
     startAsking();
     try {
       const filing = ZC.store.reportUser(state.me.uid, match.otherUid, select.value, details);
-      if (ZC.app && typeof ZC.app.whileOffline === 'function') {
-        ZC.app.whileOffline(filing, 'You are offline. Your report about ' + name +
-          ' is waiting for the connection to come back. Keep this page open until it is filed.', sayHeld);
+      // The notice is not the filing. It sat in this try with nothing of its
+      // own around it, so a notice that threw had the catch below say the
+      // report could not be filed while the filing was still on its way, and
+      // left the filing's own answer with nothing to hear it. Its failure is
+      // only logged, and the filing is awaited whatever became of it.
+      try {
+        if (ZC.app && typeof ZC.app.whileOffline === 'function') {
+          ZC.app.whileOffline(filing, 'You are offline. Your report about ' + name +
+            ' is waiting for the connection to come back. Keep this page open until it is filed.', sayHeld);
+        }
+      } catch (noticeErr) {
+        console.warn('[zc] Could not say that the report is waiting for the connection.', noticeErr);
       }
       const filed = await filing;
       toast(filed && filed.duplicate
