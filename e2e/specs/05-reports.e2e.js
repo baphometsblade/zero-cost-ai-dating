@@ -594,6 +594,226 @@ module.exports = {
         '; stored: ' + JSON.stringify(away.stored || null) + '; settled: ' + away.settled +
         (elsewhere.errors.length ? ' | ' + elsewhere.errors[0] : ''));
 
+    /* ---- an Enter held on those dialogs goes no further ---- */
+
+    // A dialog gives the focus back to what had it as it opened, and the offer
+    // opens while the reader may be writing in the conversation that stays, so
+    // the repeats of an Enter held on the offer or on its confirmation went on
+    // to whatever that was once the dialog had closed. Measured at both sizes,
+    // with the block kept to the reported match as above: an Enter held on the
+    // confirmation's "Block and unmatch" blocked the reported person, and its
+    // repeats sent the reply in the conversation that stayed, from the box and
+    // from Send, in demo mode and, from the box, against the emulators. Held on
+    // the offer, which opens on Cancel, it turned the block down and its
+    // repeats sent the reply, from the box and from Send; from Back, on a
+    // phone, they closed the conversation and emptied its box. Held as
+    // 12-accessibility holds it: the first press is let be answered, as the
+    // operating system waits before it repeats, and five repeats follow it.
+    // Sends are counted at the facade, as 03 counts unmatches, and so are the
+    // repeats the page saw and where each landed, so that a Playwright that
+    // stopped sending them could not pass this by sending none. In a session
+    // of its own, since its last round blocks one of the two seeded matches:
+    // the offer is turned down with the focus on each place in turn, and then
+    // the block is accepted with the focus in the box.
+    const HELD = 'Typed for somebody else, and still being thought about.';
+    const twoFrames = function () {
+      return new Promise(function (resolve) {
+        requestAnimationFrame(function () { requestAnimationFrame(function () { resolve(); }); });
+      });
+    };
+    const holding = await (async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      const seen = { rounds: [] };
+      try {
+        await h.signIn(p, ctx.base);
+        await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#match-list .match-row');
+        const rows = await p.evaluate(function () {
+          const store = window.ZC.store;
+          const send = store.sendMessage;
+          window.__zcHeld = [];
+          window.__zcSends = 0;
+          window.__zcRepeats = [];
+          store.reportUser = function () {
+            return new Promise(function (resolve) { window.__zcHeld.push(resolve); });
+          };
+          store.sendMessage = function () {
+            window.__zcSends += 1;
+            return send.apply(store, arguments);
+          };
+          // Where each repeat landed, seen before anything on the page acts on it.
+          window.addEventListener('keydown', function (event) {
+            if (event.repeat) window.__zcRepeats.push(event.target.id || event.target.tagName);
+          }, true);
+          return store.getMatches(window.ZC.auth.current.uid).then(function (list) {
+            return Array.prototype.map.call(document.querySelectorAll('#match-list .match-row'), function (row) {
+              const match = list.filter(function (item) { return item.matchId === row.dataset.matchId; })[0];
+              return {
+                id: row.dataset.matchId,
+                uid: match ? match.otherUid : null,
+                name: row.querySelector('.match-row-name').textContent.trim()
+              };
+            });
+          });
+        });
+        seen.reported = rows[0];
+        seen.kept = rows[1];
+        const open = async function (row) {
+          if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+          await p.locator('#match-list .match-row[data-match-id="' + row.id + '"]').click();
+          await p.waitForFunction(function (id) {
+            return !document.getElementById('chat').classList.contains('hidden') && window.ZC.util.qs('m') === id;
+          }, row.id);
+        };
+        const dialogSays = function (text) {
+          return p.waitForFunction(function (needle) {
+            const body = document.querySelector('.modal-backdrop .modal-body');
+            return !!body && body.textContent.indexOf(needle) !== -1;
+          }, text);
+        };
+        const stored = function () {
+          return p.evaluate(function () {
+            const uid = window.ZC.auth.current.uid;
+            return Promise.all([window.ZC.store.getUser(uid), window.ZC.store.getMatches(uid)]).then(function (out) {
+              return {
+                blocked: (out[0] && out[0].blocked) || [],
+                matched: out[1].map(function (match) { return match.otherUid; })
+              };
+            });
+          });
+        };
+        // Back shows only below the two-pane width.
+        const plan = [{ answer: 'offer', place: 'chat-input' }, { answer: 'offer', place: 'chat-send' }]
+          .concat(ctx.viewport.key === 'mobile' ? [{ answer: 'offer', place: 'chat-back' }] : [])
+          .concat([{ answer: 'confirmation', place: 'chat-input' }]);
+        for (const round of plan) {
+          seen.rounds.push(round);
+          const errorsBefore = s.errors.length;
+          if (round.answer === 'confirmation') seen.declined = await stored();
+          await open(seen.reported);
+          await p.click('#chat-menu');
+          await h.clickModalAction(p, 'Report');
+          await p.waitForSelector('.modal-backdrop select.select');
+          await p.selectOption('.modal-backdrop select.select', { index: 1 });
+          await h.clickModalAction(p, 'Send report');
+          await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+          await open(seen.kept);
+          await p.fill('#chat-input', HELD);
+          await p.focus('#' + round.place);
+          await p.evaluate(function () {
+            window.__zcHeld.splice(0).forEach(function (resolve) { resolve({ duplicate: false }); });
+          });
+          if (round.answer === 'confirmation') {
+            await confirmBlock(p, h, 'Also block ' + seen.reported.name);
+            await dialogSays('Blocking ' + seen.reported.name);
+            await p.locator('.modal-backdrop .modal-foot button', { hasText: /^Block and unmatch$/ }).focus();
+          } else {
+            await dialogSays('Also block ' + seen.reported.name);
+          }
+          round.pressed = await p.evaluate(function () {
+            const active = document.activeElement;
+            return active ? active.textContent.trim() : null;
+          });
+          await p.evaluate(function () {
+            window.__zcSends = 0;
+            window.__zcRepeats = [];
+          });
+          await p.keyboard.down('Enter');
+          // The first press is answered once its dialog has gone, and, when it
+          // accepts the block, once the toast says the block went through.
+          round.answered = await p.waitForFunction(function (blocking) {
+            if (document.querySelector('.modal-backdrop')) return false;
+            const host = document.querySelector('.toast-host');
+            return !blocking || (!!host && /is blocked and the match is gone/.test(host.textContent));
+          }, round.answer === 'confirmation', { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+          await p.evaluate(twoFrames);
+          for (let i = 0; i < 5; i += 1) await p.keyboard.down('Enter');
+          await p.keyboard.up('Enter');
+          await p.evaluate(twoFrames);
+          round.after = await p.evaluate(function () {
+            const active = document.activeElement;
+            return {
+              open: !document.getElementById('chat').classList.contains('hidden'),
+              m: window.ZC.util.qs('m'),
+              box: document.getElementById('chat-input').value,
+              focus: active ? active.id || active.tagName : null,
+              dialog: !!document.querySelector('.modal-backdrop'),
+              sends: window.__zcSends,
+              repeats: window.__zcRepeats.slice()
+            };
+          });
+          round.errors = s.errors.length - errorsBefore;
+          // Whatever a round left open is closed, so it is not the cause of the next.
+          for (let i = 0; i < 3 && await p.locator('.modal-backdrop').count(); i += 1) await p.keyboard.press('Escape');
+        }
+        seen.stored = await stored();
+      } catch (err) {
+        // Said by the checks below, so the branch after them still runs.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return seen;
+    })();
+    const heldKept = holding.kept || {};
+    const heldReported = holding.reported || {};
+    // A round went no further when its first press was answered and then the
+    // reply was still in the open conversation's box, nothing had been sent,
+    // no dialog was up, the focus was where the dialog had given it back, and
+    // all five repeats had landed there.
+    const noFurther = function (round) {
+      const after = round.after || {};
+      return round.answered === true && round.errors === 0 && after.dialog === false &&
+        after.open === true && after.m === heldKept.id && after.box === HELD && after.sends === 0 &&
+        after.focus === round.place && Array.isArray(after.repeats) && after.repeats.length === 5 &&
+        after.repeats.every(function (place) { return place === round.place; });
+    };
+    // A round in a few words, short enough for the runner's line, with the
+    // repeats as runs of where they landed.
+    const told = function (round) {
+      const after = round.after || {};
+      const runs = (after.repeats || []).reduce(function (acc, place) {
+        const last = acc[acc.length - 1];
+        if (last && last.place === place) last.n += 1;
+        else acc.push({ place: place, n: 1 });
+        return acc;
+      }, []).map(function (run) { return run.place + ' x' + run.n; }).join(', ');
+      return round.place + ': ' + [
+        'pressed ' + round.pressed,
+        round.answered ? 'answered' : 'not answered',
+        after.dialog ? 'a dialog up' : 'no dialog',
+        after.open ? (after.m === heldKept.id ? 'still open' : 'open on ' + after.m) : 'closed',
+        after.box === HELD ? 'the reply in the box' : 'box ' + JSON.stringify(after.box),
+        after.sends + ' sent',
+        'focus ' + after.focus,
+        'repeats ' + (runs || 'none')
+      ].join(', ') + (round.errors ? ', ' + round.errors + ' error(s)' : '');
+    };
+    const heldRounds = holding.rounds || [];
+    const turnedDown = heldRounds.filter(function (round) { return round.answer === 'offer'; });
+    const places = ['chat-input', 'chat-send'].concat(ctx.viewport.key === 'mobile' ? ['chat-back'] : []);
+    const declinedHere = function (round, i) {
+      return round.place === places[i] && round.pressed === 'Cancel' && noFurther(round);
+    };
+    const declined = holding.declined || null;
+    // A round that went further leads the line, so the runner's cut keeps it.
+    t.check('an Enter held on the offer to block, which opens on Cancel, turns it down and goes no further: the reply stays in the open conversation\'s box, unsent, with the focus handed back to the box, to Send or, on a phone, to Back',
+      !holding.error && turnedDown.length === places.length && turnedDown.every(declinedHere) &&
+        !!declined && declined.blocked.indexOf(heldReported.uid) === -1 && declined.matched.length === 2,
+      (holding.error ? holding.error + '; ' : '') +
+        turnedDown.filter(function (round, i) { return !declinedHere(round, i); }).map(told).concat(
+          ['no further: ' + (turnedDown.filter(declinedHere).map(function (round) { return round.place; }).join(', ') || 'none')]
+        ).join(' | ') + '; stored after: ' + JSON.stringify(declined));
+    const accepted = heldRounds.filter(function (round) { return round.answer === 'confirmation'; })[0] || null;
+    const blockedThen = holding.stored || null;
+    t.check('an Enter held on the confirmation\'s Block and unmatch blocks the reported person and goes no further: the conversation that stays keeps its reply in the box, unsent',
+      !holding.error && !!accepted && accepted.pressed === 'Block and unmatch' && noFurther(accepted) &&
+        !!blockedThen && blockedThen.blocked.indexOf(heldReported.uid) !== -1 &&
+        JSON.stringify(blockedThen.matched) === JSON.stringify([heldKept.uid]),
+      (holding.error ? holding.error + '; ' : '') + (accepted ? told(accepted) : 'not reached') +
+        '; stored: ' + JSON.stringify(blockedThen));
+
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');

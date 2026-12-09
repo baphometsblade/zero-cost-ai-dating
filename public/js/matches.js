@@ -2365,9 +2365,39 @@
         // Enter sends, Shift+Enter starts a line. IME composition is left alone.
         if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
         event.preventDefault();
+        // Only a fresh press sends. A repeat is not one, by the rule the deck
+        // keeps (dashboard.js), and it is still prevented above, so a held
+        // Enter does not fill the box with new lines either. A dialog gives
+        // the focus back to what had it as it opened, and a held report's
+        // offer to block opens while the reader may be writing somewhere else,
+        // so the repeats of an Enter held on that dialog came here once it had
+        // closed. Measured with a reply typed in somebody else's conversation,
+        // at 390x844 and at 1280x800: an Enter held on the confirmation's
+        // "Block and unmatch" blocked the reported person and its repeats sent
+        // the reply, in demo mode and against the emulators; held on the
+        // offer, which opens on Cancel, it turned the block down and its
+        // repeats sent the reply.
+        if (event.repeat) return;
         sendMessage();
       });
     }
+
+    // One press, one action, on Send and Back too. Holding a key makes the
+    // operating system send its keydown again, many times a second, with
+    // `repeat` set, and Chromium clicks a focused button again on every
+    // repeat. A dialog gives the focus back to the button that had it as it
+    // opened, so the repeats of an Enter held on the dialog pressed that
+    // button. Measured in demo mode, with a held report's offer to block
+    // opening while a reply typed in somebody else's conversation waited: with
+    // the focus on Send, an Enter held on the offer or on its confirmation's
+    // "Block and unmatch" sent the reply, at 390x844 and at 1280x800; with the
+    // focus on Back, at 390x844, it closed the conversation and emptied its
+    // box. The repeats are swallowed, as the deck swallows them.
+    const onePress = function (event) {
+      if (event.repeat && event.key === 'Enter') event.preventDefault();
+    };
+    if (dom.send) dom.send.addEventListener('keydown', onePress);
+    if (dom.back) dom.back.addEventListener('keydown', onePress);
 
     // Escape backs out of a conversation on a phone, where the list is hidden,
     // but not an Escape something else has already acted on. A dialog removes
