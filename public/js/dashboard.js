@@ -1567,7 +1567,7 @@
     }
 
     if (typeof p.bio === 'string' && p.bio.trim()) {
-      detailsBodyEl.appendChild(el('p', { text: p.bio.trim(), attrs: { dir: 'auto' } }));
+      detailsBodyEl.appendChild(el('p', { class: 'details-bio', text: p.bio.trim(), attrs: { dir: 'auto' } }));
     }
 
     // Interests, with the shared ones marked rather than merely coloured.

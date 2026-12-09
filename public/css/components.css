@@ -234,6 +234,21 @@
   color: rgba(255, 255, 255, 0.92);
 }
 
+/* A bio keeps the line breaks it was typed with, and each of its lines takes
+   the direction of its own first letter that has one, as a message's lines do
+   (.msg-text, and buildMessage in js/matches.js). The bio box is a textarea
+   and the line breaks are stored, but every place that shows a bio drew it as
+   one paragraph, in the direction its first line gave the whole of it: under
+   "שלום!", "See you at the cafe, ok?" had its "?" first, and under "Hi, I am
+   Noa!" a Hebrew line read from its last clause. .swipe-bio is the deck's
+   card, a match's full card and the profile preview; .details-bio is "Why
+   this card, in full" (js/dashboard.js). */
+.swipe-bio,
+.details-bio {
+  white-space: pre-line;
+  unicode-bidi: plaintext;
+}
+
 .swipe-tags {
   display: flex;
   flex-wrap: wrap;
