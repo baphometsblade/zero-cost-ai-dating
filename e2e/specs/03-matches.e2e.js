@@ -310,6 +310,28 @@ module.exports = {
         consumed.escapesSeen - escaped.escapesSeen === 1,
       JSON.stringify(consumed) + ' (one more Escape reached the document, or this tested nothing)');
     if (!consumed.chatOpen) await openConversation(page, 'Devin');
+
+    // And the repeats of an Escape held down on the dialog. The press closes
+    // the dialog and gives the focus back to the menu's button, on the page,
+    // so the repeats that follow, once the operating system's auto-repeat
+    // delay has passed, reach the page's handler with no dialog left to find,
+    // and they closed the conversation and emptied the composer. Held as
+    // 02-match-burst holds it: a second keydown before the keyup is sent with
+    // `repeat` set. Only the phone viewport can fail this one, as above.
+    await page.fill('#chat-input', unsent);
+    await page.focus('#chat-menu');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.modal-backdrop .modal-foot');
+    await page.keyboard.down('Escape');
+    await page.keyboard.down('Escape');
+    await page.keyboard.up('Escape');
+    await page.waitForSelector('.modal-backdrop', { state: 'detached' });
+    const heldDown = await chatState();
+    t.check('and the repeat of an Escape held down on a dialog over a conversation does not close the conversation either',
+      heldDown.chatOpen && !!heldDown.m && heldDown.draft === unsent && heldDown.focus === 'chat-menu' &&
+        heldDown.escapesSeen - consumed.escapesSeen === 1,
+      JSON.stringify(heldDown) + ' (the repeat, and only the repeat, reached the document, or this tested nothing)');
+    if (!heldDown.chatOpen) await openConversation(page, 'Devin');
     await page.fill('#chat-input', '');
 
     /* ---- a held Enter cannot carry through a destructive confirmation ---- */

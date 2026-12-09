@@ -2350,8 +2350,14 @@
     // the backdrop check alone let one keypress close the dialog and then the
     // conversation behind it, unsent reply and all. ZC.ui.modal now stops that
     // event; this guard holds for any other handler that consumes an Escape.
+    // Nor a repeat, which is not a fresh press, by the rule the deck keeps
+    // (dashboard.js). The repeats of an Escape held down on a dialog come once
+    // the dialog has closed, and go where the focus went back to, on the page:
+    // measured at 390x844 in demo mode, an Escape held on the conversation's
+    // menu closed the menu, and its repeats then closed the conversation and
+    // discarded its unsent reply, on dabb5c1 as well.
     document.addEventListener('keydown', function (event) {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || event.repeat) return;
       if (event.key !== 'Escape' || !state.active || isWide()) return;
       if ($('.modal-backdrop')) return;
       closeMatch();
