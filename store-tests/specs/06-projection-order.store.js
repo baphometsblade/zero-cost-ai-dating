@@ -39,7 +39,13 @@
    a 28-and-under filter, until something next saved their document through
    `updateUser` (Profile, Settings, Plans, a block). The demo deck reads whole
    documents, re-derived, so there the same person was 29 the morning of their
-   birthday. */
+   birthday.
+
+   A birthdate the profile page saved with a two-digit year is the same
+   invariant once more. The page read 0092 as 1992 and saved that age, so the
+   store has to go on reading it that way, or the age of its last save stands
+   in every deck for good. But not past 120, where the rules would refuse every
+   later save of the account. */
 'use strict';
 
 const path = require('path');
@@ -263,5 +269,83 @@ module.exports = {
       savedAs === turned && slowTouch === true && slowAs === turned - 1 && rightTouch === true && rightAs === turned,
       k.show({ saved: savedAs, slow: { touched: slowTouch, published: slowAs },
         right: { touched: rightTouch, published: rightAs } }));
+
+    /* ---- a birthdate the profile page saved with a two-digit year ------- */
+
+    // The date box holds a year typed short as 0092, and the profile page read
+    // that through the Date constructor, which makes it 1992: the birthdate was
+    // saved with a 1992 birth's age, and every read and every touch derived it
+    // again, a year more after each birthday. util.toDate now takes the year as
+    // written, which gives no age, and the page refuses a year typed short. Read
+    // that way in the store too, an account saved like this kept the age of its
+    // last save, in its own reads and in every deck, because the touch sent none.
+    // 1992 is a leap year, so a run on 29 February names a date that exists.
+    const short = 'projection-short-year';
+    const monthDay = birthdayLastMonth(29).slice(4);
+    const typedShort = '0092' + monthDay;
+    const savedAge = await inThePast(SAVED_DAYS_AGO * 86400000, async function () {
+      // As the page sent it: the birthdate, and the age it read in it.
+      const age = util.ageFromBirthdate('1992' + monthDay);
+      await k.store.createUser(short, { email: short + '@example.com', displayName: 'Wren' });
+      await k.store.updateUser(short, {
+        profileComplete: true,
+        profile: { birthdate: typedShort, age: age, gender: 'woman', bio: 'Saved with the year typed short.', interests: ['hiking'] },
+        preferences: { interestedIn: ['man'], ageMin: 18, ageMax: 100 }
+      });
+      return age;
+    });
+    const shortNow = util.ageFromBirthdate('1992' + monthDay);
+    const shortStored = (await k.admin.get('users', short)) || { profile: {} };
+    const shortThen = ((await k.admin.get('discovery', short)) || { profile: {} }).profile.age;
+    const shortRead = await k.store.getUser(short);
+    const shortTouched = await k.store.touchActive(short);
+    k.ctx.drainWarnings();
+    const shortPublished = ((await k.admin.get('discovery', short)) || { profile: {} }).profile.age;
+    t.check('a birthdate the profile page saved with a two-digit year is read as it was saved: after a birthday ' +
+        'the account reads ' + shortNow + ', and the next visit publishes it',
+      shortStored.profile.birthdate === typedShort && savedAge === shortNow - 1 && shortThen === savedAge &&
+        !!shortRead && shortRead.profile.age === shortNow && shortTouched === true && shortPublished === shortNow,
+      k.show({ stored: shortStored.profile.birthdate, savedAt: savedAge, publishedThen: shortThen,
+        reads: shortRead && shortRead.profile.age, touched: shortTouched, publishedNow: shortPublished }));
+
+    // Only while that is an age the rules accept. Read that way, 0000 to 0008
+    // are 1900 to 1908, where the short-year bug put people born from 2000 to
+    // 2008, at 118 to 120, and their birthdays take them past 120. updateUser
+    // writes the whole document, the age with it, so an age past 120 would have
+    // the rules refuse every save such an account made, a block or a Settings
+    // change among them. Saved here as the account itself, at the real rules.
+    const past = 'projection-short-past';
+    const pastEmail = past + '@example.com';
+    const as1905 = util.ageFromBirthdate('1905-01-01');
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const ownDoc = k.h.userDoc(past);
+      ownDoc.profile = Object.assign({}, ownDoc.profile, { birthdate: '0005-01-01', age: 120 });
+      const publicDoc = k.h.discoveryDoc(past);
+      publicDoc.profile = Object.assign({}, publicDoc.profile, { age: 120 });
+      await k.fs.setDoc(k.fs.doc(c.firestore(), 'users', past), ownDoc);
+      await k.fs.setDoc(k.fs.doc(c.firestore(), 'discovery', past), publicDoc);
+    });
+    const openDb = k.ctx.ZC.firebase.db;
+    let pastSaved = null;
+    try {
+      k.ctx.ZC.firebase.db = k.rulesEnv.authenticatedContext(past, { email: pastEmail }).firestore();
+      pastSaved = await k.store.updateUser(past, { preferences: { ageMax: 40 } }).catch(function (err) {
+        return { rejected: (err && err.code) || String(err) };
+      });
+    } finally {
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    let pastStored = null;
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const snap = await k.fs.getDoc(k.fs.doc(c.firestore(), 'users', past));
+      pastStored = snap.exists() ? snap.data() : null;
+    });
+    t.check('one that is past 120 read that way keeps the age it was stored at, and the account\'s Settings save ' +
+        'is accepted under the real rules',
+      (as1905 === null || as1905 > 120) && !!pastSaved && !pastSaved.rejected && !!pastStored &&
+        pastStored.profile.age === 120 && pastStored.preferences.ageMax === 40,
+      k.show({ readAs1905: as1905, save: pastSaved && (pastSaved.rejected ? pastSaved : 'accepted'),
+        stored: pastStored && { age: pastStored.profile.age, ageMax: pastStored.preferences.ageMax } }));
   }
 };

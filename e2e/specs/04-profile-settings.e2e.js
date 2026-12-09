@@ -283,6 +283,56 @@ module.exports = {
     await page.fill('#input-birthdate', storedBeforeShort.birthdate);
     if (typedShort.stored.birthdate !== storedBeforeShort.birthdate) await savedProfile(page);
 
+    /* ---- a birthdate stored with a two-digit year ---- */
+
+    // Before this page refused a year typed short it saved one, and an account
+    // saved that way still has it: this account's own birthdate with its year
+    // cut to two digits, which is what the page stored when that was typed.
+    // Every save from the editor is refused over it, a bio included, and
+    // nothing on screen said so until a save was refused. The store reads it as
+    // the page did (1900 to 1999), so the age stays what it was.
+    const savedShort = /^19\d\d-/.test(storedBeforeShort.birthdate)
+      ? '00' + storedBeforeShort.birthdate.slice(2)
+      : null;
+    if (savedShort) {
+      await page.evaluate(async function (birthdate) {
+        await window.ZC.store.updateUser(window.ZC.auth.current.uid, { profile: { birthdate: birthdate } });
+      }, savedShort);
+    }
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#profile-main:not(.hidden)');
+    const editorOnShort = await page.evaluate(async function () {
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return {
+        box: document.getElementById('input-birthdate').value,
+        error: document.getElementById('error-birthdate').textContent.trim(),
+        invalid: document.getElementById('input-birthdate').getAttribute('aria-invalid'),
+        status: document.getElementById('save-status').textContent.trim(),
+        stored: { birthdate: doc.profile.birthdate, age: doc.profile.age }
+      };
+    });
+    t.check('a birthdate stored with a two-digit year is flagged under its box as soon as the editor opens, before any save',
+      !!savedShort && editorOnShort.box === savedShort &&
+        editorOnShort.error === 'Please check that year — it puts you over 120.' && editorOnShort.invalid === 'true' &&
+        editorOnShort.status === 'Everything here is saved.' && editorOnShort.stored.age === storedBeforeShort.age,
+      (savedShort ? '' : 'the stored birthdate is not in the 1900s, so this tested nothing — ') +
+        JSON.stringify({ before: storedBeforeShort, editor: editorOnShort }));
+    // Typed in full, the flag goes, and the save stores the year in full.
+    await page.fill('#input-birthdate', storedBeforeShort.birthdate);
+    const errorOnceTyped = (await page.textContent('#error-birthdate')).trim();
+    await savedProfile(page);
+    const correctedShort = await page.evaluate(async function () {
+      const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+      return {
+        error: document.getElementById('error-birthdate').textContent.trim(),
+        stored: { birthdate: doc.profile.birthdate, age: doc.profile.age }
+      };
+    });
+    t.check('and typing the year in full takes the flag away, and the save stores that year at its age',
+      errorOnceTyped === '' && correctedShort.error === '' &&
+        correctedShort.stored.birthdate === storedBeforeShort.birthdate && correctedShort.stored.age === storedBeforeShort.age,
+      JSON.stringify({ errorOnceTyped: errorOnceTyped, after: correctedShort }));
+
     /* ---- what Back brings back is what is stored, and what Save writes ---- */
 
     // After Back, Chromium puts the form's controls back the way they were left

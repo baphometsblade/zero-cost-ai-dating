@@ -534,10 +534,10 @@
 
   /**
    * Write the state into every control but the photo-link box, which holds
-   * only what is being typed before Add, and clear every error. Used on load
-   * and on discard, where all of it is meant to go back to the stored
-   * document; a save that takes up fields changed elsewhere writes only those
-   * (see rebase).
+   * only what is being typed before Add, and clear every error but the one a
+   * stored birthdate earns. Used on load and on discard, where all of it is
+   * meant to go back to the stored document; a save that takes up fields
+   * changed elsewhere writes only those (see rebase).
    * @returns {void}
    */
   function paintForm() {
@@ -548,6 +548,13 @@
     updateAxisOutputs();
     updateLocationStatus();
     clearErrors();
+    // A stored birthdate that a save would be refused over is said so now,
+    // under its box. This page used to save a year typed short (0090-06-15
+    // for 06/15/90) and now refuses one, so an account saved that way had
+    // every save refused over it, a bio included, with nothing on screen
+    // before the refusal to say the year was the matter. An empty one is
+    // left for a save to ask for: that is every new account's first visit.
+    if (state.birthdate) setError('birthdate', birthdateError(state.birthdate));
   }
 
   /* ------------------------------------------------------------------------
@@ -1154,6 +1161,32 @@
   }
 
   /**
+   * What a save would say under the birthdate box about this value, or ''
+   * when it would let it through.
+   * @param {string} value 'YYYY-MM-DD', or '' for none
+   * @returns {string}
+   */
+  function birthdateError(value) {
+    if (!value) return 'Add your birthdate so your age can be shown and matched on.';
+    const age = util.ageFromBirthdate(value);
+    if (age === null) {
+      // No age for a date in the past means one over 130 years back. A year
+      // typed as two digits comes out of the box as 0008: read as 1908 it
+      // was an age of 118, which passed and was saved, and read as written
+      // it is one of these. It is a date, and its year is what is wrong.
+      // Comparing with the box's min instead would turn away everyone aged
+      // 120 but on the birthday itself, whom the age check lets in.
+      const born = util.toDate(value);
+      return born && born.getTime() < Date.now()
+        ? 'Please check that year — it puts you over ' + MAX_AGE + '.'
+        : 'That is not a date we can read. Use the date picker.';
+    }
+    if (age < MIN_AGE) return 'You have to be ' + MIN_AGE + ' or over to use this app.';
+    if (age > MAX_AGE) return 'Please check that year — it puts you over ' + MAX_AGE + '.';
+    return '';
+  }
+
+  /**
    * Check everything the Save button is about to write.
    * @returns {Object} map of field key to message; empty when the form is good
    */
@@ -1165,24 +1198,8 @@
       errors.name = 'Use a display name between ' + NAME_MIN + ' and ' + NAME_MAX + ' characters.';
     }
 
-    if (!state.birthdate) {
-      errors.birthdate = 'Add your birthdate so your age can be shown and matched on.';
-    } else {
-      const age = util.ageFromBirthdate(state.birthdate);
-      if (age === null) {
-        // No age for a date in the past means one over 130 years back. A year
-        // typed as two digits comes out of the box as 0008: read as 1908 it
-        // was an age of 118, which passed and was saved, and read as written
-        // it is one of these. It is a date, and its year is what is wrong.
-        // Comparing with the box's min instead would turn away everyone aged
-        // 120 but on the birthday itself, whom the age check lets in.
-        const born = util.toDate(state.birthdate);
-        errors.birthdate = born && born.getTime() < Date.now()
-          ? 'Please check that year — it puts you over ' + MAX_AGE + '.'
-          : 'That is not a date we can read. Use the date picker.';
-      } else if (age < MIN_AGE) errors.birthdate = 'You have to be ' + MIN_AGE + ' or over to use this app.';
-      else if (age > MAX_AGE) errors.birthdate = 'Please check that year — it puts you over ' + MAX_AGE + '.';
-    }
+    const birthdate = birthdateError(state.birthdate);
+    if (birthdate) errors.birthdate = birthdate;
 
     if (state.pronouns.trim().length > PRONOUN_MAX) {
       errors.pronouns = 'Pronouns are capped at ' + PRONOUN_MAX + ' characters.';
