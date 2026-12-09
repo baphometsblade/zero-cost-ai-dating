@@ -757,7 +757,7 @@ async function drawnAsWritten(page, selector, written) {
     words[words.length - 1].paragraph === paragraphs.length - 1;
   const read = paragraphs.map(function (paragraph, index) {
     const mine = words.filter(function (word) { return word.paragraph === index; });
-    const fromTheRight = /^[^A-Za-z֐-׿]*[֐-׿]/.test(paragraph);
+    const fromTheRight = /^[^A-Za-z\u0590-\u05FF]*[\u0590-\u05FF]/.test(paragraph);
     // Its lines, top to bottom. Measured in a bubble, the words of one line
     // had the same middle whichever font drew them, Hebrew or Latin, and the
     // next line's was 20px lower.
