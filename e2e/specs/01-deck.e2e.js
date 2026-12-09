@@ -889,6 +889,96 @@ module.exports = {
       await twin.context.close();
     }
 
+    /* ---- "Check again" after the filters are widened in another tab ---- */
+
+    // The deck ranks with the preferences in its own copy of the account, and
+    // it kept the copy it loaded with. With the age range narrowed to 18 in
+    // Settings in another tab, the deck reloaded empty, and the range widened
+    // to 100 there, its own "Check again" went on saying "That is everyone
+    // for now", where a reload of the same tab dealt the deck. Settings tells
+    // no other tab about a discovery save, and a save on another device
+    // could not, so the deck has to read the account again by itself. In a
+    // session of its own, because it changes the account's filters.
+    const widened = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const deckTab = widened.page;
+      await h.signIn(deckTab, ctx.base);
+      const settingsTab = widened.watch(await widened.context.newPage());
+      await settingsTab.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await settingsTab.waitForFunction(function () { return document.getElementById('input-name').value !== ''; });
+      // Only the upper handle is moved: lowered to 18 it pushes the lower one
+      // down with it, and raised to 100 it leaves the lower one at 18. The
+      // answer is the range as stored once the save says so.
+      const saveAgeMax = async function (max) {
+        await settingsTab.evaluate(function () { document.getElementById('discovery-status').textContent = ''; });
+        await settingsTab.locator('#age-max').fill(String(max));
+        await settingsTab.click('#save-discovery');
+        await becomes(settingsTab, function () {
+          return /^Saved/.test(document.getElementById('discovery-status').textContent.trim());
+        });
+        return settingsTab.evaluate(async function () {
+          const prefs = (await window.ZC.store.getUser(window.ZC.auth.current.uid)).preferences;
+          return prefs.ageMin + '-' + prefs.ageMax;
+        });
+      };
+      // A load has finished once the live region says how it went and the
+      // stack holds cards or an empty state that the load drew: an empty
+      // state marked `data-e2e-old` is the one on screen before the press.
+      const settled = function () {
+        return becomes(deckTab, function () {
+          const stack = document.getElementById('deck-stack');
+          const said = document.getElementById('deck-status').textContent;
+          return !!said && said !== 'Loading your deck…' && !stack.querySelector('[data-e2e-old]') &&
+            !!(stack.querySelector('.swipe-card:not([data-exiting])') || stack.querySelector('.empty h3'));
+        });
+      };
+      // The cards, the empty state's heading, and how many profiles the live
+      // region says were ranked.
+      const dealt = function () {
+        return deckTab.evaluate(function () {
+          const stack = document.getElementById('deck-stack');
+          const heading = stack.querySelector('.empty h3');
+          const said = document.getElementById('deck-status').textContent.trim();
+          const ranked = /^(\d+) profiles ranked/.exec(said);
+          return {
+            cards: stack.querySelectorAll('.swipe-card:not([data-exiting])').length,
+            empty: heading ? heading.textContent.trim() : null,
+            ranked: ranked ? Number(ranked[1]) : 0,
+            said: said
+          };
+        });
+      };
+      const narrowedTo = await saveAgeMax(18);
+      await deckTab.reload({ waitUntil: 'domcontentloaded' });
+      await settled();
+      const narrowed = await dealt();
+      const widenedTo = await saveAgeMax(100);
+      await deckTab.bringToFront();
+      await deckTab.evaluate(function () {
+        const empty = document.querySelector('#deck-stack .empty');
+        if (empty) empty.setAttribute('data-e2e-old', '');
+      });
+      const pressed = await deckTab.locator('#deck-stack .empty button', { hasText: 'Check again' })
+        .click({ timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      const loadedAgain = pressed && await settled();
+      const checked = await dealt();
+      await deckTab.reload({ waitUntil: 'domcontentloaded' });
+      await settled();
+      const reloaded = await dealt();
+      // The deck going empty under 18 is what makes this a test: a deck that
+      // still had cards would pass whatever "Check again" ranked with.
+      t.check('"Check again" deals what a reload does once the filters the deck went empty under are widened in another tab',
+        narrowedTo === '18-18' && narrowed.cards === 0 && narrowed.empty !== null && widenedTo === '18-100' &&
+          loadedAgain && checked.cards > 0 && checked.ranked === reloaded.ranked && widened.errors.length === 0,
+        (narrowed.cards === 0 && narrowed.empty !== null ? '' : 'the deck did not go empty under ' + narrowedTo +
+          ', so this tested nothing — ') +
+          'after "Check again" ' + checked.cards + ' card(s), "' + checked.said + '"; after a reload "' + reloaded.said +
+          '"; stored ' + narrowedTo + ', then ' + widenedTo + (pressed ? '' : '; there was no "Check again" to press') +
+          (widened.errors.length ? '; ' + widened.errors.slice(0, 3).join(' | ') : ''));
+    } finally {
+      await widened.context.close();
+    }
+
     /* ---- the shortcuts modal ---- */
     await page.click('#btn-shortcuts');
     await page.waitForSelector('.modal[role="dialog"]');

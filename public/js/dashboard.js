@@ -353,7 +353,7 @@
           class: 'btn btn-ghost',
           attrs: { type: 'button' },
           text: 'Check again',
-          on: { click: function () { load(); } }
+          on: { click: function () { load({ reread: true }); } }
         })
       ])
     ]));
@@ -786,21 +786,26 @@
   }
 
   /**
-   * Take up the plan of each newer copy of the account handed to this page,
-   * such as the re-read another tab's plan switch has it make (app.js
-   * `accountChanged`). The deck kept the plan it loaded with: its hint, its
+   * Take up the plan and the discovery filters of each newer copy of the
+   * account handed to this page, such as the re-read another tab's plan
+   * switch has it make (app.js `accountChanged`), or the one "Check again"
+   * makes (see `load`). The deck kept the plan it loaded with: its hint, its
    * limit banner and its buttons went on with the old plan's budgets, so a
    * free account out of likes that switched to Premium in another tab came
    * back to a deck still refusing them, and the next load would have ranked
-   * on the old plan's weights. Only the plan is taken: the rest of `state.me`
-   * is this page's, its learning ahead of any copy while a save of it is out.
+   * on the old plan's weights. It kept the filters it loaded with as well,
+   * and every load ranks with the filters it holds. Only those two are
+   * taken: the deck edits no preference, and the rest of `state.me` is this
+   * page's, its learning ahead of any copy while a save of it is out.
    * The budgets are read again, as after a swipe: one read of users/{uid},
    * and only when the plan has changed. The cards on screen keep their order.
    * @param {Object|null} doc UserDoc, or null once signed out
    * @returns {void}
    */
   function onAccountDoc(doc) {
-    if (!doc || !state.me || doc.uid !== state.me.uid || doc.plan === state.me.plan) return;
+    if (!doc || !state.me || doc.uid !== state.me.uid) return;
+    if (doc.preferences) state.me.preferences = doc.preferences;
+    if (doc.plan === state.me.plan) return;
     state.me.plan = doc.plan;
     refreshBudgets();
   }
@@ -1907,9 +1912,11 @@
    * Fetch the candidate pool, build the TF-IDF corpus from it and rank it.
    * Adaptive weighting is on only where the plan's limits say so — Premium,
    * as shipped — so free accounts are scored on the fixed weights only.
+   * @param {{reread?:boolean}} [options] `reread` reads the account again
+   *   before ranking, which "Check again" asks for
    * @returns {Promise<void>}
    */
-  async function load() {
+  async function load(options) {
     state.loading = true;
     state.error = null;
     state.queue = [];
@@ -1919,6 +1926,19 @@
     announce('Loading your deck…');
 
     try {
+      // The engine's age, gender and distance filters are the preferences in
+      // `state.me`, and nothing changed those after the page started. With the
+      // age range narrowed to 18 in Settings in another tab, the deck reloaded
+      // empty, and the range widened to 100 there, "Check again" went on
+      // saying "That is everyone for now", pressed twice, where a reload dealt
+      // three cards: in demo mode the engine dropped all 29 people the store
+      // handed it, 25 on age. Against the emulators it stayed empty the same
+      // way, and so it did with the range widened from a second device. A
+      // discovery save tells no other tab, and another device can tell no tab
+      // at all, so "Check again" reads the account again first, one read of
+      // users/{uid}, and `onAccountDoc` takes up the filters it holds. The
+      // first load ranks with the copy the page's guard has just read.
+      if (options && options.reread && typeof ZC.auth.refresh === 'function') await ZC.auth.refresh();
       const candidates = await ZC.store.listCandidates(state.me.uid, { limit: CANDIDATE_LIMIT });
       const list = Array.isArray(candidates) ? candidates : [];
       // The corpus includes me: my own bio is one more document for the IDF

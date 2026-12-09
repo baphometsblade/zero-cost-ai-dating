@@ -565,7 +565,10 @@ is a document that does not exist; it now goes through `alreadySwiped`, ten at a
 each other open tab of that browser one read of `users/{uid}` (app.js `accountChanged`, a
 `storage` event), so those tabs drop or take up the badge, and put on the theme, without a
 reload. A tab taking the badge up subscribes it again, and pays for its first snapshot as a page
-load does; nothing is read on focus.
+load does; nothing is read on focus. A discovery save tells no other tab. The empty deck's
+"Check again" reads `users/{uid}` itself before it ranks, one read a press, so it ranks with the
+filters as stored, wherever they were changed; it used to rank with the ones the page loaded
+with, and went on saying nobody fits after they had been widened in another tab.
 
 Midnight is the part that was not only about reads. The roll-over is persisted, through the
 same transaction a bump takes, so three parallel `canSpend` calls each found the same stale
