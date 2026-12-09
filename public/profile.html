@@ -280,7 +280,12 @@
                 <span class="badge" id="photo-badge">0 / 6</span>
               </div>
               <div class="card-body stack">
-                <div class="photo-grid" id="photo-grid"></div>
+                <!-- A named group that takes the focus but no key press:
+                     profile.js puts the focus here when a press that shows no
+                     focus ring, a click, a tap or a screen reader's, takes away
+                     the Remove photo or Add photo control it was on, and names
+                     the group with the count of photos each time it draws. -->
+                <div class="photo-grid" id="photo-grid" role="group" tabindex="-1" aria-label="Photos, 0 of 6"></div>
                 <div class="field" id="field-photo">
                   <label class="field-label" for="input-photo">Add a photo by link</label>
                   <div class="row" id="photo-add-row">
@@ -318,8 +323,11 @@
               </div>
             </section>
 
-            <!-- Save bar -->
-            <div class="panel spread" id="save-row">
+            <!-- Save bar. A group named by its status line, which takes the
+                 focus but no key press: profile.js puts the focus here when
+                 Discard, confirmed with no focus ring showing, by a click, a
+                 tap or a screen reader, is disabled under it. -->
+            <div class="panel spread" id="save-row" role="group" tabindex="-1" aria-labelledby="save-status">
               <p class="field-hint" id="save-status" role="status" aria-live="polite">Everything here is saved.</p>
               <div class="row">
                 <button class="btn btn-ghost" type="button" id="discard-btn">Discard changes</button>

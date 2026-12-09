@@ -151,6 +151,8 @@
     planPremium: document.getElementById('plan-premium'),
     freeFeatures: document.getElementById('free-features'),
     premiumFeatures: document.getElementById('premium-features'),
+    freeName: document.getElementById('free-name'),
+    premiumName: document.getElementById('premium-name'),
     freeCta: document.getElementById('free-cta'),
     premiumCta: document.getElementById('premium-cta'),
     featureRows: document.getElementById('feature-rows')
@@ -161,6 +163,12 @@
 
   /** Plan switches this page has out (see onAccountDoc). */
   let switching = 0;
+
+  /**
+   * The button of the switch this page has out, and whether it showed its
+   * focus ring when the switch was confirmed (see renderPlanCards), or null.
+   */
+  let pressed = null;
 
   /**
    * Fire a toast when the overlay layer is present.
@@ -190,13 +198,15 @@
 
   /**
    * Whether the focused element shows its focus ring. The page hands the
-   * focus on from a control that went away only when it does, because then
-   * the person can see where it went. In Chromium 158 the ring shows on what
-   * Tab has focused and on what a script focuses after a key press, such as
-   * the button a confirmation answered from the keyboard gives the focus back
-   * to. It does not show on a button a click or a tap has just focused, nor
-   * on what a script focuses after that. A browser that does not know
-   * :focus-visible throws on it, and is answered no.
+   * focus on from a control that went away to its neighbour only when it
+   * does, because then the person can see where it went. In Chromium 158 the
+   * ring shows on what Tab has focused and on what a script focuses after a
+   * key press, such as the button a confirmation answered from the keyboard
+   * gives the focus back to. It does not show on a button a click, a tap or a
+   * screen reader's activation has just focused (Chromium focuses all three
+   * as a mouse press), nor on what a script focuses after that, nor on
+   * anything while the window or tab is not in front. A browser that does
+   * not know :focus-visible throws on it, and is answered no.
    * @param {Element|null} node the focused element
    * @returns {boolean}
    */
@@ -370,8 +380,22 @@
     // switch confirmed from the keyboard: confirmed with the mouse, the focus
     // went unseen to the other plan's button, and the Space a mouse user
     // presses to scroll the page opened that switch's confirmation instead.
+    // Confirmed with no ring, the focus goes to the name of the plan switched
+    // to, a heading no key presses, and not to <body>: a screen reader's
+    // activation is such a confirmation, Chromium focusing what it activates
+    // as a mouse press does, and on <body> the screen reader was moved to the
+    // document again. On the heading the Space still scrolls the page.
+    //
+    // The ring is the one the switch's button showed when the switch was
+    // confirmed (onUpgrade, onDowngrade). Read here, after the switch's round
+    // trip, it was the ring of whatever window was in front by then, and a
+    // window that is not in front shows none: in Chromium's full build, with
+    // the switch's call held while another tab was in front, a switch
+    // confirmed from the keyboard was not handed on, and the focus was on
+    // <body> when the page came back. In firebase mode the network holds the
+    // call.
     const focused = document.activeElement;
-    const keyed = showsRing(focused);
+    const keyed = pressed && pressed.button === focused ? pressed.ring : showsRing(focused);
 
     dom.planFree.classList.toggle('is-current', !premium);
     dom.planPremium.classList.toggle('is-current', premium);
@@ -384,12 +408,15 @@
     dom.premiumCta.disabled = premium;
     dom.premiumCta.setAttribute('aria-disabled', String(premium));
 
-    const other = !keyed ? null
-      : focused === dom.freeCta && dom.freeCta.disabled ? dom.premiumCta
-        : focused === dom.premiumCta && dom.premiumCta.disabled ? dom.freeCta : null;
-    if (other) {
+    const gone = focused === dom.freeCta && dom.freeCta.disabled ? dom.freeCta
+      : focused === dom.premiumCta && dom.premiumCta.disabled ? dom.premiumCta : null;
+    if (!gone) return;
+    const other = gone === dom.freeCta ? dom.premiumCta : dom.freeCta;
+    if (keyed) {
       other.focus({ preventScroll: true });
       other.scrollIntoView({ block: 'nearest' });
+    } else {
+      (gone === dom.freeCta ? dom.freeName : dom.premiumName).focus({ preventScroll: true });
     }
   }
 
@@ -528,6 +555,9 @@
       )
       : true;
     if (!confirmed) return;
+    // The ring, read while the page has the press, before any round trip
+    // (see renderPlanCards).
+    pressed = { button: dom.premiumCta, ring: showsRing(dom.premiumCta) };
 
     busy(dom.premiumCta, true, 'Switching…');
     try {
@@ -539,6 +569,7 @@
     } finally {
       busy(dom.premiumCta, false);
       renderPlanCards();
+      pressed = null;
     }
   }
 
@@ -559,6 +590,9 @@
       )
       : true;
     if (!confirmed) return;
+    // The ring, read while the page has the press, before any round trip
+    // (see renderPlanCards).
+    pressed = { button: dom.freeCta, ring: showsRing(dom.freeCta) };
 
     busy(dom.freeCta, true, 'Switching…');
     try {
@@ -570,6 +604,7 @@
     } finally {
       busy(dom.freeCta, false);
       renderPlanCards();
+      pressed = null;
     }
   }
 

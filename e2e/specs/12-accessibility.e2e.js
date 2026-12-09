@@ -997,6 +997,21 @@ module.exports = {
             (node.disabled ? ' [disabled]' : '');
         });
       };
+      // Where the focus is as a screen reader is told it: the focused
+      // element's role and name in the browser's own accessibility tree, read
+      // over CDP. Only an element with an id is read; anything else is named
+      // by its tag.
+      const focusInTree = async function () {
+        const id = await p.evaluate(function () {
+          const node = document.activeElement;
+          if (!node || node === document.body) return 'BODY';
+          return node.id ? '#' + node.id : node.tagName;
+        });
+        if (id.charAt(0) !== '#') return id;
+        const role = await axChildRoles(p, id);
+        const named = await axDescription(p, id);
+        return id + ' ' + (role ? role.role : '?') + ' "' + (named ? named.name : '') + '"';
+      };
       // Enter on whatever has the focus, then the focus once `done` holds in
       // the page and two frames have passed. A press that never settles is
       // said in the result, rather than stopping the spec.
@@ -1370,6 +1385,7 @@ module.exports = {
       // page behind it.
       const spaceAfterClick = async function (settled) {
         const focus = await focusOn();
+        const inTree = await focusInTree();
         const before = await p.evaluate(function () {
           window.scrollTo(0, 0);
           window.__zcSpaceSaves = 0;
@@ -1399,7 +1415,7 @@ module.exports = {
           await p.keyboard.press('Escape');
           await p.waitForFunction(noDialog, null, { timeout: 5000 }).catch(function () {});
         }
-        return Object.assign({ settled: settled, focus: focus }, after);
+        return Object.assign({ settled: settled, focus: focus, inTree: inTree }, after);
       };
       const kept = function (pair) { return pair.split(' of ')[0] === pair.split(' of ')[1]; };
       // One case on one short line, since the runner shows 160 characters of
@@ -1456,6 +1472,35 @@ module.exports = {
         }),
         said('Discard', clicked.discard, ['saves', 'opened']) + '; ' + said('Retract', clicked.retract, ['rowsKept', 'opened']) + '; ' +
           said('to Free', clicked.backToFree, ['opened']) + '; ' + said('to Premium', clicked.toPremium, ['opened']));
+      // Nor is the focus such a press leaves on <body>. A screen reader's
+      // activation reaches the page as exactly this click, a pointerdown and
+      // then a click with pointerType "mouse", and Chromium focuses what it
+      // activates as a mouse press does, so no ring shows: with nothing handed
+      // on, each of these ended on <body>, and the screen reader was moved to
+      // the document, as before any focus was handed on. The focus goes to the
+      // group or the heading around what the press took away, which no key
+      // presses, and the Space checks above were read with it there. Each is
+      // read as a screen reader is told it, from the accessibility tree.
+      const landedOn = {
+        removePhoto2Of3: '#photo-grid group "Photos, 2 of 6"',
+        sixthFromAddPhoto: '#photo-grid group "Photos, 6 of 6"',
+        discard: '#save-row group "Everything here is saved."',
+        retract: '#reports-heading heading "Your reports"',
+        backToFree: '#free-name heading "Free"',
+        toPremium: '#premium-name heading "Premium"'
+      };
+      // The runner shows 160 characters of a check's line, so it names the
+      // cases that missed first, and all six only when none did.
+      const missedLanding = Object.keys(landedOn).filter(function (key) {
+        return !(clicked[key].settled && clicked[key].inTree === landedOn[key]);
+      });
+      t.check('and the focus a press with the mouse leaves is on the group or the heading around what it took away, which no key presses, not on the document',
+        missedLanding.length === 0,
+        missedLanding.length
+          ? missedLanding.map(function (key) {
+            return key + ': ' + (clicked[key].settled ? '' : 'never settled, ') + clicked[key].inTree;
+          }).join('; ')
+          : Object.keys(landedOn).map(function (key) { return clicked[key].inTree.split(' ')[0]; }).join(', '));
       await p.emulateMedia({ reducedMotion: null });
       t.check('and the session that pressed them logs no errors', handed.errors.length === 0,
         handed.errors.slice(0, 3).join(' | '));

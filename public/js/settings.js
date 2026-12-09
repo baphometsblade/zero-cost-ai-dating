@@ -170,13 +170,15 @@
 
   /**
    * Whether the focused element shows its focus ring. The page hands the
-   * focus on from a control that went away only when it does, because then
-   * the person can see where it went. In Chromium 158 the ring shows on what
-   * Tab has focused and on what a script focuses after a key press, such as
-   * the button a confirmation answered from the keyboard gives the focus back
-   * to. It does not show on a button a click or a tap has just focused, nor
-   * on what a script focuses after that. A browser that does not know
-   * :focus-visible throws on it, and is answered no.
+   * focus on from a control that went away to its neighbour only when it
+   * does, because then the person can see where it went. In Chromium 158 the
+   * ring shows on what Tab has focused and on what a script focuses after a
+   * key press, such as the button a confirmation answered from the keyboard
+   * gives the focus back to. It does not show on a button a click, a tap or a
+   * screen reader's activation has just focused (Chromium focuses all three
+   * as a mouse press), nor on what a script focuses after that, nor on
+   * anything while the window or tab is not in front. A browser that does
+   * not know :focus-visible throws on it, and is answered no.
    * @param {Element|null} node the focused element
    * @returns {boolean}
    */
@@ -966,9 +968,12 @@
    * never a blank hole.
    * @param {Object[]} reports ReportDocs, newest first
    * @param {Array<Object|null>} subjects public profile (or null) per report
+   * @param {{button:HTMLElement, ring:boolean}} [pressed] the Retract button
+   *   a press took a report back with, and whether it showed its focus ring
+   *   when the press was confirmed (see onRetractReport)
    * @returns {void}
    */
-  function renderReports(reports, subjects) {
+  function renderReports(reports, subjects, pressed) {
     // Every repaint rebuilds the rows, so retracting a report removed the
     // Retract button a keyboard user was standing on, whether other reports
     // were left or not, and nothing put the focus anywhere else: Chromium
@@ -979,14 +984,29 @@
     // its ring (see showsRing), as it does after a retraction confirmed from
     // the keyboard: confirmed with the mouse, the focus went unseen to the
     // next report's Retract, and the Space a mouse user presses to scroll the
-    // page opened that report's confirmation instead.
+    // page opened that report's confirmation instead. Confirmed with no ring,
+    // the focus goes to the heading, which no key presses, and not to <body>:
+    // a screen reader's activation is such a confirmation, Chromium focusing
+    // what it activates as a mouse press does, and on <body> the screen
+    // reader was moved to the document again. On the heading the Space still
+    // scrolls the page.
+    //
+    // The ring is the one the press showed, read when its confirmation was
+    // answered. Read here, after the retraction's round trip, it was the ring
+    // of whatever window was in front by then, and a window that is not in
+    // front shows none: in Chromium's full build, with the retraction held
+    // while another tab was in front, a retraction confirmed from the
+    // keyboard was not handed on, and the focus was on <body> when the page
+    // came back. In firebase mode the network holds the call.
     const active = document.activeElement;
-    const focusedRow = showsRing(active) ? Array.prototype.indexOf.call(dom.reportsList.querySelectorAll('button'), active) : -1;
+    const focusedRow = Array.prototype.indexOf.call(dom.reportsList.querySelectorAll('button'), active);
+    const keyed = focusedRow !== -1 && (pressed && pressed.button === active ? pressed.ring : showsRing(active));
     dom.reportsList.textContent = '';
     if (!reports.length) {
       dom.reportsList.classList.add('hidden');
       setStatus(dom.reportsStatus, 'You have not reported anyone.');
-      if (focusedRow !== -1) dom.reportsHeading.focus();
+      if (keyed) dom.reportsHeading.focus();
+      else if (focusedRow !== -1) dom.reportsHeading.focus({ preventScroll: true });
       return;
     }
     setStatus(dom.reportsStatus, '');
@@ -1001,18 +1021,20 @@
       const name = (subject && subject.displayName) || 'an account you can no longer see';
       dom.reportsList.appendChild(reportRow(report, name));
     });
-    if (focusedRow !== -1) {
-      const buttons = dom.reportsList.querySelectorAll('button');
-      buttons[Math.min(focusedRow, buttons.length - 1)].focus();
-    }
+    if (focusedRow === -1) return;
+    const buttons = dom.reportsList.querySelectorAll('button');
+    if (keyed) buttons[Math.min(focusedRow, buttons.length - 1)].focus();
+    else dom.reportsHeading.focus({ preventScroll: true });
   }
 
   /**
    * Load the reports this account has filed and resolve each subject's public
    * name, then paint the panel. Called on boot and after every retraction.
+   * @param {{button:HTMLElement, ring:boolean}} [pressed] the retraction
+   *   this follows (see renderReports)
    * @returns {Promise<void>}
    */
-  async function loadReports() {
+  async function loadReports(pressed) {
     setStatus(dom.reportsStatus, 'Loading your reports…');
     try {
       const reports = await ZC.store.getMyReports(me.uid);
@@ -1022,7 +1044,7 @@
       const faces = await ZC.store.getPublicProfiles(reports.map(function (report) { return report.about; }))
         .catch(function () { return {}; });
       const subjects = reports.map(function (report) { return faces[report.about] || null; });
-      renderReports(reports, subjects);
+      renderReports(reports, subjects, pressed);
     } catch (err) {
       console.error('[zc] Could not load your reports:', err);
       setStatus(dom.reportsStatus, 'Could not load your reports. Reload the page to try again.');
@@ -1044,6 +1066,9 @@
       )
       : true;
     if (!ok) return;
+    // The ring, read while the page has the press, before any round trip
+    // (see renderReports).
+    const pressed = { button: button, ring: showsRing(button) };
 
     busy(button, true, 'Retracting…');
     try {
@@ -1055,7 +1080,7 @@
     } finally {
       busy(button, false);
     }
-    await loadReports();
+    await loadReports(pressed);
   }
 
   /* ------------------------------------------------------------------------

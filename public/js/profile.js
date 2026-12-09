@@ -175,13 +175,15 @@
 
   /**
    * Whether the focused element shows its focus ring. The page hands the
-   * focus on from a control that went away only when it does, because then
-   * the person can see where it went. In Chromium 158 the ring shows on what
-   * Tab has focused and on what a script focuses after a key press, such as
-   * the button a confirmation answered from the keyboard gives the focus back
-   * to. It does not show on a button a click or a tap has just focused, nor
-   * on what a script focuses after that. A browser that does not know
-   * :focus-visible throws on it, and is answered no.
+   * focus on from a control that went away to its neighbour only when it
+   * does, because then the person can see where it went. In Chromium 158 the
+   * ring shows on what Tab has focused and on what a script focuses after a
+   * key press, such as the button a confirmation answered from the keyboard
+   * gives the focus back to. It does not show on a button a click, a tap or a
+   * screen reader's activation has just focused (Chromium focuses all three
+   * as a mouse press), nor on what a script focuses after that, nor on
+   * anything while the window or tab is not in front. A browser that does
+   * not know :focus-visible throws on it, and is answered no.
    * @param {Element|null} node the focused element
    * @returns {boolean}
    */
@@ -310,6 +312,7 @@
     showAge: id('toggle-show-age'),
     showDistance: id('toggle-show-distance'),
 
+    saveRow: id('save-row'),
     saveStatus: id('save-status'),
     save: id('save-btn'),
     discard: id('discard-btn'),
@@ -429,9 +432,19 @@
     // does after a confirmation answered from the keyboard: answered with the
     // mouse, the focus went to Save unseen, and the Space a mouse user presses
     // to scroll the page pressed Save instead, a write nobody asked for.
-    const onDiscard = document.activeElement === refs.discard && showsRing(refs.discard);
+    // Answered with no ring showing, it goes to the save bar, a group named by
+    // its status line that no key presses (profile.html), and not to <body>:
+    // a screen reader's activation is such an answer too, Chromium focusing
+    // what it activates as a mouse press does, and left on <body> the screen
+    // reader was moved to the document. On the bar the Space still scrolls
+    // the page.
+    const onDiscard = document.activeElement === refs.discard;
+    const keyed = onDiscard && showsRing(refs.discard);
     refs.discard.disabled = !state.dirty;
-    if (onDiscard && refs.discard.disabled) refs.save.focus();
+    if (onDiscard && refs.discard.disabled) {
+      if (keyed) refs.save.focus();
+      else refs.saveRow.focus({ preventScroll: true });
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -741,17 +754,21 @@
     // the task that disables a control (see updateControls in dashboard.js).
     //
     // Only a press on a control that shows its focus ring, as one reached
-    // from the keyboard does, is handed on (see showsRing). A click focuses
-    // the button it lands on too, without a ring, and handed on from a click
-    // the focus went unseen to the next Remove button: the Space a mouse user
-    // presses to scroll the page removed that photo instead, and the one
-    // after a sixth photo added with Add photo removed the sixth. Left where
-    // Chromium drops it, on <body>, the Space scrolls the page, as it did
-    // before any focus was handed on.
+    // from the keyboard does, is handed on to the next control (see
+    // showsRing). A click focuses the button it lands on too, without a ring,
+    // and handed on from a click the focus went unseen to the next Remove
+    // button: the Space a mouse user presses to scroll the page removed that
+    // photo instead, and the one after a sixth photo added with Add photo
+    // removed the sixth. Nor is it left on <body>: a screen reader's
+    // activation reaches the page as exactly such a click, Chromium focusing
+    // what it activates as a mouse press does, and on <body> the screen
+    // reader was moved to the document again. A press with no ring leaves the
+    // focus on the grid, a group named with the count of photos that no key
+    // presses (profile.html), where the Space still scrolls the page.
     const active = document.activeElement;
     const keyed = showsRing(active);
-    const removedAt = keyed ? Array.prototype.indexOf.call(refs.photoGrid.querySelectorAll('.photo-remove'), active) : -1;
-    const adding = keyed && (active === refs.photoInput || active === refs.photoAdd);
+    const removedAt = Array.prototype.indexOf.call(refs.photoGrid.querySelectorAll('.photo-remove'), active);
+    const adding = active === refs.photoInput || active === refs.photoAdd;
     clearNode(refs.photoGrid);
 
     for (let i = 0; i < MAX_PHOTOS; i += 1) {
@@ -776,6 +793,7 @@
     }
 
     refs.photoBadge.textContent = state.photos.length + ' / ' + MAX_PHOTOS;
+    refs.photoGrid.setAttribute('aria-label', 'Photos, ' + state.photos.length + ' of ' + MAX_PHOTOS);
     refs.photoInput.disabled = state.photos.length >= MAX_PHOTOS;
     refs.photoAdd.disabled = state.photos.length >= MAX_PHOTOS;
 
@@ -789,7 +807,8 @@
     let next = null;
     if (removedAt !== -1) next = removes[Math.min(removedAt, removes.length - 1)] || refs.photoAdd;
     else if (adding && refs.photoAdd.disabled) next = removes[removes.length - 1] || null;
-    if (next) next.focus();
+    if (next && !keyed) refs.photoGrid.focus({ preventScroll: true });
+    else if (next) next.focus();
   }
 
   /**
