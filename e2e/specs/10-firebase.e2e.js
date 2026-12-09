@@ -1311,6 +1311,7 @@ module.exports = {
       let wideHeld = null;
       let shortHeld = null;
       let listHeld = null;
+      let listSaid = null;
       let askedHeld = null;
       let keptHeld = null;
       let filedShown = null;
@@ -1422,6 +1423,28 @@ module.exports = {
             };
           });
           listHeld.at = await pressable(['#match-list .match-row', '.tabbar a']);
+          // The browser hearing the connection come and go again while the
+          // report still waits shows the notice again, here at the top of the
+          // list, and it is said again. The events are the browser's own,
+          // dispatched, so the report cannot be filed in between. A phone's
+          // list hides the conversation's pane, and the status line used to
+          // be in it: rendered nowhere, it said the notice to no screen reader.
+          await rpage.evaluate(function () {
+            document.getElementById('chat-status').textContent = '';
+            window.dispatchEvent(new Event('online'));
+            window.dispatchEvent(new Event('offline'));
+          });
+          listSaid = await rpage.evaluate(function () {
+            const line = document.getElementById('chat-status');
+            const box = document.getElementById('held-notes');
+            return {
+              shown: !!box && box.parentElement === document.getElementById('list-pane') &&
+                box.querySelectorAll('.notice').length === 1,
+              text: line ? line.textContent.trim() : '',
+              rendered: !!line && line.getClientRects().length > 0
+            };
+          });
+          listSaid.tree = await rpage.locator('#chat-status').ariaSnapshot().catch(function () { return ''; });
           await rpage.goto('about:blank');
           askedHeld = reportAsked.splice(0);
           await reporting.context.setOffline(false);
@@ -1521,6 +1544,13 @@ module.exports = {
         !!listHeld && listHeld.in === '#list-pane' && listHeld.first && listHeld.inSight && allPressable(listHeld.at, 5),
         !listHeld ? 'never measured' : 'in ' + listHeld.in + (listHeld.first ? ', first' : ', not first') +
           (listHeld.inSight ? ', in sight; ' : ', out of sight; ') + underPress(listHeld.at));
+      t.check('and shown again with the list in place of the conversation, the notice is said in a status line a screen reader can reach',
+        !!listSaid && listSaid.shown && listSaid.rendered &&
+          listSaid.text.indexOf('Your report about ' + reportedWho.name + ' is waiting for the connection') !== -1 &&
+          listSaid.tree.indexOf('waiting for the connection') !== -1,
+        !listSaid ? 'never measured' : (listSaid.shown ? 'shown again in the list; ' : 'not shown again in the list; ') +
+          'status line ' + (listSaid.rendered ? 'rendered' : 'not rendered') + ', saying ' + JSON.stringify(listSaid.text.slice(0, 40)) +
+          '; in the tree ' + JSON.stringify(listSaid.tree.slice(0, 30)));
       t.check('and the conversation, at its newest message when the report was sent, is kept there as the notice takes room',
         !!logBefore && logBefore.scrolls && logBefore.atNewest && !!logHeld && logHeld.atNewest && logHeld.newestInSight,
         'before: ' + scrolled(logBefore) + '; held: ' + scrolled(logHeld));

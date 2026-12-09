@@ -1838,7 +1838,10 @@
    * 800x1000, the menu's own button. In the page, it takes room of its own
    * and covers nothing. The messages give up the room, so a conversation that
    * was at its newest message is kept there. The notice is moved with the
-   * panes and has no role of its own, so the status line says it.
+   * panes and has no role of its own, so the status line says it. That line
+   * is outside both panes: inside the conversation's, which a phone hides
+   * while the list shows, a notice shown again at the top of the list was
+   * said to no screen reader.
    * @param {HTMLElement} notice the notice whileOffline made
    * @returns {void}
    */

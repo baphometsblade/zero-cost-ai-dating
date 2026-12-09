@@ -164,12 +164,15 @@
 
           </div>
 
-          <!-- Sends, failures and arrivals are announced here for screen readers. -->
-          <p class="sr-only" id="chat-status" role="status" aria-live="polite"></p>
-
         </section>
 
       </div>
+
+      <!-- Sends, failures and arrivals are announced here for screen readers.
+           Outside both panes: on a phone matches.js hides whichever pane is
+           not in use, and inside the conversation's pane this said nothing
+           while the list showed. -->
+      <p class="sr-only" id="chat-status" role="status" aria-live="polite"></p>
     </div>
   </main>
 
