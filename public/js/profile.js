@@ -981,11 +981,31 @@
     if (state.pronouns.trim()) bits.push(state.pronouns.trim());
     if (state.coords && state.locationLabel.trim()) bits.push(state.locationLabel.trim());
     refs.heroMeta.textContent = bits.length ? bits.join(' · ') : 'Nothing filled in yet';
+    renderPlanBadge();
+  }
 
+  /** Paint the header card's plan badge from the stored plan. */
+  function renderPlanBadge() {
     const premium = !!(state.doc && state.doc.plan === 'premium');
     refs.heroBadge.classList.remove('hidden');
     refs.heroBadge.classList.toggle('badge-premium', premium);
     refs.heroBadge.textContent = premium ? 'Premium' : 'Free plan';
+  }
+
+  /**
+   * Take up the plan of each newer copy of the account handed to this page,
+   * such as the re-read another tab's plan switch has it make (app.js
+   * `accountChanged`), and repaint the plan badge. The editor kept the plan
+   * it loaded with, so after a switch in another tab its header went on
+   * naming the old one. Only the plan is taken: the fields are the person's
+   * own until they save, and nothing they may be typing is touched. No read.
+   * @param {Object|null} doc UserDoc, or null once signed out
+   * @returns {void}
+   */
+  function onAccountDoc(doc) {
+    if (!doc || !state.doc || doc.uid !== state.uid || doc.plan === state.doc.plan) return;
+    state.doc.plan = doc.plan;
+    renderPlanBadge();
   }
 
   /**
@@ -1672,6 +1692,7 @@
       state.uid = doc.uid;
       state.doc = doc;
       await load();
+      if (typeof ZC.auth.onChange === 'function') ZC.auth.onChange(onAccountDoc);
     } catch (err) {
       console.error('[zc.profile] The profile editor failed to start.', err);
       showError('The profile editor could not start. Reloading the page usually clears it.');

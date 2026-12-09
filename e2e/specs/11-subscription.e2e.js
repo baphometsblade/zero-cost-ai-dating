@@ -209,6 +209,98 @@ module.exports = {
       return { reached: reached, likes: shown.likes, card: shown.card, reads: shown.reads };
     }
 
+    /**
+     * Tabs of the same account already open on the pages that keep a copy of
+     * the account of their own, each painted: a second plans page, the
+     * matches page with its who-liked-you panel, the deck with its hint, and
+     * the profile editor with its plan badge.
+     * @returns {Promise<Object>} the Playwright pages, by name
+     */
+    async function openPlanPages() {
+      const open = async function (path, ready) {
+        const tab = ctx.session.watch(await ctx.session.context.newPage());
+        await tab.goto(ctx.base + path, { waitUntil: 'domcontentloaded' });
+        await tab.waitForFunction(ready);
+        return tab;
+      };
+      return {
+        plans: await open('/subscription.html', function () {
+          const list = document.getElementById('usage-list');
+          return !!list && list.getAttribute('aria-busy') === 'false';
+        }),
+        matches: await open('/matches.html', function () {
+          return !document.getElementById('likes-card').classList.contains('hidden');
+        }),
+        deck: await open('/dashboard.html', function () {
+          return /likes/i.test(document.getElementById('usage-hint').textContent || '');
+        }),
+        profile: await open('/profile.html', function () {
+          return document.getElementById('hero-badge').textContent.trim() !== '';
+        })
+      };
+    }
+
+    /**
+     * What each of those pages shows of the plan, once it shows the plan asked
+     * for or five seconds have passed. A loop in the page rather than
+     * waitForFunction, so what it shows comes back either way, with `ok`
+     * saying whether it got there.
+     * @param {Object} tabs from openPlanPages
+     * @param {boolean} premium the plan to wait for
+     * @returns {Promise<Object>} what each shows, by name
+     */
+    async function planPagesShow(tabs, premium) {
+      return {
+        plans: await tabs.plans.evaluate(async function (want) {
+          const read = function () {
+            const shown = {
+              card: document.getElementById('plan-badge').textContent.trim(),
+              premiumButton: document.getElementById('premium-cta').textContent.trim(),
+              freeButton: document.getElementById('free-cta').textContent.trim()
+            };
+            shown.ok = shown.card === (want ? 'Premium (simulated)' : 'Free') &&
+              shown.premiumButton === (want ? 'Your current plan' : 'Switch to Premium (no payment)') &&
+              shown.freeButton === (want ? 'Switch back to Free' : 'Your current plan');
+            return shown;
+          };
+          for (let i = 0; i < 50 && !read().ok; i += 1) await new Promise(function (r) { setTimeout(r, 100); });
+          return read();
+        }, premium),
+        matches: await tabs.matches.evaluate(async function (want) {
+          const read = function () {
+            const shown = {
+              locked: !document.getElementById('likes-badge').classList.contains('hidden'),
+              placeholders: /placeholders/.test(document.getElementById('likes-body').textContent || '')
+            };
+            shown.ok = want ? !shown.locked && !shown.placeholders : shown.locked && shown.placeholders;
+            return shown;
+          };
+          for (let i = 0; i < 50 && !read().ok; i += 1) await new Promise(function (r) { setTimeout(r, 100); });
+          return read();
+        }, premium),
+        deck: await tabs.deck.evaluate(async function (want) {
+          const read = function () {
+            const shown = { hint: (document.getElementById('usage-hint').textContent || '').trim() };
+            shown.ok = want
+              ? /^Unlimited likes · .* · Premium$/.test(shown.hint)
+              : /^\d+ of \d+ likes left today · .* · Free plan$/.test(shown.hint);
+            return shown;
+          };
+          for (let i = 0; i < 50 && !read().ok; i += 1) await new Promise(function (r) { setTimeout(r, 100); });
+          return read();
+        }, premium),
+        profile: await tabs.profile.evaluate(async function (want) {
+          const read = function () {
+            const shown = { badge: document.getElementById('hero-badge').textContent.trim() };
+            shown.ok = shown.badge === (want ? 'Premium' : 'Free plan');
+            return shown;
+          };
+          for (let i = 0; i < 50 && !read().ok; i += 1) await new Promise(function (r) { setTimeout(r, 100); });
+          return read();
+        }, premium)
+      };
+    }
+
     await page.addInitScript(instrument);
     await h.signIn(page, ctx.base);
 
@@ -318,6 +410,15 @@ module.exports = {
     // makes Premium afterwards mean the switch.
     const upgradeTab = await openPlanTab();
     const upgradeTabBefore = await planIn(upgradeTab, false);
+    // And tabs already open on the pages that keep a copy of the account of
+    // their own, for the checks after Settings': they painted from the copy
+    // they loaded with and kept it through the re-read the switch has them
+    // make, so a second plans page went on offering the upgrade, the matches
+    // page blurring who liked you, the deck counting the free plan's likes,
+    // and the profile editor saying "Free plan", until each was reloaded.
+    // They stay open for the switch back to Free.
+    const planPages = await openPlanPages();
+    const planPagesBefore = await planPagesShow(planPages, false);
 
     await page.click('#premium-cta');
     // Counted from the confirmation on, so the page's own boot is not in it.
@@ -347,6 +448,19 @@ module.exports = {
     t.check('and Settings there says Premium on its account card',
       upgradeTabBefore.card === 'Free' && upgradeTabAfter.card === 'Premium (simulated)',
       JSON.stringify({ before: upgradeTabBefore.card, after: upgradeTabAfter.card }));
+    const planPagesUp = await planPagesShow(planPages, true);
+    t.check('a second plans page open takes the switch up on its plan card and both buttons',
+      planPagesBefore.plans.ok && planPagesUp.plans.ok,
+      JSON.stringify({ before: planPagesBefore.plans, after: planPagesUp.plans }));
+    t.check('and the matches page there shows who liked you, rather than placeholders',
+      planPagesBefore.matches.ok && planPagesUp.matches.ok,
+      JSON.stringify({ before: planPagesBefore.matches, after: planPagesUp.matches }));
+    t.check('and the deck there counts on the premium budgets',
+      planPagesBefore.deck.ok && planPagesUp.deck.ok,
+      JSON.stringify({ before: planPagesBefore.deck, after: planPagesUp.deck }));
+    t.check('and the profile editor there says Premium on its badge',
+      planPagesBefore.profile.ok && planPagesUp.profile.ok,
+      JSON.stringify({ before: planPagesBefore.profile, after: planPagesUp.profile }));
 
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#subscription-page');
@@ -496,6 +610,9 @@ module.exports = {
     // the switch, rather than a subscription that never spoke.
     const downgradeTab = await openPlanTab();
     const downgradeTabBefore = await planIn(downgradeTab, true);
+    // The tabs opened before the upgrade, still open: their showing Premium
+    // first is what makes Free afterwards mean the switch back.
+    const planPagesBeforeDown = await planPagesShow(planPages, true);
     await page.click('#free-cta');
     await h.clickModalAction(page, 'Switch back to Free');
     await page.waitForFunction(function () {
@@ -526,6 +643,13 @@ module.exports = {
     t.check('and Settings there says Free on its account card again',
       downgradeTabBefore.card === 'Premium (simulated)' && downgradeTabAfter.card === 'Free',
       JSON.stringify({ before: downgradeTabBefore.card, after: downgradeTabAfter.card }));
+    const planPagesDown = await planPagesShow(planPages, false);
+    await Promise.all(Object.keys(planPages).map(function (name) { return planPages[name].close(); }));
+    t.check('and the plans page, the matches page, the deck and the profile editor still open take it back to Free too',
+      Object.keys(planPagesDown).every(function (name) {
+        return planPagesBeforeDown[name].ok && planPagesDown[name].ok;
+      }),
+      JSON.stringify({ before: planPagesBeforeDown, after: planPagesDown }));
 
     // What taking a switch up costs a tab already open: in firebase mode each
     // of these calls is one billed read of users/{uid}, against a Spark quota

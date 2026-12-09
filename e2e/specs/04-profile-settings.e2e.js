@@ -1003,13 +1003,58 @@ module.exports = {
         return !(doc && doc.preferences && doc.preferences.notifications === false);
       })
     });
-    await switchTab.close();
     t.check('but a copy that lands while its own switch is still saving leaves the switch as it was clicked',
       switchHeld && staleLanded && switchMidSave.checked === true && switchSaved &&
         switchSettled.stored === true && switchSettled.checked === true &&
         switchSettled.status === 'In-app notifications on.',
       (switchHeld && staleLanded ? '' : 'the save was not held or no copy landed, so this tested nothing — ') +
         JSON.stringify({ midSave: switchMidSave, saved: switchSaved, settled: switchSettled }));
+
+    // Off there now, while a copy read before that save lands only after it:
+    // the first tab announces a change, and the re-read that starts here
+    // reads the document at once but is held until the save's own re-read
+    // has landed. Refreshes were published in the order their reads landed,
+    // so the older copy came last, and with the save settled nothing kept it
+    // off the switch: it went back on. Releasing it waits a task, so what is
+    // read after is what that copy left.
+    await switchTab.evaluate(function () {
+      const store = window.ZC.store;
+      const real = store.getUser;
+      store.getUser = function (uid) {
+        store.getUser = real;
+        return real.call(store, uid).then(function (copy) {
+          window.__e2eReadHeld = true;
+          return new Promise(function (resolve) {
+            window.__e2eReleaseRead = function () {
+              resolve(copy);
+              return new Promise(function (done) { setTimeout(done, 0); });
+            };
+          });
+        });
+      };
+    });
+    await page.evaluate(function () { window.ZC.app.accountChanged(); });
+    const readHeld = await switchTab.waitForFunction(function () { return window.__e2eReadHeld === true; },
+      null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const copiesBeforeOff = await switchTab.evaluate(function () { return window.__e2eCopies; });
+    await switchTab.click('label.switch:has(#switch-notifications)');
+    const offSaved = await switchTab.waitForFunction(function (seen) { return window.__e2eCopies > seen; },
+      copiesBeforeOff, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const copiesAfterOff = await switchTab.evaluate(function () { return window.__e2eCopies; });
+    if (readHeld) await switchTab.evaluate(function () { return window.__e2eReleaseRead(); });
+    const switchAfterOlder = Object.assign(await switchShown(), {
+      handedOut: (await switchTab.evaluate(function () { return window.__e2eCopies; })) - copiesAfterOff,
+      stored: await switchTab.evaluate(async function () {
+        const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
+        return !(doc && doc.preferences && doc.preferences.notifications === false);
+      })
+    });
+    await switchTab.close();
+    t.check('and a copy read before a save of its own, landing after it, leaves the switch as saved',
+      readHeld && offSaved && switchAfterOlder.handedOut === 0 && switchAfterOlder.stored === false &&
+        switchAfterOlder.checked === false && switchAfterOlder.status === 'In-app notifications off.',
+      (readHeld && offSaved ? '' : 'the read was not held or the save did not land, so this tested nothing — ') +
+        JSON.stringify(switchAfterOlder));
     // Back to off, as the checks below were written against.
     await page.evaluate(async function () {
       await window.ZC.store.updateUser(window.ZC.auth.current.uid, { preferences: { notifications: false } });

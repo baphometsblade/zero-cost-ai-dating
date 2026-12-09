@@ -300,6 +300,14 @@
   let settled = false;
   let markReady = null;
 
+  /* Refreshes in the order they were asked for. Each takes the next number
+     as it starts its read, and it publishes only if no refresh asked for
+     after it has published already: `refreshFloor` is the number of the last
+     one that did. A sign-out raises it past every refresh still out, whose
+     reads were of the session that ended. */
+  let refreshesAsked = 0;
+  let refreshFloor = 0;
+
   /** Resolves with the UserDoc (or null) once the first auth state settles. */
   const ready = new Promise(function (resolve) { markReady = resolve; });
 
@@ -444,6 +452,7 @@
   function setSignedOut() {
     api.current = null;
     api.doc = null;
+    refreshFloor = refreshesAsked;
     emit();
     return null;
   }
@@ -1323,9 +1332,21 @@
      */
     async refresh() {
       if (!api.current) return null;
+      const uid = api.current.uid;
+      refreshesAsked += 1;
+      const asked = refreshesAsked;
       try {
-        const doc = await ZC.store.getUser(api.current.uid);
-        if (doc) {
+        const doc = await ZC.store.getUser(uid);
+        // Overlapping refreshes were published in the order their reads
+        // landed: a re-read a ping from another tab started while a save was
+        // out, landing after the save's own, put a copy from before the save
+        // back on the page, and Settings, its guard closed with the save,
+        // painted its switch from it. And one still out when the session
+        // changed published the account that had left. So a copy is
+        // published only while no refresh asked for later has been, and only
+        // for the account still signed in.
+        if (doc && asked > refreshFloor && api.current && api.current.uid === uid) {
+          refreshFloor = asked;
           api.doc = doc;
           emit();
         }

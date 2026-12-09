@@ -159,6 +159,9 @@
   /** The signed-in user document. */
   let me = null;
 
+  /** Plan switches this page has out (see onAccountDoc). */
+  let switching = 0;
+
   /**
    * Fire a toast when the overlay layer is present.
    * @param {string} message text to show
@@ -388,6 +391,20 @@
    * @returns {Promise<void>}
    */
   async function setPlan(plan) {
+    switching += 1;
+    try {
+      await switchPlan(plan);
+    } finally {
+      switching -= 1;
+    }
+  }
+
+  /**
+   * The body of setPlan, with the switch counted as out.
+   * @param {'free'|'premium'} plan the plan to move to
+   * @returns {Promise<void>}
+   */
+  async function switchPlan(plan) {
     const updated = await ZC.store.updateUser(me.uid, {
       plan: plan,
       planSince: plan === 'premium' ? new Date().toISOString() : null
@@ -421,6 +438,33 @@
     }
     // The "who liked you" badge only exists on the premium plan.
     if (ZC.app && typeof ZC.app.refreshBadges === 'function') ZC.app.refreshBadges(true);
+  }
+
+  /**
+   * Take up each newer copy of the account handed to this page, such as the
+   * re-read another tab's plan switch has it make (app.js `accountChanged`),
+   * and repaint what the plan decides when that changed: the plan card and
+   * both buttons. The page painted from the copy it loaded with and kept it,
+   * so a second plans page went on offering an upgrade the account already
+   * had, beside a nav counting who liked you. The card's counters come from
+   * the copy when they are today's, as after a switch here; from another day
+   * they go to the store, whose roll-over decides what they mean, for one
+   * read. A copy handed over while a switch here is out can be from before
+   * it, and that switch paints what it settles on.
+   * @param {Object|null} doc UserDoc, or null once signed out
+   * @returns {void}
+   */
+  function onAccountDoc(doc) {
+    if (!doc || !me || doc.uid !== me.uid || switching > 0) return;
+    const changed = doc.plan !== me.plan || doc.planSince !== me.planSince;
+    me = doc;
+    if (!changed) return;
+    if (isToday(doc.usage)) {
+      renderCurrent(doc.usage);
+      renderPlanCards();
+    } else {
+      refresh();
+    }
   }
 
   /**
@@ -529,6 +573,7 @@
       await refresh();
       dom.premiumCta.addEventListener('click', onUpgrade);
       dom.freeCta.addEventListener('click', onDowngrade);
+      if (typeof ZC.auth.onChange === 'function') ZC.auth.onChange(onAccountDoc);
     } catch (err) {
       console.error('[zc] The plans page could not start:', err);
       cannotStart();

@@ -604,6 +604,106 @@ test('refresh re-reads the document for the signed-in account only', async funct
   assert.equal(await auth.refresh(), null, 'nothing to refresh when signed out');
 });
 
+// Refreshes overlap: a re-read that a ping from another tab starts while a
+// save is out, then the save's own. They were published in the order their
+// reads landed, so the older one, landing last, put a copy from before the
+// save back on every page that follows the account, and Settings, whose
+// guard had closed with the save, painted its switch from it.
+test('overlapping refreshes keep the copy read last, whatever order their reads land in', async function () {
+  const auth = await resetWorld();
+  await auth.signInAsDemoUser();
+  const real = store.getUser;
+  const held = [];
+  store.getUser = function (uid) {
+    return new Promise(function (resolve) {
+      held.push(function (fields) { resolve(Object.assign({}, auth.doc, { uid: uid }, fields)); });
+    });
+  };
+  const heard = [];
+  const stop = auth.onChange(function (doc) { heard.push(doc ? doc.plan : null); });
+  try {
+    await tick();
+    heard.length = 0;
+    const older = auth.refresh();
+    const newer = auth.refresh();
+    held[1]({ plan: 'premium' });
+    await newer;
+    held[0]({ plan: 'free' });
+    const answer = await older;
+    assert.equal(auth.doc.plan, 'premium', 'the copy read last stays published');
+    assert.deepEqual(heard, ['premium'], 'and the older one is not handed out after it');
+    assert.equal(answer.plan, 'premium', 'the refresh it overtook answers with the copy published');
+  } finally {
+    store.getUser = real;
+    stop();
+  }
+});
+
+// A refresh still out when the session changes read the account that left.
+// It was published all the same: a signed-out page was handed that account's
+// copy, and a page signed in as someone else the other account's.
+test('a refresh still out when the account signs out, or another signs in, publishes nothing', async function () {
+  const auth = await resetWorld();
+  await auth.signInAsDemoUser();
+  const real = store.getUser;
+  let release = null;
+  const holdNext = function () {
+    store.getUser = function (uid) {
+      store.getUser = real;
+      return new Promise(function (resolve) {
+        release = function (copy) { resolve(copy || real.call(store, uid)); };
+      });
+    };
+  };
+  const heard = [];
+  const stop = auth.onChange(function (doc) { heard.push(doc ? doc.uid : null); });
+  try {
+    await tick();
+    holdNext();
+    const out = auth.refresh();
+    await auth.signOut();
+    heard.length = 0;
+    release();
+    await out;
+    assert.equal(auth.current, null, 'still signed out');
+    assert.equal(auth.doc, null, 'and no copy of the account that left is published');
+    assert.deepEqual(heard, [], 'nor handed to the page');
+
+    await auth.signInAsDemoUser();
+    holdNext();
+    const left = auth.refresh();
+    const made = await auth.signUp('someone.else@example.com', 'long enough', 'Someone Else');
+    assert.equal(made.ok, true);
+    const other = auth.current.uid;
+    assert.notEqual(other, DEMO_UID);
+    heard.length = 0;
+    release();
+    await left;
+    assert.equal(auth.current.uid, other, 'still signed in as the other account');
+    assert.equal(auth.doc.uid, other, 'with its own copy published, not the one that left');
+    assert.deepEqual(heard, [], 'and nothing handed to the page');
+
+    // Out and back in as the same account: the read still out was of the
+    // session that ended, older than the copy the sign-in read.
+    await auth.signOut();
+    await auth.signInAsDemoUser();
+    holdNext();
+    const before = auth.refresh();
+    const kept = auth.doc;
+    await auth.signOut();
+    await auth.signInAsDemoUser();
+    const fresh = auth.doc;
+    heard.length = 0;
+    release(Object.assign({}, kept, { plan: 'stale' }));
+    await before;
+    assert.equal(auth.doc, fresh, 'the copy the sign-in read stays published');
+    assert.deepEqual(heard, [], 'and the older one is not handed to the page');
+  } finally {
+    store.getUser = real;
+    stop();
+  }
+});
+
 /* ------------------------------------------------------------------------
    7. onChange subscribers
    ------------------------------------------------------------------------ */

@@ -619,12 +619,19 @@
     ];
   }
 
+  // Bumped by every render of the panel, so a slower read for the plan the
+  // page was on cannot land on top of one for the plan it is on now. Zero
+  // until the page first asks for the panel.
+  let likesAsked = 0;
+
   /**
    * Load and render the "who liked you" panel for the current plan.
    * @returns {Promise<void>}
    */
   async function renderLikes() {
     if (!dom.likesCard || !dom.likesBody || !state.me) return;
+    likesAsked += 1;
+    const asked = likesAsked;
     try {
       // The plan is decided BEFORE anything is read. This used to fetch every
       // waiting liker's profile on every plan and then, on free, draw only
@@ -640,15 +647,37 @@
       } else {
         body = likesLocked(Math.max(0, Number(await ZC.store.countLikesReceived(state.me.uid)) || 0));
       }
+      if (asked !== likesAsked) return;
       show(dom.likesCard, true);
       show(dom.likesBadge, !unlocked);
       fill(dom.likesBody, body);
     } catch (err) {
+      if (asked !== likesAsked) return;
       // A panel that cannot load simply does not appear; it is never the point
       // of the page.
       console.warn('[zc] Who-liked-you could not load:', err);
       show(dom.likesCard, false);
     }
+  }
+
+  /**
+   * Take up the plan of each newer copy of the account handed to this page,
+   * such as the re-read another tab's plan switch has it make (app.js
+   * `accountChanged`), and draw the who-liked-you panel again when that
+   * changes what it may show. The page kept the plan it loaded with, so after
+   * a switch to Premium elsewhere it went on blurring who liked you beside a
+   * nav counting them. Only the plan is taken: the rest of `state.me` is this
+   * page's, a block made here among it. Drawing it again reads what the panel
+   * reads on a page load, for the plan it is on now; before the page has
+   * asked for the panel at all, its first draw does that.
+   * @param {Object|null} doc UserDoc, or null once signed out
+   * @returns {void}
+   */
+  function onAccountDoc(doc) {
+    if (!doc || !state.me || doc.uid !== state.me.uid || doc.plan === state.me.plan) return;
+    const could = canSeeLikes();
+    state.me.plan = doc.plan;
+    if (likesAsked > 0 && canSeeLikes() !== could) renderLikes();
   }
 
   /* ------------------------------------------------------------------------
@@ -2233,6 +2262,7 @@
       const me = await guard;
       if (!me) return;
       state.me = me;
+      if (typeof ZC.auth.onChange === 'function') ZC.auth.onChange(onAccountDoc);
       // Read the draft before the URL is rewritten by the first openMatch().
       state.draft = ZC.util.qs('draft');
       wire();
