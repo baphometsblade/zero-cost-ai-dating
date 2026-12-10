@@ -380,7 +380,8 @@ module.exports = {
       JSON.stringify(overDialog) + '; ' + overErrors + ' error(s)');
 
     // The dialogs open, as inTurn reads them, and where the focus is: a button
-    // by its label and the dialog it is in, anything else by its tag.
+    // by its label, anything else by its tag, and either one with the dialog it
+    // is in, or the page.
     const layers = function () {
       return page.evaluate(function () {
         const open = Array.prototype.map.call(document.querySelectorAll('.modal-backdrop .modal'), function (node) {
