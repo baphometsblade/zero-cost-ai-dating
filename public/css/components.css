@@ -1513,6 +1513,33 @@
   }
 }
 
+/* A laptop window. The deck page's sub-copy is three lines at these widths,
+   and on a window no taller than this they are the difference between a card
+   that keeps its bio and one that loses it: at 1280x800 the card came out
+   387px with them and 480px without. They go the way the phone's do, out of
+   the flow but still read aloud, and the head keeps a phone's tighter
+   padding. The reserve is the same sum as the base one with the head
+   measured again: nav 61 + head 60 + actions 100 + hint 75 + the body's 24px
+   bottom padding. */
+@media (min-width: 721px) and (max-height: 920px) {
+  .deck {
+    --deck-reserve: calc(320px + env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px));
+  }
+
+  main:has(> .deck) .page-head {
+    padding: var(--space-4) 0 var(--space-3);
+  }
+
+  main:has(> .deck) .page-sub {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 /* A card under 460px tall cannot carry the whole overlay — the name at the top
    of it would be clipped by the card's own edge. What survives is what makes
    the ranking legible: who they are and the two strongest reasons. The bio and
