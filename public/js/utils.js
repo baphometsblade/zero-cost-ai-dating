@@ -788,7 +788,7 @@
    * The first held 100 ms and slid 60px, or held 450 ms and slid 50px, did
    * the same. A finger's press does not slide so: its mousedown and mouseup
    * came together where it lifted, after a slide of up to 12px, and a slide
-   * of 16px or more was taken for a scroll, with no click.
+   * of 16px or more was cancelled (pointercancel), with no click.
    *
    * One is made for each dialog as it opens, and every press and every click
    * in it are put to it: press() says whether a press is let go, and click()
@@ -1005,9 +1005,9 @@
       // and so did the second of two taps that landed more than 20px from the
       // first, which Chromium counts 1 as well. So did a press counted 1 that
       // came 100 ms after a press held down 700 ms on the same spot was let
-      // up, on each but Unmatch, where it took the focus off Cancel, and on
-      // the offer's "Block and unmatch" one that went down where a press held
-      // 700 ms had been let up after sliding 60px along the button. So until
+      // up, on each but Unmatch, where it took the focus off Cancel, and so
+      // did one 100 ms after, where a press held 700 ms on an offer's "Block
+      // and unmatch" was let up once it had slid 60px along it. So until
       // a press begins a click in this dialog or beside it, the presses and
       // clicks of a run begun before it opened are let go: a press the
       // browser counts on from the press before it, and any other that comes
