@@ -3105,12 +3105,12 @@
   let userSaves = 0;
 
   /**
-   * Whether this page's newest `getUser` read of each account's users/{uid}
-   * found it missing, by uid. `getUser` notes every read it makes, the deck's
-   * budget reads among them (`canSpend` and `canSpendAll`); the reads inside
-   * updateUser's and bumpUsage's transactions are not noted. recordSwipe asks
-   * Firebase about an account noted missing before it writes a swipe for it;
-   * see there.
+   * Whether the newest of this page's `getUser` reads of each account's
+   * users/{uid} to have answered found it missing, by uid. `getUser` notes
+   * what its reads find, the deck's budget reads among them (`canSpend` and
+   * `canSpendAll`); the reads inside updateUser's and bumpUsage's
+   * transactions are not noted. recordSwipe asks Firebase about an account
+   * noted missing before it writes a swipe for it; see there.
    *
    * Newest by when the read was made, not by when it answered. The deck's
    * reads overlap: the refresh after a swipe can still be out when the next
@@ -3121,13 +3121,19 @@
    * back to measure that. The SDK was not seen to answer in that order by
    * itself (a get() made while another of the same document is out joins
    * its listen, and the two are answered in the order they were made), but
-   * the note does not rest on that. Each read takes a number from
-   * `userReads` as it starts, and its answer is noted unless a read made
-   * after it has been noted already (`notedReads[uid]` is the newest noted).
-   * An answer that comes while a newer read is still out is noted at once:
-   * noting only the newest read made would drop it, and a pass whose read
-   * found the document missing while the like after it was still being
-   * checked was then stored without asking.
+   * the note no longer rests on the order the answers come in. It goes by
+   * the order the reads were made, which the server reads them in as long
+   * as a get() joins the listen of one still out. Each read takes a number
+   * from `userReads` as it starts, and its answer is noted unless a read
+   * made after it has been noted already (`notedReads[uid]` is the newest
+   * noted). An answer passed over leaves `notedReads[uid]` as it was: set to
+   * the read that answered last instead, it let the newer of two refreshes
+   * that had found the document there, both answering after the like's
+   * check, the older first, put the note back, and the like was stored
+   * without asking. An answer that comes while a newer read is still out is
+   * noted at once: noting only the newest read made would drop it, and a
+   * pass whose read found the document missing while the like after it was
+   * still being checked was then stored without asking.
    */
   const foundMissing = Object.create(null);
   const notedReads = Object.create(null);

@@ -1116,9 +1116,13 @@ module.exports = {
     // check has found the document missing. And a read that finds it missing
     // counts as it answers, even with a newer read still out: a pass is
     // written here while the like after it is still being checked, that
-    // check's answer held until the pass is written. Each runs as the account
-    // under the real rules, after the read the deck made while the account
-    // was there, with Firebase answering that the account is gone.
+    // check's answer held until the pass is written. Nor may two refreshes
+    // held that way, both let through after the like's check, the older
+    // first, put the note back: weighing the newer one's answer against the
+    // last to land, the older one's, would count it, and the like was then
+    // stored without asking. Each runs as the account under the real rules,
+    // after the read the deck made while the account was there, with
+    // Firebase answering that the account is gone.
     const overlapping = async function (uid, action, held, overlap) {
       const other = uid + '-other';
       await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
@@ -1132,20 +1136,26 @@ module.exports = {
       };
       const own = k.rulesEnv.authenticatedContext(uid, { email: uid + '@example.com' }).firestore();
       // getUser's read is a document's get(), and the compat SDK has one class
-      // for every document reference. From here on its `held`th read of
-      // users/{uid} says when its answer has come back from the emulator, and
-      // that answer waits for `release`. What each read found is listed in the
-      // order the answers were let through.
+      // for every document reference. From here on each read of users/{uid}
+      // whose number is in `held` says when its answer has come back from the
+      // emulator (`hold[n].fetched`), and that answer waits for
+      // `hold[n].release`. What each read found is listed in the order the
+      // answers were let through.
       const docProto = Object.getPrototypeOf(own.collection('users').doc(uid));
       const realGet = docProto.get;
       const hold = { later: null };
-      hold.fetched = new Promise(function (resolve) {
-        // A read that never comes back fails the checks below instead of
-        // hanging the run.
-        const timer = setTimeout(resolve, 10000);
-        hold.answered = function () { clearTimeout(timer); resolve(); };
+      held.forEach(function (n) {
+        const gate = {};
+        gate.fetched = new Promise(function (resolve) {
+          // A read to hold that never goes through this get() fails the
+          // checks below after ten seconds instead of hanging the run. One
+          // that goes through and is never answered still hangs it.
+          const timer = setTimeout(resolve, 10000);
+          gate.answered = function () { clearTimeout(timer); resolve(); };
+        });
+        gate.let = new Promise(function (resolve) { gate.release = resolve; });
+        hold[n] = gate;
       });
-      hold.let = new Promise(function (resolve) { hold.release = resolve; });
       let reads = 0;
       try {
         k.ctx.ZC.firebase.db = own;
@@ -1156,9 +1166,9 @@ module.exports = {
           const read = reads;
           return realGet.apply(this, arguments).then(function (snap) {
             const found = 'read ' + read + ' ' + (snap.exists ? 'there' : 'missing');
-            if (read !== held) { out.landed.push(found); return snap; }
-            hold.answered();
-            return hold.let.then(function () { out.landed.push(found); return snap; });
+            if (held.indexOf(read) === -1) { out.landed.push(found); return snap; }
+            hold[read].answered();
+            return hold[read].let.then(function () { out.landed.push(found); return snap; });
           });
         };
         await overlap(uid, hold);
@@ -1166,7 +1176,7 @@ module.exports = {
         out.said = await k.store.recordSwipe(uid, other, action).then(
           function () { return 'stored'; },
           function (err) { return (err && err.code) || String(err); });
-        hold.release();
+        held.forEach(function (n) { hold[n].release(); });
         await hold.later;
       } finally {
         docProto.get = realGet;
@@ -1186,12 +1196,12 @@ module.exports = {
       });
     };
 
-    const refreshedLast = await overlapping('purge-ghost-overlap-like', 'like', 1, async function (uid, hold) {
+    const refreshedLast = await overlapping('purge-ghost-overlap-like', 'like', [1], async function (uid, hold) {
       const refresh = k.store.canSpendAll(uid);
-      await hold.fetched;
+      await hold[1].fetched;
       await purgedFor(uid);
       await k.store.canSpend(uid, 'likes');
-      hold.release();
+      hold[1].release();
       await refresh;
     });
     t.check('nor when the refresh before it, which found the document there, answers after the like\'s own check has found it missing: recordSwipe still asks, and stores nothing',
@@ -1199,7 +1209,7 @@ module.exports = {
         refreshedLast.said === 'zc/account-gone' && refreshedLast.asked === 1 && !refreshedLast.stored,
       k.show(refreshedLast));
 
-    const checkedAfter = await overlapping('purge-ghost-overlap-pass', 'pass', 2, async function (uid, hold) {
+    const checkedAfter = await overlapping('purge-ghost-overlap-pass', 'pass', [2], async function (uid, hold) {
       await purgedFor(uid);
       const read = k.store.canSpendAll(uid, { learning: true });
       hold.later = k.store.canSpend(uid, 'likes');
@@ -1209,5 +1219,22 @@ module.exports = {
       k.same(checkedAfter.atSwipe, ['read 1 missing']) &&
         checkedAfter.said === 'zc/account-gone' && checkedAfter.asked === 1 && !checkedAfter.stored,
       k.show(checkedAfter));
+
+    const refreshedTwice = await overlapping('purge-ghost-overlap-two', 'like', [1, 2], async function (uid, hold) {
+      const older = k.store.canSpendAll(uid);
+      await hold[1].fetched;
+      const newer = k.store.canSpendAll(uid);
+      await hold[2].fetched;
+      await purgedFor(uid);
+      await k.store.canSpend(uid, 'likes');
+      hold[1].release();
+      await older;
+      hold[2].release();
+      await newer;
+    });
+    t.check('nor when two refreshes before it, which found the document there, both answer after the like\'s own check has found it missing, the older first: recordSwipe still asks, and stores nothing',
+      k.same(refreshedTwice.atSwipe, ['read 3 missing', 'read 1 there', 'read 2 there']) &&
+        refreshedTwice.said === 'zc/account-gone' && refreshedTwice.asked === 1 && !refreshedTwice.stored,
+      k.show(refreshedTwice));
   }
 };
