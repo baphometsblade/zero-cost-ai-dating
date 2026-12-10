@@ -4,7 +4,15 @@
    project ("firebase" mode) or to localStorage ("demo" mode). This file must
    never throw: a missing SDK, a placeholder config or a blocked network is a
    supported path that quietly lands the app in demo mode.
-   Exposes: ZC.config, ZC.firebase.
+
+   Loaded from <head>, blocking, so that before the first paint it can mark
+   <html data-backend> with the backend it is about to try: the stylesheet
+   lays out demo-only notices from that, instead of waiting for a script at
+   the end of the body to reveal them and push the page down (§3).
+
+   Exposes: ZC.config, ZC.firebase. Their mode and SDK handles are worked out
+   on first read (§4): this file runs before the SDK's tags at the end of the
+   body, and every reader is a script after them.
    ========================================================================== */
 (function () {
   'use strict';
@@ -13,7 +21,9 @@
   var ZC = window.ZC;
 
   // Tolerate being loaded twice (e.g. a page that includes the block by mistake).
-  if (ZC.config && ZC.config.mode) {
+  // Checked on `version`, not `mode`: reading mode decides it (§4), and a
+  // second copy running in <head> would decide it before the SDK had loaded.
+  if (ZC.config && ZC.config.version) {
     return;
   }
 
@@ -89,7 +99,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     2. Resolve the config and (maybe) initialise the SDK
+     2. Resolve the config
      ------------------------------------------------------------------------ */
 
   var override = readOverride();
@@ -104,32 +114,85 @@
     }
   }
 
-  // The compat SDK is loaded from gstatic; if that failed, `firebase` is undefined.
-  var sdk = (typeof firebase !== 'undefined' && firebase) ? firebase : null;
-  var sdkPresent = !!(sdk && typeof sdk.initializeApp === 'function');
-  var isConfigured = looksReal(firebaseConfig) && sdkPresent;
+  var wantsFirebase = looksReal(firebaseConfig);
 
-  var handles = null;
-  var initError = null;
+  /* ------------------------------------------------------------------------
+     3. Tell the stylesheet, before the first paint
+     ------------------------------------------------------------------------ */
 
-  if (isConfigured) {
-    try {
-      // Reuse an existing app so a double load can never throw "app already exists".
-      var app = (sdk.apps && sdk.apps.length) ? sdk.app() : sdk.initializeApp(firebaseConfig);
-      var auth = typeof sdk.auth === 'function' ? sdk.auth(app) : null;
-      var db = typeof sdk.firestore === 'function' ? sdk.firestore(app) : null;
-      if (auth && db) {
-        handles = { app: app, auth: auth, db: db };
-      } else {
-        initError = new Error('firebase-auth-compat or firebase-firestore-compat did not load');
-      }
-    } catch (err) {
-      initError = err;
-      handles = null;
-    }
+  /**
+   * Say on <html> which backend this page is on, for the stylesheet: an
+   * element marked data-demo-only is laid out from the first paint in demo
+   * mode and never shown in firebase mode, instead of appearing when the
+   * script that reveals it runs and pushing everything under it down (the
+   * sign-in page's demo notice did, a 0.23 layout shift). Set from <head>
+   * with the backend this page is about to try, and again by §4 with the one
+   * it got, in case the SDK never arrived.
+   * @param {string} backend 'firebase' or 'demo'
+   * @returns {void}
+   */
+  function markBackend(backend) {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    document.documentElement.setAttribute('data-backend', backend);
   }
 
-  var mode = handles ? 'firebase' : 'demo';
+  markBackend(wantsFirebase ? 'firebase' : 'demo');
+
+  /* ------------------------------------------------------------------------
+     4. Initialise the SDK, on first read
+     ------------------------------------------------------------------------ */
+
+  var booted = null;
+
+  /**
+   * Decide the mode and open the SDK handles, once. Runs the first time
+   * anything reads ZC.config.mode, ZC.config.isConfigured or ZC.firebase.
+   * This file runs in <head>, before the SDK's tags at the end of the body,
+   * and every reader is a script after them, so by the first read the SDK
+   * has run or failed.
+   * @returns {{mode: string, isConfigured: boolean, handles: Object|null}}
+   */
+  function boot() {
+    if (booted) return booted;
+
+    // The compat SDK is loaded from gstatic; if that failed, `firebase` is undefined.
+    var sdk = (typeof firebase !== 'undefined' && firebase) ? firebase : null;
+    var sdkPresent = !!(sdk && typeof sdk.initializeApp === 'function');
+    var isConfigured = wantsFirebase && sdkPresent;
+
+    var handles = null;
+    var initError = null;
+
+    if (isConfigured) {
+      try {
+        // Reuse an existing app so a double load can never throw "app already exists".
+        var app = (sdk.apps && sdk.apps.length) ? sdk.app() : sdk.initializeApp(firebaseConfig);
+        var auth = typeof sdk.auth === 'function' ? sdk.auth(app) : null;
+        var db = typeof sdk.firestore === 'function' ? sdk.firestore(app) : null;
+        if (auth && db) {
+          handles = { app: app, auth: auth, db: db };
+        } else {
+          initError = new Error('firebase-auth-compat or firebase-firestore-compat did not load');
+        }
+      } catch (err) {
+        initError = err;
+        handles = null;
+      }
+    }
+
+    var mode = handles ? 'firebase' : 'demo';
+    booted = { mode: mode, isConfigured: isConfigured, handles: handles };
+    markBackend(mode);
+
+    // Exactly one line of boot noise, so the active mode is obvious in the console.
+    if (mode === 'firebase') {
+      console.info('[zero-cost-ai-dating v' + VERSION + '] Firebase mode — project "' + firebaseConfig.projectId + '"' + (override ? ' (config from Settings)' : ''));
+    } else {
+      console.info('[zero-cost-ai-dating v' + VERSION + '] Demo mode — data lives in localStorage.' +
+        (initError ? ' Firebase init failed: ' + (initError.message || initError) : sdkPresent ? ' No real Firebase config found.' : ' Firebase SDK not available.'));
+    }
+    return booted;
+  }
 
   /* ------------------------------------------------------------------------
      3. Publish the namespace
@@ -147,8 +210,11 @@
    */
   ZC.config = {
     firebase: firebaseConfig,
-    isConfigured: isConfigured,
-    mode: mode,
+    // Whether a real config was found and the SDK it needs loaded. Read on
+    // first use, like mode: see §4.
+    get isConfigured() { return boot().isConfigured; },
+    // 'firebase' or 'demo', decided on first read (§4).
+    get mode() { return boot().mode; },
     version: VERSION,
     overrideKey: OVERRIDE_KEY,
     // True when a config saved in Settings was found; its fields win over
@@ -179,13 +245,9 @@
   };
 
   /** Live SDK handles, or null in demo mode. Callers use ZC.store / ZC.auth instead. */
-  ZC.firebase = handles;
-
-  // Exactly one line of boot noise, so the active mode is obvious in the console.
-  if (mode === 'firebase') {
-    console.info('[zero-cost-ai-dating v' + VERSION + '] Firebase mode — project "' + firebaseConfig.projectId + '"' + (override ? ' (config from Settings)' : ''));
-  } else {
-    console.info('[zero-cost-ai-dating v' + VERSION + '] Demo mode — data lives in localStorage.' +
-      (initError ? ' Firebase init failed: ' + (initError.message || initError) : sdkPresent ? ' No real Firebase config found.' : ' Firebase SDK not available.'));
-  }
+  Object.defineProperty(ZC, 'firebase', {
+    configurable: true,
+    enumerable: true,
+    get: function () { return boot().handles; }
+  });
 })();

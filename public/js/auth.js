@@ -1769,10 +1769,8 @@
       resetSubmit: document.getElementById('reset-submit')
     };
 
-    // The shared .container is 1120px wide; a sign-in card reads better narrow.
-    // Inline style attributes are forbidden by the CSP, so this goes via CSSOM.
-    root.style.setProperty('max-width', '460px');
-    root.style.setProperty('margin-inline', 'auto');
+    // The column's 460px is style.css's ([data-auth-page]): set here, after the
+    // first paint, it narrowed a card already drawn at the container's width.
 
     let view = 'signin';
     // A sign-in or sign-up in flight owns the form. The tabs stayed live under
@@ -2244,6 +2242,9 @@
 
     const requested = String(readQuery('mode') || '').toLowerCase();
     setView(requested === 'signup' || requested === 'register' ? 'signup' : 'signin', false);
+    // auth-boot.js laid the sign-up form out before the first paint; the view
+    // is this script's from here, and a stale mark would overrule the tabs.
+    document.documentElement.removeAttribute('data-auth-view');
 
     // Signed-in visitors have no business on this page.
     ZC.auth.requireGuest().catch(function (err) {

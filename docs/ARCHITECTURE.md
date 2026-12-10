@@ -79,28 +79,47 @@ Rules that keep the graph acyclic:
 
 | File | Attaches | Responsibility |
 | --- | --- | --- |
-| `firebase-config.js` | `ZC.config`, `ZC.firebase` | Read config (baked-in or `localStorage`), detect placeholders, initialise the SDK inside try/catch, decide `mode`, publish plan limits. |
+| `firebase-config.js` | `ZC.config`, `ZC.firebase` | Runs in `<head>`. Read config (baked-in or `localStorage`), detect placeholders, mark `<html data-backend>`, publish plan limits; on first read of the mode, initialise the SDK inside try/catch and decide `mode`. |
 | `utils.js` | `ZC.util`, `ZC.ui` | DOM helpers (`$`, `$$`, `el`), formatting (`timeAgo`, `fmtDate`), geo (`haversineKm`), deterministic SVG avatars, toasts, modals, focus-trapping, skeletons. |
 | `seed-data.js` | `ZC.SEED_PROFILES`, `ZC.INTEREST_TAGS`, `ZC.INTEREST_BY_SLUG` | Generated from `seed/profiles.json`. Never hand-edited. |
 | `data-store.js` | `ZC.store` | The one data API. Both adapters live here. |
 | `matching-engine.js` | `ZC.matching` | Ranking, reasons, learning, icebreakers. |
 | `auth.js` | `ZC.auth` | Sign-up/in/out, page guards, humanised error text, demo credential store. |
 | `theme-boot.js` | — | Reads the stored theme and sets `<html data-theme>` from `<head>`, before the first paint. Reads only; `app.js` owns the theme. |
+| `auth-boot.js` | — | `auth.html` only, under its heading. For a sign-up link, writes the sign-up heading and sets `<html data-auth-view="signup">` before the card is parsed. `auth.js` owns the view and clears the mark. |
 | `app.js` | `ZC.app` | Shared nav and tab bar, theme application, toast host, live unread badges, `onReady`. |
 
 ---
 
 ## 2. Load order, and why it is fixed
 
-Every page but `404.html` loads one script in its `<head>`, `js/theme-boot.js`, which puts the
-theme chosen in Settings on `<html>` before the body is painted. Every page then ends its
-`<body>` with the same block, in this order, plus at most one page script:
+Every page but `404.html` loads two scripts in its `<head>`, because what they set has to be
+on `<html>` before the body is painted:
+
+```html
+<script src="js/theme-boot.js"></script>      <!-- <html data-theme>: the theme chosen in Settings -->
+<script src="js/firebase-config.js"></script> <!-- <html data-backend>: the backend this page will try -->
+```
+
+`firebase-config.js` resolves the config there, so the stylesheet can lay out demo-only notices
+(`[data-demo-only]`) from the first paint instead of having a script reveal them and push the
+page down. It leaves the mode itself undecided until something reads `ZC.config.mode`,
+`ZC.config.isConfigured` or `ZC.firebase`: in `<head>` the SDK below has not loaded yet, and
+every reader is a script after it. That first read also corrects `data-backend` if the SDK
+never arrived.
+
+`auth.html` runs one more, `js/auth-boot.js`, straight under its heading and before the card:
+for a sign-up link (`?mode=signup`) it writes the sign-up heading and marks
+`<html data-auth-view="signup">`, so the sign-up form is drawn from the first paint rather than
+the sign-in form moved aside. `auth.js` clears the mark once it has drawn the view.
+
+Every page then ends its `<body>` with the same block, in this order, plus at most one page
+script:
 
 ```html
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" crossorigin="anonymous"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js" crossorigin="anonymous"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js" crossorigin="anonymous"></script>
-<script src="js/firebase-config.js"></script>
 <script src="js/utils.js"></script>
 <script src="js/seed-data.js"></script>
 <script src="js/data-store.js"></script>
@@ -111,8 +130,8 @@ theme chosen in Settings on `<html>` before the body is painted. Every page then
 ```
 
 - The three gstatic tags are **not** `defer` or `async`. `firebase-config.js` reads the
-  `firebase` global at parse time to decide the mode; a deferred SDK would make that decision
-  race.
+  `firebase` global on the first read of the mode, from the scripts that follow them; a
+  deferred SDK would make that decision race.
 - Everything is a **classic** script. No `type="module"`, because modules defer by default and
   because the shared `ZC` global is the entire module system here.
 - If the gstatic tags fail — offline, blocked, corporate proxy, ad-blocker — `firebase` is
@@ -884,7 +903,7 @@ The design system is two files: `style.css` (tokens, layout, forms, buttons, nav
 | Flows | `e2e/specs/*.e2e.js` | What only exists in a DOM: sign-in, the deck and its keyboard, the match burst, chat persistence, reports, deletion, the phone layout, offline navigation. |
 | Trust boundary | `rules-tests/specs/*.rules.js` | `firestore.rules` executed against the emulator: who can read what, the closed discovery projection, the reciprocal-like proof, the append-only chat, the bounded report queue, and the catch-all deny. |
 
-The table names four of them; `tests/` holds fourteen, and all fourteen `tests/` suites run on
+The table names four of them; `tests/` holds fifteen, and all fifteen `tests/` suites run on
 `node --test` with no dependencies, which is what keeps the `verify` job down to a checkout, a
 Node set-up and three commands — `npm run check:seed`, `npm test`, and `npm run check:claims`,
 which runs the suite a second time to read its total back — no install step, and it finishes

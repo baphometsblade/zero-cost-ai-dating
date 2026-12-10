@@ -549,6 +549,39 @@ h3 {
   display: none !important;
 }
 
+/* Something only demo mode shows, laid out from the first paint. js/firebase-
+   config.js marks <html data-backend> from <head>, before anything is drawn,
+   so a demo-only notice is in the flow from the start in demo mode and never
+   drawn in firebase mode, rather than appearing when the script at the end of
+   the body reveals it and pushing the form below it down. The page's own
+   script can still hide it with .hidden, which wins. With no marker at all —
+   scripts off — it stays hidden, as it did when it shipped .hidden. */
+html:not([data-backend="demo"]) [data-demo-only] {
+  display: none;
+}
+
+/* The sign-in page's column. auth.js used to set this from script, after the
+   first paint, so the card was drawn at the container's 1120px and then
+   narrowed: everything in it moved (a 0.18 layout shift at 1280x800). */
+[data-auth-page] {
+  width: 100%;
+  max-width: 460px;
+  margin-inline: auto;
+}
+
+/* The sign-up form, laid out before auth.js runs when the URL asks for it
+   (js/auth-boot.js marks <html> from just above the card; auth.js clears the
+   mark once it has drawn the view itself). Beating .hidden needs !important
+   and an id. */
+html[data-auth-view="signup"] #field-name.hidden,
+html[data-auth-view="signup"] #strength-block.hidden {
+  display: flex !important;
+}
+
+html[data-auth-view="signup"] #forgot-row {
+  display: none;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

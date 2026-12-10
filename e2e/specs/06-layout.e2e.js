@@ -3,7 +3,8 @@
    layout. The signed-in
    pages are measured too: none may scroll sideways, jump when the header
    mounts or shift by 0.1 or more as it loads, and the first paint has to be
-   in the theme chosen in Settings. */
+   in the theme chosen in Settings. So is the sign-in page, signed out, in
+   both of its views: under 0.1 while its script draws the view. */
 'use strict';
 
 /**
@@ -374,6 +375,69 @@ module.exports = {
       t.check('and the pages that showed it log no errors', solo.errors.length === 0, solo.errors.slice(0, 3).join(' | '));
     } finally {
       await solo.context.close();
+    }
+
+    // The sign-in page, signed out, the way the landing page's two buttons
+    // reach it. Its script drew the view after the first paint: the column
+    // narrowed from the container's width, the demo notice appeared above the
+    // form, and a sign-up link drew the sign-in form and then pushed it aside
+    // for the sign-up one. Measured before: 0.25 for sign-in and 0.26 for
+    // sign-up on a phone, 0.18 and 0.21 at 1280x800. auth.js is held until
+    // the first paint here, as app.js is above, so the slow script is certain
+    // rather than likely, then let go and the page left to settle.
+    const guest = await h.openSession(ctx.session.context.browser(), ctx.viewport, { serviceWorkers: 'block' });
+    try {
+      await guest.context.addInitScript(function () {
+        window.__zcGuestShift = { total: 0, last: 0, moved: [] };
+        new PerformanceObserver(function (list) {
+          list.getEntries().forEach(function (entry) {
+            if (entry.hadRecentInput) return;
+            window.__zcGuestShift.total += entry.value;
+            window.__zcGuestShift.last = performance.now();
+            (entry.sources || []).forEach(function (source) {
+              const node = source.node;
+              if (!node || !node.tagName) return;
+              const name = node.id ? '#' + node.id : node.tagName.toLowerCase();
+              if (window.__zcGuestShift.moved.indexOf(name) === -1) window.__zcGuestShift.moved.push(name);
+            });
+          });
+        }).observe({ type: 'layout-shift', buffered: true });
+      });
+      const shifted = [];
+      for (const view of [{ label: 'sign-in', query: '' }, { label: 'sign-up', query: '?mode=signup' }]) {
+        const held = [];
+        const hold = function (route) { held.push(route); };
+        await guest.context.route('**/js/auth.js', hold);
+        let paintedFirst = false;
+        try {
+          await guest.page.goto(ctx.base + '/auth.html' + view.query, { waitUntil: 'commit' });
+          paintedFirst = await guest.page.waitForFunction(function () {
+            return performance.getEntriesByName('first-contentful-paint').length > 0;
+          }, null, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        } finally {
+          await guest.context.unroute('**/js/auth.js', hold);
+          await Promise.all(held.map(function (route) { return route.continue(); }));
+        }
+        await guest.page.waitForSelector('#submit-btn');
+        await guest.page.waitForFunction(function (signup) {
+          const name = document.getElementById('field-name');
+          const drawn = !!name && name.classList.contains('hidden') === !signup &&
+            !document.documentElement.hasAttribute('data-auth-view');
+          return drawn && performance.now() - window.__zcGuestShift.last >= 500;
+        }, view.query !== '', { polling: 100, timeout: 10000 });
+        const loaded = await guest.page.evaluate(function () { return window.__zcGuestShift; });
+        shifted.push({
+          ok: paintedFirst && loaded.total < GOOD_SHIFT,
+          said: view.label + ' ' + loaded.total.toFixed(3) + (loaded.moved.length ? ' (' + loaded.moved.join(' ') + ')' : '') +
+            (paintedFirst ? '' : ', no paint seen before auth.js')
+        });
+      }
+      t.check('the sign-in and sign-up pages, signed out, shift by under ' + GOOD_SHIFT + ' as their script draws the view',
+        shifted.every(function (one) { return one.ok; }),
+        shifted.map(function (one) { return one.said; }).join('; '));
+      t.check('and loading them logs no errors', guest.errors.length === 0, guest.errors.slice(0, 3).join(' | '));
+    } finally {
+      await guest.context.close();
     }
   }
 };

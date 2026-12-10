@@ -44,8 +44,9 @@ const FIREBASE_SDK = [
 ];
 
 // The shared local block. A page may add exactly one page script after it.
+// firebase-config.js is not in it: it runs from <head> (HEAD_SCRIPTS), and
+// works out the mode on first read, which is always a script after the SDK.
 const CORE_SCRIPTS = [
-  'js/firebase-config.js',
   'js/utils.js',
   'js/seed-data.js',
   'js/data-store.js',
@@ -61,10 +62,21 @@ const MINIMAL_PAGES = {
   '404.html': []
 };
 
-// The one script a page loads in its <head>, ahead of the block above: the
-// stored theme has to be on <html> before the body is painted, and the body
-// is painted before any script at its end has run. See check (h).
-const HEAD_SCRIPTS = ['js/theme-boot.js'];
+// The scripts a page loads in its <head>, ahead of the block above, because
+// what they set has to be on <html> before the body is painted, and the body
+// is painted before any script at its end has run: the stored theme, and the
+// backend the page is about to try (<html data-backend>, which demo-only
+// notices are laid out from). See check (h).
+const HEAD_SCRIPTS = ['js/theme-boot.js', 'js/firebase-config.js'];
+
+// A script a page runs in its body ahead of the shared block, at the point in
+// the markup where it has to run. auth-boot.js sits under the sign-in page's
+// heading: it writes the sign-up heading and marks the sign-up form before the
+// card below it has been parsed, so a sign-up link is drawn as a sign-up form
+// from the first paint instead of a sign-in form moved aside.
+const EARLY_BODY_SCRIPTS = {
+  'auth.html': ['js/auth-boot.js']
+};
 
 // Every page the ownership map promises. A missing one is a dead link waiting
 // to happen, so assert the set rather than just walking whatever is there.
@@ -267,8 +279,8 @@ test('(b) the script block matches the load order in §2', function () {
   PAGES.forEach(function (page) {
     // The block at the end of the body. What a page loads in its <head> is
     // check (h)'s, so it is neither part of this order nor an extra here.
-    const scripts = scriptsByPart(page.html).body;
-    const srcs = scripts.map(function (tag) { return tag.attrs.src || ''; });
+    let scripts = scriptsByPart(page.html).body;
+    let srcs = scripts.map(function (tag) { return tag.attrs.src || ''; });
 
     if (Object.prototype.hasOwnProperty.call(MINIMAL_PAGES, page.name)) {
       // 404.html has its own, shorter list. Only external scripts are load
@@ -282,6 +294,14 @@ test('(b) the script block matches the load order in §2', function () {
       }
       return;
     }
+
+    const early = EARLY_BODY_SCRIPTS[page.name] || [];
+    if (srcs.slice(0, early.length).join('|') !== early.join('|')) {
+      problems.push(page.rel + ' must run [' + early.join(', ') + '] in its body before the shared block; it runs [' +
+        srcs.slice(0, early.length).join(', ') + ']');
+    }
+    scripts = scripts.slice(early.length);
+    srcs = srcs.slice(early.length);
 
     const expected = FIREBASE_SDK.concat(CORE_SCRIPTS);
     const head = srcs.slice(0, expected.length);
