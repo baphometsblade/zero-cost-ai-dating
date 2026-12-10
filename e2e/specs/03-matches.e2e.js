@@ -678,7 +678,7 @@ module.exports = {
       const title = document.querySelector('.modal-backdrop .modal-title');
       const active = document.activeElement;
       return {
-        open: title ? title.textContent.replace(/[⁦-⁩]/g, '').trim() : null,
+        open: title ? title.textContent.replace(/[\u2066-\u2069]/g, '').trim() : null,
         focus: active ? (active.tagName === 'BUTTON' ? active.textContent.trim() : active.tagName) : null,
         unmatches: window.__zcUnmatches
       };

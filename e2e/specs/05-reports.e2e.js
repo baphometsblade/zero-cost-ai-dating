@@ -496,7 +496,7 @@ module.exports = {
     await page.mouse.dblclick(Math.round(cancelBox.x + cancelBox.width / 2), Math.round(cancelBox.y + cancelBox.height / 2));
     await page.waitForFunction(function (title) {
       const open = document.querySelector('.modal-backdrop .modal-title');
-      return !!open && open.textContent.replace(/[⁦-⁩]/g, '').trim() === title;
+      return !!open && open.textContent.replace(/[\u2066-\u2069]/g, '').trim() === title;
     }, 'Block ' + second + '?', { timeout: 5000 }).catch(function () {});
     const afterCancels = await layers();
     if (afterCancels.open.length) await page.locator('.modal-backdrop .modal-foot button', { hasText: /^Cancel$/ }).click();
