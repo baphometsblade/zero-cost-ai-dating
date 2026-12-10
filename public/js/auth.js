@@ -517,8 +517,9 @@
    * profile would be created for it: 'live', 'gone' (and then the session is
    * ended here too), or 'unknown' when Firebase could not say. It costs one
    * Auth call (no Firestore read) on an account's first sign-in, one more for
-   * the save that finishes its profile, and nothing after, unless a save or a
-   * swipe finds the profile missing (below).
+   * the save that finishes its profile (two when another write to the
+   * profile lands while that save asks, and the SDK runs it again), and
+   * nothing after, unless a save or a swipe finds the profile missing (below).
    *
    * A device can still hold a session for an account deleted on another one:
    * its ID token stays good for up to an hour, and the rules let it write its

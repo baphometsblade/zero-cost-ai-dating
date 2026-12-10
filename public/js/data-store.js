@@ -3193,14 +3193,19 @@
       // The save that finishes a profile. profile.js's buildPatch sends
       // profileComplete true only then, and nothing else sends it.
       const finishing = !!patch && patch.profileComplete === true;
+      // Whether an attempt of this save has found users/{uid} missing. It
+      // outlives the attempt, for the SDK's next one; see below.
+      let builtAgain = false;
       const save = function (stamped) {
         return db().runTransaction(async function (tx) {
           const snap = await tx.get(ref);
           const stored = snap.exists ? snap.data() || {} : null;
+          if (!stored) builtAgain = true;
           // Built again only for an account that still exists, and never
-          // complete; and a document that is there is finished only for an
-          // account that still exists. Any other save into a document that is
-          // there asks Firebase nothing.
+          // complete, on this attempt or any later one of the same save; and a
+          // document that is there is finished only for an account that still
+          // exists. Any other save into a document that is there asks Firebase
+          // nothing.
           //
           // Settings deletes an account's data and then its sign-in, and
           // Firebase answers that the account is live until the second, which
@@ -3222,12 +3227,45 @@
           // account was gone. Now what is built again keeps everything the
           // save sent but the flag, which the page holding it sends again on
           // its next save, and that save asks first, so it is refused once the
-          // sign-in has gone. Only a second such save landing before Settings
-          // deletes the sign-in still finishes it. A live account pays one
-          // Auth call for the save that finishes its profile, and one whose
-          // documents went missing saves it twice: the next page load sends it
-          // back through onboarding, with what it saved filled in.
-          if (!stored || (finishing && !stored.profileComplete)) await confirmAccount(uid);
+          // sign-in has gone.
+          //
+          // That has to hold on every attempt. The SDK runs this callback
+          // again when an attempt fails in a way it retries (below), and the
+          // next attempt finds users/{uid} there and incomplete when the last
+          // one built it and its commit landed with the answer lost, or when
+          // a save from another device built it while this one asked, which
+          // refuses this one's commit. That attempt was a finishing save into
+          // an incomplete document: it asked again, was told live, and
+          // finished it. Measured against the emulators, as the account under
+          // the real rules, with the save made from a client of its own just
+          // after the batch: its first commit let through and the answer
+          // lost, it committed twice and left both documents complete, for an
+          // account that had finished its profile and for one that never had;
+          // with a Settings save from another client landing while it asked,
+          // the same; another account's deck dealt all three. In a browser,
+          // on the SDK the pages load, Start matching pressed once on
+          // onboarding with the first commit's answer lost went on to the
+          // deck, and another account's deck dealt the account. So once an
+          // attempt of a save has found the document missing, the flag is
+          // left as the attempt that writes finds it: false when it builds the
+          // document, as stored when it is there. That save then asks Firebase
+          // only when it finds the document missing, since it finishes nothing.
+          //
+          // What no save can tell apart is a document there and incomplete
+          // because something built it again in that gap, and an account
+          // onboarding as usual. So a finishing save landing after whatever
+          // built it again, and before Settings deletes the sign-in, asks, is
+          // told live, and finishes it: after the same page's first finishing
+          // save, after a Settings save, or after a page load in another tab,
+          // which creates the profile (auth.js asks the same question first).
+          // Measured, each of the three left the account dealt. A live account
+          // pays one Auth call for the save that finishes its profile, or two
+          // when another write to users/{uid} lands while it asks, as a
+          // presence touch from another tab did when measured, since the SDK
+          // then runs it again; and one whose documents went missing saves it
+          // twice: the next page load sends it back through onboarding, with
+          // what it saved filled in.
+          if (!stored || (finishing && !builtAgain && !stored.profileComplete)) await confirmAccount(uid);
           const base = stored || missingUserBase(uid);
           // A field that a later save from this page writes as well is left
           // as stored here, for that save to write. The SDK runs this callback
@@ -3256,8 +3294,9 @@
           const own = later.length ? withoutFields(patch, later) : patch || {};
           const merged = normalizeUser(deepMerge(base, own));
           merged.uid = String(uid);
-          // Never complete when built again; see above.
-          if (!stored) merged.profileComplete = false;
+          // Never finished by a save that has found the document missing, on
+          // any attempt; see above.
+          if (builtAgain) merged.profileComplete = !!(stored && stored.profileComplete);
           if (!merged.createdAt) merged.createdAt = nowIso();
           merged.updatedAt = nowIso();
           tx.set(ref, merged);
@@ -4272,18 +4311,20 @@
       // behind it. Measured against the emulators, as the account under the
       // real rules, with the other device's save on a client of its own,
       // started as the purge sent the projection's delete: 9 purges in 40
-      // left it on the SDK the pages load, and another account's deck dealt
-      // it. A batch deletes both or neither, so a save lands before it, and
-      // the batch deletes what the save wrote, or after it, and finds
-      // users/{uid} gone. Firebase answers that the account is live until
-      // Settings deletes the sign-in, which it does next, so a save in that
-      // gap builds both documents again, which nothing can delete once the
-      // sign-in has gone, and updateUser builds them incomplete, whatever the
-      // save sent, which no deck deals (see there). Run the same way with the
-      // batch, three times over the two SDKs, 119 of 120 Settings saves did
-      // that and one went with the account, and so did 60 of 60 saves that
-      // finish a profile; no deck dealt any of them. The same two writes as
-      // before, in one round trip.
+      // left it, and another account's deck dealt it. Both devices there
+      // were @firebase/rules-unit-testing's clients, firebase 12.18,
+      // whichever SDK the store suite was pinned to. A batch deletes both or
+      // neither, so a save lands before it, and the batch deletes what the
+      // save wrote, or after it, and finds users/{uid} gone. Firebase
+      // answers that the account is live until Settings deletes the sign-in,
+      // which it does next, so a save in that gap builds both documents
+      // again, which nothing can delete once the sign-in has gone, and
+      // updateUser builds them incomplete, whatever the save sent and on
+      // every attempt, which no deck deals (see there). Run the same way with
+      // the batch and updateUser as it is now, three times, all 120 Settings
+      // saves did that, and so did all 60 saves that finish a profile; no
+      // deck dealt any of them. The same two writes as before, in one round
+      // trip.
       const last = db().batch();
       last.delete(db().collection('discovery').doc(uid));
       last.delete(db().collection('users').doc(uid));

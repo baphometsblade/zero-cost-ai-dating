@@ -32,12 +32,13 @@
    real rules do — the second with a pass its author makes while the purge is
    running. The third takes the connection away for one of the purge's reads,
    which must stop the purge there rather than let it finish past what that
-   read could not see. The last four sections are what another device still
+   read could not see. The last five sections are what another device still
    signed in to the account can do around a purge: a save after it, which must
    not build it again; one landing while it deletes the account's two
    documents, which must not leave the account in other people's decks, nor
-   may the save that finishes a profile, nor that page's next save; and a
-   swipe from a deck left open there, which must not be stored.
+   may the save that finishes a profile, nor that page's next save, nor that
+   save when the SDK runs it again; and a swipe from a deck left open there,
+   which must not be stored.
    ========================================================================== */
 'use strict';
 
@@ -803,6 +804,156 @@ module.exports = {
       onboardingBefore === false && onboarded.saved === 'saved' && onboarded.asked === 1 && onboarded.dealt === true &&
         !!onboarded.left.users && onboarded.left.users.profileComplete === true,
       'dealt before ' + onboardingBefore + '; ' + k.show(onboarded));
+
+    /* ---- nor when the SDK runs that save again -------------------------- */
+
+    // The SDK runs a transaction's callback again when an attempt fails in a
+    // way it retries, and each run reads users/{uid} afresh. After an attempt
+    // that built the two documents again, the next one found them there and
+    // incomplete: built by that attempt, when its commit landed and the
+    // answer was lost on the way back, or by a save from another device that
+    // landed while it asked Firebase, which refused its commit. So it asked
+    // again, was told live, and finished the profile, and another account's
+    // deck dealt it. Each case deletes the account first, as itself under the
+    // real rules, and then makes the finishing save from a client of the
+    // account's own, as another device does, with Firebase answering live.
+    //
+    // To lose an answer, the client's first Commit request goes to the
+    // emulator, which applies it, and the SDK is then handed what its
+    // connection raises when an answer does not come back. Whether to run the
+    // callback again is the SDK's own transaction runner's decision. A throw
+    // from inside the callback, as 22-replayed-save makes, stands for a commit
+    // that never landed: the runner throws that attempt's writes away. These
+    // clients are @firebase/rules-unit-testing's copy of the SDK, NODE_PATH's
+    // firebase 12, whichever SDK the suite is pinned to.
+    const deleteAsItself = async function (uid, over) {
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        await k.fs.setDoc(k.fs.doc(rdb(c), 'users', uid), k.h.userDoc(uid, over));
+        await k.fs.setDoc(k.fs.doc(rdb(c), 'discovery', uid), k.h.discoveryDoc(uid, over));
+      });
+      const out = { dealtBefore: await dealt(uid) };
+      try {
+        k.ctx.ZC.firebase.db = k.rulesEnv.authenticatedContext(uid).firestore();
+        out.purged = await k.store.deleteAccountData(uid).catch(function (err) {
+          return { rejected: (err && err.code) || String(err) };
+        });
+      } finally {
+        k.ctx.ZC.firebase.db = real;
+        k.ctx.drainWarnings();
+      }
+      return out;
+    };
+    // A client of the account's own, which counts the Commit requests it
+    // sends and, when `lose` says so, loses the answer to the first. `reached`
+    // says whether the SDK's datastore was found to do that with.
+    const deviceOf = async function (uid, lose) {
+      const db = k.rulesEnv.authenticatedContext(uid, { email: uid + '@example.com' }).firestore();
+      // The SDK opens its connection for the first request the client makes.
+      await db.collection('users').doc(uid).get().catch(function () {});
+      const client = db._delegate && db._delegate._firestoreClient;
+      const datastore = client && client._onlineComponents && client._onlineComponents.datastore;
+      const commits = { sent: 0, answersLost: 0, reached: !!datastore && typeof datastore.invokeRPC === 'function' };
+      if (commits.reached) {
+        const invoke = datastore.invokeRPC;
+        datastore.invokeRPC = async function (rpc) {
+          if (rpc !== 'Commit') return invoke.apply(datastore, arguments);
+          commits.sent += 1;
+          const answer = await invoke.apply(datastore, arguments);
+          if (!lose || commits.answersLost) return answer;
+          commits.answersLost += 1;
+          const lost = new Error('Connection failed.');
+          lost.name = 'FirebaseError';
+          lost.code = 'unavailable';
+          throw lost;
+        };
+      }
+      return { db: db, commits: commits };
+    };
+    const said = function (doc) { return doc && doc.profileComplete ? 'saved, complete' : 'saved, incomplete'; };
+    const refusal = function (err) { return (err && err.code) || String(err); };
+    // The finishing save from `device`, as the account, with Firebase
+    // answering live, and `meanwhile` run while it waits on its first answer.
+    // What is asked during `meanwhile` is counted apart.
+    const finishFrom = async function (uid, device, meanwhile) {
+      const out = { asked: 0, askedMeanwhile: 0 };
+      let during = false;
+      k.ctx.ZC.auth = {
+        current: { uid: uid, email: uid + '@example.com', displayName: 'Finishing' },
+        accountState: async function () {
+          if (during) { out.askedMeanwhile += 1; return 'live'; }
+          out.asked += 1;
+          if (meanwhile && out.asked === 1) {
+            during = true;
+            try { out.meanwhile = await meanwhile(); } finally { during = false; }
+          }
+          return 'live';
+        }
+      };
+      try {
+        k.ctx.ZC.firebase.db = device.db;
+        out.saved = await k.store.updateUser(uid, finishing).then(said, refusal);
+      } finally {
+        k.ctx.ZC.firebase.db = real;
+        k.ctx.ZC.auth = priorAuth;
+        k.ctx.drainWarnings();
+      }
+      out.commits = device.commits;
+      out.left = await leftOf(uid);
+      out.dealt = await dealt(uid);
+      return out;
+    };
+
+    const replayed = [];
+    for (const shape of [['purge-replayed-finished'], ['purge-replayed-unfinished', { profileComplete: false }]]) {
+      const run = await deleteAsItself(shape[0], shape[1]);
+      replayed.push(Object.assign(run, await finishFrom(shape[0], await deviceOf(shape[0], true))));
+    }
+    t.check('nor does that save when its first commit lands just after the batch with the answer lost, and the SDK runs it again, for an account that had finished its profile or never had: it commits twice, asks once, and leaves both documents incomplete',
+      replayed.every(function (run) {
+        return run.purged === true && run.commits.reached && run.commits.sent === 2 && run.commits.answersLost === 1 &&
+          run.saved === 'saved, incomplete' && run.asked === 1 && run.dealt === false &&
+          !!run.left.users && run.left.users.profileComplete === false && run.left.users.bio === finishingBio &&
+          !!run.left.discovery && run.left.discovery.profileComplete === false && run.left.discovery.age === 31;
+      }) && replayed[0].dealtBefore === true && replayed[1].dealtBefore === false,
+      (replayed.every(function (run) { return run.commits.reached; }) ? '' : 'the SDK\'s datastore was not found, so no answer was lost — ') +
+        'had finished it: ' + k.show(replayed[0]) + '; never had: ' + k.show(replayed[1]));
+
+    const racedUid = 'purge-raced-finishing';
+    const raced = await deleteAsItself(racedUid);
+    const racer = await deviceOf(racedUid, false);
+    Object.assign(raced, await finishFrom(racedUid, await deviceOf(racedUid, false), async function () {
+      const was = k.ctx.ZC.firebase.db;
+      k.ctx.ZC.firebase.db = racer.db;
+      try {
+        return await k.store.updateUser(racedUid, { preferences: { notifications: false } }).then(said, refusal);
+      } finally {
+        k.ctx.ZC.firebase.db = was;
+      }
+    }));
+    t.check('nor when a Settings save from another client of the account builds them again while it asks, which refuses its commit and has the SDK run it again: each save asks once, and both documents stay incomplete',
+      raced.purged === true && raced.dealtBefore === true &&
+        raced.meanwhile === 'saved, incomplete' && raced.askedMeanwhile === 1 &&
+        raced.commits.reached && raced.commits.sent === 2 &&
+        raced.saved === 'saved, incomplete' && raced.asked === 1 && raced.dealt === false &&
+        !!raced.left.users && raced.left.users.profileComplete === false && raced.left.users.bio === finishingBio &&
+        !!raced.left.discovery && raced.left.discovery.profileComplete === false,
+      k.show(raced));
+
+    // The counterweight: the same lost answer for an account onboarding as
+    // usual, its documents there and not complete.
+    const onboardingLost = 'purge-onboarding-lost';
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const fresh = { profileComplete: false, lastActiveAt: new Date().toISOString() };
+      await k.fs.setDoc(k.fs.doc(rdb(c), 'users', onboardingLost), k.h.userDoc(onboardingLost, fresh));
+      await k.fs.setDoc(k.fs.doc(rdb(c), 'discovery', onboardingLost), k.h.discoveryDoc(onboardingLost, fresh));
+    });
+    const lostBefore = await dealt(onboardingLost);
+    const onboardedLost = await finishFrom(onboardingLost, await deviceOf(onboardingLost, true));
+    t.check('while the same lost answer leaves an account onboarding as usual finished by its one save, which asks once, and the deck deals it',
+      lostBefore === false && onboardedLost.commits.reached && onboardedLost.commits.sent === 2 &&
+        onboardedLost.commits.answersLost === 1 && onboardedLost.saved === 'saved, complete' && onboardedLost.asked === 1 &&
+        onboardedLost.dealt === true && !!onboardedLost.left.users && onboardedLost.left.users.profileComplete === true,
+      'dealt before ' + lostBefore + '; ' + k.show(onboardedLost));
 
     /* ---- nor does a swipe from a deck left open there ------------------- */
 
