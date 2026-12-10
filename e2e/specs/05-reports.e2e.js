@@ -762,27 +762,27 @@ module.exports = {
     // blocked and unmatched with no second decision: measured at 390x844 with
     // touch on, in demo mode and in firebase mode, and with the same counts
     // sent with the mouse at both sizes. Then two quick presses on one spot of
-    // the next offer's, each counted 1: a press that comes within half a
-    // second of the one before it, where that one landed, is the rest of its
-    // run whatever its count, as the fourth tap is, which Chromium counts 1.
-    // Then two more on the first person's offer again, each counted 1, the
-    // second 30px along the button. Chromium counts a second tap 1 when it
+    // the next offer's, each counted 1: a press that comes within half a second
+    // after the one before it was let up, where that one landed, is the rest of
+    // its run whatever its count, as the fourth tap is, which Chromium counts
+    // 1. Then two more on the first person's offer again, each counted 1, the
+    // second 45px along the button. Chromium counts a second tap 1 when it
     // lands more than 20px from the first, however soon it comes, and the
     // second of two taps 100 ms apart, 21 to 45px along an offer's "Block and
-    // unmatch", pressed the confirmation's and blocked and unmatched the
-    // person with no second decision: measured at 390x844 with touch on, in
-    // demo mode and in firebase mode, and with two presses counted 1 and 1
-    // sent with the mouse, 21 or 30px apart, at both sizes. Then two more on
-    // one spot of the next offer's, the first held down 700 ms and the
-    // second, counted 1, going down 100 ms after the first was let up. The
-    // half second was counted from when the press before went down, and the
-    // confirmation opens when it is let up, so with the first held 450 or 700
-    // ms the second pressed the confirmation's "Block and unmatch" and blocked
-    // and unmatched the person with no second decision, at both sizes. Each
-    // offer is read for the half second before the first press, and each
-    // confirmation turned down with a press on its Cancel after the half
-    // second. In a session of its own, since a press that got through would
-    // block one of the two seeded matches, and the branch below needs both.
+    // unmatch", pressed the confirmation's and blocked and unmatched the person
+    // with no second decision: measured at 390x844 with touch on, in demo mode
+    // and in firebase mode, and with two presses counted 1 and 1 sent with the
+    // mouse, 21 or 30px apart, at both sizes. Then two more on one spot of the
+    // next offer's, the first held down 700 ms and the second, counted 1, going
+    // down 100 ms after the first was let up. The half second was counted from
+    // when the press before went down, and the confirmation opens when it is
+    // let up, so with the first held 450 or 700 ms the second pressed the
+    // confirmation's "Block and unmatch" and blocked and unmatched the person
+    // with no second decision, at both sizes. Each offer is read for the half
+    // second before the first press, and each confirmation turned down with a
+    // press on its Cancel after the half second. In a session of its own, since
+    // a press that got through would block one of the two seeded matches, and
+    // the branch below needs both.
     const ran = await (async function () {
       const s = await h.openSession(page.context().browser(), ctx.viewport);
       const p = s.page;
@@ -856,7 +856,7 @@ module.exports = {
         });
         seen.four = await offerAndRun(people[0], [1, 2, 3, 1]);
         seen.two = await offerAndRun(people[1], [1, 1]);
-        seen.along = await offerAndRun(people[0], [1, 1], 30);
+        seen.along = await offerAndRun(people[0], [1, 1], 45);
         seen.held = await offerAndRun(people[1], [1, 1], 0, 700);
       } catch (err) {
         // Said by the checks below, so the branch after them still runs.
@@ -891,7 +891,7 @@ module.exports = {
     t.check('two quick presses on one spot of an offer\'s "Block and unmatch", each counted 1, go no further than the confirmation it opens either: that stays up with the focus on its Cancel, and nobody is blocked',
       !went.error && ran.errors.length === 0 && goesNoFurther(went.two),
       ranLine(went.two));
-    t.check('two quick presses on an offer\'s "Block and unmatch", each counted 1, the second 30px along the button, go no further than the confirmation it opens either: that stays up with the focus on its Cancel, and nobody is blocked',
+    t.check('two quick presses on an offer\'s "Block and unmatch", each counted 1, the second 45px along the button, go no further than the confirmation it opens either: that stays up with the focus on its Cancel, and nobody is blocked',
       !went.error && ran.errors.length === 0 && !!went.along && went.along.lastOnButton === true && goesNoFurther(went.along),
       ranLine(went.along) + (went.along && went.along.lastOnButton !== true ? '; the second press was not on "Block and unmatch"' : ''));
     t.check('two presses on one spot of an offer\'s "Block and unmatch", the first held down 700 ms and the second, counted 1, going down 100 ms after the first was let up, go no further than the confirmation it opens either: that stays up with the focus on its Cancel, and nobody is blocked',
