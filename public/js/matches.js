@@ -2287,8 +2287,9 @@
     // panel drawn for "Try again" sent all nine likers to Discover, where a
     // load of the page sent them to Settings; so did the panel drawn for a
     // delivery that landed after the page had said the list could not load.
-    // Only "Try again" asks for the list a second time, so a first delivery
-    // after the panel has been drawn always follows a failure.
+    // Only "Try again" sets the page waiting for a first delivery again (see
+    // load), so a first delivery after the panel has been drawn always
+    // follows a failure.
     //
     // The other case is a page put away before its first delivery. The
     // back-forward cache can hand it back any time later, with no failure
@@ -2299,8 +2300,10 @@
     // page was left for Settings in the same tab, the range narrowed to 18
     // there and Back pressed, and the page handed back sent all nine likers
     // to Discover, where a load sent them to Settings, in demo mode; against
-    // the emulators it did the same with three. The flag is set as the page
-    // is put away (see teardown), not as it is shown again: a restore fires
+    // the emulators, with the range narrowed straight into users/{uid} while
+    // the page was on Settings, it sent all three to Discover where a load
+    // sent them to Settings. The flag is set as the page is put away (see
+    // teardown), not as it is shown again: a restore fires
     // `visibilitychange` before `pageshow`, and in demo mode the new
     // subscription's first delivery drew the panel in between.
     renderLikes(state.listFailed || state.putAway);

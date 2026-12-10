@@ -1423,14 +1423,15 @@ module.exports = {
         });
       };
       // A reload of the tab, or with `plain` a load of the page without the
-      // failure the last two checks load it with.
+      // failure or the hold the last three checks load it with.
       const reloaded = async function (plain) {
         if (plain) await mt.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
         else await mt.reload({ waitUntil: 'domcontentloaded' });
         await mt.waitForSelector('#likes-card:not(.hidden) #likes-body > *', { timeout: 5000 });
         return panelNow();
       };
-      // The panel's first draw on a page whose list failed before it.
+      // The panel's first draw on a page whose list failed, or that was put
+      // away, before it.
       const firstDrawn = function () {
         return becomes(mt, function () {
           return !document.getElementById('likes-card').classList.contains('hidden') &&
@@ -1670,8 +1671,10 @@ module.exports = {
       // back sent all nine likers to Discover where a load sent them to
       // Settings. The restore is dispatched by hand, as the checks of a
       // restored conversation below dispatch it, in the order Chromium fired
-      // it there: `pagehide`; then `visibilitychange`, on which the page
-      // subscribes again; then `pageshow`, each in an evaluation of its own.
+      // it there: `pagehide`; then `visibilitychange`, the visible one, on
+      // which the page subscribes again (Chromium fired a hidden one first,
+      // and this one is dispatched with the page still visible); then
+      // `pageshow`, each in an evaluation of its own.
       // The draw is read before `pageshow`, since in demo mode the new
       // subscription's first delivery draws the panel ahead of it, as it did
       // in Chromium: a page that took note of the restore only on `pageshow`
