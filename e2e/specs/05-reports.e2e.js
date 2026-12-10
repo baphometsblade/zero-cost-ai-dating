@@ -1236,6 +1236,36 @@ module.exports = {
             for (let i = 0; i < 3 && await p.locator('.modal-backdrop').count(); i += 1) await p.keyboard.press('Escape');
           }
           seen.stored = await stored();
+          // Last, a fresh Enter on the header's Sign out, pressed and let go,
+          // which has to do what a press does: ask to sign out, once. The
+          // rounds above hold only that the repeats are swallowed, and a guard
+          // that swallowed every Enter on Sign out passed them, never signing
+          // out. The sign-out is held at the facade, so the page stays.
+          try {
+            await p.locator('[data-zc-nav] [data-signout]').focus();
+            const fresh = {};
+            fresh.focused = await p.evaluate(function () {
+              const active = document.activeElement;
+              return !!active && !!active.closest('[data-zc-nav]') && !!active.closest('[data-signout]');
+            });
+            const errorsBefore = s.errors.length;
+            await p.evaluate(function () {
+              window.__zcSignOuts = 0;
+              window.__zcRepeats = [];
+            });
+            await p.keyboard.press('Enter');
+            fresh.asked = await p.waitForFunction(function () { return window.__zcSignOuts > 0; }, null, { timeout: 5000 })
+              .then(function () { return true; }, function () { return false; });
+            await p.evaluate(twoFrames);
+            fresh.after = await p.evaluate(function () {
+              return { signOuts: window.__zcSignOuts, repeats: window.__zcRepeats.slice() };
+            });
+            fresh.errors = s.errors.length - errorsBefore;
+            seen.fresh = fresh;
+          } catch (err) {
+            // Its own check says so, and the one above is left to its rounds.
+            seen.freshError = String((err && err.message) || err).split('\n')[0];
+          }
         } catch (err) {
           // Said by the check below, so the branch after it still runs.
           seen.error = String((err && err.message) || err).split('\n')[0];
@@ -1296,6 +1326,16 @@ module.exports = {
           signOutRounds.filter(function (round) { return !signOutKeeps(round); }).map(signOutTold).concat(
             ['no further: ' + (signOutRounds.filter(signOutKeeps).map(function (round) { return round.answer; }).join(', ') || 'none')]
           ).join(' | ') + '; stored: ' + JSON.stringify(signOutDeclined) + ', then ' + JSON.stringify(signOutBlocked));
+      const freshSignOut = signOutHold.fresh || {};
+      const freshAsked = freshSignOut.after || {};
+      t.check('and a fresh Enter on the header\'s Sign out afterwards asks to sign out, once',
+        !signOutHold.error && !signOutHold.freshError && freshSignOut.focused === true && freshSignOut.asked === true &&
+          freshAsked.signOuts === 1 && Array.isArray(freshAsked.repeats) && freshAsked.repeats.length === 0 &&
+          freshSignOut.errors === 0,
+        (signOutHold.error || signOutHold.freshError ? (signOutHold.error || signOutHold.freshError) + '; ' : '') +
+          (freshSignOut.focused ? '' : 'Sign out not focused; ') +
+          [freshAsked.signOuts + ' sign-out(s) asked', (freshAsked.repeats || []).length + ' repeat(s)'].join(', ') +
+          (freshSignOut.errors ? ', ' + freshSignOut.errors + ' error(s)' : ''));
     }
 
     /* ---- a name written right to left, in the dialogs and the toasts ---- */
