@@ -157,6 +157,9 @@ value would go green against a store that persisted nothing.
   because that is what actually decides it — `context.js` had not set that global, and the
   shipped file was quietly taking the fallback under test while every browser took the
   increment.
+  The exception is `07-deletion`, which stages a second device: it holds a call on one
+  client of the account at a chosen point, one of the purge's writes or a save's question
+  to Firebase, while another client of the same account saves, as another device would.
 - **Nothing here says anything about demo mode.** It is per-device, but not single-threaded:
   the store listens for `storage` events, so several tabs of one browser share the same
   `localStorage`, and the demo adapter's bump is still a read-modify-write two of them can
