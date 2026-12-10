@@ -354,7 +354,7 @@ module.exports = {
       (listRead.error ? listRead.error + '; ' : '') + (listSession.errors.length ? listSession.errors[0] + '; ' : '') +
         'as their readers read them: ' + listShown.join(', '));
 
-    /* ---- the heading of a conversation nobody has written to ---- */
+    /* ---- the lines a conversation shows in place of messages ---- */
 
     // Every new match opens on "Say hello to <name>", a line of ours that
     // quotes the name, and nothing set the name apart: "Say hello to נועה ל."
@@ -363,24 +363,37 @@ module.exports = {
     // conversation with nothing in it, and is given that name. Sam's seeded
     // match has nothing in it either, and his English heading is read from
     // the left, so a name set apart from the right fails as well. Each heading
-    // is read with the name in its place (harness.quotedAsWritten). In a
-    // session of its own, because a match is made.
-    const helloRead = { shown: [] };
+    // is read with the name in its place (harness.quotedAsWritten).
+    //
+    // A conversation whose match ends while it is open says "<first name> is
+    // no longer matched with you, …" in its place, and that quoted the name's
+    // first word with nothing around it. A first word with a mark at its edge
+    // showed it: for "נ. כהן", an initial and a surname, "נ." was drawn with
+    // its period first. A second person who liked this account is liked back
+    // and given that name, and their match is ended elsewhere, as another
+    // tab ends it, with their conversation open. In a session of its own,
+    // because matches are made and one ends.
+    const INITIAL_NAME = 'נ. כהן';
+    const helloRead = { shown: [], ended: null };
     const helloSession = await h.openSession(page.context().browser(), ctx.viewport);
     try {
       const p = helloSession.page;
       await h.signIn(p, ctx.base);
-      const ids = await p.evaluate(async function (name) {
+      const ids = await p.evaluate(async function (names) {
         const store = window.ZC.store;
         const me = window.ZC.auth.current.uid;
-        const liker = window.ZC.SEED_INBOUND_LIKES[0].from;
-        const made = await store.recordSwipe(me, liker, 'like');
-        await store.updateUser(liker, { displayName: name });
+        const made = [];
+        for (let i = 0; i < names.length; i += 1) {
+          const liker = window.ZC.SEED_INBOUND_LIKES[i].from;
+          made.push((await store.recordSwipe(me, liker, 'like')).matchId);
+          await store.updateUser(liker, { displayName: names[i] });
+        }
         const sam = (await store.getMatches(me)).filter(function (m) { return /sam/.test(m.otherUid); })[0];
-        return { made: made.matchId, sam: sam.matchId, samName: (sam.other.displayName || '').trim() };
-      }, RTL_NAME);
-      // Open a conversation and read its heading once it names who it is with.
-      const heading = async function (label, id, name) {
+        return { made: made[0], ending: made[1], sam: sam.matchId, samName: (sam.other.displayName || '').trim() };
+      }, [RTL_NAME, INITIAL_NAME]);
+      // Open a conversation nobody has written to, once its heading names who
+      // it is with.
+      const opened = async function (id, name) {
         if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
         await p.locator('#match-list .match-row[data-match-id="' + id + '"]').click();
         await p.waitForFunction(function (want) {
@@ -388,14 +401,26 @@ module.exports = {
           return window.ZC.util.qs('m') === want.id && !!line &&
             line.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want.name) !== -1;
         }, { id: id, name: name }, { timeout: 5000 });
+      };
+      const heading = async function (label, id, name) {
+        await opened(id, name);
         helloRead.shown.push({ label: label, drawn: await h.quotedAsWritten(p, '#chat-log .empty h3', name) });
       };
       await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
-      await p.waitForSelector('#match-list .match-row[data-match-id="' + ids.made + '"]', { timeout: 5000 });
+      await p.waitForSelector('#match-list .match-row[data-match-id="' + ids.ending + '"]', { timeout: 5000 });
       await heading('English heading', ids.sam, ids.samName);
       await heading('heading', ids.made, RTL_NAME);
+      try {
+        await opened(ids.ending, INITIAL_NAME);
+        await p.evaluate(function (id) { return window.ZC.store.unmatch(id, window.ZC.auth.current.uid); }, ids.ending);
+        await p.waitForSelector('#chat-ended p', { timeout: 5000 });
+        helloRead.ended = await h.quotedAsWritten(p, '#chat-ended p', INITIAL_NAME.split(' ')[0]);
+      } catch (err) {
+        // Its own check says so, and the headings' is left to its own reads.
+        helloRead.endedError = String(err && err.message || err).split('\n')[0];
+      }
     } catch (err) {
-      // The check below says so, rather than the spec stopping here.
+      // The checks below say so, rather than the spec stopping here.
       helloRead.error = String(err && err.message || err).split('\n')[0];
     } finally {
       await helloSession.context.close();
@@ -412,6 +437,12 @@ module.exports = {
         helloSession.errors.length === 0,
       (helloRead.error ? helloRead.error + '; ' : '') + (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') +
         'as their readers read them: ' + helloShown.join(', '));
+    const notice = helloRead.ended;
+    t.check('the notice in a conversation whose match has ended draws the first name it quotes in its own direction, an initial written right to left with its period where its reader ends',
+      !helloRead.error && !helloRead.endedError && readsAsTyped(notice) && helloSession.errors.length === 0,
+      (helloRead.error || helloRead.endedError ? (helloRead.error || helloRead.endedError) + '; ' : '') +
+        (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') +
+        (notice ? (notice.ok ? 'read ' : 'NOT ') + JSON.stringify(notice.read) + ' in ' + JSON.stringify(notice.lines.join(' / ')) : 'not drawn'));
 
     /* ---- Escape on a dialog belongs to the dialog ---- */
 

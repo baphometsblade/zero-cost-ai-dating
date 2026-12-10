@@ -1601,8 +1601,11 @@
       dom.log.appendChild(el('div', { class: 'empty', attrs: { id: 'chat-ended' } }, [
         el('span', { class: 'empty-icon', text: '🚪', attrs: { 'aria-hidden': 'true' } }),
         el('h3', { text: 'This conversation has ended' }),
+        // The first name is set apart, as the header's name is (see
+        // buildMessage). With nothing around it, the "נ." of "נ. כהן" was
+        // drawn with its period first, at its right, where its reader starts.
         el('p', {
-          text: shortNameOf(state.active.other) + ' is no longer matched with you, so ' +
+          text: ZC.util.isolate(shortNameOf(state.active.other)) + ' is no longer matched with you, so ' +
             'nothing more can be sent here. What you had typed is still in the box.'
         })
       ]));
