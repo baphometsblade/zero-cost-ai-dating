@@ -371,26 +371,47 @@ module.exports = {
     // showed it: for "נ. כהן", an initial and a surname, "נ." was drawn with
     // its period first. A second person who liked this account is liked back
     // and given that name, and their match is ended elsewhere, as another
-    // tab ends it, with their conversation open. In a session of its own,
-    // because matches are made and one ends.
+    // tab ends it, with their conversation open.
+    //
+    // That first word is also all the new-matches strip shows under a new
+    // match's face, and all "Who liked you" shows under a liker's on Premium,
+    // each in a span with no direction of its own, and both drew "נ." with
+    // its period first. The second person is in the strip until their match
+    // ends, as nobody has written to them. A third is liked back as
+    // "J. Smith", whose "J." is read from the left, so a span set right to
+    // left fails as well. The account goes on Premium, and two more people
+    // who liked it are left waiting under the same two names, for the
+    // panel. Each word is read on its own (harness.drawnAsWritten) before a
+    // conversation is opened, while the list shows at both sizes. In a
+    // session of its own, because matches are made, one ends and the plan
+    // changes.
     const INITIAL_NAME = 'נ. כהן';
-    const helloRead = { shown: [], ended: null };
+    const LTR_INITIAL_NAME = 'J. Smith';
+    const helloRead = { shown: [], ended: null, first: [] };
     const helloSession = await h.openSession(page.context().browser(), ctx.viewport);
     try {
       const p = helloSession.page;
       await h.signIn(p, ctx.base);
-      const ids = await p.evaluate(async function (names) {
+      const ids = await p.evaluate(async function (want) {
         const store = window.ZC.store;
         const me = window.ZC.auth.current.uid;
+        const likers = window.ZC.SEED_INBOUND_LIKES.map(function (like) { return like.from; });
         const made = [];
-        for (let i = 0; i < names.length; i += 1) {
-          const liker = window.ZC.SEED_INBOUND_LIKES[i].from;
-          made.push((await store.recordSwipe(me, liker, 'like')).matchId);
-          await store.updateUser(liker, { displayName: names[i] });
+        for (let i = 0; i < want.liked.length; i += 1) {
+          made.push((await store.recordSwipe(me, likers[i], 'like')).matchId);
+          await store.updateUser(likers[i], { displayName: want.liked[i] });
         }
+        // The next ones are left waiting on an answer.
+        for (let j = 0; j < want.waiting.length; j += 1) {
+          await store.updateUser(likers[want.liked.length + j], { displayName: want.waiting[j] });
+        }
+        await store.updateUser(me, { plan: 'premium' });
         const sam = (await store.getMatches(me)).filter(function (m) { return /sam/.test(m.otherUid); })[0];
-        return { made: made[0], ending: made[1], sam: sam.matchId, samName: (sam.other.displayName || '').trim() };
-      }, [RTL_NAME, INITIAL_NAME]);
+        return {
+          made: made[0], ending: made[1], english: made[2],
+          sam: sam.matchId, samName: (sam.other.displayName || '').trim()
+        };
+      }, { liked: [RTL_NAME, INITIAL_NAME, LTR_INITIAL_NAME], waiting: [INITIAL_NAME, LTR_INITIAL_NAME] });
       // Open a conversation nobody has written to, once its heading names who
       // it is with.
       const opened = async function (id, name) {
@@ -408,6 +429,30 @@ module.exports = {
       };
       await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
       await p.waitForSelector('#match-list .match-row[data-match-id="' + ids.ending + '"]', { timeout: 5000 });
+      try {
+        const words = [INITIAL_NAME.split(' ')[0], LTR_INITIAL_NAME.split(' ')[0]];
+        const face = function (id) { return '#new-matches .new-match[data-match-id="' + id + '"] > span'; };
+        await p.waitForSelector(face(ids.english), { timeout: 5000 });
+        helloRead.first.push({ label: 'new match', drawn: await h.drawnAsWritten(p, face(ids.ending), words[0]) });
+        helloRead.first.push({ label: 'English new match', drawn: await h.drawnAsWritten(p, face(ids.english), words[1]) });
+        // A liker's face carries no id, and each of these first words is
+        // under one face in the panel, so the face is found by it.
+        await p.waitForFunction(function (wanted) {
+          const spans = document.querySelectorAll('#likes-body .new-match > span');
+          return wanted.every(function (word, i) {
+            return Array.prototype.some.call(spans, function (span) {
+              if (span.textContent !== word) return false;
+              span.dataset.zcFirst = String(i);
+              return true;
+            });
+          });
+        }, words, { timeout: 5000 });
+        helloRead.first.push({ label: 'who liked you', drawn: await h.drawnAsWritten(p, '#likes-body [data-zc-first="0"]', words[0]) });
+        helloRead.first.push({ label: 'English who liked you', drawn: await h.drawnAsWritten(p, '#likes-body [data-zc-first="1"]', words[1]) });
+      } catch (err) {
+        // Its own check says so, and the others are left to their own reads.
+        helloRead.firstError = String(err && err.message || err).split('\n')[0];
+      }
       await heading('English heading', ids.sam, ids.samName);
       await heading('heading', ids.made, RTL_NAME);
       try {
@@ -443,6 +488,18 @@ module.exports = {
       (helloRead.error || helloRead.endedError ? (helloRead.error || helloRead.endedError) + '; ' : '') +
         (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') +
         (notice ? (notice.ok ? 'read ' : 'NOT ') + JSON.stringify(notice.read) + ' in ' + JSON.stringify(notice.lines.join(' / ')) : 'not drawn'));
+    const firstShown = helloRead.first.slice().sort(function (a, b) {
+      return (readsAsTyped(a.drawn) ? 1 : 0) - (readsAsTyped(b.drawn) ? 1 : 0);
+    }).map(function (one) {
+      if (!one.drawn || !one.drawn.read.length) return one.label + ' not drawn';
+      return one.label + (one.drawn.ok ? ' ' : ' NOT ') + JSON.stringify(one.drawn.read.join(' / '));
+    });
+    t.check('the new-matches strip and who liked you draw a first name in its own direction, an initial written right to left with its period where its reader ends, and an English initial from the left',
+      !helloRead.error && !helloRead.firstError && helloRead.first.length === 4 &&
+        helloRead.first.every(function (one) { return readsAsTyped(one.drawn); }) && helloSession.errors.length === 0,
+      (helloRead.error || helloRead.firstError ? (helloRead.error || helloRead.firstError) + '; ' : '') +
+        (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') +
+        'as their readers read them: ' + firstShown.join(', '));
 
     /* ---- Escape on a dialog belongs to the dialog ---- */
 

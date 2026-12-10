@@ -332,6 +332,12 @@
 
   /**
    * One entry in the horizontally scrolling "new matches" strip.
+   *
+   * The first word under the face is drawn in its own direction, as the
+   * list's name is (see buildRow). With the page's left-to-right, the first
+   * word of "נ. כהן", an initial and a surname, had its period drawn first,
+   * at its right, where its reader starts. "Who liked you" draws the same
+   * word the same way (see likerStrip).
    * @param {Object} match a MatchView with no messages yet
    * @returns {HTMLElement}
    */
@@ -349,7 +355,7 @@
         class: 'new-match-avatar',
         attrs: { src: ZC.util.photoOf(match.other), alt: '', width: '64', height: '64', decoding: 'async' }
       }),
-      el('span', { text: shortNameOf(match.other) })
+      el('span', { text: shortNameOf(match.other), attrs: { dir: 'auto' } })
     ]), match.matchId);
   }
 
@@ -556,6 +562,9 @@
   /**
    * One strip of likers' faces. Each is a link to where answering them
    * happens, or not a link at all when nothing this account can do would.
+   * The first word under each face is drawn in its own direction, as the
+   * new-matches strip's is (see buildNewMatch): "נ." had its period drawn
+   * first here too.
    * @param {Object[]} likes UserDocs
    * @param {string|null} href where a tap goes, or null for no link
    * @param {string} says what follows the name in each link's accessible name
@@ -568,7 +577,7 @@
           class: 'new-match-avatar',
           attrs: { src: ZC.util.photoOf(doc), alt: '', width: '64', height: '64', decoding: 'async' }
         }),
-        el('span', { text: shortNameOf(doc) })
+        el('span', { text: shortNameOf(doc), attrs: { dir: 'auto' } })
       ];
       return href
         ? el('a', { class: 'new-match', attrs: { href: href, 'aria-label': nameOf(doc) + says } }, face)
