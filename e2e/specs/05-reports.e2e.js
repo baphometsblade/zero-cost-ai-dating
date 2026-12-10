@@ -614,7 +614,8 @@ module.exports = {
     // phone, they closed the conversation and emptied its box. Held as
     // 12-accessibility holds it: the first press is let be answered, as the
     // operating system waits before it repeats, and five repeats follow it.
-    // Sends are counted at the facade, as 03 counts unmatches, and so are the
+    // Sends are counted at the facade, as 03 counts unmatches, and a listener
+    // on the window, which hears each key before the page does, counts the
     // repeats the page saw and where each landed, so that a Playwright that
     // stopped sending them could not pass this by sending none. In a session
     // of its own, since its last round blocks one of the two seeded matches:

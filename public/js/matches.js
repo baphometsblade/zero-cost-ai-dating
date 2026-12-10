@@ -1909,8 +1909,9 @@
   }
 
   /**
-   * Unmatch, optionally blocking them first. Both are confirmed, and both are
-   * described honestly before they happen.
+   * Unmatch, and block them as well when asked, once the unmatch has landed
+   * (see below). Both are confirmed, and both are described honestly before
+   * they happen.
    * @param {Object} match the MatchView to end: the open one, or the one a
    *   report was about, which need not be open by the time the report
    *   settles (see offerBlock)
@@ -2474,7 +2475,8 @@
   /**
    * One press, one action, on Send, Back and the openers. Holding a key makes
    * the operating system send its keydown again, many times a second, with
-   * `repeat` set, and Chromium clicks a focused button again on every repeat.
+   * `repeat` set, and Chromium clicks a focused button again on every
+   * repeated Enter.
    * A dialog gives the focus back to the button that had it as it opened, so
    * the repeats of an Enter held on the dialog pressed that button. Measured
    * in demo mode, with a held report's offer to block opening while a reply
