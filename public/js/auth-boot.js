@@ -13,7 +13,7 @@
    heading and marks <html data-auth-view="signup">, which style.css lays the
    form out from. auth.js still owns the view: it rewrites the heading with
    the same words and clears the mark once it has drawn its own, so a switch
-   between the tabs is never overruled by a stale one. tests/auth.test.js
+   between the tabs is never overruled by a stale one. tests/boot.test.js
    holds the heading here to auth.js's PAGE_COPY.signup. Accepts what auth.js
    accepts, 'signup' and 'register', in any case.
    ========================================================================== */
