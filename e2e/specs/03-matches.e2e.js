@@ -1929,14 +1929,15 @@ module.exports = {
       const asked = '/matches.html';
       const isAsked = function (url) { return h.pageUrl('matches').test(url.href); };
       // Opens the sign-in page carrying ?next= and waits until its guard has
-      // let the signed-out visitor stay. bootAuthPage narrows the card first
-      // and calls requireGuest last, in one synchronous run, and a reaction to
-      // `ready` added after that runs after the guard's own.
+      // let the signed-out visitor stay. bootAuthPage draws its first view
+      // (data-view on the card) and calls requireGuest last, in one
+      // synchronous run, and a reaction to `ready` added after that runs after
+      // the guard's own.
       const openSignIn = async function () {
         await gp.goto(ctx.base + '/auth.html?next=' + encodeURIComponent(asked), { waitUntil: 'domcontentloaded' });
         await gp.waitForFunction(function () {
           const card = document.querySelector('[data-auth-page]');
-          return !!card && card.style.maxWidth === '460px' && !!window.ZC.auth;
+          return !!card && card.hasAttribute('data-view') && !!window.ZC.auth;
         });
         return gp.evaluate(function () {
           return window.ZC.auth.ready.then(function () { return !!window.ZC.auth.current; });

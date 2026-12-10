@@ -1978,6 +1978,10 @@
      */
     function setView(next, moveFocus) {
       view = next;
+      // The view on the page itself: the browser suite waits on it to know
+      // this function has run (it used to wait on the column's width, which
+      // this file set first; style.css sets that now, before any script).
+      root.setAttribute('data-view', next);
       const copy = PAGE_COPY[next];
       const isReset = next === 'reset';
       const isSignup = next === 'signup';
