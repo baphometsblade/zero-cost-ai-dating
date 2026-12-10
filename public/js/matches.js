@@ -95,6 +95,7 @@
     asking: 0,           // sends and reports still on their way, each asking before the page is left (see startAsking)
     firstPaint: true,    // suppresses "new message" announcements on open
     gotFirst: false,     // whether the live list has delivered at least once
+    listFailed: false,   // whether the page has said its list failed, which "Try again" does not undo (see firstViews)
     ended: false,        // the open conversation was ended by the other side
     readRefused: null,   // matchId whose unread counter the store last refused to clear
     offering: null       // the last offer to block, settled once it is answered and its block made (see offerBlock)
@@ -680,7 +681,8 @@
    * Load and render the "who liked you" panel for the current plan.
    * @param {boolean} [reread] on a plan that sees who liked you, read the
    *   account again before sorting them: the draws after an unmatch or a
-   *   block here, and after "Try again", ask for this
+   *   block here, and for a list whose first delivery came after the page
+   *   said it failed (see firstViews), ask for this
    * @returns {Promise<void>}
    */
   async function renderLikes(reread) {
@@ -699,17 +701,18 @@
       if (unlocked) {
         // Premium sorts the people with this page's copy of the account (see
         // deckStanding and onAccountDoc), so a draw the page makes by itself,
-        // after an unmatch or a block here or a "Try again", reads the
-        // account again first: one more read of users/{uid} each, on Premium
-        // alone. A discovery or profile save tells no other tab, and another
-        // device can tell no tab at all. In demo mode, with the age range
-        // narrowed to 18 in Settings in another tab and Sam then unmatched
-        // here, the panel drawn again said all nine likers were "still in
-        // your deck", where a reload put all nine outside the filters. The
-        // first draw sorts with the copy the page's guard read, and a plan
-        // switch's with the copy that brought it. A copy with another plan
-        // has the panel drawn again for that plan (onAccountDoc), and this
-        // draw goes no further.
+        // after an unmatch or a block here or for a list that came after a
+        // failure, reads the account again first: one more read of
+        // users/{uid} each, on Premium alone. A discovery or profile save
+        // tells no other tab, and another device can tell no tab at all. In
+        // demo mode, with the age range narrowed to 18 in Settings in another
+        // tab and Sam then unmatched here, the panel drawn again said all nine
+        // likers were "still in your deck", where a reload put all nine
+        // outside the filters. The first draw of a list that came with no
+        // failure sorts with the copy the page's guard read just before it
+        // (see firstViews), and a plan switch's with the copy that brought
+        // it. A copy with another plan has the panel drawn again for that plan
+        // (onAccountDoc), and this draw goes no further.
         if (reread && typeof ZC.auth.refresh === 'function') {
           await ZC.auth.refresh();
           if (asked !== likesAsked) return;
@@ -2268,10 +2271,19 @@
     // delivery.
     state.draft = null;
 
-    // A first delivery after the panel has been drawn is one "Try again"
-    // asked for (see `retry`), and that draw reads the account again first
-    // (see renderLikes).
-    renderLikes(likesAsked > 0);
+    // The panel's first draw sorts with the copy of the account the guard
+    // read just before the list was asked for (see renderLikes). Once the
+    // page has said the list failed, a first delivery can come any time after
+    // that read: late, on the subscription the deadline gave up on, or on the
+    // one "Try again" or a return to the tab opens. So its draw reads the
+    // account again first. In demo mode, with the list failing before it
+    // delivered anything and the age range narrowed to 18 meanwhile, the
+    // panel drawn for "Try again" sent all nine likers to Discover, where a
+    // load of the page sent them to Settings; so did the panel drawn for a
+    // delivery that landed after the page had said the list could not load.
+    // Only "Try again" asks for the list a second time, so a first delivery
+    // after the panel has been drawn always follows a failure.
+    renderLikes(state.listFailed);
   }
 
   /**
@@ -2308,6 +2320,7 @@
     console.error('[zc] The conversation list stopped:', err);
     state.loading = false;
     state.error = err;
+    state.listFailed = true;
     stopListDeadline();
     renderList();
     announce('Your matches could not load. Use the Try again button.');

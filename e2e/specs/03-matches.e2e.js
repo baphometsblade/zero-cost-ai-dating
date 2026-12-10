@@ -1279,14 +1279,40 @@ module.exports = {
     const panelSession = await h.openSession(page.context().browser(), ctx.viewport);
     try {
       const mt = panelSession.page;
-      // The conversation list's stream, stopped on demand, for the last check.
+      // The conversation list's stream, stopped on demand, for the "Try
+      // again" checks. Through the URL, as the list's failures are above, the
+      // last two checks load the page with one of their own: with `e2efail`
+      // the page's first subscription fails before it delivers anything, as
+      // a refused query does, and the next is the store's own; with `e2elate`
+      // the browser says it is offline, so the list's deadline reports a
+      // failure at once, as it does after twelve seconds, and the first
+      // subscription's deliveries wait for `__e2eDeliver()`.
       await mt.addInitScript(function () {
+        const params = new URLSearchParams(window.location.search);
+        const failFirst = params.get('e2efail') === '1';
+        const late = params.get('e2elate') === '1';
+        if (late) Object.defineProperty(window.navigator, 'onLine', { get: function () { return false; } });
+        let calls = 0;
         const wrap = function () {
           if (!window.ZC || !window.ZC.store || window.ZC.store.__e2eStoppable) return;
           window.ZC.store.__e2eStoppable = true;
           const real = window.ZC.store.listenMatchViews;
           window.ZC.store.listenMatchViews = function (uid, onViews, onError) {
-            const stop = real.call(window.ZC.store, uid, onViews, onError);
+            calls += 1;
+            if (failFirst && calls === 1) {
+              window.setTimeout(function () { onError(new Error('Missing or insufficient permissions.')); }, 0);
+              return function () { /* already over */ };
+            }
+            let held = late && calls === 1;
+            let waiting = null;
+            const stop = real.call(window.ZC.store, uid, function (views) {
+              if (held) waiting = views;
+              else onViews(views);
+            }, onError);
+            window.__e2eDeliver = function () {
+              held = false;
+              if (waiting) onViews(waiting);
+            };
             window.__e2eStopList = function () {
               stop();
               onError(new Error('Missing or insufficient permissions.'));
@@ -1299,6 +1325,11 @@ module.exports = {
         window.setTimeout(wrap, 50);
       });
       await h.signIn(mt, ctx.base);
+      // The top of the range as seeded, which the second-last check widens it
+      // back to.
+      const ageMaxWas = await mt.evaluate(function () {
+        return window.ZC.store.getUser(window.ZC.auth.current.uid).then(function (me) { return me.preferences.ageMax; });
+      });
       const tabOn = async function (path, ready) {
         const tab = panelSession.watch(await panelSession.context.newPage());
         await tab.goto(ctx.base + path, { waitUntil: 'domcontentloaded' });
@@ -1388,10 +1419,38 @@ module.exports = {
             !document.querySelector('#likes-body .blurred');
         });
       };
-      const reloaded = async function () {
-        await mt.reload({ waitUntil: 'domcontentloaded' });
+      // A reload of the tab, or with `plain` a load of the page without the
+      // failure the last two checks load it with.
+      const reloaded = async function (plain) {
+        if (plain) await mt.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        else await mt.reload({ waitUntil: 'domcontentloaded' });
         await mt.waitForSelector('#likes-card:not(.hidden) #likes-body > *', { timeout: 5000 });
         return panelNow();
+      };
+      // The panel's first draw on a page whose list failed before it.
+      const firstDrawn = function () {
+        return becomes(mt, function () {
+          return !document.getElementById('likes-card').classList.contains('hidden') &&
+            document.getElementById('likes-body').children.length > 0;
+        });
+      };
+      // The list said to have failed, and the panel not drawn.
+      const failedUndrawn = function () {
+        return becomes(mt, function () {
+          return !document.getElementById('list-error').classList.contains('hidden') &&
+            document.getElementById('likes-card').classList.contains('hidden');
+        });
+      };
+      // The age range moved by a write made here through the store, which
+      // tells no tab, as a save on another device does. True once the store
+      // holds it and this tab's copy of the account still does not.
+      const quietAgeMax = function (max) {
+        return mt.evaluate(async function (to) {
+          const uid = window.ZC.auth.current.uid;
+          await window.ZC.store.updateUser(uid, { preferences: { ageMax: to } });
+          return (await window.ZC.store.getUser(uid)).preferences.ageMax === to &&
+            window.ZC.auth.doc.preferences.ageMax !== to;
+        }, max);
       };
       const saveAgeMax = async function (tab, max) {
         await tab.bringToFront();
@@ -1523,7 +1582,8 @@ module.exports = {
       // and reads the account first as an unmatch does. The list's stream is
       // stopped as a lost connection stops it, after the range is narrowed
       // again in Settings.
-      const narrowedAgain = await saveAgeMax(await tabOn('/settings.html', settingsReady), 18);
+      const againTab = await tabOn('/settings.html', settingsReady);
+      const narrowedAgain = await saveAgeMax(againTab, 18);
       await mt.bringToFront();
       await markPanel();
       await holdReads();
@@ -1542,6 +1602,61 @@ module.exports = {
           (afterRetry.discover.length === 0 && afterRetry.settings.length > 0 ? '' : 'a reload left likers in the deck, so this tested nothing — ') +
           'drawn: ' + (drawnForRetry ? said(drawnForRetry) : retried ? 'not drawn again' : 'no "Try again" to press') +
           '; reload: ' + said(afterRetry) + errorsSaid());
+
+      // A list that fails before it delivers anything leaves the panel
+      // undrawn, and its first draw comes with the list, any time after the
+      // page's guard read the account. The first draw sorted with that copy:
+      // with the range moved meanwhile, the panel drawn for "Try again" sent
+      // all nine likers to Settings where a load of the page sent them to
+      // Discover, and the panel drawn for a list that landed after the page
+      // had said it could not load sent them to Discover where a load sent
+      // them to Settings. The range is moved here by a write no tab hears of
+      // (quietAgeMax), and each draw is compared with a load of the page
+      // without the failure. The Settings tab above is done with.
+      await againTab.close();
+      await mt.bringToFront();
+      panelSession.expectConsoleError(/conversation list stopped/);
+      await mt.goto(ctx.base + '/matches.html?e2efail=1', { waitUntil: 'domcontentloaded' });
+      const failedFirst = await failedUndrawn();
+      const widened = await quietAgeMax(ageMaxWas);
+      await holdReads();
+      const retriedFirst = await mt.locator('#list-retry').click({ timeout: 5000 })
+        .then(function () { return true; }, function () { return false; });
+      const drawnFirst = retriedFirst && (await firstDrawn()) && await panelNow();
+      const heldFirst = await readsHeld();
+      panelSession.expectConsoleError(null);
+      const afterFirst = await reloaded(true);
+      t.check('and so does its first draw, after "Try again" for a list that failed before it delivered anything, once the range is widened on another device',
+        failedFirst && widened && retriedFirst && !!drawnFirst && heldFirst > 0 && afterFirst.discover.length > 0 &&
+          afterFirst.settings.length === 0 && sameAs(drawnFirst, afterFirst) && panelSession.errors.length === 0,
+        (failedFirst ? '' : 'the list did not fail before the panel was drawn; ') + (widened ? '' : 'the range did not move quietly; ') +
+          (heldFirst > 0 ? '' : 'no read of the account was held; ') +
+          (afterFirst.discover.length > 0 && afterFirst.settings.length === 0 ? '' : 'a load sent likers to Settings, so this tested nothing — ') +
+          'drawn: ' + (drawnFirst ? said(drawnFirst) : retriedFirst ? 'never drawn' : 'no "Try again" to press') +
+          '; load: ' + said(afterFirst) + errorsSaid());
+
+      panelSession.expectConsoleError(/conversation list stopped/);
+      await mt.goto(ctx.base + '/matches.html?e2elate=1', { waitUntil: 'domcontentloaded' });
+      const failedLate = await failedUndrawn();
+      const narrowedLate = await quietAgeMax(18);
+      await holdReads();
+      const delivered = await mt.evaluate(function () {
+        if (typeof window.__e2eDeliver !== 'function') return false;
+        window.__e2eDeliver();
+        return true;
+      });
+      const drawnLate = delivered && (await firstDrawn()) && await panelNow();
+      const heldLate = await readsHeld();
+      panelSession.expectConsoleError(null);
+      const afterLate = await reloaded(true);
+      t.check('and so does its first draw for a list that lands after the page has said it could not load, once the range is narrowed on another device',
+        failedLate && narrowedLate && delivered && !!drawnLate && heldLate > 0 && afterLate.discover.length === 0 &&
+          afterLate.settings.length > 0 && sameAs(drawnLate, afterLate) && panelSession.errors.length === 0,
+        (failedLate ? '' : 'the list was not said to fail before the panel was drawn; ') + (narrowedLate ? '' : 'the range did not move quietly; ') +
+          (heldLate > 0 ? '' : 'no read of the account was held; ') +
+          (afterLate.discover.length === 0 && afterLate.settings.length > 0 ? '' : 'a load left likers in the deck, so this tested nothing — ') +
+          'drawn: ' + (drawnLate ? said(drawnLate) : delivered ? 'never drawn' : 'nothing held to deliver') +
+          '; load: ' + said(afterLate) + errorsSaid());
     } finally {
       await panelSession.context.close();
     }
