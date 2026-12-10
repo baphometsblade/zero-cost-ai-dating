@@ -678,9 +678,12 @@
 
   /**
    * Load and render the "who liked you" panel for the current plan.
+   * @param {boolean} [reread] on a plan that sees who liked you, read the
+   *   account again before sorting them: the draws after an unmatch or a
+   *   block here, and after "Try again", ask for this
    * @returns {Promise<void>}
    */
-  async function renderLikes() {
+  async function renderLikes(reread) {
     if (!dom.likesCard || !dom.likesBody || !state.me) return;
     likesAsked += 1;
     const asked = likesAsked;
@@ -694,6 +697,23 @@
       const unlocked = canSeeLikes();
       let body;
       if (unlocked) {
+        // Premium sorts the people with this page's copy of the account (see
+        // deckStanding and onAccountDoc), so a draw the page makes by itself,
+        // after an unmatch or a block here or a "Try again", reads the
+        // account again first: one more read of users/{uid} each, on Premium
+        // alone. A discovery or profile save tells no other tab, and another
+        // device can tell no tab at all. In demo mode, with the age range
+        // narrowed to 18 in Settings in another tab and Sam then unmatched
+        // here, the panel drawn again said all nine likers were "still in
+        // your deck", where a reload put all nine outside the filters. The
+        // first draw sorts with the copy the page's guard read, and a plan
+        // switch's with the copy that brought it. A copy with another plan
+        // has the panel drawn again for that plan (onAccountDoc), and this
+        // draw goes no further.
+        if (reread && typeof ZC.auth.refresh === 'function') {
+          await ZC.auth.refresh();
+          if (asked !== likesAsked) return;
+        }
         const received = await ZC.store.getLikesReceived(state.me.uid);
         body = likesUnlocked(Array.isArray(received) ? received : []);
       } else {
@@ -713,20 +733,44 @@
   }
 
   /**
-   * Take up the plan of each newer copy of the account handed to this page,
-   * such as the re-read another tab's plan switch has it make (app.js
-   * `accountChanged`), and draw the who-liked-you panel again when that
-   * changes what it may show. The page kept the plan it loaded with, so after
-   * a switch to Premium elsewhere it went on blurring who liked you beside a
-   * nav counting them. Only the plan is taken: the rest of `state.me` is this
-   * page's, a block made here among it. Drawing it again reads what the panel
-   * reads on a page load, for the plan it is on now; before the page has
+   * Take up each newer copy of the account handed to this page, such as the
+   * re-read another tab's plan switch has it make (app.js `accountChanged`)
+   * or the one `renderLikes` makes, and draw the who-liked-you panel again
+   * when its plan changes what the panel may show. The page kept the plan it
+   * loaded with, so after a switch to Premium elsewhere it went on blurring
+   * who liked you beside a nav counting them. It kept the rest of the copy it
+   * loaded with as well, and Premium's panel sorts who liked you with that
+   * copy (see deckStanding): the preferences, the profile, whose age, gender
+   * and place the engine's filters read because they are mutual, and the
+   * block list. In demo mode, with the age range narrowed to 18 in Settings
+   * in another tab and Premium then switched on in a third, the panel drawn
+   * for the switch said all nine likers were "still in your deck", where a
+   * reload put all nine outside the filters; so it did with "Show me" cut to
+   * men there, where a reload kept one of the nine in the deck, and with a
+   * birthdate saved 99 years back in a profile tab, where a reload said
+   * widening the filters would not bring them back. Those three are taken
+   * whole, as the deck takes them (dashboard.js `onAccountDoc`), and the
+   * scoring corpus, which holds this account's bio, is built again when next
+   * asked for. The page writes only the block list, each block from a fresh
+   * read of the account (see endMatch), so a copy read before a block made
+   * here can land after it and leave that block out. Nothing on screen
+   * changes: the unmatch that goes before a block ends the conversation and
+   * leaves this account's pass on record, so the person blocked is neither a
+   * match here nor waiting on an answer. Drawing the panel again reads what
+   * it reads on a page load, for the plan it is on now; before the page has
    * asked for the panel at all, its first draw does that.
    * @param {Object|null} doc UserDoc, or null once signed out
    * @returns {void}
    */
   function onAccountDoc(doc) {
-    if (!doc || !state.me || doc.uid !== state.me.uid || doc.plan === state.me.plan) return;
+    if (!doc || !state.me || doc.uid !== state.me.uid) return;
+    if (doc.preferences) state.me.preferences = doc.preferences;
+    if (doc.profile) {
+      state.me.profile = doc.profile;
+      state.corpus = null;
+    }
+    if (Array.isArray(doc.blocked)) state.me.blocked = doc.blocked;
+    if (doc.plan === state.me.plan) return;
     const could = canSeeLikes();
     state.me.plan = doc.plan;
     if (likesAsked > 0 && canSeeLikes() !== could) renderLikes();
@@ -1906,7 +1950,7 @@
     // conversation closed, `?m=` went and the reply was gone from its box.
     if (state.active && state.active.matchId === match.matchId) closeMatch(true);
     renderList();
-    renderLikes();
+    renderLikes(true);
     if (ZC.app && typeof ZC.app.refreshBadges === 'function') ZC.app.refreshBadges(true);
 
     if (alsoBlock) {
@@ -2224,7 +2268,10 @@
     // delivery.
     state.draft = null;
 
-    renderLikes();
+    // A first delivery after the panel has been drawn is one "Try again"
+    // asked for (see `retry`), and that draw reads the account again first
+    // (see renderLikes).
+    renderLikes(likesAsked > 0);
   }
 
   /**

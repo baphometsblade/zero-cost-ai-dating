@@ -1264,6 +1264,259 @@ module.exports = {
         });
     }, distanceWas);
 
+    // Premium sorts them with the page's own copy of the account: its filters,
+    // its own age, gender and place, which the engine's filters read because
+    // they are mutual, and its block list. The page took only the plan from
+    // each newer copy it was handed, and drew the panel again with the rest of
+    // the copy it loaded with. With the age range narrowed to 18 in Settings
+    // in another tab and Premium then switched on in a third, the panel drawn
+    // for the switch said all nine likers were "still in your deck", where a
+    // reload put all nine outside the filters; with Sam unmatched here after
+    // the save instead, which tells no other tab, it said the same. Each draw
+    // is compared with a reload of the same tab. In a session of its own,
+    // because it changes the account's filters, birthdate, plan and matches,
+    // and resets the demo data.
+    const panelSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const mt = panelSession.page;
+      // The conversation list's stream, stopped on demand, for the last check.
+      await mt.addInitScript(function () {
+        const wrap = function () {
+          if (!window.ZC || !window.ZC.store || window.ZC.store.__e2eStoppable) return;
+          window.ZC.store.__e2eStoppable = true;
+          const real = window.ZC.store.listenMatchViews;
+          window.ZC.store.listenMatchViews = function (uid, onViews, onError) {
+            const stop = real.call(window.ZC.store, uid, onViews, onError);
+            window.__e2eStopList = function () {
+              stop();
+              onError(new Error('Missing or insufficient permissions.'));
+            };
+            return stop;
+          };
+        };
+        document.addEventListener('DOMContentLoaded', wrap);
+        window.setTimeout(wrap, 0);
+        window.setTimeout(wrap, 50);
+      });
+      await h.signIn(mt, ctx.base);
+      const tabOn = async function (path, ready) {
+        const tab = panelSession.watch(await panelSession.context.newPage());
+        await tab.goto(ctx.base + path, { waitUntil: 'domcontentloaded' });
+        await tab.waitForFunction(ready);
+        return tab;
+      };
+      const settingsReady = function () { return document.getElementById('input-name').value !== ''; };
+      // Bounded, and whether it got there is part of the answer.
+      const becomes = function (tab, predicate, arg) {
+        return tab.waitForFunction(predicate, arg, { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+      };
+      // Where each face in the panel sends: Discover for the likers the deck
+      // will show, Settings for those the filters keep out, nowhere for the
+      // rest; and how many the panel says are "still in your deck".
+      const panelNow = function () {
+        return mt.evaluate(function () {
+          const body = document.getElementById('likes-body');
+          const text = (body.textContent || '').replace(/\s+/g, ' ').trim();
+          const claim = /(\d+|One) (?:people|person) liked you and (?:are|is) still in your deck/.exec(text);
+          const shown = {
+            locked: !document.getElementById('likes-badge').classList.contains('hidden'),
+            claim: claim ? (claim[1] === 'One' ? 1 : Number(claim[1])) : 0,
+            discover: [], settings: [], unlinked: []
+          };
+          Array.prototype.forEach.call(body.querySelectorAll('.new-match'), function (node) {
+            const name = (node.getAttribute('aria-label') || node.textContent).split(' liked')[0].trim();
+            const href = node.getAttribute('href');
+            shown[href === 'dashboard.html' ? 'discover' : href === 'settings.html' ? 'settings' : 'unlinked'].push(name);
+          });
+          return shown;
+        });
+      };
+      const sameAs = function (a, b) {
+        return a.locked === b.locked && a.claim === b.claim && a.discover.join() === b.discover.join() &&
+          a.settings.join() === b.settings.join() && a.unlinked.join() === b.unlinked.join();
+      };
+      // Short, because the runner prints the first 160 characters of a detail.
+      const said = function (shown) {
+        return (shown.locked ? 'locked, ' : '') + 'Discover ' + shown.discover.length + ', Settings ' +
+          shown.settings.length + ', apart ' + shown.unlinked.length +
+          (shown.claim === shown.discover.length ? '' : ', ' + shown.claim + ' said to be in the deck');
+      };
+      // The faces on screen are marked, so that a wait for the panel's next
+      // draw cannot be met by the one already there.
+      const markPanel = function () {
+        return mt.evaluate(function () {
+          Array.prototype.forEach.call(document.getElementById('likes-body').children, function (node) {
+            node.setAttribute('data-e2e-old', '');
+          });
+        });
+      };
+      const drawnAgain = function () {
+        return becomes(mt, function () {
+          const body = document.getElementById('likes-body');
+          return body.children.length > 0 && !body.querySelector('[data-e2e-old]');
+        });
+      };
+      const unlocked = function () {
+        return becomes(mt, function () {
+          return document.getElementById('likes-badge').classList.contains('hidden') &&
+            !document.querySelector('#likes-body .blurred');
+        });
+      };
+      const reloaded = async function () {
+        await mt.reload({ waitUntil: 'domcontentloaded' });
+        await mt.waitForSelector('#likes-card:not(.hidden) #likes-body > *', { timeout: 5000 });
+        return panelNow();
+      };
+      const saveAgeMax = async function (tab, max) {
+        await tab.bringToFront();
+        await tab.evaluate(function () { document.getElementById('discovery-status').textContent = ''; });
+        await tab.locator('#age-max').fill(String(max));
+        await tab.click('#save-discovery');
+        return becomes(tab, function () {
+          return /^Saved/.test(document.getElementById('discovery-status').textContent.trim());
+        });
+      };
+      const switchToPremium = async function () {
+        const plans = await tabOn('/subscription.html', function () {
+          const list = document.getElementById('usage-list');
+          return !!list && list.getAttribute('aria-busy') === 'false';
+        });
+        await plans.click('#premium-cta');
+        await h.clickModalAction(plans, 'Switch it on (no payment)');
+        const done = await plans.locator('.toast', { hasText: 'Premium simulation on' })
+          .waitFor({ timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        await plans.close();
+        await mt.bringToFront();
+        return done;
+      };
+      const errorsSaid = function () {
+        return panelSession.errors.length ? '; ' + panelSession.errors.slice(0, 3).join(' | ') : '';
+      };
+
+      await mt.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await mt.waitForSelector('#likes-card:not(.hidden) #likes-body > *', { timeout: 5000 });
+      const settingsTab = await tabOn('/settings.html', settingsReady);
+      const narrowed = await saveAgeMax(settingsTab, 18);
+      const switched = await switchToPremium();
+      const drawnForSwitch = (await unlocked()) && await panelNow();
+      const afterSwitch = await reloaded();
+      // Nobody in the deck after a reload is what makes this a test: a range
+      // that left them all in it would pass whatever the panel sorted with.
+      t.check('who liked you, drawn for a switch to Premium in another tab, sorts the likers as a reload does once the age range is narrowed in Settings there',
+        narrowed && switched && !!drawnForSwitch && afterSwitch.discover.length === 0 && afterSwitch.settings.length > 0 &&
+          sameAs(drawnForSwitch, afterSwitch),
+        (narrowed ? '' : 'the range did not save; ') + (switched ? '' : 'the switch did not finish; ') +
+          (afterSwitch.discover.length === 0 && afterSwitch.settings.length > 0 ? '' : 'a reload left likers in the deck, so this tested nothing — ') +
+          'drawn: ' + (drawnForSwitch ? said(drawnForSwitch) : 'never unlocked') + '; reload: ' + said(afterSwitch) + errorsSaid());
+
+      // A profile save tells no other tab either, so the draw after an unmatch
+      // here reads the account again first. A birthdate 99 years back puts
+      // this account past every liker's own range, which widening its filters
+      // cannot reach: a reload lists them all apart, unlinked. The year moves
+      // with the calendar, so the age stays that far out.
+      const profileTab = await tabOn('/profile.html', function () {
+        return !document.getElementById('profile-main').classList.contains('hidden');
+      });
+      await profileTab.fill('#input-birthdate', (new Date().getFullYear() - 99) + '-01-15');
+      await profileTab.evaluate(function () { document.getElementById('save-status').textContent = ''; });
+      await profileTab.click('#save-btn');
+      const aged = await becomes(profileTab, function () {
+        return !document.getElementById('save-btn').hasAttribute('aria-busy') &&
+          /^Saved/.test(document.getElementById('save-status').textContent.trim());
+      });
+      await profileTab.close();
+      await mt.bringToFront();
+      await markPanel();
+      if (await mt.locator('#chat-back').isVisible()) await mt.click('#chat-back');
+      await mt.locator('#match-list .match-row', { hasText: 'Sam' }).first().click();
+      await mt.waitForSelector('#chat:not(.hidden)');
+      await mt.click('#chat-menu');
+      await h.clickModalAction(mt, 'Unmatch');
+      await mt.waitForFunction(function () {
+        const body = document.querySelector('.modal-backdrop .modal-body');
+        return !!body && /^Unmatching/.test(body.textContent.trim());
+      });
+      await h.clickModalAction(mt, 'Unmatch');
+      await mt.waitForSelector('.modal-backdrop', { state: 'detached' });
+      const drawnForUnmatch = (await drawnAgain()) && await panelNow();
+      const afterUnmatch = await reloaded();
+      t.check('and so does its draw after an unmatch here once a birthdate is saved in another tab, which tells this one nothing',
+        aged && !!drawnForUnmatch && afterUnmatch.discover.length === 0 && afterUnmatch.settings.length === 0 &&
+          afterUnmatch.unlinked.length > 0 && sameAs(drawnForUnmatch, afterUnmatch),
+        (aged ? '' : 'the birthdate did not save; ') +
+          (afterUnmatch.unlinked.length > 0 && afterUnmatch.settings.length === 0 ? '' : 'a reload did not list them all apart, so this tested nothing — ') +
+          'drawn: ' + (drawnForUnmatch ? said(drawnForUnmatch) : 'not drawn again') + '; reload: ' + said(afterUnmatch) + errorsSaid());
+
+      // The block list. A demo reset is what empties it, and it puts the plan
+      // back to Free, which locks the panel; the switch to Premium afterwards
+      // draws it with the list the page holds. With Maya on it (what "Block
+      // and unmatch" writes, written here through the store, and read by the
+      // reload that follows), the store hands her back once the reset has
+      // emptied it, and the engine left her out on the list the page loaded
+      // with, where a reload sends her to Discover.
+      const blocked = await mt.evaluate(async function () {
+        const uid = window.ZC.auth.current.uid;
+        await window.ZC.store.updateUser(uid, { blocked: ['maya-okonkwo'] });
+        return (await window.ZC.store.getUser(uid)).blocked.join();
+      });
+      await reloaded();
+      await settingsTab.bringToFront();
+      await settingsTab.click('#reset-demo');
+      const resetAsked = await settingsTab.locator('.modal[role="dialog"] button', { hasText: 'Reset it' })
+        .click({ timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      const resetDone = resetAsked && await becomes(settingsTab, function () {
+        return Array.prototype.some.call(document.querySelectorAll('.toast'), function (node) {
+          return /Demo data reset/.test(node.textContent);
+        });
+      });
+      // That tab reloads itself 700 ms after the reset, and is done with: the
+      // check after this one saves in a Settings tab of its own. The reset's
+      // copy has reached this tab once its panel locks for Free.
+      await settingsTab.close();
+      const lockedByReset = await becomes(mt, function () {
+        return !document.getElementById('likes-badge').classList.contains('hidden');
+      });
+      const switchedAgain = await switchToPremium();
+      const drawnAfterReset = (await unlocked()) && await panelNow();
+      const afterReset = await reloaded();
+      const mayaSent = function (shown) {
+        return shown.discover.some(function (name) { return name.indexOf('Maya') === 0; });
+      };
+      t.check('and so does its draw for a switch to Premium after a demo reset in another tab empties the block list it loaded with',
+        blocked === 'maya-okonkwo' && resetDone && lockedByReset && switchedAgain && !!drawnAfterReset &&
+          mayaSent(afterReset) && sameAs(drawnAfterReset, afterReset),
+        (blocked === 'maya-okonkwo' ? '' : 'blocked ' + JSON.stringify(blocked) + '; ') + (resetDone ? '' : 'the reset did not finish; ') +
+          (lockedByReset ? '' : 'the panel never locked for it; ') + (switchedAgain ? '' : 'the switch did not finish; ') +
+          (mayaSent(afterReset) ? '' : 'a reload did not send Maya to Discover, so this tested nothing — ') +
+          'drawn: ' + (drawnAfterReset ? said(drawnAfterReset) + (mayaSent(drawnAfterReset) ? '' : ', not Maya') : 'never unlocked') +
+          '; reload: ' + said(afterReset) + errorsSaid());
+
+      // "Try again" draws the panel again too, on the list's first delivery,
+      // and reads the account first as an unmatch does. The list's stream is
+      // stopped as a lost connection stops it, after the range is narrowed
+      // again in Settings.
+      const narrowedAgain = await saveAgeMax(await tabOn('/settings.html', settingsReady), 18);
+      await mt.bringToFront();
+      await markPanel();
+      panelSession.expectConsoleError(/conversation list stopped/);
+      await mt.evaluate(function () { window.__e2eStopList(); });
+      const retried = await mt.locator('#list-retry').click({ timeout: 5000 })
+        .then(function () { return true; }, function () { return false; });
+      const drawnForRetry = retried && (await drawnAgain()) && await panelNow();
+      panelSession.expectConsoleError(null);
+      const afterRetry = await reloaded();
+      t.check('and so does its draw after "Try again" once the age range is narrowed in another tab while the list is down',
+        narrowedAgain && retried && !!drawnForRetry && afterRetry.discover.length === 0 && afterRetry.settings.length > 0 &&
+          sameAs(drawnForRetry, afterRetry) && panelSession.errors.length === 0,
+        (narrowedAgain ? '' : 'the range did not save; ') +
+          (afterRetry.discover.length === 0 && afterRetry.settings.length > 0 ? '' : 'a reload left likers in the deck, so this tested nothing — ') +
+          'drawn: ' + (drawnForRetry ? said(drawnForRetry) : retried ? 'not drawn again' : 'no "Try again" to press') +
+          '; reload: ' + said(afterRetry) + errorsSaid());
+    } finally {
+      await panelSession.context.close();
+    }
+
     // 1f. A match's full card ("View profile") is scored as the deck scores,
     // and the deck's hard filters fail for things only the other person did:
     // pausing Discover, which Settings promises leaves existing matches where
