@@ -1765,9 +1765,31 @@
       }
     });
 
+    // The rest of the double-click that raised it answers nothing in it, as
+    // in a dialog (ZC.ui.modal in utils.js). The overlay goes up as the like's
+    // write answers, over ♥: measured in demo mode with a liker on top of the
+    // deck, a double-click on ♥ liked and raised the overlay with its first
+    // click, and its second, `detail` 2, closed the overlay before anybody had
+    // seen its openers, on "Keep swiping" at 390x844 and on the surround at
+    // 1280x800. So until a press begins a click in it (`detail` 1), a press
+    // with `detail` above 1 is let go after preventDefault, closing nothing
+    // and moving no focus, and a click with `detail` above 1 is stopped
+    // before it reaches a button or an opener.
+    let pressedHere = false;
+    const leftOver = function (event) { return event.detail > 1 && !pressedHere; };
+    overlay.addEventListener('mousedown', function (event) {
+      if (event.detail < 2) pressedHere = true;
+      else if (leftOver(event)) event.preventDefault();
+    }, true);
+    overlay.addEventListener('click', function (event) {
+      if (!leftOver(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+
     // Clicking the surround dismisses it, the same as "Keep swiping".
     overlay.addEventListener('mousedown', function (event) {
-      if (event.target === overlay) closeBurst();
+      if (event.target === overlay && !leftOver(event)) closeBurst();
     });
 
     /**

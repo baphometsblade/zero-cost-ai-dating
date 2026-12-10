@@ -248,5 +248,59 @@ module.exports = {
       firstEscape.burst && clicked && !secondEscape.burst,
       JSON.stringify({ afterEscape: firstEscape, focusOnThePageAfterTheClick: clicked, afterTheNextEscape: secondEscape }));
     await releaseSwipeWrites(page);
+
+    /* ---- a double-click on the Like button raises the overlay, and no more ---- */
+
+    // The overlay goes up over the Like button (♥) as the like's write
+    // answers, and in demo mode that is before a second click comes. With a
+    // liker on top, a double-click on the button liked and raised the overlay
+    // with its first click, and its second closed the overlay before anybody
+    // had seen its openers, on "Keep swiping" at 390x844 and on the surround
+    // at 1280x800. So, in a session of its own with a liker brought to the
+    // top, the button is clicked, and once the overlay is up the second click
+    // of the double-click is sent where the first was, with its count of 2,
+    // as the browser counts a second click that comes that soon. Then "Keep
+    // swiping" is pressed once.
+    const doubled = await (async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      const seen = {};
+      const overlayNow = function () {
+        return p.evaluate(function () {
+          const burst = document.querySelector('.match-burst');
+          return { burst: !!burst, focusInBurst: !!burst && burst.contains(document.activeElement) };
+        });
+      };
+      try {
+        await h.signIn(p, ctx.base);
+        seen.liker = await likerOnTop(p, h);
+        if (seen.liker) {
+          await p.locator('#btn-like').scrollIntoViewIfNeeded();
+          const box = await p.locator('#btn-like').boundingBox();
+          await p.mouse.click(Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2));
+          await p.waitForSelector('.match-burst', { timeout: 5000 });
+          await p.mouse.down({ clickCount: 2 });
+          await p.mouse.up({ clickCount: 2 });
+          seen.after = await overlayNow();
+          if (seen.after.burst) await p.locator('.match-burst button', { hasText: 'Keep swiping' }).click();
+          seen.pressed = await overlayNow();
+        }
+      } catch (err) {
+        // Said by the check below.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return { seen: seen, errors: s.errors.slice() };
+    })();
+    const twice = doubled.seen;
+    t.check('a double-click on the Like button with a liker on top raises the match overlay and goes no further: it stays up with the focus in it, and a press on Keep swiping then closes it',
+      !twice.error && doubled.errors.length === 0 && !!twice.liker &&
+        !!twice.after && twice.after.burst && twice.after.focusInBurst &&
+        !!twice.pressed && !twice.pressed.burst,
+      (twice.error ? twice.error + '; ' : '') +
+        (doubled.errors.length ? doubled.errors.length + ' error(s); ' : '') +
+        JSON.stringify({ liker: twice.liker || null, afterTheDoubleClick: twice.after || null, afterAPress: twice.pressed || null }) +
+        (doubled.errors.length ? ' | ' + doubled.errors[0] : ''));
   }
 };
