@@ -226,6 +226,36 @@ module.exports = {
     t.check('every visible control and field is named, and every image has alt text',
       unnamed.length === 0, unnamed.slice(0, 4).join('; ') || 'nothing unnamed across ' + PAGES.length + ' pages');
 
+    /* ---- a nav link's name holds what it shows ---- */
+
+    // The Matches link was named by an aria-label, "Matches, 1 unread", which
+    // replaced its text, so the name did not hold what the link shows: its
+    // label and the badge's number after it (WCAG 2.5.3, Label in Name), and
+    // a speech-input user saying what they see did not reach it. axe flagged
+    // it on every signed-in page, as label-content-name-mismatch. Read from
+    // the browser's own tree, on the bar this viewport shows: the header on a
+    // desktop, the tab bar on a phone. The demo account starts with a message
+    // unread, so there is a count to hold.
+    const navMatches = ctx.viewport.key === 'mobile'
+      ? '[data-zc-tabbar] a[href$="matches.html"]'
+      : '[data-zc-nav] .nav-links a[href$="matches.html"]';
+    const badgeShown = await page.waitForFunction(function (selector) {
+      const badge = document.querySelector(selector + ' [data-badge="matches"]');
+      return !!badge && badge.textContent.trim() !== '';
+    }, navMatches, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const navLink = await page.evaluate(function (selector) {
+      const link = document.querySelector(selector);
+      const badge = link && link.querySelector('[data-badge="matches"]');
+      return { ariaLabel: link ? link.getAttribute('aria-label') : null, badge: badge ? badge.textContent.trim() : '' };
+    }, navMatches);
+    const navNamed = await axDescription(page, navMatches);
+    // Chromium puts a space before the comma, the hidden words being a box of
+    // their own; a screen reader says the same either way.
+    const navName = navNamed ? navNamed.name.replace(/\s+,/g, ',') : '';
+    t.check('the Matches link is named by what it shows, its label first and then the unread count its badge draws',
+      badgeShown && navLink.ariaLabel === null && navName === 'Matches, ' + navLink.badge + ' unread',
+      JSON.stringify({ name: navNamed && navNamed.name, badge: navLink.badge, ariaLabel: navLink.ariaLabel }));
+
     /* ---- prefers-reduced-motion ---- */
 
     await page.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
