@@ -1775,11 +1775,15 @@
     // counts 1, 2, 3 and 1, closed it with the fourth, on "Keep swiping", and
     // the same counts sent with the mouse did at both sizes. Two taps on ♥
     // 100 ms apart, the second 21 or 30px off, which Chromium counts 1 and 1,
-    // closed it with the second, on "Keep swiping" too. So until a press
-    // begins a click in it, the presses of a run begun before it went up are
-    // let go after preventDefault, closing nothing and moving no focus, and
-    // their clicks are stopped before they reach a button or an opener
-    // (ZC.ui.leftOverPresses says which presses those are).
+    // closed it with the second, on "Keep swiping" too. With the mouse, a drag
+    // of the card 180px to the right raised it 6 to 12 ms after the drag was
+    // let up, under the pointer, and a press counted 1 where the drag was let
+    // up, 100 ms after, closed it at 390x844 and took the focus out of it at
+    // 1280x800. So until a press begins a click in it, the presses of a run
+    // begun before it went up are let go after preventDefault, closing nothing
+    // and moving no focus, and their clicks are stopped before they reach a
+    // button or an opener (ZC.ui.leftOverPresses says which presses those
+    // are).
     const leftOver = ZC.ui.leftOverPresses();
     overlay.addEventListener('mousedown', function (event) {
       if (leftOver.press(event)) event.preventDefault();

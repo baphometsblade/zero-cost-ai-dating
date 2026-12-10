@@ -786,9 +786,14 @@
    * first had opened, and the person was blocked and unmatched with no second
    * decision, at 390x844 and at 1280x800, in demo mode and in firebase mode.
    * The first held 100 ms and slid 60px, or held 450 ms and slid 50px, did
-   * the same. A finger's press does not slide so: its mousedown and mouseup
-   * came together where it lifted, after a slide of up to 12px, and a slide
-   * of 16px or more was cancelled (pointercancel), with no click.
+   * the same. And with a liker on top of the deck, a drag of the card 180px
+   * to the right with the mouse raised the match burst 6 to 12 ms after it
+   * was let up, and a press counted 1 where it was let up, 100 ms after,
+   * closed the burst at 390x844 and took the focus out of it at 1280x800. A
+   * finger's press does not slide so: its mousedown and mouseup came
+   * together where it lifted, after a slide of up to 12px along a button,
+   * and a slide of 16px or more was cancelled (pointercancel), with no
+   * click; a finger's drag of the card sent no mousedown or mouseup at all.
    *
    * One is made for each dialog as it opens, and every press and every click
    * in it are put to it: press() says whether a press is let go, and click()

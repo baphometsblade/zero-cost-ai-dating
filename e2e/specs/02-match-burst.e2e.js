@@ -468,5 +468,94 @@ module.exports = {
         (besideTwice.errors.length ? besideTwice.errors.length + ' error(s); ' : '') +
         JSON.stringify({ liker: beside.liker || null, presses: beside.presses || null, afterTheTwoPresses: beside.after || null, afterAPress: beside.pressed || null }) +
         (besideTwice.errors.length ? ' | ' + besideTwice.errors[0] : ''));
+
+    // Nor does a press where a drag of the card was let up. The overlay goes
+    // up as the like's write answers, which in demo mode came 6 to 12 ms after
+    // a drag with the mouse was let up, under the pointer. With a liker on
+    // top, a drag of the card 180px to the right, then a press counted 1 where
+    // it was let up, 100 ms after, closed the overlay at 390x844 and took the
+    // focus out of it at 1280x800: the press before it was placed where it
+    // went down, 180px away, and not also where it was let up. So, in a
+    // session of its own with a liker brought to the top, the card is dragged
+    // 180px to the right with the mouse, and as soon as the overlay is up one
+    // press, counted 1, is made where the drag was let up. It came 32 to 105
+    // ms after the release, and landed on the surround at 390x844 and on the
+    // panel at 1280x800; the check says when, which has to be within the half
+    // second, and where. The overlay has to be the one the drag raised. Then,
+    // after the half second, "Keep swiping" is pressed once.
+    const afterDrag = await (async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      const seen = {};
+      const overlayNow = function () {
+        return p.evaluate(function () {
+          const burst = document.querySelector('.match-burst');
+          return {
+            burst: !!burst,
+            same: !!burst && burst === window.__zcFirstBurst,
+            focusInBurst: !!burst && burst.contains(document.activeElement)
+          };
+        });
+      };
+      try {
+        await h.signIn(p, ctx.base);
+        seen.liker = await likerOnTop(p, h);
+        if (seen.liker) {
+          const at = await p.evaluate(function () {
+            const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+            card.scrollIntoView({ block: 'center' });
+            const box = card.getBoundingClientRect();
+            return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+          });
+          // When the drag was let up, and the press after it as the page hears
+          // it: its count, what it landed on, and when, in milliseconds after
+          // the release.
+          await p.evaluate(function () {
+            window.__zcDrag = { up: null, press: null };
+            document.addEventListener('mouseup', function (event) {
+              if (window.__zcDrag.up === null) window.__zcDrag.up = event.timeStamp;
+            }, true);
+            document.addEventListener('mousedown', function (event) {
+              if (window.__zcDrag.up === null || window.__zcDrag.press) return;
+              const node = event.target;
+              const has = function (name) { return !!node.classList && node.classList.contains(name); };
+              window.__zcDrag.press = {
+                detail: event.detail,
+                on: has('match-burst') ? 'the surround' : has('match-burst-inner') ? 'the panel' : (node.id || (node.textContent || '').trim().slice(0, 40)),
+                ms: Math.round(event.timeStamp - window.__zcDrag.up)
+              };
+            }, true);
+          });
+          await p.mouse.move(at.x, at.y);
+          await p.mouse.down();
+          for (let i = 1; i <= 15; i += 1) await p.mouse.move(at.x + i * 12, at.y);
+          await p.mouse.up();
+          await p.waitForSelector('.match-burst', { timeout: 5000 });
+          await p.evaluate(function () { window.__zcFirstBurst = document.querySelector('.match-burst'); });
+          await h.pressRun(p, { x: at.x + 180, y: at.y }, [1]);
+          seen.after = await overlayNow();
+          seen.press = await p.evaluate(function () { return window.__zcDrag.press; });
+          await h.waitOutRun(p);
+          if (seen.after.burst) await p.locator('.match-burst button', { hasText: 'Keep swiping' }).click();
+          seen.pressed = await overlayNow();
+        }
+      } catch (err) {
+        // Said by the check below.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return { seen: seen, errors: s.errors.slice() };
+    })();
+    const drag = afterDrag.seen;
+    t.check('a drag of the card with a liker on top, let up 180px to the right, raises the match overlay, and a press counted 1 where it was let up, within the half second, goes no further: the overlay stays up with the focus in it, and a press on Keep swiping then closes it',
+      !drag.error && afterDrag.errors.length === 0 && !!drag.liker &&
+        !!drag.press && drag.press.detail === 1 && drag.press.ms < 500 &&
+        !!drag.after && drag.after.burst && drag.after.same && drag.after.focusInBurst &&
+        !!drag.pressed && !drag.pressed.burst,
+      (drag.error ? drag.error + '; ' : '') +
+        (afterDrag.errors.length ? afterDrag.errors.length + ' error(s); ' : '') +
+        JSON.stringify({ liker: drag.liker || null, press: drag.press || null, afterThePress: drag.after || null, afterAPress: drag.pressed || null }) +
+        (afterDrag.errors.length ? ' | ' + afterDrag.errors[0] : ''));
   }
 };
