@@ -1902,6 +1902,13 @@ legend {
   border: 1px solid var(--border);
 }
 
+/* A limit the plan does not have at all: an outline with nothing in it, so
+   it cannot be mistaken for a meter that has run out. */
+.meter.is-off {
+  background: transparent;
+  border-style: dashed;
+}
+
 /* A usage row on the plans page is as tall as a metered one — a line of text,
    the gap, the meter — whether or not it draws a meter. The page arrives with
    metered placeholder rows, and Premium's unlimited ones, a pill and no meter,

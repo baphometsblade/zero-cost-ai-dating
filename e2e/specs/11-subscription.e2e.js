@@ -386,6 +386,26 @@ module.exports = {
     // in one shape, and Premium's unlimited rows are drawn in another.
     const freeUsage = await usageHeights();
 
+    // Free has no rewinds, and today's usage drew that row's meter full and
+    // red, the way it draws an allowance used up. A limit the plan does not
+    // have is an empty track, with nothing filled in.
+    const offRows = await page.evaluate(function () {
+      return Array.prototype.filter.call(document.querySelectorAll('#usage-list .usage-row'), function (row) {
+        return /Not on this plan/.test(row.textContent || '');
+      }).map(function (row) {
+        const meter = row.querySelector('.meter');
+        const fill = row.querySelector('.meter-fill');
+        return {
+          row: (row.textContent || '').replace(/\s+/g, ' ').trim(),
+          meter: !!meter && meter.getBoundingClientRect().height > 0,
+          filled: fill ? Math.round(fill.getBoundingClientRect().width) : 0
+        };
+      });
+    });
+    t.check('a limit Free does not have is drawn as an empty meter, not as one used up',
+      offRows.length > 0 && offRows.every(function (row) { return row.meter && row.filled === 0; }),
+      offRows.length ? JSON.stringify(offRows) : 'no row says "Not on this plan"');
+
     await page.click('#premium-cta');
     await page.waitForSelector('.modal-backdrop .modal-body');
     const dialog = ((await page.locator('.modal-backdrop .modal-body').textContent()) || '').toLowerCase();
