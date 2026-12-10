@@ -16,14 +16,22 @@
   max-width: 430px;
   margin-inline: auto;
 
-  /* Vertical budget for the deck screen. On a phone the card must not push
-     the action buttons past the fold, so the stack gets whatever the viewport
-     has left once the chrome around it is paid for: the top nav, this page's
-     head, the actions row, the hint line, the bottom tab bar and the
-     safe-area insets. The per-breakpoint totals live in §11, which is also
-     where --deck-h is put to work; --deck-h is defined here so the stack and
-     the cards inside it agree on one number. */
-  --deck-reserve: 0px;
+  /* Vertical budget for the deck screen. The card must not push the action
+     buttons or the hint line past the fold, so the stack gets whatever the
+     viewport has left once the chrome around it is paid for: the top nav,
+     this page's head, the actions row, the hint line, the bottom tab bar on a
+     phone and the safe-area insets. --deck-h is defined here so the stack and
+     the cards inside it agree on one number.
+
+     This total is the layout without a tab bar, from 721px up, measured the
+     same way at 800x900, 1280x800, 1366x768 and 1440x900: nav 61 + page head
+     153 (its sub-copy is three lines at every width here) + actions 100 +
+     hint 75 (two lines: the button wraps under the usage line) + the body's
+     24px bottom padding. The stack used to be clamp(500px, 64vh, 640px) tall
+     on a desktop, sized off the viewport but blind to everything around it,
+     and at 1280x800 the buttons ran 26px past the bottom edge and the hint
+     101px. The phone totals are in §11. */
+  --deck-reserve: calc(413px + env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px));
   --deck-max: 620px;
   --deck-floor: 300px;
   /* A card is never wider than this share of its height, so a short viewport
@@ -45,8 +53,12 @@
 
 .deck-stack {
   position: relative;
-  height: clamp(440px, 68vh, 620px);
+  height: var(--deck-h);
   perspective: 1200px;
+  /* Naming the stack as a size container lets the card's overlay respond to
+     how tall the card actually came out, rather than guessing from the
+     viewport — see the @container block in §11. */
+  container: deck / size;
 }
 
 /* Standalone (e.g. the live preview on the profile editor) the card keeps its
@@ -71,11 +83,23 @@
     box-shadow 0.2s var(--ease);
 }
 
+/* Cards are centred inside the stack and capped by --deck-ratio, so they
+   stay portrait however little height is going. */
 .deck-stack > .swipe-card {
   position: absolute;
   inset: 0;
-  width: auto;
+  width: min(100%, calc(var(--deck-h) * var(--deck-ratio)));
+  margin-inline: auto;
   aspect-ratio: auto;
+}
+
+/* The empty, error and loading states share the stack's footprint rather
+   than growing past it into the action buttons. */
+.deck-stack > .empty {
+  height: 100%;
+  justify-content: center;
+  overflow-y: auto;
+  padding: var(--space-5) var(--space-4);
 }
 
 /* Cards behind the top one. Counting "of .swipe-card" keeps the depth correct
@@ -1441,30 +1465,6 @@
     --deck-peek: 8px;
   }
 
-  /* Naming the stack as a size container lets the card's overlay respond to
-     how tall the card actually came out, rather than guessing from the
-     viewport — see the @container block below. */
-  .deck-stack {
-    height: var(--deck-h);
-    container: deck / size;
-  }
-
-  /* Cards are centred inside the full-width stack and capped by --deck-ratio,
-     so they stay portrait however little height is going. */
-  .deck-stack > .swipe-card {
-    width: min(100%, calc(var(--deck-h) * var(--deck-ratio)));
-    margin-inline: auto;
-  }
-
-  /* The empty, error and loading states share the stack's footprint rather
-     than growing past it into the action buttons. */
-  .deck-stack > .empty {
-    height: 100%;
-    justify-content: center;
-    overflow-y: auto;
-    padding: var(--space-5) var(--space-4);
-  }
-
   /* A shorter card needs a shorter overlay, or the name at the top of it is
      clipped by the card's own edge. Padding and one line of bio go first. */
   .deck-stack .swipe-info {
@@ -1513,11 +1513,39 @@
   }
 }
 
+/* A laptop window. The deck page's sub-copy is three lines at these widths,
+   and on a window no taller than this they are the difference between a card
+   that keeps its bio and one that loses it: at 1280x800 the card came out
+   387px with them and 480px without. They go the way the phone's do, out of
+   the flow but still read aloud, and the head keeps a phone's tighter
+   padding. The reserve is the same sum as the base one with the head
+   measured again: nav 61 + head 60 + actions 100 + hint 75 + the body's 24px
+   bottom padding. */
+@media (min-width: 721px) and (max-height: 920px) {
+  .deck {
+    --deck-reserve: calc(320px + env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px));
+  }
+
+  main:has(> .deck) .page-head {
+    padding: var(--space-4) 0 var(--space-3);
+  }
+
+  main:has(> .deck) .page-sub {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 /* A card under 460px tall cannot carry the whole overlay — the name at the top
    of it would be clipped by the card's own edge. What survives is what makes
    the ranking legible: who they are and the two strongest reasons. The bio and
-   the rest of the reasons stay one tap away under the info button. Only the
-   phone layout makes the stack a container, so wider layouts are untouched. */
+   the rest of the reasons stay one tap away under the info button. The stack
+   is a container at every width, so a laptop window that leaves the card
+   this short makes the same cuts a phone does. */
 @container deck (max-height: 460px) {
   .swipe-name {
     font-size: var(--fs-lg);
@@ -1597,10 +1625,6 @@
 }
 
 @media (min-width: 900px) {
-  .deck-stack {
-    height: clamp(500px, 64vh, 640px);
-  }
-
   /* Wide enough for the list and the chat side by side, the matches page is a
      messaging view: it fills the window below the header, each column scrolls
      on its own, and the chat takes the height that is left. The chat was
@@ -1616,11 +1640,13 @@
     height: calc(100dvh - var(--nav-h) - 1px - var(--space-5));
   }
 
+  /* The heading gives up its bottom padding inside a .stack-lg (style.css),
+     so this gap is what keeps the panes the same 16px below it. */
   .page-fill > .stack-lg {
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
-    gap: 0;
+    gap: var(--space-4);
     min-height: 0;
   }
 

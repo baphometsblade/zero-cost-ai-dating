@@ -484,7 +484,13 @@ h3 {
   padding-inline: var(--space-4);
 }
 
-.stack {
+/* .stack-lg is a column in its own right, not only a modifier of .stack:
+   every signed-in page and auth.html wrap their sections in a bare
+   .stack-lg, and while it only set a gap, nothing there was a flex
+   container, so the cards on settings, plans and the profile sat flush,
+   border on border. */
+.stack,
+.stack-lg {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -496,6 +502,13 @@ h3 {
 
 .stack-lg {
   gap: var(--space-5);
+}
+
+/* In a page's column the gap is the space under the heading too, as it is
+   between everything else there; with the heading's own bottom padding on
+   top, it came to 40px. */
+.stack-lg > .page-head {
+  padding-bottom: 0;
 }
 
 .row {
@@ -1887,6 +1900,13 @@ legend {
   border-radius: var(--radius-full);
   background: var(--bg-sunken);
   border: 1px solid var(--border);
+}
+
+/* A limit the plan does not have at all: an outline with nothing in it, so
+   it cannot be mistaken for a meter that has run out. */
+.meter.is-off {
+  background: transparent;
+  border-style: dashed;
 }
 
 /* A usage row on the plans page is as tall as a metered one — a line of text,

@@ -1,5 +1,6 @@
-/* The deck has to fit the phone it was designed for. It stopped fitting once
-   already, and nothing in the unit suites can see a layout. The signed-in
+/* The deck has to fit the phone it was designed for, and a laptop's window.
+   It stopped fitting once already, and nothing in the unit suites can see a
+   layout. The signed-in
    pages are measured too: none may scroll sideways, jump when the header
    mounts or shift by 0.1 or more as it loads, and the first paint has to be
    in the theme chosen in Settings. */
@@ -26,6 +27,8 @@ function measureDeck(page) {
     });
     const actions = document.querySelector('.deck-actions');
     const row = actions ? actions.getBoundingClientRect() : null;
+    const hint = document.querySelector('.deck-hint');
+    const line = hint ? hint.getBoundingClientRect() : null;
     return {
       viewportHeight: window.innerHeight,
       scrollHeight: doc.scrollHeight,
@@ -34,6 +37,8 @@ function measureDeck(page) {
       // display:none reports a bottom edge of 0, which is inside any viewport.
       // Measured: the phone check below passed that way, "actions bottom=0".
       actionsBottom: row && row.height > 0 ? Math.round(row.bottom) : null,
+      // The line under the buttons that says how many likes are left today.
+      hintBottom: line && line.height > 0 ? Math.round(line.bottom) : null,
       cards: document.querySelectorAll('#deck-stack .swipe-card').length,
       overflowing: overflowing.slice(0, 6)
     };
@@ -41,10 +46,51 @@ function measureDeck(page) {
 }
 
 /**
+ * Measure the deck screen at each of a list of window sizes, then put the
+ * window back as it was. The deck is sized off the viewport's height, so a
+ * window of another size is another layout, and the session's two viewports
+ * are one phone and one laptop among many.
+ * @param {Object} page a Playwright Page on the deck
+ * @param {Array<{width:number, height:number}>} sizes the windows to try
+ * @returns {Promise<{misfits:string[], seen:string[]}>} for each size that
+ *   does not fit, what ran past the bottom edge; and for every size, where
+ *   the hint line ended
+ */
+async function deckFitsAt(page, sizes) {
+  const original = page.viewportSize();
+  const misfits = [];
+  const seen = [];
+  try {
+    for (const size of sizes) {
+      await page.setViewportSize(size);
+      // Two frames, so what is read is the layout at the new size.
+      await page.evaluate(function () {
+        return new Promise(function (resolve) {
+          requestAnimationFrame(function () { requestAnimationFrame(resolve); });
+        });
+      });
+      const deck = await measureDeck(page);
+      const label = size.width + 'x' + size.height;
+      seen.push(label + ' hint bottom=' + deck.hintBottom);
+      if (deck.actionsBottom === null || deck.hintBottom === null) {
+        misfits.push(label + ': the action row or the hint line is not rendered');
+      } else if (deck.actionsBottom > deck.viewportHeight || deck.hintBottom > deck.viewportHeight ||
+        deck.verticalOverflow > 1) {
+        misfits.push(label + ': actions bottom=' + deck.actionsBottom + ', hint bottom=' + deck.hintBottom +
+          ', scrollHeight=' + deck.scrollHeight);
+      }
+    }
+  } finally {
+    await page.setViewportSize(original);
+  }
+  return { misfits: misfits, seen: seen };
+}
+
+/**
  * Try each swipe action the way a desktop visitor reaches it: scroll the page
- * vertically until the button is in view — this screen may run past the fold
- * on a desktop — and then ask what is under its centre, with the page never
- * scrolled sideways. A button counts as reachable only when it is rendered,
+ * vertically until the button is in view — a window too short for the deck's
+ * smallest card still runs past the fold — and then ask what is under its
+ * centre, with the page never scrolled sideways. A button counts as reachable only when it is rendered,
  * lies within the viewport's width, and is itself what a click there would
  * land on.
  * @param {Object} page a Playwright Page
@@ -203,10 +249,13 @@ module.exports = {
     t.check('the deck renders a stack of cards', deck.cards > 1, 'cards=' + deck.cards);
     t.check('nothing overflows horizontally', deck.overflowing.length === 0, deck.overflowing.join(', '));
 
-    // "The whole deck fits, no scrolling" is a phone contract: the card, the
-    // action row and the hint are sized off the viewport height so a thumb
-    // never has to scroll to reach them. On a desktop the same screen is a
-    // normal document and is allowed to run past the fold.
+    // "The whole deck fits, no scrolling": the card, the action row and the
+    // hint are sized off the viewport height so nobody has to scroll to reach
+    // them. It was a phone contract only, and on a desktop the stack was
+    // sized off the viewport blind to the chrome around it: at 1280x800 the
+    // buttons ran 26px past the bottom edge and the hint line, today's likes
+    // left, 101px. So the laptop windows people actually have are tried as
+    // well as the session's own, and a short phone beside the tall one.
     if (ctx.viewport.key === 'mobile') {
       t.check('the swipe actions are inside the viewport',
         deck.actionsBottom !== null && deck.actionsBottom <= deck.viewportHeight,
@@ -216,7 +265,16 @@ module.exports = {
       t.check('the deck screen does not scroll the page',
         deck.verticalOverflow <= 1,
         'scrollHeight=' + deck.scrollHeight + ' viewport=' + deck.viewportHeight);
+      const short = await deckFitsAt(page, [{ width: 375, height: 667 }]);
+      t.check('and on a short phone, 375x667, the buttons and the hint line still fit without scrolling',
+        short.misfits.length === 0, short.misfits.join('; ') || short.seen.join('; '));
     } else {
+      const laptops = await deckFitsAt(page, [
+        { width: 1280, height: 800 }, { width: 1366, height: 768 }, { width: 1440, height: 900 }
+      ]);
+      t.check('on a laptop window, 1280x800, 1366x768 or 1440x900, the deck, its buttons and the hint line fit without scrolling',
+        laptops.misfits.length === 0, laptops.misfits.join('; ') || laptops.seen.join('; '));
+
       // This used to be `actionsBottom !== null`, which, measured as the row's
       // bottom then was, only said .deck-actions is in dashboard.html — and it
       // always is, so it passed with the row hidden, invisible or pushed off to
