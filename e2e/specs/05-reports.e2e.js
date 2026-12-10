@@ -440,12 +440,14 @@ module.exports = {
         pressErrors + ' error(s); before it ' + JSON.stringify(beforePress) +
         (onBackdrop ? '' : '; the press was not on the backdrop'));
 
-    // A double-click there, or a double-tap. The second offer opens where the
-    // first was, laid out alike, so the second press of a double-click beside
-    // the first landed on the second offer's backdrop and closed that one too,
-    // before anybody had read it. So two offers are let go together again, and
-    // the first is double-clicked beside, at the same place as above; then a
-    // press there, a fresh one, is made beside the second.
+    // A double-click there. The second offer opens where the first was, laid
+    // out alike, so the second press of a double-click beside the first
+    // landed on the second offer's backdrop and closed that one too, before
+    // anybody had read it. A double-tap at 390x844 did the same, measured with
+    // touch on, which these sessions do not have. So two offers are let go
+    // together again, and the first is double-clicked beside, at the same
+    // place as above; then a press there, a fresh one, is made beside the
+    // second.
     errorsBefore = ctx.session.errors.length;
     await sendHeld(first);
     await sendHeld(second);
@@ -461,7 +463,7 @@ module.exports = {
     await page.mouse.dblclick(beside.x, beside.y);
     await page.waitForFunction(function (title) {
       const open = document.querySelector('.modal-backdrop .modal-title');
-      return !!open && open.textContent.replace(/[⁦-⁩]/g, '').trim() === title;
+      return !!open && open.textContent.replace(/[\u2066-\u2069]/g, '').trim() === title;
     }, 'Block ' + second + '?', { timeout: 5000 }).catch(function () {});
     const afterDouble = await layers();
     await page.mouse.click(beside.x, beside.y);
@@ -509,7 +511,7 @@ module.exports = {
         heldErrors + ' error(s); before it ' + JSON.stringify(behindMenu.open));
 
     // An Enter held on the first of two offers. The press turns it down, and
-    // the second opens during that same keydown with the focus on its Cancel,
+    // the second opens during that same press with the focus on its Cancel,
     // so the repeats land on the second, and the first of them turned it down
     // before anybody had read it. Held as above, with four repeats, each
     // counted where it lands by a listener on the window, which hears each key
@@ -526,7 +528,7 @@ module.exports = {
         if (!event.repeat || event.key !== 'Enter') return;
         const dialog = event.target && event.target.closest ? event.target.closest('.modal') : null;
         window.__zcEnterRepeats.push(dialog
-          ? dialog.querySelector('.modal-title').textContent.replace(/[⁦-⁩]/g, '').trim()
+          ? dialog.querySelector('.modal-title').textContent.replace(/[\u2066-\u2069]/g, '').trim()
           : 'the page');
       }, true);
     });
@@ -538,7 +540,7 @@ module.exports = {
     await page.keyboard.down('Enter');
     await page.waitForFunction(function (title) {
       const open = document.querySelector('.modal-backdrop .modal-title');
-      return !!open && open.textContent.replace(/[⁦-⁩]/g, '').trim() === title;
+      return !!open && open.textContent.replace(/[\u2066-\u2069]/g, '').trim() === title;
     }, 'Block ' + second + '?', { timeout: 5000 }).catch(function () {});
     const afterEnter = await layers();
     for (let i = 0; i < 4; i += 1) await page.keyboard.down('Enter');

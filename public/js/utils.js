@@ -827,7 +827,7 @@
         }
         // An Enter held down repeats too, and Chromium clicks the focused
         // button on every repeated Enter. An offer to block opens during the
-        // keydown that answers the one before it (offerBlock in matches.js),
+        // press that answers the one before it (offerBlock in matches.js),
         // so the first repeat of an Enter held on the first of two offers
         // answered the second, before anybody had read it: measured on the
         // matches page at 390x844 and at 1280x800, with two reports held and

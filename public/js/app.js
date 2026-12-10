@@ -612,16 +612,16 @@
     });
     // One press, one sign-out. Holding a key makes the operating system send
     // its keydown again, many times a second, with `repeat` set, and Chromium
-    // clicks a focused button again on every repeated Enter. A dialog gives the focus
-    // back to what had it as it opened, so the repeats of an Enter held on a
-    // dialog pressed Sign out when that was it. Measured on the matches page
-    // at 1280x800, with a held report's offer to block opening while the
-    // focus was on the header's Sign out and a reply waited in somebody else's
-    // conversation: an Enter held on the offer, or on its confirmation's
-    // "Block and unmatch", signed the reader out and left for the landing
-    // page, and the reply went with the page. setBusy swallows the repeats on
-    // a Sign out once it has been pressed (utils.js); these came before it
-    // was. The repeats are swallowed, as the deck swallows them.
+    // clicks a focused button again on every repeated Enter. A dialog gives
+    // the focus back to what had it as it opened, so the repeats of an Enter
+    // held on a dialog pressed Sign out when that was it. Measured on the
+    // matches page at 1280x800, with a held report's offer to block opening
+    // while the focus was on the header's Sign out and a reply waited in
+    // somebody else's conversation: an Enter held on the offer, or on its
+    // confirmation's "Block and unmatch", signed the reader out and left for
+    // the landing page, and the reply went with the page. setBusy swallows the
+    // repeats on a Sign out once it has been pressed (utils.js); these came
+    // before it was. The repeats are swallowed, as the deck swallows them.
     document.addEventListener('keydown', function (event) {
       if (!event.repeat || event.key !== 'Enter') return;
       const target = event.target;
