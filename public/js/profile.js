@@ -1358,6 +1358,10 @@
     // requireProfile() reads, with no birthdate and no age, and discovery/{uid}
     // was published that way. Left out, the rebuilt document is incomplete,
     // and the next page load sends the person through onboarding to fill it.
+    // The store builds none complete, whatever a save sends, so the save that
+    // finishes a profile builds it incomplete too, and the save after it,
+    // which sends the flag again, finishes it only once Firebase says the
+    // account still exists (updateUser in data-store.js).
     const completing = !(state.doc && state.doc.profileComplete);
     const sendBirthdate = completing || has('birthdate');
 

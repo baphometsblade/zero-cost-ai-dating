@@ -400,10 +400,10 @@ module.exports = {
     k.ctx.drainWarnings();
 
     // A swipe each way, every message, the match, then the projection and the
-    // account: one write per document deleted.
+    // account, in one batch: one write per document deleted.
     const purged = ['batch:swipes:delete', 'batch:swipes:delete']
       .concat(messages.map(function () { return 'batch:matches/messages:delete'; }))
-      .concat(['matches:delete', 'discovery:delete', 'users:delete']);
+      .concat(['matches:delete', 'batch:discovery:delete', 'batch:users:delete']);
     t.check('deleting an account bills the match it deletes, though it reaches it through a snapshot',
       gone.value === true && gone.writes === purged.length && k.same(shape(gone.wrote), purged),
       gone.writes + ' write(s): ' + k.show(gone.wrote));

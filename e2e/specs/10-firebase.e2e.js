@@ -641,6 +641,116 @@ module.exports = {
         });
       }, uid);
 
+      /* ---- two quick saves, the first one's commit lost on the way ---- */
+      // The SDK retries a transaction whose commit is lost after a backoff of
+      // a second or so, and the retry reads users/{uid} afresh. Two quick
+      // clicks with the first one's commit cut off in transit had that retry
+      // come after the second click's save had committed, and it put the
+      // first click's value back over it: the page went on showing the second
+      // click above a document holding the first. Each control is clicked
+      // twice on a Settings page loaded afresh, the commit carrying the first
+      // click is cut off at the network, and every save is let settle, the
+      // retry included, before the document and the page are read.
+      const COMMIT = function (url) { return url.pathname.endsWith('/documents:commit'); };
+      // The retry settles last: the second click's save first, then the first's.
+      const retriedLast = function (order) { return order.join(',') === '2 saved,1 saved'; };
+      const replayedClicks = async function (first, second, lostMarker) {
+        await page.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+        await settingsReady(page);
+        const commits = [];
+        let cut = function () {};
+        const cutOff = new Promise(function (resolve) { cut = resolve; });
+        const loseFirst = function (route) {
+          const lost = !commits.some(function (c) { return c.lost; }) &&
+            (route.request().postData() || '').indexOf(lostMarker) !== -1;
+          commits.push({ lost: lost });
+          if (!lost) return route.fallback();
+          cut();
+          return route.abort('internetdisconnected');
+        };
+        // Each save as the page's facade hands it back, in the order they settle.
+        await page.evaluate(function () {
+          const store = window.ZC.store;
+          const real = store.updateUser;
+          let started = 0;
+          window.__zcRealUpdateUser = real;
+          window.__e2eSettled = [];
+          store.updateUser = function () {
+            const n = (started += 1);
+            const saving = real.apply(store, arguments);
+            saving.then(function () { window.__e2eSettled.push(n + ' saved'); },
+              function (err) { window.__e2eSettled.push(n + ' ' + ((err && err.code) || 'failed')); });
+            return saving;
+          };
+        });
+        ctx.session.expectConsoleError(/net::ERR_INTERNET_DISCONNECTED/);
+        await page.route(COMMIT, loseFirst);
+        let wasCut = false;
+        let settled = false;
+        try {
+          await page.click(first);
+          wasCut = await Promise.race([
+            cutOff.then(function () { return true; }),
+            new Promise(function (resolve) { setTimeout(resolve, 5000, false); })
+          ]);
+          await page.click(second);
+          settled = await page.waitForFunction(function () { return window.__e2eSettled.length === 2; },
+            null, { timeout: 20000 }).then(function () { return true; }, function () { return false; });
+        } finally {
+          await page.unroute(COMMIT, loseFirst);
+          ctx.session.expectConsoleError(null);
+        }
+        const stored = await readDoc('users/' + uid);
+        // The page has taken up what is stored once its copy of the account
+        // carries the stored stamp, which the last save's own re-read brings.
+        await page.waitForFunction(function (stamp) {
+          const doc = window.ZC.auth.doc;
+          return !!doc && doc.updatedAt === stamp;
+        }, stored && stored.updatedAt, { timeout: 5000 }).catch(function () {});
+        const shown = await page.evaluate(function () {
+          const ticked = document.querySelector('#theme-group input[name="theme"]:checked');
+          window.ZC.store.updateUser = window.__zcRealUpdateUser;
+          return {
+            settled: window.__e2eSettled.slice(),
+            switchOn: document.getElementById('switch-notifications').checked,
+            radio: ticked ? ticked.value : null,
+            page: document.documentElement.getAttribute('data-theme') || 'system',
+            status: document.getElementById('appearance-status').textContent.trim()
+          };
+        });
+        return {
+          replayedLast: wasCut && settled && commits.length === 3 && retriedLast(shown.settled),
+          commits: commits.length,
+          stored: stored && stored.preferences,
+          shown: shown
+        };
+      };
+
+      const switched = await replayedClicks('label.switch:has(#switch-notifications)',
+        'label.switch:has(#switch-notifications)', '"notifications":{"booleanValue":false}');
+      t.check('two quick clicks of the notifications switch, the first one\'s commit lost on the way and replayed after the second: users/{uid} keeps the second, as the switch says',
+        switched.replayedLast && !!switched.stored && switched.stored.notifications === true &&
+          switched.shown.switchOn === true && switched.shown.status === 'In-app notifications on.',
+        (switched.replayedLast ? '' : 'the first click\'s save was not replayed after the second\'s, so this tested nothing — ') +
+          JSON.stringify({ commits: switched.commits, settled: switched.shown.settled,
+            stored: switched.stored && switched.stored.notifications, switchOn: switched.shown.switchOn,
+            status: switched.shown.status }));
+      const themed = await replayedClicks('label.chip[for="theme-dark"]', 'label.chip[for="theme-light"]',
+        '"theme":{"stringValue":"dark"}');
+      t.check('and the theme radios, dark then light, the same: light stays stored, as the page and its radios show',
+        themed.replayedLast && !!themed.stored && themed.stored.theme === 'light' &&
+          themed.shown.radio === 'light' && themed.shown.page === 'light' && themed.shown.status === 'Theme set to light.',
+        (themed.replayedLast ? '' : 'the first click\'s save was not replayed after the second\'s, so this tested nothing — ') +
+          JSON.stringify({ commits: themed.commits, settled: themed.shown.settled,
+            stored: themed.stored && themed.stored.theme, radio: themed.shown.radio, page: themed.shown.page,
+            status: themed.shown.status }));
+      // Back to the system theme, picked on the page so that what app.js
+      // remembers for the next page load goes back with it.
+      await page.click('label.chip[for="theme-system"]');
+      await awaitDoc('users/' + uid, function (doc) {
+        return doc.preferences && doc.preferences.theme === 'system';
+      });
+
       /* ---- out, and back in ---- */
       // Every header this page shows on the way in is recorded, for the check
       // after the auth gate below. The recorder stays for this page's later
@@ -1832,6 +1942,258 @@ module.exports = {
       } finally {
         await leftOpen.context.close();
         await deleting.context.close();
+      }
+
+      /* ---- a swipe from a deck left open on another device, after the account was deleted ---- */
+
+      // The same holds for a swipe, which the rules let the account create
+      // from itself. Measured against the emulators before the store asked
+      // first: a Like pressed on a deck left open on the other device after
+      // the deletion stored swipes/{uid}_{them}, with neither users/{uid} nor
+      // discovery/{uid} beside it, a like aimed at somebody from a uid nobody
+      // can sign in as any more; a Pass and a Super like were stored the same
+      // way, and the deck stayed signed in and logged nothing. A like comes
+      // after the deck's budget check, which reads users/{uid}, and a pass
+      // after the read the deck now makes before it, so each is run: three
+      // sessions of their own stand for three devices, the deck open on two
+      // of them, with an account of its own.
+      const deckEmail = 'e2e-gone-deck-' + Date.now() + '@example.com';
+      const deckMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: deckEmail, password: password, returnSecureToken: true });
+      const deckWho = { uid: deckMade.body && deckMade.body.localId, name: 'Dale Elsewhere', age: 30, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + deckWho.uid, { fields: encodeFields(discoveryDoc(deckWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + deckWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(deckWho), { email: deckEmail })) });
+      const device = function () {
+        return h.openSession(ctx.session.context.browser(), ctx.viewport,
+          { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      };
+      const remover = await device();
+      const liker = await device();
+      const passer = await device();
+      try {
+        // Signed in through the form, which goes on to the page it was asked for.
+        const signInTo = async function (session, name) {
+          await session.page.goto(base + '/auth.html?next=' + encodeURIComponent('/' + name + '.html'), { waitUntil: 'domcontentloaded' });
+          await session.page.waitForSelector('#auth-form');
+          await session.page.fill('#input-email', deckEmail);
+          await session.page.fill('#input-password', password);
+          await session.page.click('#submit-btn');
+          await session.page.waitForURL(h.pageUrl(name));
+        };
+        // Whose card is on top once the deck's buttons are live.
+        const topOf = async function (session) {
+          await session.page.waitForFunction(function () {
+            return ['btn-like', 'btn-pass'].every(function (id) { return !document.getElementById(id).disabled; });
+          });
+          return session.page.evaluate(function () {
+            const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+            return card ? card.dataset.uid : '';
+          });
+        };
+        await signInTo(liker, 'dashboard');
+        const likedOn = await topOf(liker);
+        await signInTo(passer, 'dashboard');
+        // A pass while the account is there, stored as ever, so the pass
+        // below is made on a card of its own. Its learning saved too, the
+        // last of its bookkeeping, so none of it is in flight when the
+        // account goes.
+        const livePassOn = await topOf(passer);
+        await passer.page.click('#btn-pass');
+        const livePass = await awaitDoc('swipes/' + deckWho.uid + '_' + livePassOn);
+        await awaitDoc('users/' + deckWho.uid, function (doc) { return !!doc.learning && doc.learning.passCount === 1; });
+        const passedOn = await topOf(passer);
+        await signInTo(remover, 'settings');
+        await settingsReady(remover.page);
+        await remover.page.fill('#delete-confirm', 'DELETE');
+        await remover.page.click('#delete-account');
+        await remover.page.waitForURL(h.pageUrl('index'), { timeout: 20000 });
+        const listed = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:query', {});
+        const deleted = {
+          users: !!(await readDoc('users/' + deckWho.uid)),
+          discovery: !!(await readDoc('discovery/' + deckWho.uid)),
+          accounts: ((listed.body && listed.body.userInfo) || []).filter(function (account) {
+            return account.email === deckEmail;
+          }).length
+        };
+        await liker.page.click('#btn-like');
+        await passer.page.click('#btn-pass');
+        // Bounded: a deck that stays signed in never goes, and its swipe has
+        // long been stored by then.
+        await liker.page.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        await passer.page.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        const deckLeft = async function (session) {
+          const at = session.page.url();
+          const as = await session.page.evaluate(function () {
+            return window.ZC.auth.ready.then(function () {
+              const fb = window.ZC.firebase && window.ZC.firebase.auth;
+              return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
+            });
+          });
+          return { at: at.replace(base, ''), next: new URL(at).searchParams.get('next') || '', as: as };
+        };
+        const likerLeft = await deckLeft(liker);
+        const passerLeft = await deckLeft(passer);
+        // Each press's swipe, read by the id it would be stored under, which
+        // names the pair (swipeId in data-store.js), so that one stored is
+        // found however many swipes the collection holds: a listing of it
+        // comes a page at a time. The emulator answers 404 for one that is
+        // not there.
+        const swipeOn = function (uid) {
+          return emulator(FIRESTORE, 'GET', DOCS + '/swipes/' + deckWho.uid + '_' + uid);
+        };
+        const likeRead = await swipeOn(likedOn);
+        const passRead = await swipeOn(passedOn);
+        // What a read found: nothing, the swipe's action, or another answer.
+        const found = function (read) {
+          if (read.status === 404) return 'nothing';
+          return read.status === 200 && read.body ? decodeFields(read.body.fields).action : 'status ' + read.status;
+        };
+        const gone = !deleted.users && !deleted.discovery && deleted.accounts === 0;
+        t.check('a Like on a deck left open on one device stores no swipe for an account deleted on another',
+          gone && likedOn !== '' && likeRead.status === 404,
+          JSON.stringify({ deleted: deleted, likedOn: likedOn, stored: found(likeRead) }));
+        t.check('nor does a Pass on a deck left open on a third, where one made before the deletion was stored',
+          gone && !!livePass && livePass.action === 'pass' && passedOn !== '' && passedOn !== livePassOn &&
+            passRead.status === 404,
+          JSON.stringify({ before: livePass && livePass.action, passedOn: passedOn, stored: found(passRead) }));
+        t.check('and both decks go to the sign-in page, signed out',
+          [likerLeft, passerLeft].every(function (left) {
+            return h.pageUrl('auth').test(left.at) && h.pageUrl('dashboard').test(left.next) &&
+              !left.as.signedIn && !left.as.firebase;
+          }),
+          JSON.stringify({ like: likerLeft, pass: passerLeft }));
+        // Asking is one Auth lookup on each deck, which Firebase refuses for
+        // the deleted account, and the browser logs the refusal as a failed
+        // resource. The deck puts the card back and says the swipe did not
+        // save as it goes, and logs that as a warning.
+        const likerLookups = drain(liker.errors, 'accounts:lookup', 400);
+        const passerLookups = drain(passer.errors, 'accounts:lookup', 400);
+        t.check('and the three devices log nothing else',
+          likerLookups.length === 1 && passerLookups.length === 1 &&
+            liker.errors.length === 0 && passer.errors.length === 0 && remover.errors.length === 0,
+          likerLookups.length + ' and ' + passerLookups.length + ' refused lookup(s) set aside; ' +
+            (liker.errors.concat(passer.errors, remover.errors).slice(0, 3).join(' | ') || 'nothing else'));
+      } finally {
+        await passer.context.close();
+        await liker.context.close();
+        await remover.context.close();
+      }
+
+      /* ---- the save that finishes a profile, before the sign-in goes ---- */
+
+      // Settings deletes an account's data and then its sign-in, which waits
+      // on a password prompt when the session is old, and Firebase answers
+      // that the account is live until it goes. A device part-way through
+      // onboarding that presses Start matching in that gap builds the two
+      // documents again, and updateUser builds them incomplete, which no deck
+      // deals, so the deck sends the page back to onboarding. The SDK runs
+      // the save again when its commit is lost, and when the commit had
+      // landed and only its answer was lost, the second attempt found those
+      // incomplete documents, asked again, was told live, and finished them.
+      // Measured here before updateUser kept the flag across attempts: the
+      // page sent a second commit and went on to the deck, both documents
+      // said profileComplete true, and another account's deck dealt the
+      // account. One device runs the shipped purge and keeps its sign-in,
+      // which is that gap; the other presses Start matching once, its first
+      // documents:commit let through to the emulator and then cut off as a
+      // dropped connection, so the commit lands and its answer does not. Then
+      // a finished account's deck is dealt. Sessions of their own, with
+      // accounts of their own.
+      const gapSignUp = async function (email) {
+        const made = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+          { email: email, password: password, returnSecureToken: true });
+        return made.body && made.body.localId;
+      };
+      const gapEmail = 'e2e-gap-' + Date.now() + '@example.com';
+      const gapUid = await gapSignUp(gapEmail);
+      const gapViewerEmail = 'e2e-gap-viewer-' + Date.now() + '@example.com';
+      const gapViewer = { uid: await gapSignUp(gapViewerEmail), name: 'Vera Viewer', age: 34, gender: 'man' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + gapViewer.uid, { fields: encodeFields(discoveryDoc(gapViewer)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + gapViewer.uid,
+        { fields: encodeFields(Object.assign(userDoc(gapViewer), { email: gapViewerEmail })) });
+      const onboarding = await device();
+      const purging = await device();
+      const viewing = await device();
+      try {
+        const signInAs = async function (session, email, next) {
+          await session.page.goto(base + '/auth.html' + (next ? '?next=' + encodeURIComponent(next) : ''), { waitUntil: 'domcontentloaded' });
+          await session.page.waitForSelector('#auth-form');
+          await session.page.fill('#input-email', email);
+          await session.page.fill('#input-password', password);
+          await session.page.click('#submit-btn');
+        };
+        // Signing in creates users/{uid}, not complete, and opens onboarding.
+        await signInAs(onboarding, gapEmail);
+        await onboarding.page.waitForURL(h.pageUrl('profile'));
+        await onboarding.page.waitForSelector('#profile-main:not(.hidden)');
+        await onboarding.page.fill('#input-name', 'Bea Elsewhere');
+        await onboarding.page.fill('#input-birthdate', '1995-02-19');
+        await onboarding.page.selectOption('#input-gender', 'woman');
+        await onboarding.page.fill('#input-bio', 'Finished on the other device.');
+        await signInAs(purging, gapEmail);
+        await purging.page.waitForURL(h.pageUrl('profile'));
+        const purged = await purging.page.evaluate(function () {
+          return window.ZC.auth.ready.then(function () {
+            return window.ZC.store.deleteAccountData(window.ZC.auth.current.uid);
+          }).then(function (done) { return done; }, function (err) { return String(err && (err.code || err.message)); });
+        });
+        const purgedLeft = { users: !!(await readDoc('users/' + gapUid)), discovery: !!(await readDoc('discovery/' + gapUid)) };
+        const commits = [];
+        const answerLost = async function (route) {
+          if (commits.length) {
+            commits.push('sent');
+            return route.fallback();
+          }
+          const answer = await route.fetch();
+          commits.push('applied ' + answer.status() + ', answer lost');
+          return route.abort('internetdisconnected');
+        };
+        onboarding.expectConsoleError(/net::ERR_INTERNET_DISCONNECTED/);
+        await onboarding.page.route(COMMIT, answerLost);
+        let toDeck = false;
+        try {
+          const leaving = onboarding.page.waitForURL(h.pageUrl('dashboard'))
+            .then(function () { return true; }, function () { return false; });
+          await onboarding.page.click('#start-btn');
+          // The page leaves for the deck once the save has settled.
+          toDeck = await leaving;
+        } finally {
+          await onboarding.page.unroute(COMMIT, answerLost);
+          onboarding.expectConsoleError(null);
+        }
+        // The deck sends a profile that is not complete back to onboarding,
+        // and keeps one that is.
+        const sentBack = toDeck && await onboarding.page.waitForURL(h.pageUrl('profile'))
+          .then(function () { return true; }, function () { return false; });
+        if (sentBack) await onboarding.page.waitForSelector('#profile-main:not(.hidden)');
+        const gapAt = onboarding.page.url().replace(base, '');
+        const gapLeft = { users: await readDoc('users/' + gapUid), discovery: await readDoc('discovery/' + gapUid) };
+        await signInAs(viewing, gapViewerEmail, '/dashboard.html');
+        await viewing.page.waitForURL(h.pageUrl('dashboard'));
+        const gapDealt = await viewing.page.evaluate(function (uid) {
+          return window.ZC.auth.ready.then(function () {
+            return window.ZC.store.listCandidates(window.ZC.auth.current.uid, { limit: 60 });
+          }).then(function (deck) {
+            return deck.some(function (card) { return card.uid === uid; });
+          }, function (err) { return String(err && (err.code || err.message)); });
+        }, gapUid);
+        const completeOf = function (doc) { return doc ? doc.profileComplete : 'none'; };
+        const logged = onboarding.errors.concat(purging.errors, viewing.errors);
+        t.check('one Start matching press between a deletion and its sign-in going, its commit landing with the answer lost, puts the account in no deck: the page is sent back to onboarding, both documents incomplete',
+          purged === true && !purgedLeft.users && !purgedLeft.discovery &&
+            commits.length === 2 && /^applied 200,/.test(commits[0]) && toDeck && sentBack &&
+            !!gapLeft.users && gapLeft.users.profileComplete === false &&
+            !!gapLeft.users.profile && gapLeft.users.profile.bio === 'Finished on the other device.' &&
+            !!gapLeft.discovery && gapLeft.discovery.profileComplete === false && gapDealt === false &&
+            logged.length === 0,
+          'commits ' + JSON.stringify(commits) + '; at ' + gapAt + '; complete: users ' + completeOf(gapLeft.users) +
+            ', discovery ' + completeOf(gapLeft.discovery) + '; dealt ' + gapDealt + '; purged ' + JSON.stringify(purged) +
+            ', left ' + JSON.stringify(purgedLeft) + '; logged ' + (logged.slice(0, 2).join(' | ') || 'nothing'));
+      } finally {
+        await viewing.context.close();
+        await purging.context.close();
+        await onboarding.context.close();
       }
 
       /* ---- deleting the account with no connection ---- */

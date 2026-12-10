@@ -277,6 +277,58 @@
   }
 
   /**
+   * The fields a patch writes, as dot-paths: a plain object's keys are fields
+   * of their own, as deepMerge merges them into a stored object, and anything
+   * else is written whole, an object at an ATOMIC_PATHS path included.
+   * `undefined` writes nothing. deepMerge also writes an object whole over a
+   * stored null, and a path one save writes whole and another writes key by
+   * key is not one field here: measured against the emulator, a location
+   * saved as an object and replayed after a later save of null put the object
+   * back, and null replayed after a later object put null back. Only the
+   * profile page saves a location, and it sends one save at a time.
+   * @param {Object} patch changes to apply
+   * @param {string} [path] dot-path of `patch` within the document root
+   * @returns {string[]} the dot-paths
+   */
+  function patchFields(patch, path) {
+    const out = [];
+    if (!isPlainObject(patch)) return out;
+    const prefix = path ? path + '.' : '';
+    Object.keys(patch).forEach(function (key) {
+      const value = patch[key];
+      if (value === undefined) return;
+      const here = prefix + key;
+      if (isPlainObject(value) && ATOMIC_PATHS.indexOf(here) === -1) {
+        Array.prototype.push.apply(out, patchFields(value, here));
+      } else {
+        out.push(here);
+      }
+    });
+    return out;
+  }
+
+  /**
+   * A patch with some of its fields left out, named as patchFields names them.
+   * @param {Object} patch changes to apply
+   * @param {string[]} fields dot-paths to leave out
+   * @param {string} [path] dot-path of `patch` within the document root
+   * @returns {Object} a new patch
+   */
+  function withoutFields(patch, fields, path) {
+    const out = {};
+    const prefix = path ? path + '.' : '';
+    Object.keys(patch).forEach(function (key) {
+      const value = patch[key];
+      const here = prefix + key;
+      if (fields.indexOf(here) !== -1) return;
+      out[key] = isPlainObject(value) && ATOMIC_PATHS.indexOf(here) === -1
+        ? withoutFields(value, fields, here)
+        : value;
+    });
+    return out;
+  }
+
+  /**
    * A string cut to at most `max` UTF-16 units, at a character boundary.
    * UTF-16 units are what firestore.rules' `size()` counts, measured against
    * the emulator: thirty emoji, sixty units, were accepted under a cap of 60
@@ -449,10 +501,12 @@
   }
 
   /**
-   * Ask, before updateUser builds a users/{uid} that is not there, whether the
-   * account it is for still exists: auth.js's accountState, which also ends
-   * the session when Firebase says the account is gone, and a guarded page
-   * then leaves for the sign-in page as it does for any session change.
+   * Ask, before updateUser builds a users/{uid} that is not there or finishes
+   * the profile in one that is, or recordSwipe writes a swipe after a read
+   * that found it missing, whether the account it is for still exists:
+   * auth.js's accountState, which also ends the session when Firebase says
+   * the account is gone, and a guarded page then leaves for the sign-in page
+   * as it does for any session change.
    * Resolves whenever accountState answers 'live', and when no auth.js is
    * loaded to ask, as in store-tests/; rejects otherwise, before anything is
    * written. 'live' is Firebase's answer for an account it still has, and
@@ -478,7 +532,7 @@
    * say) is no licence either: a deleted account's leftover session is
    * exactly what would be written back on it. A save then fails like any
    * other, and can be tried again.
-   * @param {string} uid the document about to be built
+   * @param {string} uid the account about to be written for
    * @returns {Promise<void>} rejects with code 'zc/account-gone', or
    *   'unavailable' when Firebase could not say
    */
@@ -489,7 +543,7 @@
     if (state === 'live') return;
     const refused = state === 'gone'
       ? new Error('This account no longer exists.')
-      : new Error('Firebase could not say whether this account still exists, so it is not built again on a guess.');
+      : new Error('Firebase could not say whether this account still exists, so nothing is written for it on a guess.');
     refused.code = state === 'gone' ? 'zc/account-gone' : 'unavailable';
     throw refused;
   }
@@ -3041,6 +3095,25 @@
     return senders;
   }
 
+  /**
+   * The newest of this page's saves to write each field of each account,
+   * `newestSaves[uid][field]`, by the number updateUser gives a save as it
+   * starts (`userSaves` counts them). Kept in memory for this page load only:
+   * a save from another tab or device is not in it.
+   */
+  const newestSaves = Object.create(null);
+  let userSaves = 0;
+
+  /**
+   * Whether this page's last `getUser` read of each account's users/{uid}
+   * found it missing, by uid. `getUser` notes every read it makes, the deck's
+   * budget reads among them (`canSpend` and `canSpendAll`); the reads inside
+   * updateUser's and bumpUsage's transactions are not noted. recordSwipe asks
+   * Firebase about an account noted missing before it writes a swipe for it;
+   * see there.
+   */
+  const foundMissing = Object.create(null);
+
   const firestoreAdapter = {
     mode: 'firebase',
 
@@ -3052,6 +3125,7 @@
       if (!uid) return null;
       const snap = await db().collection('users').doc(uid).get();
       if (snap && snap.exists) noteAge(uid, snap.data());
+      foundMissing[uid] = !(snap && snap.exists);
       const user = docToUser(snap);
       if (user) noteUsage(uid, user.usage);
       return user;
@@ -3119,15 +3193,125 @@
       // refusal, and a refusal that was not about the stamp is refused again.
       const ref = db().collection('users').doc(uid);
       const shadow = db().collection('discovery').doc(String(uid));
+      const turn = (userSaves += 1);
+      const fields = patchFields(patch || {});
+      const newest = newestSaves[uid] || (newestSaves[uid] = Object.create(null));
+      fields.forEach(function (field) { newest[field] = turn; });
+      // The save that finishes a profile. profile.js's buildPatch sends
+      // profileComplete true only then, and nothing else sends it.
+      const finishing = !!patch && patch.profileComplete === true;
+      // Whether an attempt of this save has found users/{uid} missing. It
+      // outlives the attempt, for the SDK's next one; see below.
+      let builtAgain = false;
       const save = function (stamped) {
         return db().runTransaction(async function (tx) {
           const snap = await tx.get(ref);
-          // Built again only for an account that still exists. A save into a
-          // document that is there asks Firebase nothing.
-          if (!snap.exists) await confirmAccount(uid);
-          const base = snap.exists ? snap.data() || {} : missingUserBase(uid);
-          const merged = normalizeUser(deepMerge(base, patch || {}));
+          const stored = snap.exists ? snap.data() || {} : null;
+          if (!stored) builtAgain = true;
+          // Built again only for an account that still exists, and never
+          // complete, on this attempt or any later one of the same save; and a
+          // document that is there is finished only for an account that still
+          // exists. Any other save into a document that is there asks Firebase
+          // nothing.
+          //
+          // Settings deletes an account's data and then its sign-in, and
+          // Firebase answers that the account is live until the second, which
+          // waits on a password prompt when the session is old. A save from
+          // another device still signed in to the account, landing in between,
+          // finds users/{uid} gone, is told the account is live, and builds
+          // both documents again, which nobody can delete once the sign-in has
+          // gone. A Settings save builds them from the bare account
+          // (missingUserBase) with profileComplete false, and no deck deals
+          // that: the deck asks for profileComplete == true. The save that
+          // finishes a profile built them complete. Measured against the
+          // emulators, as the account under the real rules, with that save
+          // held to land just after the purge's last write: users/{uid} and
+          // discovery/{uid} came back with profileComplete true, for an account
+          // that had finished its profile and for one that never had, and
+          // another account's deck dealt both. Saved into an incomplete
+          // document that is there, such as one a Settings save built again,
+          // it completed it without asking, with Firebase answering that the
+          // account was gone. Now what is built again keeps everything the
+          // save sent but the flag, which the page holding it sends again on
+          // its next save, and that save asks first, so it is refused once the
+          // sign-in has gone.
+          //
+          // That has to hold on every attempt. The SDK runs this callback
+          // again when an attempt fails in a way it retries (below), and the
+          // next attempt finds users/{uid} there and incomplete when the last
+          // one built it and its commit landed with the answer lost, or when
+          // a save from another device built it while this one asked, which
+          // refuses this one's commit. That attempt was a finishing save into
+          // an incomplete document: it asked again, was told live, and
+          // finished it. Measured against the emulators, as the account under
+          // the real rules, with the save made from a client of its own just
+          // after the batch: its first commit let through and the answer
+          // lost, it committed twice and left both documents complete, for an
+          // account that had finished its profile and for one that never had;
+          // with a Settings save from another client landing while it asked,
+          // the same; another account's deck dealt all three. In a browser,
+          // on the SDK the pages load, Start matching pressed once on
+          // onboarding with the first commit's answer lost went on to the
+          // deck, and another account's deck dealt the account. So once an
+          // attempt of a save has found the document missing, the flag is
+          // left as the attempt that writes finds it: false when it builds the
+          // document, as stored when it is there. That save then asks Firebase
+          // only when it finds the document missing, since it finishes nothing.
+          //
+          // What no save can tell apart is a document there and incomplete
+          // because something built it again in that gap, and an account
+          // onboarding as usual. So a finishing save landing after whatever
+          // built it again, and before Settings deletes the sign-in, asks, is
+          // told live, and finishes it: after an earlier finishing save, after
+          // a Settings save, or after a page load in another tab, which creates
+          // the profile (auth.js asks the same question first). Measured, each
+          // of the three left the account dealt. In a browser the earlier save
+          // was the onboarding page's own: Start matching went to the deck,
+          // which sent the page back to onboarding with what it saved filled
+          // in, and Start matching pressed there again finished the account,
+          // which another account's deck dealt once the sign-in had gone; so
+          // did Save changes, or Enter in the name box, then Start matching,
+          // and a press made again after the page said it could not save, its
+          // first commit having landed with the answer lost. A live account
+          // pays one Auth call for the save that finishes its profile, or two
+          // when another write to users/{uid} lands while it asks, as a
+          // presence touch from another tab did when measured, since the SDK
+          // then runs it again; and one whose documents went missing saves it
+          // twice: the next page load sends it back through onboarding, with
+          // what it saved filled in.
+          if (!stored || (finishing && !builtAgain && !stored.profileComplete)) await confirmAccount(uid);
+          const base = stored || missingUserBase(uid);
+          // A field that a later save from this page writes as well, named as
+          // patchFields names fields, is left as stored here, for that save to
+          // write. The SDK runs this callback again, after a backoff of a
+          // second or so, when an attempt fails in a way it retries: the
+          // connection lost, or a commit refused because the document moved
+          // under it. Each run reads the document afresh, so a save replayed
+          // after a later one had committed merged its own value back over the
+          // later one. Measured against the emulators in Settings: the
+          // notifications switch turned off with no connection and on again
+          // three seconds later, the connection back two seconds after that,
+          // left users/{uid} holding notifications off under a switch reading
+          // "In-app notifications on.", three runs out of three, both saves
+          // having gone through, the second first. So did the first of two
+          // quick clicks whose commit was cut off in transit, three out of
+          // three, and the theme radios, dark then light, left dark stored
+          // under Light that way. A commit that is only slow does not do it:
+          // with the first click's commit held for thirty seconds, the second
+          // save's commit went out only once the first's had answered, two runs
+          // out of two for each control. The later save is the newer choice
+          // whatever order the two commit in, and should it fail, Settings
+          // shows what is stored then (putNotificationsBack and putThemeBack in
+          // settings.js). It costs no read and no write, and nothing is stored
+          // to keep count: two tabs are two pages, and between them the last
+          // commit wins, as before.
+          const later = fields.filter(function (field) { return newest[field] > turn; });
+          const own = later.length ? withoutFields(patch, later) : patch || {};
+          const merged = normalizeUser(deepMerge(base, own));
           merged.uid = String(uid);
+          // Never finished by a save that has found the document missing, on
+          // any attempt; see above.
+          if (builtAgain) merged.profileComplete = !!(stored && stored.profileComplete);
           if (!merged.createdAt) merged.createdAt = nowIso();
           merged.updatedAt = nowIso();
           tx.set(ref, merged);
@@ -3345,6 +3529,26 @@
     },
 
     async recordSwipe(fromUid, toUid, action) {
+      // Written only for an account that still exists. A device keeps its
+      // session for an account deleted on another one, and the rules let it
+      // create a swipe from itself (confirmAccount says why). A deck left
+      // open there stored one: measured against the emulators, a like
+      // pressed after the other device had deleted the account stored
+      // swipes/{uid}_{them} with neither users/{uid} nor discovery/{uid}
+      // beside it, while the deck stayed signed in and logged nothing. That
+      // is a like aimed at somebody from an account nobody can sign in as any
+      // more, which their who-liked-you count goes on counting, and nothing in
+      // the app removes it short of their deleting their own account. A pass
+      // and a super like were stored the same way. The deck reads users/{uid}
+      // before every swipe it writes: its budget check before a like or a super
+      // like, and before a pass the read that hands back the table its learning
+      // is built on (persistSwipe in dashboard.js). When that read found the
+      // document missing, the account is asked about here, as updateUser asks
+      // before it builds one: on 'gone' nothing is written and the session
+      // ends, and on 'unknown' nothing is written either, and the swipe can be
+      // tried again. A swipe after a read that found the document asks Firebase
+      // nothing, and costs what it did.
+      if (foundMissing[fromUid]) await confirmAccount(fromUid);
       const act = normalizeAction(action);
       const id = swipeId(fromUid, toUid);
       const ref = db().collection('swipes').doc(id);
@@ -4095,24 +4299,53 @@
         await matches.docs[i].ref.delete();
       }
 
-      // The public projection, then the private document — and in that order,
-      // with nothing swallowed between them.
+      // The public projection and the private document, in one batch, with
+      // nothing swallowed.
       //
       // discovery/{uid} is the half of an account other people read: display
       // name, photo, the profile fields the deck needs. It used to be deleted
       // inside a .catch that warned and carried on, so a rejected delete still
-      // reached the line below, removed the private document, and returned
-      // true. That is the worst outcome this function has: the person is told
-      // their account is gone, the document they could have retried from is
-      // the one that went, and what survives is the copy every signed-in user
-      // can read.
+      // went on to delete the private document, and returned true. That is
+      // the worst outcome this function has: the person is told their
+      // account is gone, the document they could have retried from is the
+      // one that went, and what survives is the copy every signed-in user can
+      // read.
       //
       // Failing here instead leaves the account whole and the error visible,
       // which is a state somebody can act on. store-tests/specs/07-deletion
       // proves the purge reaches everything; this makes a purge that could not
       // say so.
-      await db().collection('discovery').doc(uid).delete();
-      await db().collection('users').doc(uid).delete();
+      //
+      // One batch, because the two went one after the other, the projection
+      // first, and a save landing between them put the account back in other
+      // people's decks. Another device still signed in to the account saves
+      // through updateUser, which found users/{uid} still there, so asked
+      // Firebase nothing (confirmAccount), and wrote discovery/{uid} again
+      // from it, profileComplete and discoverable true; the second delete
+      // then took users/{uid} and left that projection with no account
+      // behind it. Measured against the emulators, as the account under the
+      // real rules, with the other device's save on a client of its own,
+      // started as the purge sent the projection's delete: 9 purges in 40
+      // left it, and another account's deck dealt it. Both devices there
+      // were @firebase/rules-unit-testing's clients, firebase 12.18,
+      // whichever SDK the store suite was pinned to. A batch deletes both or
+      // neither, so a save lands before it, and the batch deletes what the
+      // save wrote, or after it, and finds users/{uid} gone. Firebase
+      // answers that the account is live until Settings deletes the sign-in,
+      // which it does next, after a password prompt when the session is old, so
+      // a save in that gap builds both documents again, which nothing can
+      // delete once the sign-in has gone, and updateUser builds them
+      // incomplete, whatever the save sent and on every attempt, which no deck
+      // deals; a save that finishes a profile, landing in the same gap after
+      // one of those, still finishes it, and decks deal that (see there). Run
+      // the same way with the batch and updateUser as it is now, three times,
+      // all 120 Settings saves did that, and so did all 60 saves that finish a
+      // profile; no deck dealt any of them. The same two writes as before, in
+      // one round trip.
+      const last = db().batch();
+      last.delete(db().collection('discovery').doc(uid));
+      last.delete(db().collection('users').doc(uid));
+      await last.commit();
       return true;
     },
 
@@ -4824,6 +5057,9 @@
      * stands. The match check still runs on that action, so a mutual pair
      * whose match document is missing gets it then. When that check fails,
      * the rejection is marked `swipeStored` and carries the same two fields.
+     * In firebase mode, after a read that found the swiper's own users/{uid}
+     * missing, it writes nothing unless Firebase says the account still
+     * exists, and rejects unmarked; see the Firestore adapter's.
      * @param {string} fromUid swiper
      * @param {string} toUid swiped
      * @param {'like'|'pass'|'super'} action what they did
