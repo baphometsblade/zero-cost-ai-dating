@@ -1602,11 +1602,15 @@
       detailsBodyEl.appendChild(el('div', { class: 'stack stack-sm' }, rows));
     }
 
-    // Context that is not part of the score but is worth knowing.
+    // Context that is not part of the score but is worth knowing. The label
+    // is what they wrote, quoted in a sentence of ours, so it is set apart
+    // (ZC.util.isolate) and drawn in its own direction. With nothing around
+    // it, "תל אביב, Israel" took the sentence's left-to-right and read
+    // "Israel , תל אביב" from the right, where its reader starts.
     const facts = [];
     const where = distanceText(result);
     if (where) facts.push(where);
-    if (p.location && p.location.label) facts.push('Based in ' + p.location.label);
+    if (p.location && p.location.label) facts.push('Based in ' + ZC.util.isolate(p.location.label));
     const seen = activeText(doc);
     if (seen) facts.push(seen);
     if (facts.length) detailsBodyEl.appendChild(el('p', { class: 'text-muted', text: facts.join(' · ') }));
