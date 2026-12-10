@@ -2073,6 +2073,122 @@ module.exports = {
         await remover.context.close();
       }
 
+      /* ---- the save that finishes a profile, before the sign-in goes ---- */
+
+      // Settings deletes an account's data and then its sign-in, which waits
+      // on a password prompt when the session is old, and Firebase answers
+      // that the account is live until it goes. A device part-way through
+      // onboarding that presses Start matching in that gap builds the two
+      // documents again, and updateUser builds them incomplete, which no deck
+      // deals, so the deck sends the page back to onboarding. The SDK runs
+      // the save again when its commit is lost, and when the commit had
+      // landed and only its answer was lost, the second attempt found those
+      // incomplete documents, asked again, was told live, and finished them.
+      // Measured here before updateUser kept the flag across attempts: the
+      // page sent a second commit and went on to the deck, both documents
+      // said profileComplete true, and another account's deck dealt the
+      // account. One device runs the shipped purge and keeps its sign-in,
+      // which is that gap; the other presses Start matching once, its first
+      // documents:commit let through to the emulator and then cut off as a
+      // dropped connection, so the commit lands and its answer does not. Then
+      // a finished account's deck is dealt. Sessions of their own, with
+      // accounts of their own.
+      const gapSignUp = async function (email) {
+        const made = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+          { email: email, password: password, returnSecureToken: true });
+        return made.body && made.body.localId;
+      };
+      const gapEmail = 'e2e-gap-' + Date.now() + '@example.com';
+      const gapUid = await gapSignUp(gapEmail);
+      const gapViewerEmail = 'e2e-gap-viewer-' + Date.now() + '@example.com';
+      const gapViewer = { uid: await gapSignUp(gapViewerEmail), name: 'Vera Viewer', age: 34, gender: 'man' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + gapViewer.uid, { fields: encodeFields(discoveryDoc(gapViewer)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + gapViewer.uid,
+        { fields: encodeFields(Object.assign(userDoc(gapViewer), { email: gapViewerEmail })) });
+      const onboarding = await device();
+      const purging = await device();
+      const viewing = await device();
+      try {
+        const signInAs = async function (session, email, next) {
+          await session.page.goto(base + '/auth.html' + (next ? '?next=' + encodeURIComponent(next) : ''), { waitUntil: 'domcontentloaded' });
+          await session.page.waitForSelector('#auth-form');
+          await session.page.fill('#input-email', email);
+          await session.page.fill('#input-password', password);
+          await session.page.click('#submit-btn');
+        };
+        // Signing in creates users/{uid}, not complete, and opens onboarding.
+        await signInAs(onboarding, gapEmail);
+        await onboarding.page.waitForURL(h.pageUrl('profile'));
+        await onboarding.page.waitForSelector('#profile-main:not(.hidden)');
+        await onboarding.page.fill('#input-name', 'Bea Elsewhere');
+        await onboarding.page.fill('#input-birthdate', '1995-02-19');
+        await onboarding.page.selectOption('#input-gender', 'woman');
+        await onboarding.page.fill('#input-bio', 'Finished on the other device.');
+        await signInAs(purging, gapEmail);
+        await purging.page.waitForURL(h.pageUrl('profile'));
+        const purged = await purging.page.evaluate(function () {
+          return window.ZC.auth.ready.then(function () {
+            return window.ZC.store.deleteAccountData(window.ZC.auth.current.uid);
+          }).then(function (done) { return done; }, function (err) { return String(err && (err.code || err.message)); });
+        });
+        const purgedLeft = { users: !!(await readDoc('users/' + gapUid)), discovery: !!(await readDoc('discovery/' + gapUid)) };
+        const commits = [];
+        const answerLost = async function (route) {
+          if (commits.length) {
+            commits.push('sent');
+            return route.fallback();
+          }
+          const answer = await route.fetch();
+          commits.push('applied ' + answer.status() + ', answer lost');
+          return route.abort('internetdisconnected');
+        };
+        onboarding.expectConsoleError(/net::ERR_INTERNET_DISCONNECTED/);
+        await onboarding.page.route(COMMIT, answerLost);
+        let toDeck = false;
+        try {
+          const leaving = onboarding.page.waitForURL(h.pageUrl('dashboard'))
+            .then(function () { return true; }, function () { return false; });
+          await onboarding.page.click('#start-btn');
+          // The page leaves for the deck once the save has settled.
+          toDeck = await leaving;
+        } finally {
+          await onboarding.page.unroute(COMMIT, answerLost);
+          onboarding.expectConsoleError(null);
+        }
+        // The deck sends a profile that is not complete back to onboarding,
+        // and keeps one that is.
+        const sentBack = toDeck && await onboarding.page.waitForURL(h.pageUrl('profile'))
+          .then(function () { return true; }, function () { return false; });
+        if (sentBack) await onboarding.page.waitForSelector('#profile-main:not(.hidden)');
+        const gapAt = onboarding.page.url().replace(base, '');
+        const gapLeft = { users: await readDoc('users/' + gapUid), discovery: await readDoc('discovery/' + gapUid) };
+        await signInAs(viewing, gapViewerEmail, '/dashboard.html');
+        await viewing.page.waitForURL(h.pageUrl('dashboard'));
+        const gapDealt = await viewing.page.evaluate(function (uid) {
+          return window.ZC.auth.ready.then(function () {
+            return window.ZC.store.listCandidates(window.ZC.auth.current.uid, { limit: 60 });
+          }).then(function (deck) {
+            return deck.some(function (card) { return card.uid === uid; });
+          }, function (err) { return String(err && (err.code || err.message)); });
+        }, gapUid);
+        const completeOf = function (doc) { return doc ? doc.profileComplete : 'none'; };
+        const logged = onboarding.errors.concat(purging.errors, viewing.errors);
+        t.check('one Start matching press between a deletion and its sign-in going, its commit landing with the answer lost, puts the account in no deck: the page is sent back to onboarding, both documents incomplete',
+          purged === true && !purgedLeft.users && !purgedLeft.discovery &&
+            commits.length === 2 && /^applied 200,/.test(commits[0]) && toDeck && sentBack &&
+            !!gapLeft.users && gapLeft.users.profileComplete === false &&
+            !!gapLeft.users.profile && gapLeft.users.profile.bio === 'Finished on the other device.' &&
+            !!gapLeft.discovery && gapLeft.discovery.profileComplete === false && gapDealt === false &&
+            logged.length === 0,
+          'commits ' + JSON.stringify(commits) + '; at ' + gapAt + '; complete: users ' + completeOf(gapLeft.users) +
+            ', discovery ' + completeOf(gapLeft.discovery) + '; dealt ' + gapDealt + '; purged ' + JSON.stringify(purged) +
+            ', left ' + JSON.stringify(purgedLeft) + '; logged ' + (logged.slice(0, 2).join(' | ') || 'nothing'));
+      } finally {
+        await viewing.context.close();
+        await purging.context.close();
+        await onboarding.context.close();
+      }
+
       /* ---- deleting the account with no connection ---- */
 
       // The purge is a walk of queries, each one's documents deleted before the

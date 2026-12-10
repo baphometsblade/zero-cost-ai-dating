@@ -825,7 +825,9 @@ module.exports = {
     // from inside the callback, as 22-replayed-save makes, stands for a commit
     // that never landed: the runner throws that attempt's writes away. These
     // clients are @firebase/rules-unit-testing's copy of the SDK, NODE_PATH's
-    // firebase 12, whichever SDK the suite is pinned to.
+    // firebase 12, whichever SDK the suite is pinned to, and
+    // e2e/specs/10-firebase.e2e.js loses the same answer in a browser, on the
+    // pages' own.
     const deleteAsItself = async function (uid, over) {
       await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
         await k.fs.setDoc(k.fs.doc(rdb(c), 'users', uid), k.h.userDoc(uid, over));
