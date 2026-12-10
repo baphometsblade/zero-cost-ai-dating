@@ -1616,11 +1616,13 @@
     height: calc(100dvh - var(--nav-h) - 1px - var(--space-5));
   }
 
+  /* The heading gives up its bottom padding inside a .stack-lg (style.css),
+     so this gap is what keeps the panes the same 16px below it. */
   .page-fill > .stack-lg {
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
-    gap: 0;
+    gap: var(--space-4);
     min-height: 0;
   }
 
