@@ -642,6 +642,17 @@ test('(e) every page has lang, title, viewport and description', function () {
    (f) The service worker's CORE precache list matches the shipped assets
    ------------------------------------------------------------------------ */
 
+// Files no page of the app ever asks for: only a link-preview crawler or a
+// search engine reads them. Precaching them would make every visitor who
+// installs the worker download them for nothing (the share image alone is
+// ~140 KB, more than every portrait together), so they are the one named
+// exception to "everything Hosting deploys", and CORE must not list them.
+const CRAWLER_ONLY = {
+  'img/og-image.png': 'the link-preview image, read by crawlers through og:image',
+  'robots.txt': 'read by crawlers only',
+  'sitemap.xml': 'read by crawlers only'
+};
+
 test('(f) sw.js CORE precache list matches the shipped assets', function () {
   const swPath = path.join(PUBLIC_DIR, 'sw.js');
   assert.ok(fs.existsSync(swPath), 'public/sw.js is missing');
@@ -682,6 +693,7 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
       if (name.charAt(0) === '.' || name === 'node_modules' || /\.test\.js$/.test(name)) return;
       if (fs.statSync(path.join(PUBLIC_DIR, rel)).isDirectory()) { walk(rel); return; }
       if (rel === 'sw.js') return;
+      if (Object.prototype.hasOwnProperty.call(CRAWLER_ONLY, rel)) return;
       expected.push(rel);
     });
   })('');
@@ -691,6 +703,14 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
   expected.forEach(function (rel) {
     if (listed.indexOf(rel) === -1) {
       problems.push('public/' + rel + ' is not in sw.js CORE — it will not be available offline');
+    }
+  });
+  Object.keys(CRAWLER_ONLY).forEach(function (rel) {
+    if (!fs.existsSync(path.join(PUBLIC_DIR, rel))) {
+      problems.push('CRAWLER_ONLY names "' + rel + '", which is not in public/ any more: drop it from the list');
+    }
+    if (listed.indexOf(rel) !== -1) {
+      problems.push('sw.js CORE lists "' + rel + '" (' + CRAWLER_ONLY[rel] + '): every install would download it for nothing');
     }
   });
 
