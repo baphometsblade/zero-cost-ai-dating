@@ -32,10 +32,11 @@
    real rules do — the second with a pass its author makes while the purge is
    running. The third takes the connection away for one of the purge's reads,
    which must stop the purge there rather than let it finish past what that
-   read could not see. The last three sections are what another device still
+   read could not see. The last four sections are what another device still
    signed in to the account can do around a purge: a save after it, which must
    not build it again; one landing while it deletes the account's two
-   documents, which must not leave the account in other people's decks; and a
+   documents, which must not leave the account in other people's decks, nor
+   may the save that finishes a profile, nor that page's next save; and a
    swipe from a deck left open there, which must not be stored.
    ========================================================================== */
 'use strict';
@@ -559,11 +560,12 @@ module.exports = {
       'save ' + k.show(liveSave) + '; left ' + k.show(afterLive));
 
     // Asking is an Auth call, so it is made only when there is nothing to save
-    // into: told the account is gone, a save into the document that is there
-    // never hears it.
+    // into, or when the save would finish the profile (below): told the
+    // account is gone, a Settings save into the document that is there never
+    // hears it.
     const askedBefore = asked.length;
     const storedSave = await saveAnswered('gone', true);
-    t.check('and a save into a document that is there asks Firebase nothing',
+    t.check('and a Settings save into a document that is there asks Firebase nothing',
       askedBefore === 3 && asked.every(function (uid) { return uid === ghost; }) &&
         storedSave === 'saved' && asked.length === askedBefore,
       'asked about ' + k.show(asked) + ' over four saves; the last ' + k.show(storedSave));
@@ -597,6 +599,19 @@ module.exports = {
         k.ctx.ZC.firebase.db = real;
         k.ctx.drainWarnings();
       }
+    };
+    // What is left of an account's two documents: whether each says it is
+    // complete, and two of the fields a save can carry.
+    const leftOf = async function (uid) {
+      const out = {};
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        for (const kept of ['users', 'discovery']) {
+          const snap = await k.fs.getDoc(k.fs.doc(rdb(c), kept, uid));
+          const data = snap.exists() ? snap.data() : null;
+          out[kept] = data ? { profileComplete: data.profileComplete, bio: data.profile.bio, age: data.profile.age } : false;
+        }
+      });
+      return out;
     };
     // The purging device's database, which hands each write to `hold` with
     // the documents it deletes, before it is sent and once it has been
@@ -647,11 +662,13 @@ module.exports = {
       });
     };
     // One purge, with the other device's save held to `when` ('before' or
-    // 'after') the write that deletes `name`/{uid}.
-    const midway = async function (leaver, when, name) {
+    // 'after') the write that deletes `name`/{uid}: a Settings save unless
+    // `patch` is another, into an account stored complete unless `over`
+    // says otherwise.
+    const midway = async function (leaver, when, name, patch, over) {
       await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
-        await k.fs.setDoc(k.fs.doc(rdb(c), 'users', leaver), k.h.userDoc(leaver));
-        await k.fs.setDoc(k.fs.doc(rdb(c), 'discovery', leaver), k.h.discoveryDoc(leaver));
+        await k.fs.setDoc(k.fs.doc(rdb(c), 'users', leaver), k.h.userDoc(leaver, over));
+        await k.fs.setDoc(k.fs.doc(rdb(c), 'discovery', leaver), k.h.discoveryDoc(leaver, over));
       });
       const out = { dealtBefore: await dealt(leaver), saved: null, asked: 0 };
       const email = leaver + '@example.com';
@@ -663,7 +680,7 @@ module.exports = {
         if (out.saved !== null || at !== when || paths.indexOf(name + '/' + leaver) === -1) return;
         k.ctx.ZC.firebase.db = k.rulesEnv.authenticatedContext(leaver, { email: email }).firestore();
         try {
-          out.saved = await k.store.updateUser(leaver, { preferences: { notifications: false } }).then(
+          out.saved = await k.store.updateUser(leaver, patch || { preferences: { notifications: false } }).then(
             function () { return 'saved'; },
             function (err) { return (err && err.code) || String(err); });
         } finally {
@@ -680,13 +697,7 @@ module.exports = {
         k.ctx.ZC.auth = priorAuth;
         k.ctx.drainWarnings();
       }
-      out.left = {};
-      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
-        for (const kept of ['users', 'discovery']) {
-          const snap = await k.fs.getDoc(k.fs.doc(rdb(c), kept, leaver));
-          out.left[kept] = snap.exists() ? { profileComplete: snap.data().profileComplete } : false;
-        }
-      });
+      out.left = await leftOf(leaver);
       out.dealtAfter = await dealt(leaver);
       return out;
     };
@@ -710,6 +721,88 @@ module.exports = {
       !savedBefore.left.users && !savedBefore.left.discovery && savedBefore.asked === 0 && savedAfter.asked === 1,
       'before: asked ' + savedBefore.asked + ', left ' + k.show(savedBefore.left) +
         '; after: asked ' + savedAfter.asked + ', left ' + k.show(savedAfter.left));
+
+    /* ---- nor does the save that finishes a profile ---------------------- */
+
+    // Those were Settings saves. profile.js sends profileComplete true with
+    // the save that finishes a profile, from an editor whose document was not
+    // complete: onboarding, or an editor opened before the profile was
+    // finished elsewhere. Settings deletes an account whatever its profile
+    // says, so one part-way through onboarding on another device can be
+    // deleted under it, and Settings deletes the sign-in after a password
+    // prompt when the session is old, so the window after the batch lasts as
+    // long as the person takes. Landing there, that save built both documents
+    // again complete, and the deck dealt them, the account that had never
+    // finished its profile among them. What a save builds again keeps all it
+    // sent but the flag now. Each is held just after the batch, with Firebase
+    // answering live, as the account under the real rules.
+    const finishingBio = 'Finished on the other device.';
+    const finishing = {
+      displayName: 'Finished Elsewhere',
+      profileComplete: true,
+      profile: {
+        birthdate: '1995-02-19', age: 31, gender: 'woman', pronouns: 'she/her', bio: finishingBio,
+        interests: ['hiking', 'coffee'],
+        personality: { openness: 70, conscientiousness: 60, extraversion: 50, agreeableness: 65, stability: 55 },
+        location: { label: 'Portland, OR', lat: 45.52, lng: -122.68 }
+      }
+    };
+    const finishedOnce = await midway('purge-finished-after', 'after', 'discovery', finishing);
+    const finishedNever = await midway('purge-unfinished-after', 'after', 'discovery', finishing, { profileComplete: false });
+    t.check('nor does the save that finishes a profile, landing just after the batch for an account that had finished it or never had: it builds both again with all it sent but the flag',
+      [finishedOnce, finishedNever].every(function (run) {
+        return run.outcome === true && run.saved === 'saved' && run.asked === 1 && run.dealtAfter === false &&
+          !!run.left.users && run.left.users.profileComplete === false && run.left.users.bio === finishingBio &&
+          !!run.left.discovery && run.left.discovery.profileComplete === false && run.left.discovery.age === 31;
+      }) && finishedOnce.dealtBefore === true && finishedNever.dealtBefore === false,
+      'had finished it: ' + k.show(finishedOnce) + '; never had: ' + k.show(finishedNever));
+
+    // The page that sent it holds the incomplete document it got back, so its
+    // next save sends the flag again, and a save that would finish a document
+    // that is there asks first. Once Settings has deleted the sign-in,
+    // Firebase answers that the account is gone; that page's session still
+    // writes for up to an hour. The counterweight is an account onboarding as
+    // usual, its documents there and not complete, with Firebase answering
+    // live.
+    const finishInto = async function (uid, answer) {
+      const out = { asked: 0 };
+      k.ctx.ZC.auth = {
+        current: { uid: uid, email: uid + '@example.com', displayName: 'Finishing' },
+        accountState: async function () { out.asked += 1; return answer; }
+      };
+      try {
+        k.ctx.ZC.firebase.db = k.rulesEnv.authenticatedContext(uid, { email: uid + '@example.com' }).firestore();
+        out.saved = await k.store.updateUser(uid, finishing).then(
+          function () { return 'saved'; },
+          function (err) { return (err && err.code) || String(err); });
+      } finally {
+        k.ctx.ZC.firebase.db = real;
+        k.ctx.ZC.auth = priorAuth;
+        k.ctx.drainWarnings();
+      }
+      out.left = await leftOf(uid);
+      out.dealt = await dealt(uid);
+      return out;
+    };
+    const finishedAgain = await finishInto('purge-unfinished-after', 'gone');
+    t.check('and the page that sent it, finishing it again once the sign-in has gone, is refused, the account still in no deck',
+      finishedAgain.saved === 'zc/account-gone' && finishedAgain.asked === 1 && finishedAgain.dealt === false &&
+        !!finishedAgain.left.users && finishedAgain.left.users.profileComplete === false &&
+        !!finishedAgain.left.discovery && finishedAgain.left.discovery.profileComplete === false,
+      k.show(finishedAgain));
+
+    const onboarding = 'purge-onboarding';
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const fresh = { profileComplete: false, lastActiveAt: new Date().toISOString() };
+      await k.fs.setDoc(k.fs.doc(rdb(c), 'users', onboarding), k.h.userDoc(onboarding, fresh));
+      await k.fs.setDoc(k.fs.doc(rdb(c), 'discovery', onboarding), k.h.discoveryDoc(onboarding, fresh));
+    });
+    const onboardingBefore = await dealt(onboarding);
+    const onboarded = await finishInto(onboarding, 'live');
+    t.check('while a live account finishing its profile in the documents it has asks Firebase once, and the deck deals it',
+      onboardingBefore === false && onboarded.saved === 'saved' && onboarded.asked === 1 && onboarded.dealt === true &&
+        !!onboarded.left.users && onboarded.left.users.profileComplete === true,
+      'dealt before ' + onboardingBefore + '; ' + k.show(onboarded));
 
     /* ---- nor does a swipe from a deck left open there ------------------- */
 
