@@ -277,10 +277,15 @@
   }
 
   /**
-   * The fields a patch writes, as dot-paths, the way deepMerge writes them: a
-   * plain object is merged key by key, so its keys are fields of their own,
-   * and anything else is written whole, an object at an ATOMIC_PATHS path
-   * included. `undefined` writes nothing.
+   * The fields a patch writes, as dot-paths: a plain object's keys are fields
+   * of their own, as deepMerge merges them into a stored object, and anything
+   * else is written whole, an object at an ATOMIC_PATHS path included.
+   * `undefined` writes nothing. deepMerge also writes an object whole over a
+   * stored null, and a path one save writes whole and another writes key by
+   * key is not one field here: measured against the emulator, a location
+   * saved as an object and replayed after a later save of null put the object
+   * back, and null replayed after a later object put null back. Only the
+   * profile page saves a location, and it sends one save at a time.
    * @param {Object} patch changes to apply
    * @param {string} [path] dot-path of `patch` within the document root
    * @returns {string[]} the dot-paths
@@ -3093,8 +3098,8 @@
   /**
    * The newest of this page's saves to write each field of each account,
    * `newestSaves[uid][field]`, by the number updateUser gives a save as it
-   * starts (`userSaves` counts them). Per page load, like everything else in
-   * this file: a save from another tab or device is not in it.
+   * starts (`userSaves` counts them). Kept in memory for this page load only:
+   * a save from another tab or device is not in it.
    */
   const newestSaves = Object.create(null);
   let userSaves = 0;
@@ -3267,29 +3272,30 @@
           // what it saved filled in.
           if (!stored || (finishing && !builtAgain && !stored.profileComplete)) await confirmAccount(uid);
           const base = stored || missingUserBase(uid);
-          // A field that a later save from this page writes as well is left
-          // as stored here, for that save to write. The SDK runs this callback
-          // again, after a backoff of a second or so, when an attempt fails in
-          // a way it retries: the connection lost, or a commit refused because
-          // the document moved under it. Each run reads the document afresh,
-          // so a save replayed after a later one had committed merged its own
-          // value back over the later one. Measured against the emulators in
-          // Settings: the notifications switch turned off with no connection
-          // and on again three seconds later, the connection back two seconds
-          // after that, left users/{uid} holding notifications off under a
-          // switch reading "In-app notifications on.", three runs out of
-          // three, both saves having gone through, the second first. So did
-          // the first of two quick clicks whose commit was cut off in transit,
-          // three out of three, and the theme radios, dark then light, left
-          // dark stored under Light that way. A commit that is only slow does
-          // not do it: with the first click's commit held for thirty seconds,
-          // the second save's commit went out only once the first's had
-          // answered, two runs out of two for each control. The later save is
-          // the newer choice whatever order the two commit in, and should it
-          // fail, the page shows what is stored then (putNotificationsBack and
-          // putThemeBack in settings.js). It costs no read and no write, and
-          // nothing is stored to keep count: two tabs are two pages, and
-          // between them the last commit wins, as before.
+          // A field that a later save from this page writes as well, named as
+          // patchFields names fields, is left as stored here, for that save to
+          // write. The SDK runs this callback again, after a backoff of a
+          // second or so, when an attempt fails in a way it retries: the
+          // connection lost, or a commit refused because the document moved
+          // under it. Each run reads the document afresh, so a save replayed
+          // after a later one had committed merged its own value back over the
+          // later one. Measured against the emulators in Settings: the
+          // notifications switch turned off with no connection and on again
+          // three seconds later, the connection back two seconds after that,
+          // left users/{uid} holding notifications off under a switch reading
+          // "In-app notifications on.", three runs out of three, both saves
+          // having gone through, the second first. So did the first of two
+          // quick clicks whose commit was cut off in transit, three out of
+          // three, and the theme radios, dark then light, left dark stored
+          // under Light that way. A commit that is only slow does not do it:
+          // with the first click's commit held for thirty seconds, the second
+          // save's commit went out only once the first's had answered, two runs
+          // out of two for each control. The later save is the newer choice
+          // whatever order the two commit in, and should it fail, Settings
+          // shows what is stored then (putNotificationsBack and putThemeBack in
+          // settings.js). It costs no read and no write, and nothing is stored
+          // to keep count: two tabs are two pages, and between them the last
+          // commit wins, as before.
           const later = fields.filter(function (field) { return newest[field] > turn; });
           const own = later.length ? withoutFields(patch, later) : patch || {};
           const merged = normalizeUser(deepMerge(base, own));

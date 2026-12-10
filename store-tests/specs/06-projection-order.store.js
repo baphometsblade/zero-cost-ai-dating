@@ -118,6 +118,10 @@ module.exports = {
     // the name to the saves this page started after it (see updateUser and
     // specs/22-replayed-save), so the twentieth name is the one stored; the
     // twenty still race, each writing both documents from what it read.
+    // Between them they now publish two names, not twenty: in one run of the
+    // same twenty saves, twelve handed back the fixture's name and eight
+    // "Name 20", so an inversion between two saves that read the same name
+    // would not show here.
     const names = [];
     const saves = [];
     for (let i = 1; i <= N; i++) {

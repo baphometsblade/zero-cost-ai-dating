@@ -148,7 +148,10 @@ module.exports = {
 
     // A theme picked and the notifications switch flipped straight after, the
     // theme's commit lost: the replay is still the only save that writes the
-    // theme, so the theme has to land with it.
+    // theme, so the theme has to land with it. This check passes on dabb5c1 as
+    // well: it is here for a fix that leaves out more than a later save
+    // writes, and with every field of a save left out once any later save
+    // started, the theme stayed at system.
     const both = 'replay-both';
     await k.admin.set('users', both, k.h.userDoc(both));
 
