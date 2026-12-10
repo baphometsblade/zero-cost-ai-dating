@@ -1366,7 +1366,8 @@
    * @param {Object} candidateDoc the swiped UserDoc
    * @param {'like'|'pass'|'super'} action what happened
    * @param {Object|null} [stored] the table as stored, read after this
-   *   swipe's count; the copy in memory stands in when it could not be read
+   *   swipe's count, or for a pass before its write; the copy in memory
+   *   stands in when it could not be read
    * @returns {Promise<void>} settles when the save has landed, or given up
    */
   function persistLearning(candidateDoc, action, stored) {

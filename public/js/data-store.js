@@ -3105,10 +3105,12 @@
   let userSaves = 0;
 
   /**
-   * Whether this page's last read of each account's users/{uid} found it
-   * missing, by uid. `getUser` notes every read, the deck's budget reads among
-   * them (`canSpend` and `canSpendAll`), and recordSwipe asks Firebase about
-   * an account noted missing before it writes a swipe for it; see there.
+   * Whether this page's last `getUser` read of each account's users/{uid}
+   * found it missing, by uid. `getUser` notes every read it makes, the deck's
+   * budget reads among them (`canSpend` and `canSpendAll`); the reads inside
+   * updateUser's and bumpUsage's transactions are not noted. recordSwipe asks
+   * Firebase about an account noted missing before it writes a swipe for it;
+   * see there.
    */
   const foundMissing = Object.create(null);
 
@@ -3528,17 +3530,17 @@
       // swipes/{uid}_{them} with neither users/{uid} nor discovery/{uid}
       // beside it, while the deck stayed signed in and logged nothing. That
       // is a like aimed at somebody from an account nobody can sign in as any
-      // more, which their who-liked-you count goes on counting, and no session
-      // of the app can delete it. A pass and a super like were stored the same
-      // way. The deck reads users/{uid} before every swipe it writes: its
-      // budget check before a like or a super like, and before a pass the
-      // read that hands back the table its learning is built on (persistSwipe
-      // in dashboard.js). When that read found the document missing, the
-      // account is asked about here, as updateUser asks before it builds one:
-      // on 'gone' nothing is written and the session ends, and on 'unknown'
-      // nothing is written either, and the swipe can be tried again. A swipe
-      // after a read that found the document asks Firebase nothing, and costs
-      // what it did.
+      // more, which their who-liked-you count goes on counting, and nothing in
+      // the app removes it short of their deleting their own account. A pass
+      // and a super like were stored the same way. The deck reads users/{uid}
+      // before every swipe it writes: its budget check before a like or a super
+      // like, and before a pass the read that hands back the table its learning
+      // is built on (persistSwipe in dashboard.js). When that read found the
+      // document missing, the account is asked about here, as updateUser asks
+      // before it builds one: on 'gone' nothing is written and the session
+      // ends, and on 'unknown' nothing is written either, and the swipe can be
+      // tried again. A swipe after a read that found the document asks Firebase
+      // nothing, and costs what it did.
       if (foundMissing[fromUid]) await confirmAccount(fromUid);
       const act = normalizeAction(action);
       const id = swipeId(fromUid, toUid);
