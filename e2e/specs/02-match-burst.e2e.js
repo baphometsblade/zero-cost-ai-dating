@@ -260,7 +260,8 @@ module.exports = {
     // top, the button is clicked, and once the overlay is up the second click
     // of the double-click is sent where the first was, with its count of 2,
     // as the browser counts a second click that comes that soon. Then "Keep
-    // swiping" is pressed once.
+    // swiping" is pressed once, after the half second within which a press is
+    // still the rest of the double-click (h.waitOutRun), as a person's is.
     const doubled = await (async function () {
       const s = await h.openSession(page.context().browser(), ctx.viewport);
       const p = s.page;
@@ -282,6 +283,7 @@ module.exports = {
           await p.mouse.down({ clickCount: 2 });
           await p.mouse.up({ clickCount: 2 });
           seen.after = await overlayNow();
+          await h.waitOutRun(p);
           if (seen.after.burst) await p.locator('.match-burst button', { hasText: 'Keep swiping' }).click();
           seen.pressed = await overlayNow();
         }
@@ -302,5 +304,74 @@ module.exports = {
         (doubled.errors.length ? doubled.errors.length + ' error(s); ' : '') +
         JSON.stringify({ liker: twice.liker || null, afterTheDoubleClick: twice.after || null, afterAPress: twice.pressed || null }) +
         (doubled.errors.length ? ' | ' + doubled.errors[0] : ''));
+
+    // Nor do four quick presses on it go further, counted 1, 2, 3 and 1 as
+    // Chromium counts four quick taps, starting again at 1 after 3. Four taps
+    // at 390x844 with touch on closed the overlay with the fourth, on "Keep
+    // swiping", and the same counts sent with the mouse closed it at both
+    // sizes, on the surround at 1280x800. So, in a session of its own with a
+    // liker brought to the top, the button is clicked, and once the overlay
+    // is up and has finished popping in, the other three presses are sent
+    // where the first was, 100 ms apart (h.pressRun): on "Keep swiping" at
+    // 390x844 and on the surround at 1280x800, where they land on the overlay
+    // at rest. Sent sooner, they landed on whatever it held there part way
+    // in. The overlay has to be the one the first press raised: with the
+    // clicks of the presses let go not stopped, the second closed it at
+    // 390x844, and the third landed on the Like button and raised another,
+    // for the next liker. Then, after the half second, "Keep swiping" is
+    // pressed once.
+    const fourTimes = await (async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      const seen = {};
+      const overlayNow = function () {
+        return p.evaluate(function () {
+          const burst = document.querySelector('.match-burst');
+          return {
+            burst: !!burst,
+            same: !!burst && burst === window.__zcFirstBurst,
+            focusInBurst: !!burst && burst.contains(document.activeElement)
+          };
+        });
+      };
+      try {
+        await h.signIn(p, ctx.base);
+        seen.liker = await likerOnTop(p, h);
+        if (seen.liker) {
+          await p.locator('#btn-like').scrollIntoViewIfNeeded();
+          const box = await p.locator('#btn-like').boundingBox();
+          const at = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+          await p.mouse.click(at.x, at.y);
+          await p.waitForSelector('.match-burst', { timeout: 5000 });
+          await p.waitForFunction(function () {
+            const burst = document.querySelector('.match-burst');
+            window.__zcFirstBurst = burst;
+            return !!burst && burst.getAnimations({ subtree: true }).every(function (animation) {
+              return animation.playState === 'finished';
+            });
+          }, null, { timeout: 5000 });
+          await h.pressRun(p, at, [2, 3, 1]);
+          seen.after = await overlayNow();
+          await h.waitOutRun(p);
+          if (seen.after.burst) await p.locator('.match-burst button', { hasText: 'Keep swiping' }).click();
+          seen.pressed = await overlayNow();
+        }
+      } catch (err) {
+        // Said by the check below.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return { seen: seen, errors: s.errors.slice() };
+    })();
+    const four = fourTimes.seen;
+    t.check('four quick presses on the Like button with a liker on top, counted 1, 2, 3 and 1 as Chromium counts quick taps, raise the match overlay and go no further: it stays up with the focus in it, and a press on Keep swiping then closes it',
+      !four.error && fourTimes.errors.length === 0 && !!four.liker &&
+        !!four.after && four.after.burst && four.after.same && four.after.focusInBurst &&
+        !!four.pressed && !four.pressed.burst,
+      (four.error ? four.error + '; ' : '') +
+        (fourTimes.errors.length ? fourTimes.errors.length + ' error(s); ' : '') +
+        JSON.stringify({ liker: four.liker || null, afterTheFourPresses: four.after || null, afterAPress: four.pressed || null }) +
+        (fourTimes.errors.length ? ' | ' + fourTimes.errors[0] : ''));
   }
 };
