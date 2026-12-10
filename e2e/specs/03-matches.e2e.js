@@ -375,9 +375,9 @@ module.exports = {
     //
     // That first word is also all the new-matches strip shows under a new
     // match's face, and all "Who liked you" shows under a liker's on Premium,
-    // each in a span with no direction of its own, and both drew "נ." with
-    // its period first. The second person is in the strip until their match
-    // ends, as nobody has written to them. A third is liked back as
+    // each in a span that had no direction of its own, and both drew "נ."
+    // with its period first. The second person is in the strip until their
+    // match ends, as nobody has written to them. A third is liked back as
     // "J. Smith", whose "J." is read from the left, so a span set right to
     // left fails as well. The account goes on Premium, and two more people
     // who liked it are left waiting under the same two names, for the

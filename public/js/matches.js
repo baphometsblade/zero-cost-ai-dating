@@ -859,7 +859,9 @@
    * names and the bios on the cards (here, in dashboard.js and in the profile
    * preview) and in the deck's "Why this card, in full" (dashboard.js), are
    * given their own direction with dir="auto" as well, and so are a list
-   * row's name and preview (buildRow). A bio keeps its line breaks and each
+   * row's name and preview (buildRow) and the first word under a face in
+   * the new-matches strip and in "Who liked you" (buildNewMatch,
+   * likerStrip). A bio keeps its line breaks and each
    * of its lines takes its own direction, as a bubble's do (.swipe-bio and
    * .details-bio in css/components.css); a name has no line breaks, so one
    * direction serves the whole of it. A line of ours that quotes a name, in
