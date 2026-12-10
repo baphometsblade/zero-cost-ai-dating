@@ -156,12 +156,13 @@ because this server did not redirect.
 
 A press that answers a dialog soon after another press waits out the half second first,
 with `harness.waitOutRun(page)`, when it lands where that press did or follows a press the
-dialog let go: `ZC.ui.modal` and the match burst take it for the rest of a double-click,
-or of a longer run, and let it go (`leftOverPresses` in `public/js/utils.js`). Playwright counts each click it
-makes 1, where a browser counts a person's second click that soon 2, so the presses in
-`specs/05-reports.e2e.js` on an offer's "Block and unmatch" and then on its confirmation's,
-which opens where the offer's was at 390x844, went through only while the count alone told
-a run. A run counted as a browser counts it is made with `harness.pressRun`.
+dialog let go: `ZC.ui.modal` and the match burst take it for the rest of a double-click, or
+of a longer run, and let it go (`leftOverPresses` in `public/js/utils.js`). Playwright
+counts each click it makes 1, where a browser counts a person's second click that soon 2,
+so the presses in `specs/05-reports.e2e.js` on an offer's "Block and unmatch" and then on
+its confirmation's, which opens where the offer's was at 390x844, went through only while
+the count alone told a run. A run counted as a browser counts it is made with
+`harness.pressRun`.
 
 Two things are load-bearing about the naming. Specs are `*.e2e.js` and live outside
 `tests/`, because `npm test` is `node --test` from the repo root and anything it discovers
