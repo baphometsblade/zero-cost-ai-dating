@@ -975,6 +975,40 @@ module.exports = {
           for (let i = 0; i < 3 && await p.locator('.modal-backdrop').count(); i += 1) await p.keyboard.press('Escape');
         }
         seen.stored = await stored();
+        // Last, a fresh Enter on the first opener, pressed and let go, which
+        // has to do what a press does: put the opener in the box over the
+        // reply, with the focus in the box, sending nothing. The rounds above
+        // hold only that the repeats are swallowed, and a guard that swallowed
+        // every Enter on an opener passed them, leaving the box as it was.
+        try {
+          await p.locator('#chat-log .icebreaker').first().focus();
+          const fresh = {};
+          fresh.line = await p.evaluate(function () {
+            const active = document.activeElement;
+            return active && active.className === 'icebreaker' ? active.textContent.trim() : null;
+          });
+          const errorsBefore = s.errors.length;
+          await p.evaluate(function () {
+            window.__zcSends = 0;
+            window.__zcRepeats = [];
+          });
+          await p.keyboard.press('Enter');
+          await p.evaluate(twoFrames);
+          fresh.after = await p.evaluate(function () {
+            const active = document.activeElement;
+            return {
+              box: document.getElementById('chat-input').value,
+              focus: active ? active.id || active.className || active.tagName : null,
+              sends: window.__zcSends,
+              repeats: window.__zcRepeats.slice()
+            };
+          });
+          fresh.errors = s.errors.length - errorsBefore;
+          seen.fresh = fresh;
+        } catch (err) {
+          // Its own check says so, and the one above is left to its rounds.
+          seen.freshError = String((err && err.message) || err).split('\n')[0];
+        }
       } catch (err) {
         // Said by the check below, so the branch after it still runs.
         seen.error = String((err && err.message) || err).split('\n')[0];
@@ -1037,6 +1071,20 @@ module.exports = {
         openerRounds.filter(function (round) { return !openerKeeps(round); }).map(openerTold).concat(
           ['no further: ' + (openerRounds.filter(openerKeeps).map(function (round) { return round.answer; }).join(', ') || 'none')]
         ).join(' | ') + '; stored: ' + JSON.stringify(openerDeclined) + ', then ' + JSON.stringify(openerBlocked));
+    const freshOpener = openerHold.fresh || {};
+    const freshOpened = freshOpener.after || {};
+    const freshBox = freshOpened.box === HELD ? 'the reply in the box'
+      : (freshOpened.box && freshOpened.box === freshOpener.line ? 'the opener in the box' : 'box ' + JSON.stringify(freshOpened.box));
+    t.check('and a fresh Enter on the opener afterwards puts it in the box, with the focus in the box, and sends nothing',
+      !openerHold.error && !openerHold.freshError &&
+        typeof freshOpener.line === 'string' && freshOpener.line.length > 0 && freshOpened.box === freshOpener.line &&
+        freshOpened.focus === 'chat-input' && freshOpened.sends === 0 &&
+        Array.isArray(freshOpened.repeats) && freshOpened.repeats.length === 0 && freshOpener.errors === 0,
+      (openerHold.error || openerHold.freshError ? (openerHold.error || openerHold.freshError) + '; ' : '') +
+        (freshOpener.line ? '' : 'no opener focused; ') +
+        [freshBox, freshOpened.sends + ' sent', 'focus ' + freshOpened.focus,
+          (freshOpened.repeats || []).length + ' repeat(s)'].join(', ') +
+        (freshOpener.errors ? ', ' + freshOpener.errors + ' error(s)' : ''));
 
     /* ---- and with the focus handed back to the header's Sign out ---- */
 
