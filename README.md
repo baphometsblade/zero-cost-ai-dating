@@ -324,7 +324,7 @@ Firebase rather than `localStorage`: the real SDK, real Auth, real Firestore, an
 read back out of the emulator instead of off the page. It drives the pages **with their real
 CSP meta tag** — the emulators are reached through the page's own origin rather than by
 relaxing the policy, which is the whole reason it can exist; the Limitations section explains
-the constraint it is working around. With both emulators up the run is **761 checks**, all
+the constraint it is working around. With both emulators up the run is **768 checks**, all
 passing.
 
 It did not start that way. On its first run one check was red, and it had found a real bug:
@@ -364,7 +364,7 @@ The daily usage counter is the one piece of client logic where reading the code 
 as weak an argument as it was for the rules: whether two concurrent bumps collapse into one
 is a property of a real database, not of anything visible in the file. `store-tests/` loads
 the **shipped** `public/js/data-store.js` into Node — `window` aliased to `globalThis`,
-`ZC.firebase.db` pointed at the emulator through the compat SDK — and drives it: **349
+`ZC.firebase.db` pointed at the emulator through the compat SDK — and drives it: **366
 checks**, including 20 concurrent `bumpUsage` calls on one document storing exactly 20, the
 midnight roll-over happening inside the same transaction, a bump writing `usage` and nothing
 else, 30 bumps each with a whole-document save in flight across it storing exactly 30, an
@@ -463,7 +463,7 @@ the browser suite twice: once bare, which is what a contributor with nothing ins
 and which proves the Firebase spec skips rather than silently passing, and once inside
 `emulators:exec` with `--require=firebase`, which turns a skip of the Firebase spec into a
 failing check. That makes it the only run in which every spec must execute, and therefore the
-only one that can hold the 761-check total to account. The `emulator` job drives the store
+only one that can hold the 768-check total to account. The `emulator` job drives the store
 suite through the compat SDK the pages load (firebase@10.12.2, installed apart from the
 testing library and passed in as `ZC_STORE_SDK`), and `npm test` fails if that pin and the
 pages' script tags disagree. There are no secrets and no deploy step — deploying stays a
