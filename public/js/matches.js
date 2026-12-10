@@ -804,8 +804,8 @@
    * of its lines takes its own direction, as a bubble's do (.swipe-bio and
    * .details-bio in css/components.css); a name has no line breaks, so one
    * direction serves the whole of it. A line of ours that quotes a name, in
-   * the header or a toast, sets the name apart with ZC.util.isolate, so the
-   * line keeps the page's direction around it.
+   * the header, a dialog, a toast or a notice, sets the name apart with
+   * ZC.util.isolate, so the line keeps the page's direction around it.
    * @param {Object} message a MessageDoc
    * @returns {HTMLElement}
    */
@@ -1820,7 +1820,7 @@
   async function viewProfile(match) {
     if (!ZC.ui || typeof ZC.ui.modal !== 'function') return;
     await ZC.ui.modal({
-      title: nameOf(match.other),
+      title: ZC.util.isolate(nameOf(match.other)),
       body: buildProfileCard(match),
       actions: [{ id: 'close', label: 'Close', variant: 'primary' }]
     });
@@ -1853,13 +1853,15 @@
    */
   async function endMatch(match, alsoBlock) {
     const name = nameOf(match.other);
+    // The name as the lines below quote it (see buildMessage).
+    const quoted = ZC.util.isolate(name);
     const question = alsoBlock
-      ? 'Blocking ' + name + ' removes ' + whichConversation(match) + ' and keeps the two of you out of each other\'s decks from now on. This cannot be undone from here.'
-      : 'Unmatching removes this conversation for both of you. You will not see ' + name + ' in your deck again, and this cannot be undone.';
+      ? 'Blocking ' + quoted + ' removes ' + whichConversation(match) + ' and keeps the two of you out of each other\'s decks from now on. This cannot be undone from here.'
+      : 'Unmatching removes this conversation for both of you. You will not see ' + quoted + ' in your deck again, and this cannot be undone.';
 
     const ok = ZC.ui && typeof ZC.ui.confirm === 'function'
       ? await ZC.ui.confirm(question, {
-        title: alsoBlock ? 'Block ' + name + '?' : 'Unmatch ' + name + '?',
+        title: alsoBlock ? 'Block ' + quoted + '?' : 'Unmatch ' + quoted + '?',
         confirmLabel: alsoBlock ? 'Block and unmatch' : 'Unmatch',
         variant: 'danger'
       })
@@ -1904,13 +1906,13 @@
         if (updated) state.me = updated;
       } catch (err) {
         console.warn('[zc] Could not block after unmatching:', err);
-        toast('You are no longer matched with ' + name + ', but the block did not save — they can turn up in your deck again.', 'warn');
+        toast('You are no longer matched with ' + quoted + ', but the block did not save — they can turn up in your deck again.', 'warn');
         announce(name + ' unmatched. The block did not save.');
         return;
       }
     }
 
-    toast(alsoBlock ? name + ' is blocked and the match is gone.' : 'You are no longer matched with ' + name + '.', 'success');
+    toast(alsoBlock ? quoted + ' is blocked and the match is gone.' : 'You are no longer matched with ' + quoted + '.', 'success');
     announce(alsoBlock ? name + ' blocked.' : name + ' unmatched.');
   }
 
@@ -1950,6 +1952,8 @@
   async function reportUser(match) {
     if (!ZC.ui || typeof ZC.ui.modal !== 'function') return;
     const name = nameOf(match.other);
+    // The name as the lines below quote it (see buildMessage).
+    const quoted = ZC.util.isolate(name);
     const el = ZC.util.el;
 
     // Reasons and labels come from the store's single closed list, so the
@@ -1969,18 +1973,21 @@
         rows: '3',
         maxlength: '500',
         placeholder: 'Anything that helps review this (optional)',
-        'aria-label': 'More detail about the report (optional)'
+        'aria-label': 'More detail about the report (optional)',
+        // The box takes the direction of what is typed in it, as the
+        // composer does (matches.html).
+        dir: 'auto'
       },
       on: { input: function (event) { details = event.target.value; } }
     });
     const body = el('div', { class: 'stack stack-sm' }, [
-      el('p', { text: 'Tell us what is wrong with this profile or conversation. Reports are kept for review and cannot be seen by ' + name + '.' }),
+      el('p', { text: 'Tell us what is wrong with this profile or conversation. Reports are kept for review and cannot be seen by ' + quoted + '.' }),
       select,
       textarea
     ]);
 
     const choice = await ZC.ui.modal({
-      title: 'Report ' + name,
+      title: 'Report ' + quoted,
       body: body,
       actions: [
         { id: 'cancel', label: 'Cancel', variant: 'ghost' },
@@ -2013,7 +2020,7 @@
       // only logged, and the filing is awaited whatever became of it.
       try {
         if (ZC.app && typeof ZC.app.whileOffline === 'function') {
-          ZC.app.whileOffline(filing, 'You are offline. Your report about ' + name +
+          ZC.app.whileOffline(filing, 'You are offline. Your report about ' + quoted +
             ' is waiting for the connection to come back. Keep this page open until it is filed.', sayHeld);
         }
       } catch (noticeErr) {
@@ -2021,7 +2028,7 @@
       }
       const filed = await filing;
       toast(filed && filed.duplicate
-        ? 'You already reported ' + name + ' — it is in the review queue.'
+        ? 'You already reported ' + quoted + ' — it is in the review queue.'
         : 'Thanks — the report has been filed.', 'success');
       announce('Report filed.');
     } catch (err) {
@@ -2059,10 +2066,12 @@
    * @returns {Promise<void>}
    */
   function offerBlock(match, name) {
+    // The name as the lines below quote it (see buildMessage).
+    const quoted = ZC.util.isolate(name);
     const turn = Promise.resolve(state.offering).then(async function () {
       const alsoBlock = ZC.ui && typeof ZC.ui.confirm === 'function'
-        ? await ZC.ui.confirm('Also block ' + name + ' and remove ' + whichConversation(match) + '?', {
-          title: 'Block ' + name + '?',
+        ? await ZC.ui.confirm('Also block ' + quoted + ' and remove ' + whichConversation(match) + '?', {
+          title: 'Block ' + quoted + '?',
           confirmLabel: 'Block and unmatch',
           variant: 'danger'
         })
@@ -2085,7 +2094,7 @@
     const name = nameOf(match.other);
 
     const choice = await ZC.ui.modal({
-      title: name,
+      title: ZC.util.isolate(name),
       body: 'Read their full card, report a problem, or end the conversation. Blocking also keeps the two of you out of each other\'s decks.',
       actions: [
         { id: 'close', label: 'Close', variant: 'ghost' },

@@ -13,7 +13,10 @@ const DETAILS = 'Filed by the e2e suite; safe to ignore.';
  * Accepting the block raises two dialogs with the same title and the same
  * button — the report's follow-up and endMatch's own confirmation — so they
  * are told apart by their wording rather than by waiting for a gap between
- * them that the DOM never actually shows.
+ * them that the DOM never actually shows. A dialog is read here, and
+ * throughout this spec, as its reader sees it: the marks that set a quoted
+ * name apart (U+2066 to U+2069, ZC.util.isolate) are not drawn, and are left
+ * out of what is read.
  * @param {Object} page a Playwright Page
  * @param {Object} h the harness
  * @param {string} needle a phrase unique to the dialog being answered
@@ -22,7 +25,8 @@ const DETAILS = 'Filed by the e2e suite; safe to ignore.';
 async function confirmBlock(page, h, needle) {
   const said = await page.waitForFunction(function (text) {
     const body = document.querySelector('.modal-backdrop .modal-body');
-    return !!body && body.textContent.indexOf(text) !== -1 && body.textContent.trim();
+    const seen = body ? body.textContent.replace(/[\u2066-\u2069]/g, '') : '';
+    return !!body && seen.indexOf(text) !== -1 && seen.trim();
   }, needle);
   const body = await said.jsonValue();
   await h.clickModalAction(page, 'Block and unmatch');
@@ -329,7 +333,7 @@ module.exports = {
         if (!any) break;
         const open = await page.evaluate(function () {
           return Array.prototype.map.call(document.querySelectorAll('.modal-backdrop .modal'), function (node) {
-            return node.querySelector('.modal-title').textContent.trim() + ' ' +
+            return node.querySelector('.modal-title').textContent.replace(/[\u2066-\u2069]/g, '').trim() + ' ' +
               node.querySelector('.modal-body').textContent.trim().split(' ')[0];
           });
         });
@@ -380,7 +384,7 @@ module.exports = {
     const layers = function () {
       return page.evaluate(function () {
         const open = Array.prototype.map.call(document.querySelectorAll('.modal-backdrop .modal'), function (node) {
-          return node.querySelector('.modal-title').textContent.trim() + ' ' +
+          return node.querySelector('.modal-title').textContent.replace(/[\u2066-\u2069]/g, '').trim() + ' ' +
             node.querySelector('.modal-body').textContent.trim().split(' ')[0];
         });
         const active = document.activeElement;
@@ -390,7 +394,7 @@ module.exports = {
           : active.tagName;
         return {
           open: open,
-          focus: what + ' in ' + (dialog ? dialog.querySelector('.modal-title').textContent.trim() : 'the page')
+          focus: what + ' in ' + (dialog ? dialog.querySelector('.modal-title').textContent.replace(/[\u2066-\u2069]/g, '').trim() : 'the page')
         };
       });
     };
@@ -417,7 +421,7 @@ module.exports = {
     await page.mouse.click(at.x, at.y);
     await page.waitForFunction(function (title) {
       const open = document.querySelector('.modal-backdrop .modal-title');
-      return !!open && open.textContent.trim() === title;
+      return !!open && open.textContent.replace(/[\u2066-\u2069]/g, '').trim() === title;
     }, 'Block ' + second + '?', { timeout: 5000 }).catch(function () {});
     const afterPress = await layers();
     await page.keyboard.press('Escape');
@@ -669,7 +673,7 @@ module.exports = {
         const dialogSays = function (text) {
           return p.waitForFunction(function (needle) {
             const body = document.querySelector('.modal-backdrop .modal-body');
-            return !!body && body.textContent.indexOf(needle) !== -1;
+            return !!body && body.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(needle) !== -1;
           }, text);
         };
         const stored = function () {
@@ -886,7 +890,7 @@ module.exports = {
         const dialogSays = function (text) {
           return p.waitForFunction(function (needle) {
             const body = document.querySelector('.modal-backdrop .modal-body');
-            return !!body && body.textContent.indexOf(needle) !== -1;
+            return !!body && body.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(needle) !== -1;
           }, text);
         };
         const stored = function () {
@@ -1106,7 +1110,7 @@ module.exports = {
           const dialogSays = function (text) {
             return p.waitForFunction(function (needle) {
               const body = document.querySelector('.modal-backdrop .modal-body');
-              return !!body && body.textContent.indexOf(needle) !== -1;
+              return !!body && body.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(needle) !== -1;
             }, text);
           };
           const stored = function () {
@@ -1243,6 +1247,165 @@ module.exports = {
             ['no further: ' + (signOutRounds.filter(signOutKeeps).map(function (round) { return round.answer; }).join(', ') || 'none')]
           ).join(' | ') + '; stored: ' + JSON.stringify(signOutDeclined) + ', then ' + JSON.stringify(signOutBlocked));
     }
+
+    /* ---- a name written right to left, in the dialogs and the toasts ---- */
+
+    // The dialogs and the toasts of a report, a block and an unmatch took the
+    // page's left-to-right for the name they quote. With Devin named "נועה
+    // ל.", the conversation's menu and his full card, whose titles are the
+    // name alone, "Report נועה ל." and the line under it, the offer to block
+    // and its confirmation, the unmatch's confirmation and the toasts that
+    // say a report is already filed and a block is made all drew the name's
+    // period first, at its right, where its reader starts. And the box for a
+    // report's detail stayed left-to-right while it held "אני אוהבת jazz וגם
+    // קפה!". Each line is read with the name in its place
+    // (harness.quotedAsWritten). The box has no text to measure, so its
+    // computed direction is read: right-to-left with that sentence in it and
+    // left-to-right with English. Sam keeps his English name, and his menu's
+    // title, his report's and the toast that says his match is gone are read
+    // from the left as written. In a session of its own, because both
+    // matches end.
+    const RTL_TEXT = 'אני אוהבת jazz וגם קפה!';
+    const RTL_NAME = 'נועה ל.';
+    const rtlReport = { shown: [] };
+    const rtlSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = rtlSession.page;
+      await h.signIn(p, ctx.base);
+      const ids = await p.evaluate(async function (name) {
+        const store = window.ZC.store;
+        const list = await store.getMatches(window.ZC.auth.current.uid);
+        const devin = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        const sam = list.filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        await store.updateUser(devin.otherUid, { displayName: name });
+        return { devin: devin.matchId, sam: sam.matchId, samName: (sam.other.displayName || '').trim() };
+      }, RTL_NAME);
+      const read = async function (label, drawn) { rtlReport.shown.push({ label: label, drawn: await drawn }); };
+      const title = function (label, quote) { return read(label, h.quotedAsWritten(p, '.modal-backdrop .modal-title', quote)); };
+      // The dialog's line that quotes the name, read in its place.
+      const line = async function (label) {
+        await p.evaluate(function (name) {
+          const lines = Array.prototype.filter.call(document.querySelectorAll('.modal-backdrop .modal-body p'), function (node) {
+            return node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(name) !== -1;
+          });
+          if (lines[0]) lines[0].dataset.zcRtl = '1';
+        }, RTL_NAME);
+        await read(label, h.quotedAsWritten(p, '.modal-backdrop .modal-body p[data-zc-rtl="1"]', RTL_NAME));
+      };
+      const toastSaying = async function (label, needle, quote) {
+        const tagged = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+            if (node.textContent.indexOf(want) === -1) return false;
+            node.dataset.zcSaid = want;
+            return true;
+          });
+        }, needle, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        await read(label, tagged ? h.quotedAsWritten(p, '.toast-host .toast[data-zc-said="' + needle + '"]', quote) : null);
+      };
+      const boxDirection = function () {
+        return p.evaluate(function () {
+          return getComputedStyle(document.querySelector('.modal-backdrop textarea.textarea')).direction;
+        });
+      };
+      const open = async function (id) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        await p.locator('#match-list .match-row[data-match-id="' + id + '"]').click();
+        await p.waitForFunction(function (want) {
+          return !document.getElementById('chat').classList.contains('hidden') && window.ZC.util.qs('m') === want;
+        }, id);
+      };
+      const menu = async function (action) {
+        await p.click('#chat-menu');
+        await p.waitForSelector('.modal-backdrop .modal-foot');
+        if (action) await h.clickModalAction(p, action);
+      };
+      const answer = async function (label) {
+        await h.clickModalAction(p, label);
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+      };
+      // The offer to block, once a report is sent: the dialog whose line asks it.
+      const offer = function () {
+        return p.waitForFunction(function () {
+          const body = document.querySelector('.modal-backdrop .modal-body');
+          return !!body && /^Also block /.test(body.textContent.trim());
+        });
+      };
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#match-list .match-row');
+      await open(ids.sam);
+      await menu();
+      await title('English menu', ids.samName);
+      await h.clickModalAction(p, 'Report');
+      await p.waitForSelector('.modal-backdrop select.select');
+      await title('English report', ids.samName);
+      await p.fill('.modal-backdrop textarea.textarea', 'Rude, twice.');
+      rtlReport.englishBox = await boxDirection();
+      await answer('Cancel');
+      await open(ids.devin);
+      await menu();
+      await title('menu', RTL_NAME);
+      await h.clickModalAction(p, 'View profile');
+      await p.waitForSelector('.modal-backdrop .swipe-card');
+      await title('full card', RTL_NAME);
+      await answer('Close');
+      await menu('Report');
+      await p.waitForSelector('.modal-backdrop select.select');
+      await title('report', RTL_NAME);
+      await line('report, its line');
+      await p.fill('.modal-backdrop textarea.textarea', RTL_TEXT);
+      rtlReport.box = await boxDirection();
+      await p.selectOption('.modal-backdrop select.select', { index: 1 });
+      await h.clickModalAction(p, 'Send report');
+      await offer();
+      await title('offer', RTL_NAME);
+      await line('offer, its line');
+      await answer('Cancel');
+      // Again, so the toast says it is already filed, by name.
+      await menu('Report');
+      await p.waitForSelector('.modal-backdrop select.select');
+      await p.selectOption('.modal-backdrop select.select', { index: 1 });
+      await h.clickModalAction(p, 'Send report');
+      await toastSaying('toast, already filed', 'already reported', RTL_NAME);
+      await offer();
+      await answer('Cancel');
+      await menu('Unmatch');
+      await p.waitForSelector('.modal-backdrop .modal-title');
+      await title('unmatch', RTL_NAME);
+      await line('unmatch, its line');
+      await answer('Cancel');
+      await menu('Block and unmatch');
+      await p.waitForSelector('.modal-backdrop .modal-title');
+      await title('block', RTL_NAME);
+      await line('block, its line');
+      await h.clickModalAction(p, 'Block and unmatch');
+      await toastSaying('toast, blocked', 'is blocked', RTL_NAME);
+      await open(ids.sam);
+      await menu('Unmatch');
+      await p.waitForSelector('.modal-backdrop .modal-title');
+      await h.clickModalAction(p, 'Unmatch');
+      await toastSaying('English toast, unmatched', 'no longer matched', ids.samName);
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      rtlReport.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await rtlSession.context.close();
+    }
+    // The ones not drawn as written first, with their line read from the left:
+    // the runner shows 160 characters.
+    const asWritten = function (one) { return !!one.drawn && one.drawn.ok; };
+    const rtlShown = rtlReport.shown.slice().sort(function (a, b) {
+      return (asWritten(a) ? 1 : 0) - (asWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      if (!one.drawn) return one.label + ' not drawn';
+      return one.label + (one.drawn.ok ? ' ' : ' NOT ') + JSON.stringify(one.drawn.read) +
+        (one.drawn.ok ? '' : ' in ' + JSON.stringify(one.drawn.lines.join(' / ')));
+    });
+    t.check('a name written right to left is drawn in its own direction in the dialogs and the toasts of a report, a block and an unmatch, and the box for a report\'s detail takes the direction of what is typed in it; an English name reads from the left as written',
+      !rtlReport.error && rtlReport.shown.length === 15 && rtlReport.shown.every(asWritten) &&
+        rtlReport.box === 'rtl' && rtlReport.englishBox === 'ltr' && rtlSession.errors.length === 0,
+      (rtlReport.error ? rtlReport.error + '; ' : '') + (rtlSession.errors.length ? rtlSession.errors[0] + '; ' : '') +
+        'the box ' + rtlReport.box + ' with Hebrew, ' + rtlReport.englishBox + ' with English; as their readers read them: ' +
+        rtlShown.join(', '));
 
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
