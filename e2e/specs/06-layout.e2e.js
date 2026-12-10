@@ -7,6 +7,9 @@
    both of its views: under 0.1 while its script draws the view. */
 'use strict';
 
+// components.css's --deck-floor: the deck never sizes its card below this.
+const MIN_CARD = 300;
+
 /**
  * Measure the deck screen: how far the page can scroll, and anything sticking
  * out sideways.
@@ -30,6 +33,13 @@ function measureDeck(page) {
     const row = actions ? actions.getBoundingClientRect() : null;
     const hint = document.querySelector('.deck-hint');
     const line = hint ? hint.getBoundingClientRect() : null;
+    // The card on top of the stack, the one a swipe acts on.
+    const top = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+    const face = top ? top.getBoundingClientRect() : null;
+    // The phone's tab bar is fixed to the bottom edge, so what it covers never
+    // adds to the page's height: a hint line under it would read as fitting.
+    const bar = document.querySelector('.tabbar');
+    const barBox = bar && getComputedStyle(bar).display !== 'none' ? bar.getBoundingClientRect() : null;
     return {
       viewportHeight: window.innerHeight,
       scrollHeight: doc.scrollHeight,
@@ -41,6 +51,12 @@ function measureDeck(page) {
       // The line under the buttons that says how many likes are left today.
       hintBottom: line && line.height > 0 ? Math.round(line.bottom) : null,
       cards: document.querySelectorAll('#deck-stack .swipe-card').length,
+      cardTop: face && face.height > 0 ? Math.round(face.top) : null,
+      cardBottom: face && face.height > 0 ? Math.round(face.bottom) : null,
+      cardHeight: face ? Math.round(face.height) : 0,
+      actionsTop: row && row.height > 0 ? Math.round(row.top) : null,
+      // Where the visible page ends: the tab bar's top edge where there is one.
+      floor: barBox && barBox.height > 0 ? Math.round(barBox.top) : window.innerHeight,
       overflowing: overflowing.slice(0, 6)
     };
   });
@@ -72,13 +88,22 @@ async function deckFitsAt(page, sizes) {
       });
       const deck = await measureDeck(page);
       const label = size.width + 'x' + size.height;
-      seen.push(label + ' hint bottom=' + deck.hintBottom);
+      seen.push(label + ' card ' + deck.cardHeight + 'px, hint bottom=' + deck.hintBottom + ' of ' + deck.floor);
       if (deck.actionsBottom === null || deck.hintBottom === null) {
         misfits.push(label + ': the action row or the hint line is not rendered');
-      } else if (deck.actionsBottom > deck.viewportHeight || deck.hintBottom > deck.viewportHeight ||
+      } else if (deck.actionsBottom > deck.floor || deck.hintBottom > deck.floor ||
         deck.verticalOverflow > 1) {
         misfits.push(label + ': actions bottom=' + deck.actionsBottom + ', hint bottom=' + deck.hintBottom +
-          ', scrollHeight=' + deck.scrollHeight);
+          ', visible to ' + deck.floor + ', scrollHeight=' + deck.scrollHeight);
+      }
+      // The buttons fitting says nothing of the card they act on: a layout
+      // that squeezed it to a sliver, or slid it under the buttons, fit too.
+      // MIN_CARD is the smallest the deck's own sizing allows (components.css).
+      if (deck.cardTop === null || deck.cardHeight < MIN_CARD || deck.cardTop < 0 ||
+        (deck.actionsTop !== null && deck.cardBottom > deck.actionsTop + 1)) {
+        misfits.push(label + ': card ' + (deck.cardTop === null ? 'not rendered'
+          : 'top=' + deck.cardTop + ' height=' + deck.cardHeight + ' bottom=' + deck.cardBottom +
+            ' with the actions from ' + deck.actionsTop));
       }
     }
   } finally {
@@ -267,13 +292,13 @@ module.exports = {
         deck.verticalOverflow <= 1,
         'scrollHeight=' + deck.scrollHeight + ' viewport=' + deck.viewportHeight);
       const short = await deckFitsAt(page, [{ width: 375, height: 667 }]);
-      t.check('and on a short phone, 375x667, the buttons and the hint line still fit without scrolling',
+      t.check('and on a short phone, 375x667, the card, the buttons and the hint line still fit, clear of the tab bar, without scrolling',
         short.misfits.length === 0, short.misfits.join('; ') || short.seen.join('; '));
     } else {
       const laptops = await deckFitsAt(page, [
         { width: 1280, height: 800 }, { width: 1366, height: 768 }, { width: 1440, height: 900 }
       ]);
-      t.check('on a laptop window, 1280x800, 1366x768 or 1440x900, the deck, its buttons and the hint line fit without scrolling',
+      t.check('on a laptop window, 1280x800, 1366x768 or 1440x900, the card, its buttons and the hint line fit without scrolling',
         laptops.misfits.length === 0, laptops.misfits.join('; ') || laptops.seen.join('; '));
 
       // This used to be `actionsBottom !== null`, which, measured as the row's
