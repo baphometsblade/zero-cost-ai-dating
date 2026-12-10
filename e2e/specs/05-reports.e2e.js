@@ -1256,15 +1256,20 @@ module.exports = {
     // name alone, "Report נועה ל." and the line under it, the offer to block
     // and its confirmation, the unmatch's confirmation and the toasts that
     // say a report is already filed and a block is made all drew the name's
-    // period first, at its right, where its reader starts. And the box for a
-    // report's detail stayed left-to-right while it held "אני אוהבת jazz וגם
-    // קפה!". Each line is read with the name in its place
-    // (harness.quotedAsWritten). The box has no text to measure, so its
-    // computed direction is read: right-to-left with that sentence in it and
-    // left-to-right with English. Sam keeps his English name, and his menu's
-    // title, his report's and the toast that says his match is gone are read
-    // from the left as written. In a session of its own, because both
-    // matches end.
+    // period first, at its right, where its reader starts. So would the two
+    // toasts that say a match is gone, "You are no longer matched with …"
+    // and the one that adds that the block did not save, and only Sam's
+    // English one was read: with the name not set apart in those two alone,
+    // this check passed. Two people who liked this account are liked back
+    // under the same name; one is unmatched, and the other blocked with the
+    // block's own write refused. And the box for a report's detail stayed
+    // left-to-right while it held "אני אוהבת jazz וגם קפה!". Each line is
+    // read with the name in its place (harness.quotedAsWritten). The box has
+    // no text to measure, so its computed direction is read: right-to-left
+    // with that sentence in it and left-to-right with English. Sam keeps his
+    // English name, and his menu's title, his report's and the toast that
+    // says his match is gone are read from the left as written. In a session
+    // of its own, because every match ends.
     const RTL_TEXT = 'אני אוהבת jazz וגם קפה!';
     const RTL_NAME = 'נועה ל.';
     const rtlReport = { shown: [] };
@@ -1274,11 +1279,24 @@ module.exports = {
       await h.signIn(p, ctx.base);
       const ids = await p.evaluate(async function (name) {
         const store = window.ZC.store;
-        const list = await store.getMatches(window.ZC.auth.current.uid);
+        const me = window.ZC.auth.current.uid;
+        const list = await store.getMatches(me);
         const devin = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
         const sam = list.filter(function (m) { return /sam/.test(m.otherUid); })[0];
         await store.updateUser(devin.otherUid, { displayName: name });
-        return { devin: devin.matchId, sam: sam.matchId, samName: (sam.other.displayName || '').trim() };
+        // Two who liked this account, liked back, and given the same name.
+        const made = [];
+        for (const like of window.ZC.SEED_INBOUND_LIKES.slice(0, 2)) {
+          made.push((await store.recordSwipe(me, like.from, 'like')).matchId);
+          await store.updateUser(like.from, { displayName: name });
+        }
+        return {
+          devin: devin.matchId,
+          sam: sam.matchId,
+          samName: (sam.other.displayName || '').trim(),
+          unmatched: made[0],
+          unsaved: made[1]
+        };
       }, RTL_NAME);
       const read = async function (label, drawn) { rtlReport.shown.push({ label: label, drawn: await drawn }); };
       const title = function (label, quote) { return read(label, h.quotedAsWritten(p, '.modal-backdrop .modal-title', quote)); };
@@ -1292,15 +1310,17 @@ module.exports = {
         }, RTL_NAME);
         await read(label, h.quotedAsWritten(p, '.modal-backdrop .modal-body p[data-zc-rtl="1"]', RTL_NAME));
       };
+      // The toast that says `needle` and has not been read yet: three of them
+      // say "no longer matched", and one can still be up when the next comes.
       const toastSaying = async function (label, needle, quote) {
         const tagged = await p.waitForFunction(function (want) {
           return Array.prototype.some.call(document.querySelectorAll('.toast-host .toast'), function (node) {
-            if (node.textContent.indexOf(want) === -1) return false;
-            node.dataset.zcSaid = want;
+            if (node.dataset.zcSaid || node.textContent.indexOf(want.needle) === -1) return false;
+            node.dataset.zcSaid = want.label;
             return true;
           });
-        }, needle, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
-        await read(label, tagged ? h.quotedAsWritten(p, '.toast-host .toast[data-zc-said="' + needle + '"]', quote) : null);
+        }, { needle: needle, label: label }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        await read(label, tagged ? h.quotedAsWritten(p, '.toast-host .toast[data-zc-said="' + label + '"]', quote) : null);
       };
       const boxDirection = function () {
         return p.evaluate(function () {
@@ -1329,6 +1349,13 @@ module.exports = {
           const body = document.querySelector('.modal-backdrop .modal-body');
           return !!body && /^Also block /.test(body.textContent.trim());
         });
+      };
+      // The confirmation a menu's action asks for, once it is the dialog up.
+      const confirmation = function (start) {
+        return p.waitForFunction(function (want) {
+          const heading = document.querySelector('.modal-backdrop .modal-title');
+          return !!heading && heading.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === 0;
+        }, start);
       };
       await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
       await p.waitForSelector('#match-list .match-row');
@@ -1379,6 +1406,27 @@ module.exports = {
       await line('block, its line');
       await h.clickModalAction(p, 'Block and unmatch');
       await toastSaying('toast, blocked', 'is blocked', RTL_NAME);
+      await open(ids.unmatched);
+      await menu('Unmatch');
+      await confirmation('Unmatch ');
+      await h.clickModalAction(p, 'Unmatch');
+      await toastSaying('toast, unmatched', 'no longer matched', RTL_NAME);
+      // The block's own write refused once, as a Firestore write rejects: the
+      // unmatch goes first, so the match is gone and the block is not.
+      await open(ids.unsaved);
+      await p.evaluate(function () {
+        const store = window.ZC.store;
+        const real = store.updateUser;
+        store.updateUser = function (uid, patch) {
+          if (!patch || !Array.isArray(patch.blocked)) return real.apply(store, arguments);
+          store.updateUser = real;
+          return Promise.reject(new Error('Refused by the e2e suite.'));
+        };
+      });
+      await menu('Block and unmatch');
+      await confirmation('Block ');
+      await h.clickModalAction(p, 'Block and unmatch');
+      await toastSaying('toast, block not saved', 'did not save', RTL_NAME);
       await open(ids.sam);
       await menu('Unmatch');
       await p.waitForSelector('.modal-backdrop .modal-title');
@@ -1401,7 +1449,7 @@ module.exports = {
         (one.drawn.ok ? '' : ' in ' + JSON.stringify(one.drawn.lines.join(' / ')));
     });
     t.check('a name written right to left is drawn in its own direction in the dialogs and the toasts of a report, a block and an unmatch, and the box for a report\'s detail takes the direction of what is typed in it; an English name reads from the left as written',
-      !rtlReport.error && rtlReport.shown.length === 15 && rtlReport.shown.every(asWritten) &&
+      !rtlReport.error && rtlReport.shown.length === 17 && rtlReport.shown.every(asWritten) &&
         rtlReport.box === 'rtl' && rtlReport.englishBox === 'ltr' && rtlSession.errors.length === 0,
       (rtlReport.error ? rtlReport.error + '; ' : '') + (rtlSession.errors.length ? rtlSession.errors[0] + '; ' : '') +
         'the box ' + rtlReport.box + ' with Hebrew, ' + rtlReport.englishBox + ' with English; as their readers read them: ' +
