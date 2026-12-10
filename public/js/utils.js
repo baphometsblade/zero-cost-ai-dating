@@ -692,8 +692,8 @@
   }
 
   // How soon after the press before it was let up, in milliseconds, and how
-  // near it on the screen, in the screen's pixels, a press can come and still
-  // be the rest of a run.
+  // near it on the screen (screenX and screenY), a press can come and still be
+  // the rest of a run.
   const RUN_MS = 500;
   const RUN_PX = 48;
 
@@ -738,12 +738,13 @@
    * too: at 390x844, 05 could not get to its first check, and 03 stopped part
    * way through. So a press counted 1 that lands more than 48px from the one
    * before it, with no press of the run let go here, is taken for one aimed at
-   * what it lands on. 48px is about the width of a fingertip's touch on a
-   * phone, more than twice Chromium's 20px. The suite's quick presses that
-   * landed 21 to 39px from the press before, on a full card's Close, an
-   * offer's "Block and unmatch" and a confirmation's Cancel or "Block and
-   * unmatch", now wait out the half second first (h.waitOutRun in
-   * e2e/harness.js); the nearest of the others landed 56px away. Half a
+   * what it lands on. 48px is past the farthest second tap measured to
+   * answer, 45px along an offer's "Block and unmatch", and more than twice
+   * Chromium's 20px; a second tap 49px along it still blocked. The suite's
+   * quick presses that landed 21 to 39px from the press before, on a full
+   * card's Close, an offer's "Block and unmatch" and a confirmation's Cancel
+   * or "Block and unmatch", now wait out the half second first (h.waitOutRun
+   * in e2e/harness.js); the nearest of the others landed 56px away. Half a
    * second is longer than Chromium ran taps on for.
    *
    * Where a press lands is read on the screen (screenX and screenY), not in
@@ -772,8 +773,13 @@
    * in it are put to it: press() says whether a press is let go, and click()
    * whether a click is stopped, which it is when it is counted above 1, or when
    * the press it ends was let go. Once a press has begun a click in the dialog,
-   * nothing is. A click made with Enter or Space carries `detail` 0, and one
-   * with no press before it, a screen reader's, is not stopped either.
+   * nothing is. A click made with Enter or Space carries `detail` 0 and comes
+   * with no press, so it is not stopped either. A screen reader's comes with
+   * one: Chromium 158's accessibility default action focused the button, then
+   * sent a mousedown counted 0 and a click counted 1, both at its middle. So
+   * it answers once it comes half a second after the press before it was let
+   * up, or more than 48px from it, and within that it is let go as a click
+   * is, with the focus left on the button it activated.
    * @returns {{press: function(MouseEvent): boolean, click: function(MouseEvent): boolean}}
    */
   function leftOverPresses() {
@@ -984,8 +990,10 @@
       // within 48px of it on the screen or follows a press let go here
       // (leftOverPresses). They answer nothing, and after preventDefault they
       // move no focus, which stays where the dialog put it. A click made with
-      // Enter or Space carries `detail` 0, and a screen reader's comes with no
-      // press, so those still answer it.
+      // Enter or Space carries `detail` 0 and comes with no press, so it still
+      // answers it. A screen reader's comes with a press at the middle of the
+      // button, counted 0, and answers once it comes half a second after the
+      // press before it was let up, or more than 48px from it.
       backdrop.addEventListener('mousedown', function (event) {
         if (leftOver.press(event)) event.preventDefault();
       }, true);

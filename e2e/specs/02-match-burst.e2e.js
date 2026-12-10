@@ -387,7 +387,7 @@ module.exports = {
     // top, the button is pressed in its middle, and as soon as the overlay is
     // up a second press, counted 1, is made 30px to the right of the first:
     // at 390x844 as taps, in a session with touch on, and at 1280x800 with the
-    // mouse. It came 72 to 100 ms after the first, and landed on "Keep
+    // mouse. It came 39 to 133 ms after the first, and landed on "Keep
     // swiping" at 390x844 and on the surround at 1280x800; the check says
     // where. The overlay has to be the one the first press raised. Then,
     // after the half second, "Keep swiping" is pressed once.
