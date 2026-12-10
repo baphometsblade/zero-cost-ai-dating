@@ -2034,22 +2034,29 @@ module.exports = {
         };
         const likerLeft = await deckLeft(liker);
         const passerLeft = await deckLeft(passer);
-        // Every swipe stored from the account, whichever card it was made on.
-        const allSwipes = await emulator(FIRESTORE, 'GET', DOCS + '/swipes?pageSize=300');
-        const fromIt = ((allSwipes.body && allSwipes.body.documents) || []).map(function (doc) {
-          return decodeFields(doc.fields);
-        }).filter(function (swipe) { return swipe.from === deckWho.uid; });
-        const madeOn = function (uid) {
-          return fromIt.filter(function (swipe) { return swipe.to === uid; }).map(function (swipe) { return swipe.action; });
+        // Each press's swipe, read by the id it would be stored under, which
+        // names the pair (swipeId in data-store.js), so that one stored is
+        // found however many swipes the collection holds: a listing of it
+        // comes a page at a time. The emulator answers 404 for one that is
+        // not there.
+        const swipeOn = function (uid) {
+          return emulator(FIRESTORE, 'GET', DOCS + '/swipes/' + deckWho.uid + '_' + uid);
+        };
+        const likeRead = await swipeOn(likedOn);
+        const passRead = await swipeOn(passedOn);
+        // What a read found: nothing, the swipe's action, or another answer.
+        const found = function (read) {
+          if (read.status === 404) return 'nothing';
+          return read.status === 200 && read.body ? decodeFields(read.body.fields).action : 'status ' + read.status;
         };
         const gone = !deleted.users && !deleted.discovery && deleted.accounts === 0;
         t.check('a Like on a deck left open on one device stores no swipe for an account deleted on another',
-          gone && likedOn !== '' && madeOn(likedOn).length === 0,
-          JSON.stringify({ deleted: deleted, likedOn: likedOn, stored: madeOn(likedOn) }));
+          gone && likedOn !== '' && likeRead.status === 404,
+          JSON.stringify({ deleted: deleted, likedOn: likedOn, stored: found(likeRead) }));
         t.check('nor does a Pass on a deck left open on a third, where one made before the deletion was stored',
           gone && !!livePass && livePass.action === 'pass' && passedOn !== '' && passedOn !== livePassOn &&
-            madeOn(passedOn).length === 0,
-          JSON.stringify({ before: livePass && livePass.action, passedOn: passedOn, stored: madeOn(passedOn), fromIt: fromIt.length }));
+            passRead.status === 404,
+          JSON.stringify({ before: livePass && livePass.action, passedOn: passedOn, stored: found(passRead) }));
         t.check('and both decks go to the sign-in page, signed out',
           [likerLeft, passerLeft].every(function (left) {
             return h.pageUrl('auth').test(left.at) && h.pageUrl('dashboard').test(left.next) &&
