@@ -721,7 +721,8 @@ async function clickModalAction(page, label) {
  * starting again at 1 after 3. Sent with the mouse, which every session has,
  * with touch or without; a spot of its own can be given for each press. Each
  * press is let up as soon as it goes down, except that the first can be held
- * down a while, as a slow first click is.
+ * down a while, as a slow first click is, and can slide while it is held, to
+ * be let up somewhere else.
  * @param {Object} page a Playwright Page
  * @param {{x:number, y:number}|Array<{x:number, y:number}>} at where, in the
  *   window: one spot for every press, or one for each
@@ -729,16 +730,26 @@ async function clickModalAction(page, label) {
  * @param {number} [gap=100] milliseconds from one press being let up to the
  *   next going down
  * @param {number} [hold=0] milliseconds the first press is held down
+ * @param {{x:number, y:number}} [letUp] where, in the window, the first press
+ *   is let up: it slides there in 5 steps half way through its hold (where it
+ *   went down if not given)
  * @returns {Promise<void>}
  */
-async function pressRun(page, at, counts, gap, hold) {
+async function pressRun(page, at, counts, gap, hold, letUp) {
   const wait = typeof gap === 'number' ? gap : 100;
+  const held = hold || 0;
   for (let i = 0; i < counts.length; i += 1) {
     const spot = Array.isArray(at) ? at[i] : at;
     if (i) await page.waitForTimeout(wait);
     await page.mouse.move(spot.x, spot.y);
     await page.mouse.down({ clickCount: counts[i] });
-    if (!i && hold) await page.waitForTimeout(hold);
+    if (!i && letUp) {
+      await page.waitForTimeout(Math.round(held / 2));
+      await page.mouse.move(letUp.x, letUp.y, { steps: 5 });
+      await page.waitForTimeout(held - Math.round(held / 2));
+    } else if (!i && held) {
+      await page.waitForTimeout(held);
+    }
     await page.mouse.up({ clickCount: counts[i] });
   }
 }
@@ -748,8 +759,8 @@ async function pressRun(page, at, counts, gap, hold) {
  * before it (leftOverPresses in public/js/utils.js), counted from when the
  * last press was let up, so that the press made next is a fresh one, as a
  * person's is once they have read what opened. A press made sooner, within
- * 48px of where the last one was on the screen or after one a dialog let go,
- * answers nothing there.
+ * 48px of where the last one went down or was let up on the screen, or after
+ * one a dialog let go, answers nothing there.
  * @param {Object} page a Playwright Page
  * @returns {Promise<void>}
  */

@@ -778,11 +778,18 @@ module.exports = {
     // when the press before went down, and the confirmation opens when it is
     // let up, so with the first held 450 or 700 ms the second pressed the
     // confirmation's "Block and unmatch" and blocked and unmatched the person
-    // with no second decision, at both sizes. Each offer is read for the half
-    // second before the first press, and each confirmation turned down with a
-    // press on its Cancel after the half second. In a session of its own, since
-    // a press that got through would block one of the two seeded matches, and
-    // the branch below needs both.
+    // with no second decision, at both sizes. Then two more on the first
+    // person's offer again, the first held down 700 ms and let up 60px along
+    // the button from where it went down, still on it, and the second, counted
+    // 1, going down where the first was let up, 100 ms after. Only where the
+    // press before went down was counted, so the second pressed the
+    // confirmation's "Block and unmatch" and blocked and unmatched the person
+    // with no second decision, at both sizes, and so it did with the first held
+    // 100 ms. Each offer is read for the half second before the first press,
+    // and each confirmation turned down with a press on its Cancel after the
+    // half second. In a session of its own, since a press that got through
+    // would block one of the two seeded matches, and the branch below needs
+    // both.
     const ran = await (async function () {
       const s = await h.openSession(page.context().browser(), ctx.viewport);
       const p = s.page;
@@ -796,11 +803,13 @@ module.exports = {
       };
       // The offer for `name`, a run on its "Block and unmatch" with the
       // counts given, the last press `along` px further along the button than
-      // the others and the first held down `hold` ms (neither if not given),
-      // and what that left: who was blocked before the run, after it, and
-      // once the confirmation had been turned down, and whether the last
-      // press was on the button.
-      const offerAndRun = async function (name, counts, along, hold) {
+      // the others, the first held down `hold` ms and let up `slide` px to the
+      // left along the button, where the presses after it go down (none of
+      // these if not given), and what that left: who was blocked before the
+      // run, after it, and once the confirmation had been turned down, and
+      // whether the last press, and where the first was let up, were on the
+      // button.
+      const offerAndRun = async function (name, counts, along, hold, slide) {
         const out = { name: name, blockedBefore: await blocked() };
         if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
         await p.locator('#match-list .match-row', { hasText: name }).first().click();
@@ -820,13 +829,19 @@ module.exports = {
         const box = await p.locator('.modal-backdrop .modal-foot button', { hasText: /^Block and unmatch$/ }).boundingBox();
         const middle = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
         const spots = counts.map(function (count, i) {
-          return i === counts.length - 1 ? { x: middle.x + (along || 0), y: middle.y } : middle;
+          const x = middle.x - (i ? slide || 0 : 0) + (i === counts.length - 1 ? along || 0 : 0);
+          return { x: x, y: middle.y };
         });
-        out.lastOnButton = await p.evaluate(function (point) {
-          const node = document.elementFromPoint(point.x, point.y);
-          return !!node && node.tagName === 'BUTTON' && node.textContent.trim() === 'Block and unmatch';
-        }, spots[spots.length - 1]);
-        await h.pressRun(p, spots, counts, 100, hold);
+        const letUp = slide ? { x: middle.x - slide, y: middle.y } : null;
+        const onButton = function (point) {
+          return p.evaluate(function (spot) {
+            const node = document.elementFromPoint(spot.x, spot.y);
+            return !!node && node.tagName === 'BUTTON' && node.textContent.trim() === 'Block and unmatch';
+          }, point);
+        };
+        out.lastOnButton = await onButton(spots[spots.length - 1]);
+        if (letUp) out.letUpOnButton = await onButton(letUp);
+        await h.pressRun(p, spots, counts, 100, hold, letUp);
         await p.waitForFunction(function () {
           const body = document.querySelector('.modal-backdrop .modal-body');
           return !!body && /^Blocking /.test(body.textContent.trim());
@@ -858,6 +873,7 @@ module.exports = {
         seen.two = await offerAndRun(people[1], [1, 1]);
         seen.along = await offerAndRun(people[0], [1, 1], 45);
         seen.held = await offerAndRun(people[1], [1, 1], 0, 700);
+        seen.slid = await offerAndRun(people[0], [1, 1], 0, 700, 60);
       } catch (err) {
         // Said by the checks below, so the branch after them still runs.
         seen.error = String((err && err.message) || err).split('\n')[0];
@@ -897,6 +913,9 @@ module.exports = {
     t.check('two presses on one spot of an offer\'s "Block and unmatch", the first held down 700 ms and the second, counted 1, going down 100 ms after the first was let up, go no further than the confirmation it opens either: that stays up with the focus on its Cancel, and nobody is blocked',
       !went.error && ran.errors.length === 0 && goesNoFurther(went.held),
       ranLine(went.held));
+    t.check('two presses on an offer\'s "Block and unmatch", the first held down 700 ms and let up 60px along the button from where it went down, and the second, counted 1, going down where the first was let up, 100 ms after, go no further than the confirmation it opens either: that stays up with the focus on its Cancel, and nobody is blocked',
+      !went.error && ran.errors.length === 0 && !!went.slid && went.slid.letUpOnButton === true && goesNoFurther(went.slid),
+      ranLine(went.slid) + (went.slid && went.slid.letUpOnButton !== true ? '; the first press was not let up on "Block and unmatch"' : ''));
 
     // An Escape held down on the dialog an offer waits behind, here the
     // conversation's menu. The press closes the menu and the offer opens
