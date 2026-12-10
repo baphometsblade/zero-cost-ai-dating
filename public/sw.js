@@ -45,6 +45,13 @@ const CORE = [
   '404.html',
   'favicon.svg',
   'manifest.webmanifest',
+  // The install icons (scripts/build-og-image.js). The link-preview image,
+  // robots.txt and sitemap.xml are deliberately absent: only crawlers read
+  // them, and tests/static.test.js (f) keeps them out of this list.
+  'img/icons/apple-touch-icon.png',
+  'img/icons/icon-192.png',
+  'img/icons/icon-512.png',
+  'img/icons/icon-maskable-512.png',
   'css/style.css',
   'css/components.css',
   'js/theme-boot.js',

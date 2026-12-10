@@ -15,6 +15,7 @@
      (f) sw.js CORE lists exactly what Hosting deploys, worker aside
      (g) every glyph the stylesheets generate has alternative text
      (h) every page that themes itself applies the stored theme from <head>
+     (i) what the pages tell a link preview, a home screen and a crawler
 
    Failures print the offending page and line, because a static check nobody
    can act on is worse than no check at all.
@@ -641,6 +642,17 @@ test('(e) every page has lang, title, viewport and description', function () {
    (f) The service worker's CORE precache list matches the shipped assets
    ------------------------------------------------------------------------ */
 
+// Files no page of the app ever asks for: only a link-preview crawler or a
+// search engine reads them. Precaching them would make every visitor who
+// installs the worker download them for nothing (the share image alone is
+// ~140 KB, more than every portrait together), so they are the one named
+// exception to "everything Hosting deploys", and CORE must not list them.
+const CRAWLER_ONLY = {
+  'img/og-image.png': 'the link-preview image, read by crawlers through og:image',
+  'robots.txt': 'read by crawlers only',
+  'sitemap.xml': 'read by crawlers only'
+};
+
 test('(f) sw.js CORE precache list matches the shipped assets', function () {
   const swPath = path.join(PUBLIC_DIR, 'sw.js');
   assert.ok(fs.existsSync(swPath), 'public/sw.js is missing');
@@ -681,6 +693,7 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
       if (name.charAt(0) === '.' || name === 'node_modules' || /\.test\.js$/.test(name)) return;
       if (fs.statSync(path.join(PUBLIC_DIR, rel)).isDirectory()) { walk(rel); return; }
       if (rel === 'sw.js') return;
+      if (Object.prototype.hasOwnProperty.call(CRAWLER_ONLY, rel)) return;
       expected.push(rel);
     });
   })('');
@@ -690,6 +703,14 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
   expected.forEach(function (rel) {
     if (listed.indexOf(rel) === -1) {
       problems.push('public/' + rel + ' is not in sw.js CORE — it will not be available offline');
+    }
+  });
+  Object.keys(CRAWLER_ONLY).forEach(function (rel) {
+    if (!fs.existsSync(path.join(PUBLIC_DIR, rel))) {
+      problems.push('CRAWLER_ONLY names "' + rel + '", which is not in public/ any more: drop it from the list');
+    }
+    if (listed.indexOf(rel) !== -1) {
+      problems.push('sw.js CORE lists "' + rel + '" (' + CRAWLER_ONLY[rel] + '): every install would download it for nothing');
     }
   });
 
@@ -824,4 +845,242 @@ test('the matches list pane ships its cards visible and leaves the loading state
     '#conversations-card ships hidden, so only a matches.js of the same deploy can ever show it');
   assert.ok(card.indexOf('list-after-load') !== -1,
     '#conversations-card is not a .list-after-load, so nothing keeps it back while the list loads');
+});
+
+/* ------------------------------------------------------------------------
+   (i) What the pages tell a link preview, a home screen and a crawler
+
+   None of this is seen by a visitor, which is why it went missing: a shared
+   link showed no card, iOS had no icon to put on a home screen, and nothing
+   told a search engine that the signed-in pages are not worth indexing. The
+   PNGs are drawn by scripts/build-og-image.js; these checks read each one's
+   real size out of its header rather than trusting the markup's word for it.
+   ------------------------------------------------------------------------ */
+
+/**
+ * The header of a PNG file, read with plain Buffer work.
+ * @param {string} file absolute path
+ * @returns {{width:number, height:number, colorType:number, transparent:boolean, bytes:number}|null}
+ *   null when the file is not a PNG. `transparent` is true when the image can
+ *   hold a see-through pixel at all: an alpha channel, or a tRNS chunk.
+ */
+function pngInfo(file) {
+  const png = fs.readFileSync(file);
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (png.length < 33 || !png.subarray(0, 8).equals(signature) || png.toString('latin1', 12, 16) !== 'IHDR') {
+    return null;
+  }
+  const colorType = png[25];
+  let trns = false;
+  for (let offset = 8; offset + 8 <= png.length; offset += 12 + png.readUInt32BE(offset)) {
+    if (png.toString('latin1', offset + 4, offset + 8) === 'tRNS') trns = true;
+  }
+  return {
+    width: png.readUInt32BE(16),
+    height: png.readUInt32BE(20),
+    colorType: colorType,
+    transparent: colorType === 4 || colorType === 6 || trns,
+    bytes: png.length
+  };
+}
+
+/**
+ * A page's <meta> tags, split by the attribute that names them: Open Graph
+ * uses `property`, everything else (Twitter's included) uses `name`.
+ * @param {string} html comment-blanked markup
+ * @returns {{name:Object<string,string>, property:Object<string,string>}} content by key
+ */
+function metaTags(html) {
+  const out = { name: {}, property: {} };
+  const re = /<meta\b([^>]*)>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const attrs = parseAttrs(m[1]);
+    if (attrs.name) out.name[attrs.name.toLowerCase()] = attrs.content || '';
+    if (attrs.property) out.property[attrs.property.toLowerCase()] = attrs.content || '';
+  }
+  return out;
+}
+
+/**
+ * The href of every <link> with a given rel.
+ * @param {string} html comment-blanked markup
+ * @param {string} rel e.g. 'canonical'
+ * @returns {string[]} hrefs in source order
+ */
+function linkHrefs(html, rel) {
+  const out = [];
+  const re = /<link\b([^>]*)>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const attrs = parseAttrs(m[1]);
+    if ((attrs.rel || '').toLowerCase().split(/\s+/).indexOf(rel) !== -1) out.push(attrs.href || '');
+  }
+  return out;
+}
+
+const LANDING = PAGES.find(function (page) { return page.name === 'index.html'; });
+
+/**
+ * The landing page's canonical URL: the production address that every
+ * absolute URL in a preview or a crawler file has to live under.
+ * @returns {URL} the canonical URL
+ */
+function canonicalUrl() {
+  const hrefs = linkHrefs(LANDING.html, 'canonical');
+  assert.equal(hrefs.length, 1, 'index.html should carry exactly one <link rel="canonical">, found ' + hrefs.length);
+  assert.match(hrefs[0], /^https:\/\/[^/]+\/$/,
+    'index.html\'s canonical URL must be the absolute https address of the site root, not "' + hrefs[0] + '"');
+  return new URL(hrefs[0]);
+}
+
+/**
+ * The file in public/ an absolute URL on the production host names.
+ * @param {string} value the absolute URL
+ * @param {string} where who said it, for the message
+ * @returns {string} absolute path of the file, which exists
+ */
+function publicFileAt(value, where) {
+  const site = canonicalUrl();
+  let url;
+  try {
+    url = new URL(value);
+  } catch (err) {
+    assert.fail(where + ' "' + value + '" is not an absolute URL; crawlers do not resolve relative ones');
+  }
+  assert.equal(url.origin, site.origin, where + ' "' + value + '" is not on the canonical host ' + site.origin);
+  assert.ok(url.pathname.indexOf(site.pathname) === 0 && !url.search && !url.hash,
+    where + ' "' + value + '" is not a plain path under ' + site.href);
+  const file = path.join(PUBLIC_DIR, decodeURIComponent(url.pathname.slice(site.pathname.length)));
+  assert.ok(file.indexOf(PUBLIC_DIR + path.sep) === 0 && fs.existsSync(file) && fs.statSync(file).isFile(),
+    where + ' "' + value + '" names ' + path.relative(ROOT, file) + ', which public/ does not hold');
+  return file;
+}
+
+test('(i) the landing page gives link previews its own copy and a 1200x630 image that exists', function () {
+  const site = canonicalUrl();
+  const meta = metaTags(LANDING.html);
+  const og = meta.property;
+  const title = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(LANDING.html)[1].trim();
+
+  assert.equal(og['og:url'], site.href, 'og:url is not the canonical URL');
+  assert.equal(og['og:type'], 'website');
+  assert.ok((og['og:site_name'] || '').trim(), 'og:site_name is missing');
+  // One copy, said once: a preview that drifts from the page's own title and
+  // description is a second voice nobody proofreads.
+  assert.equal(og['og:title'], title, 'og:title is not the page\'s <title>');
+  assert.equal(og['og:description'], meta.name.description, 'og:description is not the page\'s description');
+  assert.equal(meta.name['twitter:card'], 'summary_large_image', 'twitter:card should ask for the large image');
+  assert.equal(meta.name['twitter:title'], og['og:title'], 'twitter:title is not og:title');
+  assert.equal(meta.name['twitter:description'], og['og:description'], 'twitter:description is not og:description');
+  assert.equal(meta.name['twitter:image'], og['og:image'], 'twitter:image is not og:image');
+  assert.ok((og['og:image:alt'] || '').trim(), 'og:image:alt is missing; the card is an image of text');
+
+  const file = publicFileAt(og['og:image'], 'og:image');
+  const png = pngInfo(file);
+  assert.ok(png, path.relative(ROOT, file) + ' is not a PNG');
+  assert.equal(og['og:image:type'], 'image/png', 'og:image:type does not say PNG');
+  // 1200x630 is the size Facebook, LinkedIn and X all crop the least.
+  assert.deepEqual([png.width, png.height], [1200, 630], path.relative(ROOT, file) + ' is not 1200x630');
+  assert.deepEqual([og['og:image:width'], og['og:image:height']], [String(png.width), String(png.height)],
+    'og:image:width/height do not state the image\'s real size');
+  // sw.js precaches it on every install, so it is paid for by every visitor
+  // who never shares a link: keep it small.
+  assert.ok(png.bytes <= 200 * 1024, path.relative(ROOT, file) + ' is ' + Math.round(png.bytes / 1024) +
+    ' KB; the service worker precaches it on every install, so keep it under 200 KB');
+
+  // Any other page that offers a preview offers the same picture, as stated here.
+  const problems = [];
+  PAGES.forEach(function (page) {
+    if (page === LANDING) return;
+    const other = metaTags(page.html);
+    if (!other.property['og:image'] && !other.name['twitter:image']) return;
+    ['og:image', 'og:image:width', 'og:image:height'].forEach(function (key) {
+      if (other.property[key] !== og[key]) problems.push(page.rel + ' ' + key + ' is "' + other.property[key] + '", not "' + og[key] + '"');
+    });
+    if (other.name['twitter:image'] && other.name['twitter:image'] !== og['og:image']) {
+      problems.push(page.rel + ' twitter:image is not the landing page\'s og:image');
+    }
+    if (other.name['twitter:card'] !== 'summary_large_image') problems.push(page.rel + ' has no summary_large_image twitter:card');
+  });
+  assert.equal(problems.length, 0, report('Previews that disagree with the landing page:', problems));
+});
+
+test('(i) every page but 404\'s links an apple-touch-icon: a 180x180 PNG with no transparency', function () {
+  // iOS ignores the manifest's icons and the SVG favicon; without this link
+  // "Add to Home Screen" draws a screenshot of the page. It fills any
+  // see-through pixel with black, so the icon has to be opaque.
+  // 404.html is left out: it loads nothing relative at all, because it answers
+  // nested paths where a relative href would resolve into the missing directory.
+  const problems = [];
+  PAGES.forEach(function (page) {
+    if (Object.prototype.hasOwnProperty.call(MINIMAL_PAGES, page.name)) return;
+    const hrefs = linkHrefs(page.html, 'apple-touch-icon');
+    if (hrefs.length !== 1) {
+      problems.push(page.rel + ' has ' + hrefs.length + ' <link rel="apple-touch-icon">, expected 1');
+      return;
+    }
+    const href = hrefs[0];
+    if (!href || href.charAt(0) === '/' || EXTERNAL_RE.test(href)) {
+      problems.push(page.rel + ' apple-touch-icon "' + href + '" is not relative, so it breaks under a subpath');
+      return;
+    }
+    const file = path.resolve(path.dirname(page.file), href);
+    if (!fs.existsSync(file)) return; // check (a) reports the dead link
+    const png = pngInfo(file);
+    if (!png) problems.push(page.rel + ' apple-touch-icon ' + href + ' is not a PNG');
+    else if (png.width !== 180 || png.height !== 180) problems.push(page.rel + ' apple-touch-icon is ' + png.width + 'x' + png.height + ', not 180x180');
+    else if (png.transparent) problems.push(page.rel + ' apple-touch-icon can hold transparent pixels, which iOS paints black');
+  });
+  assert.equal(problems.length, 0, report('Home-screen icon problems:', problems));
+});
+
+test('(i) exactly the pages behind sign-in ask search engines not to index them', function () {
+  // Behind sign-in means the page's own script runs one of the auth guards,
+  // which send a visitor with no session to auth.html. The set is read from
+  // the scripts so it cannot drift from them, and the check runs both ways:
+  // a noindex that reached the landing page would take the site out of search.
+  const guarded = [];
+  const problems = [];
+  PAGES.forEach(function (page) {
+    const own = path.join(PUBLIC_DIR, 'js', page.name.replace(/\.html$/, '.js'));
+    const loadsOwn = parseScripts(page.html).some(function (tag) {
+      return tag.attrs.src === 'js/' + path.basename(own);
+    });
+    const behind = loadsOwn && fs.existsSync(own) &&
+      /ZC\.auth\.require(?:Auth|Profile)\(/.test(fs.readFileSync(own, 'utf8'));
+    if (behind) guarded.push(page.name);
+    const robots = metaTags(page.html).name.robots || '';
+    const noindex = /(?:^|[\s,])noindex(?:$|[\s,])/i.test(robots);
+    if (behind && !noindex) problems.push(page.rel + ' is behind sign-in but has no <meta name="robots" content="noindex">');
+    if (!behind && noindex) problems.push(page.rel + ' is public but says "' + robots + '"');
+  });
+  // Five today; a pattern that stopped matching the guards would pass by checking nothing.
+  assert.ok(guarded.length >= 5, 'found only ' + guarded.length + ' pages behind sign-in: ' + guarded.join(', '));
+  assert.equal(problems.length, 0, report('Robots meta problems:', problems));
+});
+
+test('(i) robots.txt lets every page be crawled and names a sitemap listing the landing page', function () {
+  // Allowing everything is deliberate: a page a crawler may not fetch is a
+  // page whose noindex it never reads, and could still be listed by its URL.
+  const site = canonicalUrl();
+  const robots = fs.readFileSync(path.join(PUBLIC_DIR, 'robots.txt'), 'utf8')
+    .split('\n').map(function (line) { return line.replace(/#.*$/, '').trim(); }).filter(Boolean);
+  const field = function (name) {
+    return robots.filter(function (line) { return line.toLowerCase().indexOf(name + ':') === 0; })
+      .map(function (line) { return line.slice(name.length + 1).trim(); });
+  };
+  assert.ok(field('user-agent').indexOf('*') !== -1, 'robots.txt has no "User-agent: *" group');
+  assert.deepEqual(field('disallow').filter(Boolean), [], 'robots.txt disallows paths');
+
+  const sitemaps = field('sitemap');
+  assert.equal(sitemaps.length, 1, 'robots.txt should name one Sitemap, found ' + sitemaps.length);
+  const file = publicFileAt(sitemaps[0], 'robots.txt Sitemap');
+  const xml = fs.readFileSync(file, 'utf8');
+  assert.match(xml, /<urlset\s+xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9"/, 'the sitemap is not a sitemaps.org urlset');
+  const locs = [];
+  const re = /<loc>\s*([^<\s]+)\s*<\/loc>/g;
+  let m;
+  while ((m = re.exec(xml)) !== null) locs.push(m[1]);
+  assert.deepEqual(locs, [site.href], 'the sitemap should list the landing page and nothing else');
 });
