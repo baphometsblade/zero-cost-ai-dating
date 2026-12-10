@@ -96,6 +96,7 @@
     firstPaint: true,    // suppresses "new message" announcements on open
     gotFirst: false,     // whether the live list has delivered at least once
     listFailed: false,   // whether the page has said its list failed, which "Try again" does not undo (see firstViews)
+    putAway: false,      // whether the page was put away before its list's first delivery (see teardown and firstViews)
     ended: false,        // the open conversation was ended by the other side
     readRefused: null,   // matchId whose unread counter the store last refused to clear
     offering: null       // the last offer to block, settled once it is answered and its block made (see offerBlock)
@@ -682,7 +683,8 @@
    * @param {boolean} [reread] on a plan that sees who liked you, read the
    *   account again before sorting them: the draws after an unmatch or a
    *   block here, and for a list whose first delivery came after the page
-   *   said it failed (see firstViews), ask for this
+   *   said it failed or after the page was put away (see firstViews), ask
+   *   for this
    * @returns {Promise<void>}
    */
   async function renderLikes(reread) {
@@ -702,15 +704,16 @@
         // Premium sorts the people with this page's copy of the account (see
         // deckStanding and onAccountDoc), so a draw the page makes by itself,
         // after an unmatch or a block here or for a list that came after a
-        // failure, reads the account again first: one more read of
-        // users/{uid} each, on Premium alone. A discovery or profile save
-        // tells no other tab, and another device can tell no tab at all. In
-        // demo mode, with the age range narrowed to 18 in Settings in another
-        // tab and Sam then unmatched here, the panel drawn again said all nine
-        // likers were "still in your deck", where a reload put all nine
-        // outside the filters. The first draw of a list that came with no
-        // failure sorts with the copy the page's guard read just before it
-        // (see firstViews), and a plan switch's with the copy that brought
+        // failure or after the page was put away, reads the account again
+        // first: one more read of users/{uid} each, on Premium alone. A
+        // discovery or profile save tells no other tab, and another device
+        // can tell no tab at all. In demo mode, with the age range narrowed
+        // to 18 in Settings in another tab and Sam then unmatched here, the
+        // panel drawn again said all nine likers were "still in your deck",
+        // where a reload put all nine outside the filters. The first draw of
+        // a list that came with no failure, on a page that was not put away
+        // before it, sorts with the copy the page's guard read just before
+        // it (see firstViews), and a plan switch's with the copy that brought
         // it. A copy with another plan has the panel drawn again for that plan
         // (onAccountDoc), and this draw goes no further.
         if (reread && typeof ZC.auth.refresh === 'function') {
@@ -2283,7 +2286,21 @@
     // delivery that landed after the page had said the list could not load.
     // Only "Try again" asks for the list a second time, so a first delivery
     // after the panel has been drawn always follows a failure.
-    renderLikes(state.listFailed);
+    //
+    // The other case is a page put away before its first delivery. The
+    // back-forward cache can hand it back any time later, with no failure
+    // said, because `teardown` stops the deadline; its first delivery then
+    // comes on the subscription the return to the tab opens, and its draw
+    // reads the account again too. Measured in full Chromium with the cache
+    // on and the first delivery held back, as one still on its way is: the
+    // page was left for Settings in the same tab, the range narrowed to 18
+    // there and Back pressed, and the page handed back sent all nine likers
+    // to Discover, where a load sent them to Settings, in demo mode; against
+    // the emulators it did the same with three. The flag is set as the page
+    // is put away (see teardown), not as it is shown again: a restore fires
+    // `visibilitychange` before `pageshow`, and in demo mode the new
+    // subscription's first delivery drew the panel in between.
+    renderLikes(state.listFailed || state.putAway);
   }
 
   /**
@@ -2423,6 +2440,13 @@
 
   /** Release the message listener, the subscription and the timers. */
   function teardown() {
+    // Until the list's first delivery, the copy of the account the guard
+    // read is only as old as the page's wait for the list, which the
+    // deadline keeps short: past it the page says the list failed, and the
+    // first draw reads the account again. The deadline stops here, and the
+    // back-forward cache may hand the page back much later, so that draw
+    // reads it again too (see firstViews).
+    if (!state.gotFirst) state.putAway = true;
     stopListening();
     stopStampTicker();
     stopListDeadline();

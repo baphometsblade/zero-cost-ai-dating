@@ -1281,16 +1281,19 @@ module.exports = {
       const mt = panelSession.page;
       // The conversation list's stream, stopped on demand, for the "Try
       // again" checks. Through the URL, as the list's failures are above, the
-      // last two checks load the page with one of their own: with `e2efail`
+      // last three checks load the page with one of their own: with `e2efail`
       // the page's first subscription fails before it delivers anything, as
       // a refused query does, and the next is the store's own; with `e2elate`
       // the browser says it is offline, so the list's deadline reports a
       // failure at once, as it does after twelve seconds, and the first
-      // subscription's deliveries wait for `__e2eDeliver()`.
+      // subscription's deliveries wait for `__e2eDeliver()`; with `e2ehold`
+      // they wait the same way with the browser online, so nothing is said
+      // to fail, as with a first delivery still on its way.
       await mt.addInitScript(function () {
         const params = new URLSearchParams(window.location.search);
         const failFirst = params.get('e2efail') === '1';
         const late = params.get('e2elate') === '1';
+        const hold = late || params.get('e2ehold') === '1';
         if (late) Object.defineProperty(window.navigator, 'onLine', { get: function () { return false; } });
         let calls = 0;
         const wrap = function () {
@@ -1303,7 +1306,7 @@ module.exports = {
               window.setTimeout(function () { onError(new Error('Missing or insufficient permissions.')); }, 0);
               return function () { /* already over */ };
             }
-            let held = late && calls === 1;
+            let held = hold && calls === 1;
             let waiting = null;
             const stop = real.call(window.ZC.store, uid, function (views) {
               if (held) waiting = views;
@@ -1325,8 +1328,8 @@ module.exports = {
         window.setTimeout(wrap, 50);
       });
       await h.signIn(mt, ctx.base);
-      // The top of the range as seeded, which the second-last check widens it
-      // back to.
+      // The top of the range as seeded, which the third-last and the last
+      // checks widen it back to.
       const ageMaxWas = await mt.evaluate(function () {
         return window.ZC.store.getUser(window.ZC.auth.current.uid).then(function (me) { return me.preferences.ageMax; });
       });
@@ -1657,6 +1660,51 @@ module.exports = {
           (afterLate.discover.length === 0 && afterLate.settings.length > 0 ? '' : 'a load left likers in the deck, so this tested nothing — ') +
           'drawn: ' + (drawnLate ? said(drawnLate) : delivered ? 'never drawn' : 'nothing held to deliver') +
           '; load: ' + said(afterLate) + errorsSaid());
+
+      // A page put away before its list's first delivery can be handed back
+      // by the back-forward cache any time later, and nothing is said to
+      // fail: `teardown` stops the deadline. Its first draw sorted with the
+      // copy the guard read. Measured in full Chromium with the cache on and
+      // the first delivery held: the page was left for Settings in the same
+      // tab, the range narrowed there and Back pressed, and the page handed
+      // back sent all nine likers to Discover where a load sent them to
+      // Settings. The restore is dispatched by hand, as the checks of a
+      // restored conversation below dispatch it, in the order Chromium fired
+      // it there: `pagehide`; then `visibilitychange`, on which the page
+      // subscribes again; then `pageshow`, each in an evaluation of its own.
+      // The draw is read before `pageshow`, since in demo mode the new
+      // subscription's first delivery draws the panel ahead of it, as it did
+      // in Chromium: a page that took note of the restore only on `pageshow`
+      // drew it with the old copy all the same. Here the first
+      // subscription's deliveries are held (`e2ehold`) with the browser
+      // online, and the range is widened back while the page is away, by a
+      // write no tab hears of.
+      await mt.goto(ctx.base + '/matches.html?e2ehold=1', { waitUntil: 'domcontentloaded' });
+      // Subscribed, and nothing delivered, said to fail or drawn.
+      const waiting = await becomes(mt, function () {
+        return typeof window.__e2eDeliver === 'function' &&
+          document.getElementById('list-error').classList.contains('hidden') &&
+          document.getElementById('likes-card').classList.contains('hidden');
+      });
+      await mt.evaluate(function () {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      });
+      const widenedAway = await quietAgeMax(ageMaxWas);
+      await holdReads();
+      await mt.evaluate(function () { document.dispatchEvent(new Event('visibilitychange')); });
+      const drawnRestored = (await firstDrawn()) && await panelNow();
+      const heldRestored = await readsHeld();
+      await mt.evaluate(function () {
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      });
+      const afterRestore = await reloaded(true);
+      t.check('and so does its first draw on a page the back-forward cache hands back before its list came, once the range is widened on another device while it was away',
+        waiting && widenedAway && !!drawnRestored && heldRestored > 0 && afterRestore.discover.length > 0 &&
+          afterRestore.settings.length === 0 && sameAs(drawnRestored, afterRestore) && panelSession.errors.length === 0,
+        (waiting ? '' : 'the list delivered, failed or drew the panel before the page was put away; ') +
+          (widenedAway ? '' : 'the range did not move quietly; ') + (heldRestored > 0 ? '' : 'no read of the account was held; ') +
+          (afterRestore.discover.length > 0 && afterRestore.settings.length === 0 ? '' : 'a load sent likers to Settings, so this tested nothing — ') +
+          'drawn: ' + (drawnRestored ? said(drawnRestored) : 'never drawn') + '; load: ' + said(afterRestore) + errorsSaid());
     } finally {
       await panelSession.context.close();
     }
