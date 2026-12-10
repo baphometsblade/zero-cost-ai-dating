@@ -608,6 +608,50 @@ module.exports = {
         fourCancelErrors + ' error(s); before them ' + JSON.stringify(beforeFourCancels) +
         (offOnCancel ? '' : '; the fourth press was not on Cancel'));
 
+    // Two quick presses on the first offer's Cancel, each counted 1, the
+    // second 30px along the button. Chromium counts a second tap 1 when it
+    // lands more than 20px from the first, however soon it comes, and the
+    // second of two taps 100 ms apart, 25px along the first offer's Cancel,
+    // turned the second offer down too, before anybody had read it: measured
+    // at 390x844 with touch on, and the same with two presses counted 1 and 1
+    // sent with the mouse, 21px apart, at both sizes. So two offers are let go
+    // together again, and the first's Cancel is pressed twice, 100 ms apart
+    // (h.pressRun), the second time 30px along it; then, after the half
+    // second, the second's Cancel is pressed once.
+    errorsBefore = ctx.session.errors.length;
+    await sendHeld(first);
+    await sendHeld(second);
+    await letGo();
+    await page.waitForSelector('.modal-backdrop .modal-foot');
+    await h.waitOutRun(page);
+    const beforeTwoCancels = await layers();
+    const twoCancelBox = await page.locator('.modal-backdrop .modal-foot button', { hasText: /^Cancel$/ }).boundingBox();
+    const twoCancelAt = { x: Math.round(twoCancelBox.x + twoCancelBox.width / 2), y: Math.round(twoCancelBox.y + twoCancelBox.height / 2) };
+    const twoCancelAlong = { x: twoCancelAt.x + 30, y: twoCancelAt.y };
+    const alongOnCancel = await page.evaluate(function (point) {
+      const node = document.elementFromPoint(point.x, point.y);
+      return !!node && node.tagName === 'BUTTON' && node.textContent.trim() === 'Cancel';
+    }, twoCancelAlong);
+    await h.pressRun(page, [twoCancelAt, twoCancelAlong], [1, 1]);
+    await page.waitForFunction(function (title) {
+      const open = document.querySelector('.modal-backdrop .modal-title');
+      return !!open && open.textContent.replace(/[\u2066-\u2069]/g, '').trim() === title;
+    }, 'Block ' + second + '?', { timeout: 5000 }).catch(function () {});
+    const afterTwoCancels = await layers();
+    await h.waitOutRun(page);
+    if (afterTwoCancels.open.length) await page.locator('.modal-backdrop .modal-foot button', { hasText: /^Cancel$/ }).click();
+    const afterTwoCancelPress = await layers();
+    if (await page.locator('.modal-backdrop').count()) await inTurn(function () { return 'Cancel'; });
+    const twoCancelErrors = ctx.session.errors.length - errorsBefore;
+    t.check('two quick presses on the Cancel of the first of two offers, each counted 1, the second 30px along the button, turn only that one down: the second stays up with the focus on its Cancel, and a press on its Cancel then turns it down',
+      beforeTwoCancels.open.length === 1 && beforeTwoCancels.open[0] === 'Block ' + first + '? Also' && alongOnCancel &&
+        afterTwoCancels.open.length === 1 && afterTwoCancels.open[0] === 'Block ' + second + '? Also' &&
+        afterTwoCancels.focus === '"Cancel" in Block ' + second + '?' &&
+        afterTwoCancelPress.open.length === 0 && twoCancelErrors === 0,
+      'after the two presses ' + JSON.stringify(afterTwoCancels) + ', after a press ' + JSON.stringify(afterTwoCancelPress.open) + ', ' +
+        twoCancelErrors + ' error(s); before them ' + JSON.stringify(beforeTwoCancels) +
+        (alongOnCancel ? '' : '; the second press was not on Cancel'));
+
     // A double-click on an offer's "Block and unmatch". Its second click went
     // on into the confirmation that accepting the offer opens, and pressed
     // that one's "Block and unmatch" too: the person was blocked and
@@ -620,9 +664,13 @@ module.exports = {
     // one offer is let go and its "Block and unmatch" double-clicked, and then,
     // once the half second has passed within which a press is still the rest
     // of the double-click (h.waitOutRun), the confirmation's "Block and
-    // unmatch" is pressed once, which has to block. In a session of its own,
-    // since it blocks one of the two seeded matches, and the branch below
-    // needs both.
+    // unmatch" is pressed once, which has to block. The offer is let go only
+    // once the half second after Send report has passed too, and is
+    // double-clicked as soon as it is up: at 390x844 its "Block and unmatch"
+    // is 31px from where Send report was pressed, and a double-click made 20
+    // to 28 ms after that press was let go whole, as the rest of its run. In
+    // a session of its own, since it blocks one of the two seeded matches,
+    // and the branch below needs both.
     const doubled = await (async function () {
       const s = await h.openSession(page.context().browser(), ctx.viewport);
       const p = s.page;
@@ -658,6 +706,7 @@ module.exports = {
         await p.selectOption('.modal-backdrop select.select', { index: 1 });
         await h.clickModalAction(p, 'Send report');
         await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+        await h.waitOutRun(p);
         await p.evaluate(function () {
           window.__zcHeld.splice(0).forEach(function (resolve) { resolve({ duplicate: false }); });
         });
@@ -716,10 +765,18 @@ module.exports = {
     // the next offer's, each counted 1: a press that comes within half a
     // second of the one before it, where that one landed, is the rest of its
     // run whatever its count, as the fourth tap is, which Chromium counts 1.
-    // Each offer is read for the half second before the first press, and each
-    // confirmation turned down with a press on its Cancel after the half
-    // second. In a session of its own, since a press that got through would
-    // block one of the two seeded matches, and the branch below needs both.
+    // Then two more on the first person's offer again, each counted 1, the
+    // second 30px along the button. Chromium counts a second tap 1 when it
+    // lands more than 20px from the first, however soon it comes, and the
+    // second of two taps 100 ms apart, 21 to 45px along an offer's "Block and
+    // unmatch", pressed the confirmation's and blocked and unmatched the
+    // person with no second decision: measured at 390x844 with touch on, in
+    // demo mode and in firebase mode, and with two presses counted 1 and 1
+    // sent with the mouse, 21 or 30px apart, at both sizes. Each offer is read
+    // for the half second before the first press, and each confirmation
+    // turned down with a press on its Cancel after the half second. In a
+    // session of its own, since a press that got through would block one of
+    // the two seeded matches, and the branch below needs both.
     const ran = await (async function () {
       const s = await h.openSession(page.context().browser(), ctx.viewport);
       const p = s.page;
@@ -732,9 +789,11 @@ module.exports = {
         });
       };
       // The offer for `name`, a run on its "Block and unmatch" with the
-      // counts given, and what that left: who was blocked before the run,
-      // after it, and once the confirmation had been turned down.
-      const offerAndRun = async function (name, counts) {
+      // counts given, the last press `along` px further along the button than
+      // the others (none if not given), and what that left: who was blocked
+      // before the run, after it, and once the confirmation had been turned
+      // down, and whether the last press was on the button.
+      const offerAndRun = async function (name, counts, along) {
         const out = { name: name, blockedBefore: await blocked() };
         if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
         await p.locator('#match-list .match-row', { hasText: name }).first().click();
@@ -752,7 +811,15 @@ module.exports = {
         await h.waitOutRun(p);
         out.before = await layers(p);
         const box = await p.locator('.modal-backdrop .modal-foot button', { hasText: /^Block and unmatch$/ }).boundingBox();
-        await h.pressRun(p, { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) }, counts);
+        const middle = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+        const spots = counts.map(function (count, i) {
+          return i === counts.length - 1 ? { x: middle.x + (along || 0), y: middle.y } : middle;
+        });
+        out.lastOnButton = await p.evaluate(function (point) {
+          const node = document.elementFromPoint(point.x, point.y);
+          return !!node && node.tagName === 'BUTTON' && node.textContent.trim() === 'Block and unmatch';
+        }, spots[spots.length - 1]);
+        await h.pressRun(p, spots, counts);
         await p.waitForFunction(function () {
           const body = document.querySelector('.modal-backdrop .modal-body');
           return !!body && /^Blocking /.test(body.textContent.trim());
@@ -782,6 +849,7 @@ module.exports = {
         });
         seen.four = await offerAndRun(people[0], [1, 2, 3, 1]);
         seen.two = await offerAndRun(people[1], [1, 1]);
+        seen.along = await offerAndRun(people[0], [1, 1], 30);
       } catch (err) {
         // Said by the checks below, so the branch after them still runs.
         seen.error = String((err && err.message) || err).split('\n')[0];
@@ -815,6 +883,9 @@ module.exports = {
     t.check('two quick presses on one spot of an offer\'s "Block and unmatch", each counted 1, go no further than the confirmation it opens either: that stays up with the focus on its Cancel, and nobody is blocked',
       !went.error && ran.errors.length === 0 && goesNoFurther(went.two),
       ranLine(went.two));
+    t.check('two quick presses on an offer\'s "Block and unmatch", each counted 1, the second 30px along the button, go no further than the confirmation it opens either: that stays up with the focus on its Cancel, and nobody is blocked',
+      !went.error && ran.errors.length === 0 && !!went.along && went.along.lastOnButton === true && goesNoFurther(went.along),
+      ranLine(went.along) + (went.along && went.along.lastOnButton !== true ? '; the second press was not on "Block and unmatch"' : ''));
 
     // An Escape held down on the dialog an offer waits behind, here the
     // conversation's menu. The press closes the menu and the offer opens
@@ -1877,6 +1948,13 @@ module.exports = {
           return !!heading && heading.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === 0;
         }, start);
       };
+      // Four of the answers below wait out the half second first
+      // (h.waitOutRun), since made at once, as they came, each was the rest of
+      // the press that opened its dialog, and let go: at 390x844 the full
+      // card's Close, 21px from where View profile was pressed and 310 to
+      // 315 ms after it, and at 1280x800 the Cancel of the unmatch's
+      // confirmation and the "Block and unmatch" of each block's, 39px from
+      // the menu's button that opened it and 325 to 392 ms after it.
       await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
       await p.waitForSelector('#match-list .match-row');
       await open(ids.sam);
@@ -1894,6 +1972,7 @@ module.exports = {
       await h.clickModalAction(p, 'View profile');
       await p.waitForSelector('.modal-backdrop .swipe-card');
       await title('full card', RTL_NAME);
+      await h.waitOutRun(p);
       await answer('Close');
       await menu('Report');
       await p.waitForSelector('.modal-backdrop select.select');
@@ -1919,11 +1998,13 @@ module.exports = {
       await p.waitForSelector('.modal-backdrop .modal-title');
       await title('unmatch', RTL_NAME);
       await line('unmatch, its line');
+      await h.waitOutRun(p);
       await answer('Cancel');
       await menu('Block and unmatch');
       await p.waitForSelector('.modal-backdrop .modal-title');
       await title('block', RTL_NAME);
       await line('block, its line');
+      await h.waitOutRun(p);
       await h.clickModalAction(p, 'Block and unmatch');
       await toastSaying('toast, blocked', 'is blocked', RTL_NAME);
       await open(ids.unmatched);
@@ -1945,6 +2026,7 @@ module.exports = {
       });
       await menu('Block and unmatch');
       await confirmation('Block ');
+      await h.waitOutRun(p);
       await h.clickModalAction(p, 'Block and unmatch');
       await toastSaying('toast, block not saved', 'did not save', RTL_NAME);
       await open(ids.sam);

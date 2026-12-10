@@ -495,14 +495,22 @@ function installEmulatorWiring(config) {
  *   then let through, because the real SDK has to load.
  * @param {string} [opts.serviceWorkers] 'block' to keep the service worker
  *   out, so page.route sees navigations the worker would otherwise fetch
+ * @param {boolean} [opts.touch] a phone's touch screen: page.touchscreen taps,
+ *   and the page laid out as a phone's browser lays it out (Playwright's
+ *   hasTouch and isMobile). Every other session has a mouse and no touch.
  * @returns {Promise<{context:Object, page:Object, errors:string[]}>}
  */
 async function openSession(browser, viewport, opts) {
   const firebase = (opts && opts.firebase) || null;
-  const context = await browser.newContext({
+  const contextOptions = {
     viewport: { width: viewport.width, height: viewport.height },
     serviceWorkers: (opts && opts.serviceWorkers) || 'allow'
-  });
+  };
+  if (opts && opts.touch) {
+    contextOptions.hasTouch = true;
+    contextOptions.isMobile = true;
+  }
+  const context = await browser.newContext(contextOptions);
 
   if (!firebase) {
     // Blocking the Firebase CDN is what puts the app into demo mode, which is
@@ -710,8 +718,8 @@ async function clickModalAction(page, label) {
 /**
  * Make a run of quick presses on one spot, each counted as given: [1, 2] is a
  * double-click, and [1, 2, 3, 1] four quick taps as Chromium counts them,
- * starting again at 1 after 3. Sent with the mouse, since these sessions have
- * no touch; a spot of its own can be given for each press.
+ * starting again at 1 after 3. Sent with the mouse, which every session has,
+ * with touch or without; a spot of its own can be given for each press.
  * @param {Object} page a Playwright Page
  * @param {{x:number, y:number}|Array<{x:number, y:number}>} at where, in the
  *   window: one spot for every press, or one for each
@@ -734,8 +742,8 @@ async function pressRun(page, at, counts, gap) {
  * Let the half second pass within which a press is still the rest of the run
  * before it (leftOverPresses in public/js/utils.js), so that the press made
  * next is a fresh one, as a person's is once they have read what opened. A
- * press made sooner, where the last one was or after one a dialog let go,
- * answers nothing there.
+ * press made sooner, within 48px of where the last one was on the screen or
+ * after one a dialog let go, answers nothing there.
  * @param {Object} page a Playwright Page
  * @returns {Promise<void>}
  */

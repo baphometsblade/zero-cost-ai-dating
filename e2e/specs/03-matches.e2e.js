@@ -181,6 +181,11 @@ module.exports = {
         name: await h.drawnAsWritten(page, '.modal-backdrop .swipe-card .swipe-name', RTL_NAME),
         bio: await h.drawnAsWritten(page, '.modal-backdrop .swipe-card .swipe-bio', RTL_TEXT)
       };
+      // Closed once the half second has passed within which a press is still
+      // the rest of the run before it (h.waitOutRun): at 390x844 the card's
+      // Close is 21px from where View profile was pressed, and a press on it
+      // 299 to 353 ms after that one, as it came here, was let go.
+      await h.waitOutRun(page);
       await h.clickModalAction(page, 'Close');
       await page.waitForSelector('.modal-backdrop', { state: 'detached' });
     } catch (err) {
@@ -1800,6 +1805,10 @@ module.exports = {
           }).join(' | ')
         };
       });
+      // After the half second (h.waitOutRun): at 390x844 the card's Close is
+      // 21px from where View profile was pressed, and a press on it 286 to
+      // 316 ms after that one was let go, as the rest of its run.
+      await h.waitOutRun(page);
       await h.clickModalAction(page, 'Close');
       await page.waitForSelector('.modal-backdrop', { state: 'detached' });
       return card;

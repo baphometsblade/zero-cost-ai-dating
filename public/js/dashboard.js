@@ -1773,7 +1773,9 @@
     // seen its openers, on "Keep swiping" at 390x844 and on the surround at
     // 1280x800. Four quick taps on ♥ at 390x844 with touch on, which Chromium
     // counts 1, 2, 3 and 1, closed it with the fourth, on "Keep swiping", and
-    // the same counts sent with the mouse did at both sizes. So until a press
+    // the same counts sent with the mouse did at both sizes. Two taps on ♥
+    // 100 ms apart, the second 21 or 30px off, which Chromium counts 1 and 1,
+    // closed it with the second, on "Keep swiping" too. So until a press
     // begins a click in it, the presses of a run begun before it went up are
     // let go after preventDefault, closing nothing and moving no focus, and
     // their clicks are stopped before they reach a button or an opener

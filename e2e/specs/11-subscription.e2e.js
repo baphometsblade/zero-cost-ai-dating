@@ -620,6 +620,11 @@ module.exports = {
     const scored = await page.evaluate(function () { return window.__zcScored.slice(); });
     t.check('and so does a match\'s card on the matches page',
       scored.length > 0 && scored.every(function (adaptive) { return adaptive === false; }), JSON.stringify(scored));
+    // After the half second (h.waitOutRun): at 390x844 the card's Close is
+    // 21px from where View profile was pressed, and a press on it 284 to
+    // 351 ms after that one was let go, as the rest of its run. Nothing here
+    // waits for the card to close, so the page went on with it open.
+    await h.waitOutRun(page);
     await h.clickModalAction(page, 'Close');
 
     /* ---- a usage read that fails is not a day with nothing used ---- */
