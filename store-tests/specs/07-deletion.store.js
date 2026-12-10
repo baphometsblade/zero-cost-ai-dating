@@ -37,8 +37,8 @@
    not build it again; one landing while it deletes the account's two
    documents, which must not leave the account in other people's decks, nor
    may the save that finishes a profile, nor that page's next save, nor that
-   save when the SDK runs it again; and a swipe from a deck left open there,
-   which must not be stored.
+   save when the SDK, or updateUser itself, runs it again; and a swipe from a
+   deck left open there, which must not be stored.
    ========================================================================== */
 'use strict';
 
@@ -956,6 +956,73 @@ module.exports = {
         onboardedLost.commits.answersLost === 1 && onboardedLost.saved === 'saved, complete' && onboardedLost.asked === 1 &&
         onboardedLost.dealt === true && !!onboardedLost.left.users && onboardedLost.left.users.profileComplete === true,
       'dealt before ' + lostBefore + '; ' + k.show(onboardedLost));
+
+    // Nor when updateUser makes the save again itself. A device whose clock
+    // runs more than a day fast has every projection it stamps refused by the
+    // rules, and updateUser then saves once more, in a transaction of its
+    // own, with the projection's stamp left as it is stored (04-rules-accept
+    // runs that). That transaction reads users/{uid} afresh too. Here the
+    // device's clock is 25 hours fast while its transactions run: the first
+    // finds the documents missing, asks, and is refused, and a Settings save
+    // from another client of the account, its clock right, builds both again
+    // before the second starts, which finds them there and incomplete. With
+    // updateUser forgetting between its two transactions that the first had
+    // found the documents missing, the second asked again, was told live and
+    // finished them, and another account's deck dealt the account.
+    const fastUid = 'purge-fast-finishing';
+    const fast = await deleteAsItself(fastUid);
+    const fastRacer = await deviceOf(fastUid, false);
+    const fastDevice = await deviceOf(fastUid, false);
+    const RealDate = Date;
+    class FastDate extends RealDate {
+      constructor(...args) {
+        if (args.length) super(...args);
+        else super(RealDate.now() + 25 * 3600000);
+      }
+      static now() { return RealDate.now() + 25 * 3600000; }
+    }
+    // How each of the device's transactions settled, and what the other
+    // client's save said and asked.
+    fast.transactions = [];
+    fast.racer = { asked: 0 };
+    const transact = fastDevice.db.runTransaction;
+    fastDevice.db.runTransaction = async function () {
+      if (fast.transactions.length === 1) {
+        const was = { db: k.ctx.ZC.firebase.db, auth: k.ctx.ZC.auth };
+        k.ctx.ZC.firebase.db = fastRacer.db;
+        k.ctx.ZC.auth = {
+          current: was.auth.current,
+          accountState: async function () { fast.racer.asked += 1; return 'live'; }
+        };
+        try {
+          fast.racer.saved = await k.store.updateUser(fastUid, { preferences: { notifications: false } }).then(said, refusal);
+        } finally {
+          k.ctx.ZC.firebase.db = was.db;
+          k.ctx.ZC.auth = was.auth;
+        }
+      }
+      globalThis.Date = FastDate;
+      try {
+        const done = await transact.apply(this, arguments);
+        fast.transactions.push('committed');
+        return done;
+      } catch (err) {
+        fast.transactions.push(refusal(err));
+        throw err;
+      } finally {
+        globalThis.Date = RealDate;
+      }
+    };
+    Object.assign(fast, await finishFrom(fastUid, fastDevice));
+    t.check('nor when the device\'s clock is more than a day fast, so the rules refuse the save and updateUser makes it again in a second transaction, with a Settings save from another client building both documents between the two: it asks once, and both stay incomplete',
+      fast.purged === true && fast.dealtBefore === true && fast.transactions.length === 2 &&
+        /permission-denied$/.test(fast.transactions[0]) && fast.transactions[1] === 'committed' &&
+        fast.racer.saved === 'saved, incomplete' && fast.racer.asked === 1 &&
+        fast.commits.reached && fast.commits.sent === 2 &&
+        fast.saved === 'saved, incomplete' && fast.asked === 1 && fast.dealt === false &&
+        !!fast.left.users && fast.left.users.profileComplete === false && fast.left.users.bio === finishingBio &&
+        !!fast.left.discovery && fast.left.discovery.profileComplete === false,
+      k.show(fast));
 
     /* ---- nor does a swipe from a deck left open there ------------------- */
 
