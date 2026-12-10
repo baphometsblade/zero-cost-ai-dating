@@ -145,6 +145,24 @@
     });
   }
 
+  /**
+   * Something somebody wrote, set apart from a line of ours that quotes it,
+   * for a line that goes in as text: FIRST STRONG ISOLATE (U+2068) in front
+   * of it and POP DIRECTIONAL ISOLATE (U+2069) after it, which is what <bdi>
+   * is in markup. Inside them it is drawn in the direction of its own first
+   * letter that has one, as a name with dir="auto" is, and the line keeps the
+   * page's direction around it. With nothing around it, a name written right
+   * to left gave the marks at its edges the line's direction: in the toast
+   * that says a message to "נועה ל." could not be sent, its period was drawn
+   * at its right, where its reader starts. The marks take no room: measured
+   * in a toast, the line is as wide with them as without them.
+   * @param {*} text what was written
+   * @returns {string}
+   */
+  function isolate(text) {
+    return '\u2068' + String(text === null || text === undefined ? '' : text) + '\u2069';
+  }
+
   /* ------------------------------------------------------------------------
      2. Numbers, timing and ids
      ------------------------------------------------------------------------ */
@@ -566,6 +584,7 @@
     el: el,
     append: appendChildren,
     escapeHtml: escapeHtml,
+    isolate: isolate,
     clamp: clamp,
     debounce: debounce,
     throttle: throttle,

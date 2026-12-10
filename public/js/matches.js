@@ -381,6 +381,14 @@
     // right edge (measured: the page grew to 688px wide on a 390px phone).
     // Reading the stamp from the DOM also ends a staleness: the label was
     // never refreshed, so its "last activity" outlived the stamp beside it.
+    //
+    // The name and the preview are drawn in their own direction, as the
+    // bubbles are (see buildMessage). With the page's left-to-right, "נועה ל."
+    // had its period drawn first, and "אני אוהבת jazz וגם קפה!" read from its
+    // "!" and its last clause, the message's or the other person's. dir="auto"
+    // takes the direction of the first letter that has one and passes over
+    // anything with a dir of its own, so the hidden English in front of an
+    // unread message carries dir="ltr", and the message decides.
     const unreadText = unread ? unread + ' unread ' + (unread === 1 ? 'message' : 'messages') + ': ' : '';
 
     const row = el('a', {
@@ -395,9 +403,9 @@
         attrs: { src: ZC.util.photoOf(match.other), alt: '', width: '52', height: '52', decoding: 'async' }
       }),
       el('span', { class: 'match-row-body' }, [
-        el('span', { class: 'match-row-name', text: name }),
-        el('span', { class: 'match-row-preview' }, [
-          unreadText ? el('span', { class: 'sr-only', text: unreadText }) : null,
+        el('span', { class: 'match-row-name', text: name, attrs: { dir: 'auto' } }),
+        el('span', { class: 'match-row-preview', attrs: { dir: 'auto' } }, [
+          unreadText ? el('span', { class: 'sr-only', text: unreadText, attrs: { dir: 'ltr' } }) : null,
           preview
         ])
       ]),
@@ -791,10 +799,13 @@
    * right-to-left message of mine stays on the right. The composer, and the
    * names and the bios on the cards (here, in dashboard.js and in the profile
    * preview) and in the deck's "Why this card, in full" (dashboard.js), are
-   * given their own direction with dir="auto" as well. A bio keeps its line
-   * breaks and each of its lines takes its own direction, as a bubble's do
-   * (.swipe-bio and .details-bio in css/components.css); a name has no line
-   * breaks, so one direction serves the whole of it.
+   * given their own direction with dir="auto" as well, and so are a list
+   * row's name and preview (buildRow). A bio keeps its line breaks and each
+   * of its lines takes its own direction, as a bubble's do (.swipe-bio and
+   * .details-bio in css/components.css); a name has no line breaks, so one
+   * direction serves the whole of it. A line of ours that quotes a name, in
+   * the header or a toast, sets the name apart with ZC.util.isolate, so the
+   * line keeps the page's direction around it.
    * @param {Object} message a MessageDoc
    * @returns {HTMLElement}
    */
@@ -1294,7 +1305,7 @@
       return;
     }
     state.unsent[match.matchId] = { text: text, name: name };
-    toast('Your message to ' + name + ' could not be sent. Open that conversation again on this page and it will be back in its box.', 'error');
+    toast('Your message to ' + ZC.util.isolate(name) + ' could not be sent. Open that conversation again on this page and it will be back in its box.', 'error');
     announce('Your message to ' + name + ' could not be sent.');
   }
 
@@ -1308,7 +1319,7 @@
    * @returns {void}
    */
   function sayUnsentEnded(name) {
-    toast('Your message to ' + name + ' was not sent: that conversation has ended.', 'error');
+    toast('Your message to ' + ZC.util.isolate(name) + ' was not sent: that conversation has ended.', 'error');
     announce('Your message to ' + name + ' was not sent: that conversation has ended.');
   }
 
@@ -1418,7 +1429,16 @@
     }
   }
 
-  /** Fill the chat header from the open match. */
+  /**
+   * Fill the chat header from the open match. The name is set apart
+   * (ZC.util.isolate), so it is drawn in its own direction and the age stays
+   * after it in the page's. With nothing around it, "נועה ל., 33" was drawn as
+   * one right-to-left run: the age at its left, ahead of the name, and the
+   * name's period between them. The box's placeholder quotes the name the
+   * same way.
+   * @param {Object} match the open MatchView
+   * @returns {void}
+   */
   function renderHead(match) {
     const other = match.other;
     const name = nameOf(other);
@@ -1427,7 +1447,7 @@
       dom.peerPhoto.setAttribute('src', ZC.util.photoOf(other));
       dom.peerPhoto.setAttribute('alt', '');
     }
-    if (dom.peerName) dom.peerName.textContent = name + (age === null ? '' : ', ' + age);
+    if (dom.peerName) dom.peerName.textContent = ZC.util.isolate(name) + (age === null ? '' : ', ' + age);
 
     const bits = [];
     const active = activeText(other);
@@ -1436,7 +1456,7 @@
     if (matched) bits.push('matched ' + matched);
     if (dom.peerMeta) dom.peerMeta.textContent = bits.join(' · ');
     if (dom.menu) dom.menu.setAttribute('aria-label', 'Options for your conversation with ' + name);
-    if (dom.input) dom.input.setAttribute('placeholder', 'Message ' + nameOf(other) + '…');
+    if (dom.input) dom.input.setAttribute('placeholder', 'Message ' + ZC.util.isolate(nameOf(other)) + '…');
   }
 
   /**

@@ -243,6 +243,117 @@ module.exports = {
         return drawn && drawn.read.length ? JSON.stringify(drawn.read) : 'not drawn';
       }).join(', '));
 
+    /* ---- the list, the header and the toasts that name somebody ---- */
+
+    // The conversation list and the conversation's header took the page's
+    // left-to-right too. A row drew "נועה ל." with its period first, and its
+    // preview of "אני אוהבת jazz וגם קפה!" from its "!" and its last clause,
+    // whoever wrote it. The header drew "נועה ל., 33" as one right-to-left
+    // run, the age at its left, ahead of the name. And the toasts that say a
+    // message to her was not sent drew the name's period first. Here Devin
+    // is given that name and Sam writes that sentence, which waits unread
+    // behind the row's hidden words; Sam's name and Devin's seeded message
+    // are English and are read from the left, so dir="rtl" in place of
+    // "auto" fails as well. A name in a line of ours is read as quoted, in
+    // its place (harness.quotedAsWritten): the header's with the age after
+    // it. The toasts are raised as a person meets them, by a send to Devin
+    // refused after Sam's conversation is opened, and then the end of his
+    // match. In a session of its own, because that match ends.
+    const listRead = { shown: [] };
+    const listSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = listSession.page;
+      await h.signIn(p, ctx.base);
+      const ids = await p.evaluate(async function (want) {
+        const store = window.ZC.store;
+        const list = await store.getMatches(window.ZC.auth.current.uid);
+        const devin = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        const sam = list.filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        await store.updateUser(devin.otherUid, { displayName: want.name });
+        await store.sendMessage(sam.matchId, sam.otherUid, want.text);
+        return { devin: devin.matchId, sam: sam.matchId, seeded: devin.lastMessage };
+      }, { name: RTL_NAME, text: RTL_TEXT });
+      const row = function (id) { return '#match-list .match-row[data-match-id="' + id + '"]'; };
+      const read = async function (label, drawn) { listRead.shown.push({ label: label, drawn: await drawn }); };
+      const open = async function (id) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        await p.locator(row(id)).click();
+        await p.waitForFunction(function (want) {
+          return !document.getElementById('chat').classList.contains('hidden') && window.ZC.util.qs('m') === want;
+        }, id);
+      };
+      const toastSaying = async function (needle) {
+        const tagged = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+            if (node.textContent.indexOf(want) === -1) return false;
+            node.dataset.zcSaid = want;
+            return true;
+          });
+        }, needle, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        return tagged ? h.quotedAsWritten(p, '.toast-host .toast[data-zc-said="' + needle + '"]', RTL_NAME) : null;
+      };
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector(row(ids.sam) + ' .match-row-preview .sr-only', { state: 'attached', timeout: 5000 });
+      await read('row name', h.drawnAsWritten(p, row(ids.devin) + ' .match-row-name', RTL_NAME));
+      await read('unread preview', h.quotedAsWritten(p, row(ids.sam) + ' .match-row-preview', RTL_TEXT));
+      await read('English row name', h.drawnAsWritten(p, row(ids.sam) + ' .match-row-name', 'Sam W.'));
+      await read('English preview', h.quotedAsWritten(p, row(ids.devin) + ' .match-row-preview', ids.seeded));
+      await open(ids.sam);
+      await read('English header', h.quotedAsWritten(p, '#chat-peer-name', 'Sam W.'));
+      await open(ids.devin);
+      await read('header', h.quotedAsWritten(p, '#chat-peer-name', RTL_NAME));
+      await p.fill('#chat-input', RTL_TEXT);
+      await p.click('#chat-send');
+      await p.waitForFunction(function (want) {
+        const preview = document.querySelector(want.row + ' .match-row-preview');
+        return !!preview && preview.textContent === want.text;
+      }, { row: row(ids.devin), text: RTL_TEXT }, { timeout: 5000 });
+      if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+      await read('my preview', h.drawnAsWritten(p, row(ids.devin) + ' .match-row-preview', RTL_TEXT));
+      // A send held until it is refused, as a Firestore write rejects, once
+      // Sam's conversation is open; then Devin's match ends.
+      await open(ids.devin);
+      await p.evaluate(function () {
+        const store = window.ZC.store;
+        const real = store.sendMessage;
+        store.sendMessage = function () {
+          store.sendMessage = real;
+          return new Promise(function (resolve, reject) {
+            window.__zcRefuse = function () { reject(new Error('Refused by the e2e suite.')); };
+          });
+        };
+      });
+      await p.fill('#chat-input', 'Held for Devin');
+      await p.press('#chat-input', 'Enter');
+      await p.waitForFunction(function () { return typeof window.__zcRefuse === 'function'; });
+      await open(ids.sam);
+      await p.evaluate(function () { window.__zcRefuse(); });
+      await read('toast, not sent', toastSaying('could not be sent'));
+      await p.evaluate(function (id) { return window.ZC.store.unmatch(id, window.ZC.auth.current.uid); }, ids.devin);
+      await read('toast, ended', toastSaying('that conversation has ended'));
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      listRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await listSession.context.close();
+    }
+    // The ones not drawn as written first, a quote with its line read from
+    // the left: the runner shows 160 characters.
+    const listShown = listRead.shown.slice().sort(function (a, b) {
+      return (readsAsTyped(a.drawn) ? 1 : 0) - (readsAsTyped(b.drawn) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn) return one.label + ' not drawn';
+      const quoted = typeof drawn.read === 'string';
+      return one.label + (drawn.ok ? ' ' : ' NOT ') + JSON.stringify(quoted ? drawn.read : drawn.read.join(' / ')) +
+        (quoted && !drawn.ok ? ' in ' + JSON.stringify(drawn.lines.join(' / ')) : '');
+    });
+    t.check('a name and a message are drawn in their own direction in the list, the header and the toasts that name somebody, the age after the name and an English name and message from the left',
+      !listRead.error && listRead.shown.length === 9 && listRead.shown.every(function (one) { return readsAsTyped(one.drawn); }) &&
+        listSession.errors.length === 0,
+      (listRead.error ? listRead.error + '; ' : '') + (listSession.errors.length ? listSession.errors[0] + '; ' : '') +
+        'as their readers read them: ' + listShown.join(', '));
+
     /* ---- Escape on a dialog belongs to the dialog ---- */
 
     // Below the two-pane width, Escape also backs out of an open conversation,
