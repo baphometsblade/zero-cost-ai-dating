@@ -814,6 +814,224 @@ module.exports = {
       (holding.error ? holding.error + '; ' : '') + (accepted ? told(accepted) : 'not reached') +
         '; stored: ' + JSON.stringify(blockedThen));
 
+    /* ---- the same, with the focus handed back to an opener ---- */
+
+    // The conversation that stays may be one nobody has written in yet, which
+    // shows its openers, and a press on an opener puts it in the box over
+    // whatever is there. The dialog gives the focus back to an opener as it
+    // does to the box. Measured with the focus on the first opener of the
+    // seeded conversation that is still empty, a reply in its box and the
+    // other conversation reported, at both sizes: an Enter held on the offer
+    // or on the confirmation's "Block and unmatch" answered it, and its first
+    // repeat pressed the opener, which took the reply's place in the box, in
+    // demo mode and, on the confirmation, against the emulators. The four
+    // repeats after it landed in the box, which sends on no repeat; before
+    // the box took one press, they sent the opener. Held as above, in a
+    // session of its own, since its last round blocks the conversation with
+    // history: the offer is turned down, and then the block is accepted, each
+    // with the focus on that opener. A repeat is recorded by its target's id
+    // or, with none, its class, so one that lands on an opener reads
+    // "icebreaker".
+    const openerHold = await (async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      const seen = { rounds: [] };
+      try {
+        await h.signIn(p, ctx.base);
+        await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#match-list .match-row');
+        const rows = await p.evaluate(function () {
+          const store = window.ZC.store;
+          const send = store.sendMessage;
+          window.__zcHeld = [];
+          window.__zcSends = 0;
+          window.__zcRepeats = [];
+          store.reportUser = function () {
+            return new Promise(function (resolve) { window.__zcHeld.push(resolve); });
+          };
+          store.sendMessage = function () {
+            window.__zcSends += 1;
+            return send.apply(store, arguments);
+          };
+          window.addEventListener('keydown', function (event) {
+            const node = event.target;
+            if (event.repeat) window.__zcRepeats.push(node.id || node.className || node.tagName);
+          }, true);
+          return store.getMatches(window.ZC.auth.current.uid).then(function (list) {
+            return Array.prototype.map.call(document.querySelectorAll('#match-list .match-row'), function (row) {
+              const match = list.filter(function (item) { return item.matchId === row.dataset.matchId; })[0];
+              return {
+                id: row.dataset.matchId,
+                uid: match ? match.otherUid : null,
+                name: row.querySelector('.match-row-name').textContent.trim()
+              };
+            });
+          });
+        });
+        // The seed leaves its match with Sam empty, so that its openers show on
+        // first run, and gives the one with Devin its history.
+        const withUid = function (uid) {
+          return rows.filter(function (row) { return row.uid === uid; })[0] || null;
+        };
+        seen.kept = withUid('sam-whitfield');
+        seen.reported = withUid('devin-alvarez');
+        if (!seen.kept || !seen.reported) throw new Error('the two seeded matches are not both listed: ' + JSON.stringify(rows));
+        const open = async function (row) {
+          if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+          await p.locator('#match-list .match-row[data-match-id="' + row.id + '"]').click();
+          await p.waitForFunction(function (id) {
+            return !document.getElementById('chat').classList.contains('hidden') && window.ZC.util.qs('m') === id;
+          }, row.id);
+        };
+        const dialogSays = function (text) {
+          return p.waitForFunction(function (needle) {
+            const body = document.querySelector('.modal-backdrop .modal-body');
+            return !!body && body.textContent.indexOf(needle) !== -1;
+          }, text);
+        };
+        const stored = function () {
+          return p.evaluate(function () {
+            const uid = window.ZC.auth.current.uid;
+            return Promise.all([window.ZC.store.getUser(uid), window.ZC.store.getMatches(uid)]).then(function (out) {
+              return {
+                blocked: (out[0] && out[0].blocked) || [],
+                matched: out[1].map(function (match) { return match.otherUid; })
+              };
+            });
+          });
+        };
+        for (const answer of ['offer', 'confirmation']) {
+          const round = { answer: answer };
+          seen.rounds.push(round);
+          const errorsBefore = s.errors.length;
+          if (answer === 'confirmation') seen.declined = await stored();
+          await open(seen.reported);
+          await p.click('#chat-menu');
+          await h.clickModalAction(p, 'Report');
+          await p.waitForSelector('.modal-backdrop select.select');
+          await p.selectOption('.modal-backdrop select.select', { index: 1 });
+          await h.clickModalAction(p, 'Send report');
+          await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+          await open(seen.kept);
+          await p.waitForSelector('#chat-log .icebreaker');
+          await p.fill('#chat-input', HELD);
+          await p.locator('#chat-log .icebreaker').first().focus();
+          // The opener the focus is on, as it reads.
+          round.line = await p.evaluate(function () {
+            const active = document.activeElement;
+            return active && active.className === 'icebreaker' ? active.textContent.trim() : null;
+          });
+          await p.evaluate(function () {
+            window.__zcHeld.splice(0).forEach(function (resolve) { resolve({ duplicate: false }); });
+          });
+          if (answer === 'confirmation') {
+            await confirmBlock(p, h, 'Also block ' + seen.reported.name);
+            await dialogSays('Blocking ' + seen.reported.name);
+            await p.locator('.modal-backdrop .modal-foot button', { hasText: /^Block and unmatch$/ }).focus();
+          } else {
+            await dialogSays('Also block ' + seen.reported.name);
+          }
+          round.pressed = await p.evaluate(function () {
+            const active = document.activeElement;
+            return active ? active.textContent.trim() : null;
+          });
+          await p.evaluate(function () {
+            window.__zcSends = 0;
+            window.__zcRepeats = [];
+          });
+          await p.keyboard.down('Enter');
+          // Answered as above: its dialog gone and, when it accepts the block,
+          // the toast that says the block went through.
+          round.answered = await p.waitForFunction(function (blocking) {
+            if (document.querySelector('.modal-backdrop')) return false;
+            const host = document.querySelector('.toast-host');
+            return !blocking || (!!host && /is blocked and the match is gone/.test(host.textContent));
+          }, answer === 'confirmation', { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+          await p.evaluate(twoFrames);
+          for (let i = 0; i < 5; i += 1) await p.keyboard.down('Enter');
+          await p.keyboard.up('Enter');
+          await p.evaluate(twoFrames);
+          round.after = await p.evaluate(function () {
+            const active = document.activeElement;
+            return {
+              open: !document.getElementById('chat').classList.contains('hidden'),
+              m: window.ZC.util.qs('m'),
+              box: document.getElementById('chat-input').value,
+              focus: active ? active.id || active.className || active.tagName : null,
+              focusReads: active ? active.textContent.trim() : null,
+              dialog: !!document.querySelector('.modal-backdrop'),
+              sends: window.__zcSends,
+              repeats: window.__zcRepeats.slice()
+            };
+          });
+          round.errors = s.errors.length - errorsBefore;
+          // Whatever a round left open is closed, so it is not the cause of the next.
+          for (let i = 0; i < 3 && await p.locator('.modal-backdrop').count(); i += 1) await p.keyboard.press('Escape');
+        }
+        seen.stored = await stored();
+      } catch (err) {
+        // Said by the check below, so the branch after it still runs.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return seen;
+    })();
+    const openerKept = openerHold.kept || {};
+    const openerReported = openerHold.reported || {};
+    const openerRounds = openerHold.rounds || [];
+    // A round went no further when it was answered on the button it was held
+    // on, and then the reply was still in the box of the conversation that
+    // stays, nothing had been sent, no dialog was up, the focus was on the
+    // opener it was given back to and all five repeats had landed there.
+    const openerKeeps = function (round) {
+      const after = round.after || {};
+      return typeof round.line === 'string' && round.line.length > 0 &&
+        round.pressed === (round.answer === 'offer' ? 'Cancel' : 'Block and unmatch') &&
+        round.answered === true && round.errors === 0 && after.dialog === false &&
+        after.open === true && after.m === openerKept.id && after.box === HELD && after.sends === 0 &&
+        after.focus === 'icebreaker' && after.focusReads === round.line &&
+        Array.isArray(after.repeats) && after.repeats.length === 5 &&
+        after.repeats.every(function (place) { return place === 'icebreaker'; });
+    };
+    // A round in a few words, as `told` says one, with the box named by what
+    // is in it.
+    const openerTold = function (round) {
+      const after = round.after || {};
+      const runs = (after.repeats || []).reduce(function (acc, place) {
+        const last = acc[acc.length - 1];
+        if (last && last.place === place) last.n += 1;
+        else acc.push({ place: place, n: 1 });
+        return acc;
+      }, []).map(function (run) { return run.place + ' x' + run.n; }).join(', ');
+      const box = after.box === HELD ? 'the reply in the box'
+        : (after.box && after.box === round.line ? 'the opener in the box' : 'box ' + JSON.stringify(after.box));
+      return round.answer + ': ' + [
+        'pressed ' + round.pressed,
+        round.answered ? 'answered' : 'not answered',
+        after.dialog ? 'a dialog up' : 'no dialog',
+        after.open ? (after.m === openerKept.id ? 'still open' : 'open on ' + after.m) : 'closed',
+        box,
+        after.sends + ' sent',
+        'focus ' + after.focus,
+        'repeats ' + (runs || 'none')
+      ].join(', ') + (round.line ? '' : ', no opener focused') + (round.errors ? ', ' + round.errors + ' error(s)' : '');
+    };
+    const openerDeclined = openerHold.declined || null;
+    const openerBlocked = openerHold.stored || null;
+    // A round that went further leads the line, so the runner's cut keeps it.
+    t.check('an Enter held on either dialog, with the focus handed back to an opener in a conversation nobody has written in yet, goes no further: turned down or accepted, the reply stays in the box, unsent, with the focus on the opener',
+      !openerHold.error && openerRounds.length === 2 &&
+        openerRounds[0].answer === 'offer' && openerRounds[1].answer === 'confirmation' &&
+        openerRounds.every(openerKeeps) &&
+        !!openerDeclined && openerDeclined.blocked.indexOf(openerReported.uid) === -1 && openerDeclined.matched.length === 2 &&
+        !!openerBlocked && openerBlocked.blocked.indexOf(openerReported.uid) !== -1 &&
+        JSON.stringify(openerBlocked.matched) === JSON.stringify([openerKept.uid]),
+      (openerHold.error ? openerHold.error + '; ' : '') +
+        openerRounds.filter(function (round) { return !openerKeeps(round); }).map(openerTold).concat(
+          ['no further: ' + (openerRounds.filter(openerKeeps).map(function (round) { return round.answer; }).join(', ') || 'none')]
+        ).join(' | ') + '; stored: ' + JSON.stringify(openerDeclined) + ', then ' + JSON.stringify(openerBlocked));
+
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');

@@ -867,7 +867,10 @@
                 setComposer(line);
                 if (dom.input) dom.input.focus();
                 announce('Opener loaded into the message box. Edit it, then press Enter to send.');
-              }
+              },
+              // A press puts the opener in the box over whatever is there, so
+              // a repeat must not be one (see onePress).
+              keydown: onePress
             }
           })
         ]);
@@ -2339,6 +2342,29 @@
     else window.location.reload();
   }
 
+  /**
+   * One press, one action, on Send, Back and the openers. Holding a key makes
+   * the operating system send its keydown again, many times a second, with
+   * `repeat` set, and Chromium clicks a focused button again on every repeat.
+   * A dialog gives the focus back to the button that had it as it opened, so
+   * the repeats of an Enter held on the dialog pressed that button. Measured
+   * in demo mode, with a held report's offer to block opening while a reply
+   * typed in somebody else's conversation waited: with the focus on Send, an
+   * Enter held on the offer or on its confirmation's "Block and unmatch" sent
+   * the reply, at 390x844 and at 1280x800; with the focus on Back, at
+   * 390x844, it closed the conversation and emptied its box. With the focus
+   * on an opener, in a conversation nobody had written in yet, the first
+   * repeat pressed it and put the opener in the box over the reply, which
+   * was gone: at both sizes, on the offer and on the confirmation, in demo
+   * mode and, on the confirmation, against the emulators. The repeats are
+   * swallowed, as the deck swallows them.
+   * @param {KeyboardEvent} event keydown on a button
+   * @returns {void}
+   */
+  function onePress(event) {
+    if (event.repeat && event.key === 'Enter') event.preventDefault();
+  }
+
   /** Wire every control on the page exactly once, once the guard has let it in. */
   function wire() {
     if (dom.back) dom.back.addEventListener('click', function () { closeMatch(); });
@@ -2382,20 +2408,7 @@
       });
     }
 
-    // One press, one action, on Send and Back too. Holding a key makes the
-    // operating system send its keydown again, many times a second, with
-    // `repeat` set, and Chromium clicks a focused button again on every
-    // repeat. A dialog gives the focus back to the button that had it as it
-    // opened, so the repeats of an Enter held on the dialog pressed that
-    // button. Measured in demo mode, with a held report's offer to block
-    // opening while a reply typed in somebody else's conversation waited: with
-    // the focus on Send, an Enter held on the offer or on its confirmation's
-    // "Block and unmatch" sent the reply, at 390x844 and at 1280x800; with the
-    // focus on Back, at 390x844, it closed the conversation and emptied its
-    // box. The repeats are swallowed, as the deck swallows them.
-    const onePress = function (event) {
-      if (event.repeat && event.key === 'Enter') event.preventDefault();
-    };
+    // One press, one action, on Send and Back too (see onePress).
     if (dom.send) dom.send.addEventListener('keydown', onePress);
     if (dom.back) dom.back.addEventListener('keydown', onePress);
 
