@@ -146,6 +146,38 @@ module.exports = {
       !!previewLtr && previewLtr.ok,
       'read from the left: ' + shownInPreview(previewLtr) + (previewLtr ? '' : '; the preview never showed what was typed'));
 
+    // And the boxes they are typed in. The name, the pronouns, the bio and the
+    // location label are a person's own words, and each box kept the page's
+    // left-to-right while it held a Hebrew name or sentence. A box has no text
+    // to measure, so its computed direction is read, as the composer's is in
+    // 03-matches: right-to-left with Hebrew typed in it, and left-to-right
+    // with English, so dir="rtl" in place of "auto" fails as well. Each box
+    // gets back what it held.
+    const BOXES = [
+      ['#input-name', RTL_NAME, LTR_NAME],
+      ['#input-pronouns', 'היא/שלה', 'she/her'],
+      ['#input-bio', RTL_TEXT, 'Cold water swimming and bad sci-fi.'],
+      ['#input-location', 'תל אביב', 'Portland, OR']
+    ];
+    const boxes = [];
+    const boxDirection = function (selector) {
+      return page.$eval(selector, function (node) { return getComputedStyle(node).direction; });
+    };
+    for (const box of BOXES) {
+      const was = await page.inputValue(box[0]);
+      try {
+        await page.fill(box[0], box[1]);
+        const hebrew = await boxDirection(box[0]);
+        await page.fill(box[0], box[2]);
+        boxes.push({ box: box[0].replace('#input-', ''), hebrew: hebrew, english: await boxDirection(box[0]) });
+      } finally {
+        await page.fill(box[0], was);
+      }
+    }
+    t.check('and the boxes for the name, the pronouns, the bio and the location label take the direction of what is typed in them: right to left with Hebrew, left to right with English',
+      boxes.length === BOXES.length && boxes.every(function (read) { return read.hebrew === 'rtl' && read.english === 'ltr'; }),
+      'with Hebrew, then English: ' + boxes.map(function (read) { return read.box + ' ' + read.hebrew + ', ' + read.english; }).join('; '));
+
     await page.fill('#input-bio', loaded.bio + MARKER);
     await page.click('#save-btn');
     // Anchored, because the edited form reads "Unsaved changes." and /saved/i
