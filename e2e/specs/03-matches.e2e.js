@@ -382,9 +382,11 @@ module.exports = {
     // left fails as well. The account goes on Premium, and two more people
     // who liked it are left waiting under the same two names, for the
     // panel. Each word is read on its own (harness.drawnAsWritten) before a
-    // conversation is opened, while the list shows at both sizes. In a
-    // session of its own, because matches are made, one ends and the plan
-    // changes.
+    // conversation is opened, while the list shows at both sizes. Last, the
+    // third person's match is ended as the second's was, and the notice's
+    // "J." is read from the left, so a notice that set the first word apart
+    // right to left fails as well. In a session of its own, because matches
+    // are made, two end and the plan changes.
     const INITIAL_NAME = 'נ. כהן';
     const LTR_INITIAL_NAME = 'J. Smith';
     const helloRead = { shown: [], ended: null, first: [] };
@@ -460,6 +462,13 @@ module.exports = {
         await p.evaluate(function (id) { return window.ZC.store.unmatch(id, window.ZC.auth.current.uid); }, ids.ending);
         await p.waitForSelector('#chat-ended p', { timeout: 5000 });
         helloRead.ended = await h.quotedAsWritten(p, '#chat-ended p', INITIAL_NAME.split(' ')[0]);
+        // The English control: the "J. Smith" match is ended the same way,
+        // with its conversation open, and "J." read from the left, so a
+        // notice that set the first word apart right to left fails too.
+        await opened(ids.english, LTR_INITIAL_NAME);
+        await p.evaluate(function (id) { return window.ZC.store.unmatch(id, window.ZC.auth.current.uid); }, ids.english);
+        await p.waitForSelector('#chat-ended p', { timeout: 5000 });
+        helloRead.endedEnglish = await h.quotedAsWritten(p, '#chat-ended p', LTR_INITIAL_NAME.split(' ')[0]);
       } catch (err) {
         // Its own check says so, and the headings' is left to its own reads.
         helloRead.endedError = String(err && err.message || err).split('\n')[0];
@@ -483,11 +492,20 @@ module.exports = {
       (helloRead.error ? helloRead.error + '; ' : '') + (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') +
         'as their readers read them: ' + helloShown.join(', '));
     const notice = helloRead.ended;
-    t.check('the notice in a conversation whose match has ended draws the first name it quotes in its own direction, an initial written right to left with its period where its reader ends',
-      !helloRead.error && !helloRead.endedError && readsAsTyped(notice) && helloSession.errors.length === 0,
+    const englishNotice = helloRead.endedEnglish;
+    // Each notice as its reader reads it, the one not read as written first.
+    const noticeShown = [{ label: 'the notice', drawn: notice }, { label: 'the English notice', drawn: englishNotice }]
+      .sort(function (a, b) { return (readsAsTyped(a.drawn) ? 1 : 0) - (readsAsTyped(b.drawn) ? 1 : 0); })
+      .map(function (one) {
+        const drawn = one.drawn;
+        if (!drawn) return one.label + ' not drawn';
+        return one.label + (drawn.ok ? ' read ' : ' NOT ') + JSON.stringify(drawn.read) +
+          (drawn.ok ? '' : ' in ' + JSON.stringify(drawn.lines.join(' / ')));
+      });
+    t.check('the notice in a conversation whose match has ended draws the first name it quotes in its own direction, an initial written right to left with its period where its reader ends, and an English initial from the left',
+      !helloRead.error && !helloRead.endedError && readsAsTyped(notice) && readsAsTyped(englishNotice) && helloSession.errors.length === 0,
       (helloRead.error || helloRead.endedError ? (helloRead.error || helloRead.endedError) + '; ' : '') +
-        (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') +
-        (notice ? (notice.ok ? 'read ' : 'NOT ') + JSON.stringify(notice.read) + ' in ' + JSON.stringify(notice.lines.join(' / ')) : 'not drawn'));
+        (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') + noticeShown.join(', '));
     const firstShown = helloRead.first.slice().sort(function (a, b) {
       return (readsAsTyped(a.drawn) ? 1 : 0) - (readsAsTyped(b.drawn) ? 1 : 0);
     }).map(function (one) {
