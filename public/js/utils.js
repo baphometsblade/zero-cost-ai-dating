@@ -673,6 +673,99 @@
   // The answer of the dialog that is open, while one is (see modal).
   let showing = null;
 
+  // Where and when the last two presses on the page went down, heard on the
+  // document before anything inside it hears them (see leftOverPresses). The
+  // unit tests load this file in Node, where there is no document to hear.
+  let lastPress = null;
+  let pressBefore = null;
+  if (typeof document !== 'undefined') {
+    document.addEventListener('mousedown', function (event) {
+      pressBefore = lastPress;
+      lastPress = { event: event, at: event.timeStamp, x: event.clientX, y: event.clientY };
+    }, true);
+  }
+
+  // How soon after the press before it, in milliseconds, and how near it, in
+  // CSS pixels, a press can come and still be the rest of a run.
+  const RUN_MS = 500;
+  const RUN_PX = 20;
+
+  /**
+   * Tell the presses of a run that began before a dialog opened from the press
+   * that begins a click in it (see modal, where a double-click went on into
+   * the dialog its first click opened). A press is the rest of such a run when
+   * the browser counts it on from the press before it (`detail` above 1), and
+   * also when it comes within half a second of the press before it, if a press
+   * of the run has been let go here already or if it lands within 20px of that
+   * one.
+   *
+   * The count alone missed some. Chromium counts quick taps on one spot 1, 2,
+   * 3 and then 1 again: measured with taps 60, 150, 250 and 350 ms apart (with
+   * 450 ms between them, every tap counted 1). So at 390x844 with touch on,
+   * the fourth of four taps 100 ms apart on an offer's "Block and unmatch"
+   * pressed the "Block and unmatch" of the confirmation that the first had
+   * opened, and the person was blocked and unmatched with no second decision,
+   * in demo mode and in firebase mode, where users/{uid}.blocked held them and
+   * their match was gone. The fourth on the Cancel of the first of two offers
+   * turned the second down, and the fourth beside the first closed the second.
+   * On the settings page Retract, and on the plans page Switch to Premium and
+   * Switch back to Free, were each answered yes by the fourth tap, with the
+   * opener scrolled under the confirmation's own button. The same counts sent
+   * with the mouse, 1, 2, 3 and 1, blocked at 390x844 and at 1280x800.
+   *
+   * The time alone let go too many. A press that lands away from the one
+   * before it is aimed at what it lands on, and with every press within half a
+   * second of the one before it let go, the browser suite's presses on another
+   * of a dialog's buttons, made as soon as it had finished sliding in, were let
+   * go too: at 390x844, 05 could not get to its first check, and 03 stopped
+   * part way through. Half a second is longer than Chromium ran taps on for,
+   * and 20px is as far apart as it counted two taps as one run (on at 20px,
+   * not at 25px).
+   *
+   * One is made for each dialog as it opens, and every press and every click
+   * in it are put to it: press() says whether a press is let go, and click()
+   * whether a click is stopped, which it is when it is counted above 1, or when
+   * the press it ends was let go. Once a press has begun a click in the dialog,
+   * nothing is. A click made with Enter or Space carries `detail` 0, and one
+   * with no press before it, a screen reader's, is not stopped either.
+   * @returns {{press: function(MouseEvent): boolean, click: function(MouseEvent): boolean}}
+   */
+  function leftOverPresses() {
+    // Whether a press has begun a click here, after which nothing is let go,
+    // and whether a press of the run has been let go here.
+    let begun = false;
+    let letGoHere = false;
+    // The press last put to press(), and what it was told, so that every
+    // listener that asks about one press is told the same.
+    let asked = null;
+    let answer = false;
+    // Whether the press that the next click ends was let go.
+    let clickLetGo = false;
+    return {
+      press: function (event) {
+        if (event === asked) return answer;
+        asked = event;
+        answer = false;
+        if (!begun) {
+          const before = lastPress && lastPress.event === event ? pressBefore : lastPress;
+          const soon = !!before && event.timeStamp - before.at < RUN_MS;
+          const near = !!before &&
+            Math.hypot(event.clientX - before.x, event.clientY - before.y) <= RUN_PX;
+          answer = event.detail > 1 || (soon && (letGoHere || near));
+          if (answer) letGoHere = true;
+          else begun = true;
+        }
+        clickLetGo = answer;
+        return answer;
+      },
+      click: function (event) {
+        const stop = !begun && (event.detail > 1 || (clickLetGo && event.detail > 0));
+        clickLetGo = false;
+        return stop;
+      }
+    };
+  }
+
   function lockScroll() {
     openModals += 1;
     if (openModals === 1 && document.body) {
@@ -783,6 +876,10 @@
 
       const backdrop = el('div', { class: 'modal-backdrop' }, [dialog]);
 
+      // Which presses here are the rest of a run begun before this dialog
+      // opened, and answer nothing (see below).
+      const leftOver = leftOverPresses();
+
       // Backdrop click (but not a click that started inside the dialog). The
       // press itself moves no focus. A press on something that cannot take the
       // focus leaves it on <body>, and the browser does that after this
@@ -806,8 +903,11 @@
         // at 390x844 and at 1280x800, and a double-tap at 390x844, turned both
         // down. The second mousedown carried `detail` 2. It is let go after
         // preventDefault, so it moves no focus either: let go before it, it
-        // left the second offer up with the focus on <body>.
-        if (event.detail > 1) return;
+        // left the second offer up with the focus on <body>. Nor does the rest
+        // of a longer run close it: the fourth of four quick taps there,
+        // counted 1, closed the second offer all the same (see
+        // leftOverPresses).
+        if (event.detail > 1 || leftOver.press(event)) return;
         close(null);
       });
 
@@ -824,19 +924,20 @@
       // conversation's menu, once the menu had settled, pressed Cancel in the
       // confirmation it opened. On the plans page at 1280x800, one on Switch
       // to Premium half way down the window pressed "Switch it on (no
-      // payment)". The second click carried `detail` 2. So until a press
-      // begins a click in this dialog (`detail` 1), the presses and clicks of
-      // one begun before it opened are let go: they answer nothing, and after
-      // preventDefault they move no focus, which stays where the dialog put
-      // it. A click made with Enter or Space carries `detail` 0, and a screen
-      // reader's 0 or 1, so those still answer it.
-      let pressedHere = false;
-      dialog.addEventListener('mousedown', function (event) {
-        if (event.detail < 2) pressedHere = true;
-        else if (!pressedHere) event.preventDefault();
+      // payment)". The second click carried `detail` 2, and the fourth of four
+      // quick taps, which Chromium counts 1 again, answered each of these too.
+      // So until a press begins a click in this dialog or beside it, the
+      // presses and clicks of a run begun before it opened are let go, however
+      // they are counted (leftOverPresses says which they are): they answer
+      // nothing, and after preventDefault they move no focus, which stays
+      // where the dialog put it. A click made with Enter or Space carries
+      // `detail` 0, and a screen reader's comes with no press, so those still
+      // answer it.
+      backdrop.addEventListener('mousedown', function (event) {
+        if (leftOver.press(event)) event.preventDefault();
       }, true);
-      dialog.addEventListener('click', function (event) {
-        if (event.detail < 2 || pressedHere) return;
+      backdrop.addEventListener('click', function (event) {
+        if (!leftOver.click(event)) return;
         event.preventDefault();
         event.stopPropagation();
       }, true);
@@ -1105,6 +1206,7 @@
   ZC.ui = {
     toast: toast,
     modal: modal,
+    leftOverPresses: leftOverPresses,
     confirm: confirm,
     setBusy: setBusy,
     skeleton: skeleton,

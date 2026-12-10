@@ -664,7 +664,8 @@ module.exports = {
     // double-clicked as soon as it is up, as here, it landed elsewhere in the
     // confirmation and took the focus off its Cancel. The second click carried
     // `detail` 2. Counted at the facade, as above; then the confirmation's
-    // Cancel is pressed once.
+    // Cancel is pressed once, after the half second within which a press is
+    // still the rest of the double-click (h.waitOutRun), as a person's is.
     const unmatchesBefore = await page.evaluate(function () { return window.__zcUnmatches; });
     await page.click('#chat-menu');
     await page.waitForSelector('.modal-backdrop .modal-foot');
@@ -683,6 +684,7 @@ module.exports = {
         unmatches: window.__zcUnmatches
       };
     });
+    await h.waitOutRun(page);
     if (doubled.open) await page.locator('.modal-backdrop .modal-foot button', { hasText: /^Cancel$/ }).click();
     await page.waitForSelector('.modal-backdrop', { state: 'detached' });
     const stayed = await page.evaluate(function () {

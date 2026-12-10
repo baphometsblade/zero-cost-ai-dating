@@ -411,9 +411,10 @@ module.exports = {
     // once, to read where its buttons are, and turned down; the page is
     // scrolled to put Switch to Premium level with the first of them that it
     // lies across, clear of the tab bar where there is one, and the button is
-    // double-clicked there; then "Not now" is pressed once. In a session of
-    // its own, so that a plan switched on here cannot stand in the way of the
-    // checks below.
+    // double-clicked there; then "Not now" is pressed once, after the half
+    // second within which a press is still the rest of the double-click
+    // (h.waitOutRun), as a person's is. In a session of its own, so that a
+    // plan switched on here cannot stand in the way of the checks below.
     const doubled = await (async function () {
       const s = await h.openSession(page.context().browser(), ctx.viewport);
       const p = s.page;
@@ -470,6 +471,7 @@ module.exports = {
             };
           });
           if (seen.after.open) {
+            await h.waitOutRun(p);
             await h.clickModalAction(p, 'Not now');
             await p.waitForSelector('.modal-backdrop', { state: 'detached' });
           } else {
