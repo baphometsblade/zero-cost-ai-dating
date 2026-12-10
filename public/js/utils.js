@@ -795,6 +795,16 @@
         if (!dismissible) return;
         if (event.target !== backdrop) return;
         event.preventDefault();
+        // Only the first press of a double-click closes it. A dialog that
+        // opens as this one closes opens where it was, laid out alike, so the
+        // second press landed on that one's backdrop and closed it too,
+        // before anybody had read it: measured on the matches page, with two
+        // offers to block taking their turns, a double-click beside the first
+        // at 390x844 and at 1280x800, and a double-tap at 390x844, turned both
+        // down. The second mousedown carried `detail` 2. It is let go after
+        // preventDefault, so it moves no focus either: let go before it, it
+        // left the second offer up with the focus on <body>.
+        if (event.detail > 1) return;
         close(null);
       });
 

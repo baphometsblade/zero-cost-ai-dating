@@ -440,6 +440,43 @@ module.exports = {
         pressErrors + ' error(s); before it ' + JSON.stringify(beforePress) +
         (onBackdrop ? '' : '; the press was not on the backdrop'));
 
+    // A double-click there, or a double-tap. The second offer opens where the
+    // first was, laid out alike, so the second press of a double-click beside
+    // the first landed on the second offer's backdrop and closed that one too,
+    // before anybody had read it. So two offers are let go together again, and
+    // the first is double-clicked beside, at the same place as above; then a
+    // press there, a fresh one, is made beside the second.
+    errorsBefore = ctx.session.errors.length;
+    await sendHeld(first);
+    await sendHeld(second);
+    await letGo();
+    await page.waitForSelector('.modal-backdrop .modal-foot');
+    const beforeDouble = await layers();
+    const firstBox = await page.locator('.modal-backdrop .modal').first().boundingBox();
+    const beside = { x: Math.round(firstBox.x / 2) + 2, y: Math.max(4, Math.round(firstBox.y / 2)) };
+    const besideBackdrop = await page.evaluate(function (point) {
+      const node = document.elementFromPoint(point.x, point.y);
+      return !!node && node.classList.contains('modal-backdrop');
+    }, beside);
+    await page.mouse.dblclick(beside.x, beside.y);
+    await page.waitForFunction(function (title) {
+      const open = document.querySelector('.modal-backdrop .modal-title');
+      return !!open && open.textContent.replace(/[⁦-⁩]/g, '').trim() === title;
+    }, 'Block ' + second + '?', { timeout: 5000 }).catch(function () {});
+    const afterDouble = await layers();
+    await page.mouse.click(beside.x, beside.y);
+    const afterSingle = await layers();
+    if (await page.locator('.modal-backdrop').count()) await inTurn(function () { return 'Cancel'; });
+    const doubleErrors = ctx.session.errors.length - errorsBefore;
+    t.check('a double-click beside the first of two offers closes only the first: the second stays up with the focus on its Cancel, and a press beside it then closes it',
+      beforeDouble.open.length === 1 && beforeDouble.open[0] === 'Block ' + first + '? Also' && besideBackdrop &&
+        afterDouble.open.length === 1 && afterDouble.open[0] === 'Block ' + second + '? Also' &&
+        afterDouble.focus === '"Cancel" in Block ' + second + '?' &&
+        afterSingle.open.length === 0 && doubleErrors === 0,
+      'after the double-click ' + JSON.stringify(afterDouble) + ', after a press ' + JSON.stringify(afterSingle.open) + ', ' +
+        doubleErrors + ' error(s); before it ' + JSON.stringify(beforeDouble) +
+        (besideBackdrop ? '' : '; the press was not on the backdrop'));
+
     // An Escape held down on the dialog an offer waits behind, here the
     // conversation's menu. The press closes the menu and the offer opens
     // during that same keydown, so the repeats that follow land on the offer,
