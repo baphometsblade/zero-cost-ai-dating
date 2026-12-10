@@ -719,31 +719,37 @@ async function clickModalAction(page, label) {
  * Make a run of quick presses on one spot, each counted as given: [1, 2] is a
  * double-click, and [1, 2, 3, 1] four quick taps as Chromium counts them,
  * starting again at 1 after 3. Sent with the mouse, which every session has,
- * with touch or without; a spot of its own can be given for each press.
+ * with touch or without; a spot of its own can be given for each press. Each
+ * press is let up as soon as it goes down, except that the first can be held
+ * down a while, as a slow first click is.
  * @param {Object} page a Playwright Page
  * @param {{x:number, y:number}|Array<{x:number, y:number}>} at where, in the
  *   window: one spot for every press, or one for each
  * @param {number[]} counts the count each press carries, in order
- * @param {number} [gap=100] milliseconds from one press to the next
+ * @param {number} [gap=100] milliseconds from one press being let up to the
+ *   next going down
+ * @param {number} [hold=0] milliseconds the first press is held down
  * @returns {Promise<void>}
  */
-async function pressRun(page, at, counts, gap) {
+async function pressRun(page, at, counts, gap, hold) {
   const wait = typeof gap === 'number' ? gap : 100;
   for (let i = 0; i < counts.length; i += 1) {
     const spot = Array.isArray(at) ? at[i] : at;
     if (i) await page.waitForTimeout(wait);
     await page.mouse.move(spot.x, spot.y);
     await page.mouse.down({ clickCount: counts[i] });
+    if (!i && hold) await page.waitForTimeout(hold);
     await page.mouse.up({ clickCount: counts[i] });
   }
 }
 
 /**
  * Let the half second pass within which a press is still the rest of the run
- * before it (leftOverPresses in public/js/utils.js), so that the press made
- * next is a fresh one, as a person's is once they have read what opened. A
- * press made sooner, within 48px of where the last one was on the screen or
- * after one a dialog let go, answers nothing there.
+ * before it (leftOverPresses in public/js/utils.js), counted from when the
+ * last press was let up, so that the press made next is a fresh one, as a
+ * person's is once they have read what opened. A press made sooner, within
+ * 48px of where the last one was on the screen or after one a dialog let go,
+ * answers nothing there.
  * @param {Object} page a Playwright Page
  * @returns {Promise<void>}
  */

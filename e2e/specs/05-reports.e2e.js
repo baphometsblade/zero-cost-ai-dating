@@ -772,11 +772,17 @@ module.exports = {
     // unmatch", pressed the confirmation's and blocked and unmatched the
     // person with no second decision: measured at 390x844 with touch on, in
     // demo mode and in firebase mode, and with two presses counted 1 and 1
-    // sent with the mouse, 21 or 30px apart, at both sizes. Each offer is read
-    // for the half second before the first press, and each confirmation
-    // turned down with a press on its Cancel after the half second. In a
-    // session of its own, since a press that got through would block one of
-    // the two seeded matches, and the branch below needs both.
+    // sent with the mouse, 21 or 30px apart, at both sizes. Then two more on
+    // one spot of the next offer's, the first held down 700 ms and the
+    // second, counted 1, going down 100 ms after the first was let up. The
+    // half second was counted from when the press before went down, and the
+    // confirmation opens when it is let up, so with the first held 450 or 700
+    // ms the second pressed the confirmation's "Block and unmatch" and blocked
+    // and unmatched the person with no second decision, at both sizes. Each
+    // offer is read for the half second before the first press, and each
+    // confirmation turned down with a press on its Cancel after the half
+    // second. In a session of its own, since a press that got through would
+    // block one of the two seeded matches, and the branch below needs both.
     const ran = await (async function () {
       const s = await h.openSession(page.context().browser(), ctx.viewport);
       const p = s.page;
@@ -790,10 +796,11 @@ module.exports = {
       };
       // The offer for `name`, a run on its "Block and unmatch" with the
       // counts given, the last press `along` px further along the button than
-      // the others (none if not given), and what that left: who was blocked
-      // before the run, after it, and once the confirmation had been turned
-      // down, and whether the last press was on the button.
-      const offerAndRun = async function (name, counts, along) {
+      // the others and the first held down `hold` ms (neither if not given),
+      // and what that left: who was blocked before the run, after it, and
+      // once the confirmation had been turned down, and whether the last
+      // press was on the button.
+      const offerAndRun = async function (name, counts, along, hold) {
         const out = { name: name, blockedBefore: await blocked() };
         if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
         await p.locator('#match-list .match-row', { hasText: name }).first().click();
@@ -819,7 +826,7 @@ module.exports = {
           const node = document.elementFromPoint(point.x, point.y);
           return !!node && node.tagName === 'BUTTON' && node.textContent.trim() === 'Block and unmatch';
         }, spots[spots.length - 1]);
-        await h.pressRun(p, spots, counts);
+        await h.pressRun(p, spots, counts, 100, hold);
         await p.waitForFunction(function () {
           const body = document.querySelector('.modal-backdrop .modal-body');
           return !!body && /^Blocking /.test(body.textContent.trim());
@@ -850,6 +857,7 @@ module.exports = {
         seen.four = await offerAndRun(people[0], [1, 2, 3, 1]);
         seen.two = await offerAndRun(people[1], [1, 1]);
         seen.along = await offerAndRun(people[0], [1, 1], 30);
+        seen.held = await offerAndRun(people[1], [1, 1], 0, 700);
       } catch (err) {
         // Said by the checks below, so the branch after them still runs.
         seen.error = String((err && err.message) || err).split('\n')[0];
@@ -886,6 +894,9 @@ module.exports = {
     t.check('two quick presses on an offer\'s "Block and unmatch", each counted 1, the second 30px along the button, go no further than the confirmation it opens either: that stays up with the focus on its Cancel, and nobody is blocked',
       !went.error && ran.errors.length === 0 && !!went.along && went.along.lastOnButton === true && goesNoFurther(went.along),
       ranLine(went.along) + (went.along && went.along.lastOnButton !== true ? '; the second press was not on "Block and unmatch"' : ''));
+    t.check('two presses on one spot of an offer\'s "Block and unmatch", the first held down 700 ms and the second, counted 1, going down 100 ms after the first was let up, go no further than the confirmation it opens either: that stays up with the focus on its Cancel, and nobody is blocked',
+      !went.error && ran.errors.length === 0 && goesNoFurther(went.held),
+      ranLine(went.held));
 
     // An Escape held down on the dialog an offer waits behind, here the
     // conversation's menu. The press closes the menu and the offer opens

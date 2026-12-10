@@ -673,10 +673,10 @@
   // The answer of the dialog that is open, while one is (see modal).
   let showing = null;
 
-  // When the last two presses on the page went down, and where on the screen,
-  // heard on the document before anything inside it hears them (see
-  // leftOverPresses). The unit tests load this file in Node, where there is
-  // no document to hear.
+  // When the last two presses on the page were let up, or went down while one
+  // is still held, and where on the screen they went down, heard on the
+  // document before anything inside it hears them (see leftOverPresses). The
+  // unit tests load this file in Node, where there is no document to hear.
   let lastPress = null;
   let pressBefore = null;
   if (typeof document !== 'undefined') {
@@ -684,11 +684,16 @@
       pressBefore = lastPress;
       lastPress = { event: event, at: event.timeStamp, x: event.screenX, y: event.screenY };
     }, true);
+    // A press held down is timed from its release, when its click opens what
+    // it opens (see leftOverPresses).
+    document.addEventListener('mouseup', function (event) {
+      if (lastPress && event.timeStamp > lastPress.at) lastPress.at = event.timeStamp;
+    }, true);
   }
 
-  // How soon after the press before it, in milliseconds, and how near it on
-  // the screen, in the screen's pixels, a press can come and still be the
-  // rest of a run.
+  // How soon after the press before it was let up, in milliseconds, and how
+  // near it on the screen, in the screen's pixels, a press can come and still
+  // be the rest of a run.
   const RUN_MS = 500;
   const RUN_PX = 48;
 
@@ -697,9 +702,9 @@
    * that begins a click in it (see modal, where a double-click went on into
    * the dialog its first click opened). A press is the rest of such a run when
    * the browser counts it on from the press before it (`detail` above 1), and
-   * also when it comes within half a second of the press before it, if a press
-   * of the run has been let go here already or if it lands within 48px of that
-   * one on the screen.
+   * also when it comes within half a second after the press before it was let
+   * up, if a press of the run has been let go here already or if it lands
+   * within 48px of that one on the screen.
    *
    * The count alone missed some. Chromium counts quick taps on one spot 1, 2,
    * 3 and then 1 again: measured with taps 60, 150, 250 and 350 ms apart (with
@@ -748,6 +753,20 @@
    * on the screen in its middle, and the match burst across all of it: a tap
    * on "Keep swiping" 21, 30 or 45px from where ♥ had been tapped came 827 to
    * 836px from it in the page, and closed the burst.
+   *
+   * The half second is counted from when the press before was let up, which
+   * is when its click opens what it opens. It was counted from when that
+   * press went down, so a first press held 450 or 700 ms on an offer's "Block
+   * and unmatch", then a second, counted 1, on the same spot 100 ms after it
+   * was let up, pressed the "Block and unmatch" of the confirmation the first
+   * had opened, and the person was blocked and unmatched with no second
+   * decision, at 390x844 and at 1280x800. With the first held 700 ms, the
+   * same two presses on the Cancel or the × of the first of two offers turned
+   * the second offer down at both sizes; on Switch to Premium at 1280x800,
+   * and on Retract and Switch back to Free at 390x844, they answered it yes;
+   * and on ♥ the second closed the match burst at 1280x800 and took the focus
+   * out of it at 390x844. A finger's press comes with its release, when it
+   * lifts, however long it was held, so taps were timed from there already.
    *
    * One is made for each dialog as it opens, and every press and every click
    * in it are put to it: press() says whether a press is let go, and click()
@@ -955,15 +974,18 @@
       // payment)". The second click carried `detail` 2. The fourth of four
       // quick taps, which Chromium counts 1 again, answered each of these too,
       // and so did the second of two taps that landed more than 20px from the
-      // first, which Chromium counts 1 as well. So until a press begins a
-      // click in this dialog or beside it, the presses and clicks of a run
-      // begun before it opened are let go: a press the browser counts on from
-      // the press before it, and any other that comes within half a second of
-      // the press before it and lands within 48px of it on the screen or
-      // follows a press let go here (leftOverPresses). They answer nothing,
-      // and after preventDefault they move no focus, which stays where the
-      // dialog put it. A click made with Enter or Space carries `detail` 0,
-      // and a screen reader's comes with no press, so those still answer it.
+      // first, which Chromium counts 1 as well. So did a press counted 1 that
+      // came 100 ms after a press held down 700 ms on the same spot was let
+      // up, on each but Unmatch, where it took the focus off Cancel. So until
+      // a press begins a click in this dialog or beside it, the presses and
+      // clicks of a run begun before it opened are let go: a press the
+      // browser counts on from the press before it, and any other that comes
+      // within half a second after the press before it was let up and lands
+      // within 48px of it on the screen or follows a press let go here
+      // (leftOverPresses). They answer nothing, and after preventDefault they
+      // move no focus, which stays where the dialog put it. A click made with
+      // Enter or Space carries `detail` 0, and a screen reader's comes with no
+      // press, so those still answer it.
       backdrop.addEventListener('mousedown', function (event) {
         if (leftOver.press(event)) event.preventDefault();
       }, true);
