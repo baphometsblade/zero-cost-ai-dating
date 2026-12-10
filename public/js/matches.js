@@ -804,8 +804,9 @@
    * of its lines takes its own direction, as a bubble's do (.swipe-bio and
    * .details-bio in css/components.css); a name has no line breaks, so one
    * direction serves the whole of it. A line of ours that quotes a name, in
-   * the header, a dialog, a toast or a notice, sets the name apart with
-   * ZC.util.isolate, so the line keeps the page's direction around it.
+   * the header, a dialog, a toast or a notice, or the heading of a
+   * conversation with nothing in it (buildNoMessages), sets the name apart
+   * with ZC.util.isolate, so the line keeps the page's direction around it.
    * @param {Object} message a MessageDoc
    * @returns {HTMLElement}
    */
@@ -861,7 +862,10 @@
 
     return el('div', { class: 'empty' }, [
       el('span', { class: 'empty-icon', text: '✨', attrs: { 'aria-hidden': 'true' } }),
-      el('h3', { text: 'Say hello to ' + name }),
+      // The name is set apart, as the header's is (see buildMessage). With
+      // nothing around it, "Say hello to נועה ל." drew the name's period
+      // first, at its right, where its reader starts.
+      el('h3', { text: 'Say hello to ' + ZC.util.isolate(name) }),
       el('p', {
         text: lines.length
           ? 'Nobody has written anything yet. These openers were built from what the two of you actually have in common — tap one to drop it in the box, then make it yours.'

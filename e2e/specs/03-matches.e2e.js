@@ -354,6 +354,65 @@ module.exports = {
       (listRead.error ? listRead.error + '; ' : '') + (listSession.errors.length ? listSession.errors[0] + '; ' : '') +
         'as their readers read them: ' + listShown.join(', '));
 
+    /* ---- the heading of a conversation nobody has written to ---- */
+
+    // Every new match opens on "Say hello to <name>", a line of ours that
+    // quotes the name, and nothing set the name apart: "Say hello to נועה ל."
+    // drew the name's period first, at its right, where its reader starts.
+    // Here somebody who liked this account is liked back, which makes a
+    // conversation with nothing in it, and is given that name. Sam's seeded
+    // match has nothing in it either, and his English heading is read from
+    // the left, so a name set apart from the right fails as well. Each heading
+    // is read with the name in its place (harness.quotedAsWritten). In a
+    // session of its own, because a match is made.
+    const helloRead = { shown: [] };
+    const helloSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = helloSession.page;
+      await h.signIn(p, ctx.base);
+      const ids = await p.evaluate(async function (name) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const liker = window.ZC.SEED_INBOUND_LIKES[0].from;
+        const made = await store.recordSwipe(me, liker, 'like');
+        await store.updateUser(liker, { displayName: name });
+        const sam = (await store.getMatches(me)).filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        return { made: made.matchId, sam: sam.matchId, samName: (sam.other.displayName || '').trim() };
+      }, RTL_NAME);
+      // Open a conversation and read its heading once it names who it is with.
+      const heading = async function (label, id, name) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        await p.locator('#match-list .match-row[data-match-id="' + id + '"]').click();
+        await p.waitForFunction(function (want) {
+          const line = document.querySelector('#chat-log .empty h3');
+          return window.ZC.util.qs('m') === want.id && !!line &&
+            line.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want.name) !== -1;
+        }, { id: id, name: name }, { timeout: 5000 });
+        helloRead.shown.push({ label: label, drawn: await h.quotedAsWritten(p, '#chat-log .empty h3', name) });
+      };
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#match-list .match-row[data-match-id="' + ids.made + '"]', { timeout: 5000 });
+      await heading('English heading', ids.sam, ids.samName);
+      await heading('heading', ids.made, RTL_NAME);
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      helloRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await helloSession.context.close();
+    }
+    const helloShown = helloRead.shown.slice().sort(function (a, b) {
+      return (readsAsTyped(a.drawn) ? 1 : 0) - (readsAsTyped(b.drawn) ? 1 : 0);
+    }).map(function (one) {
+      if (!one.drawn) return one.label + ' not drawn';
+      return one.label + (one.drawn.ok ? ' ' : ' NOT ') + JSON.stringify(one.drawn.read) +
+        (one.drawn.ok ? '' : ' in ' + JSON.stringify(one.drawn.lines.join(' / ')));
+    });
+    t.check('the heading of a conversation nobody has written to draws a name written right to left in its own direction, and an English name from the left as written',
+      !helloRead.error && helloRead.shown.length === 2 && helloRead.shown.every(function (one) { return readsAsTyped(one.drawn); }) &&
+        helloSession.errors.length === 0,
+      (helloRead.error ? helloRead.error + '; ' : '') + (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') +
+        'as their readers read them: ' + helloShown.join(', '));
+
     /* ---- Escape on a dialog belongs to the dialog ---- */
 
     // Below the two-pane width, Escape also backs out of an open conversation,
