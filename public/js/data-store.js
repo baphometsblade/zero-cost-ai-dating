@@ -3262,10 +3262,17 @@
           // because something built it again in that gap, and an account
           // onboarding as usual. So a finishing save landing after whatever
           // built it again, and before Settings deletes the sign-in, asks, is
-          // told live, and finishes it: after the same page's first finishing
-          // save, after a Settings save, or after a page load in another tab,
-          // which creates the profile (auth.js asks the same question first).
-          // Measured, each of the three left the account dealt. A live account
+          // told live, and finishes it: after an earlier finishing save, after
+          // a Settings save, or after a page load in another tab, which creates
+          // the profile (auth.js asks the same question first). Measured, each
+          // of the three left the account dealt. In a browser the earlier save
+          // was the onboarding page's own: Start matching went to the deck,
+          // which sent the page back to onboarding with what it saved filled
+          // in, and Start matching pressed there again finished the account,
+          // which another account's deck dealt once the sign-in had gone; so
+          // did Save changes, or Enter in the name box, then Start matching,
+          // and a press made again after the page said it could not save, its
+          // first commit having landed with the answer lost. A live account
           // pays one Auth call for the save that finishes its profile, or two
           // when another write to users/{uid} lands while it asks, as a
           // presence touch from another tab did when measured, since the SDK
@@ -4325,14 +4332,16 @@
       // neither, so a save lands before it, and the batch deletes what the
       // save wrote, or after it, and finds users/{uid} gone. Firebase
       // answers that the account is live until Settings deletes the sign-in,
-      // which it does next, so a save in that gap builds both documents
-      // again, which nothing can delete once the sign-in has gone, and
-      // updateUser builds them incomplete, whatever the save sent and on
-      // every attempt, which no deck deals (see there). Run the same way with
-      // the batch and updateUser as it is now, three times, all 120 Settings
-      // saves did that, and so did all 60 saves that finish a profile; no
-      // deck dealt any of them. The same two writes as before, in one round
-      // trip.
+      // which it does next, after a password prompt when the session is old, so
+      // a save in that gap builds both documents again, which nothing can
+      // delete once the sign-in has gone, and updateUser builds them
+      // incomplete, whatever the save sent and on every attempt, which no deck
+      // deals; a save that finishes a profile, landing in the same gap after
+      // one of those, still finishes it, and decks deal that (see there). Run
+      // the same way with the batch and updateUser as it is now, three times,
+      // all 120 Settings saves did that, and so did all 60 saves that finish a
+      // profile; no deck dealt any of them. The same two writes as before, in
+      // one round trip.
       const last = db().batch();
       last.delete(db().collection('discovery').doc(uid));
       last.delete(db().collection('users').doc(uid));
