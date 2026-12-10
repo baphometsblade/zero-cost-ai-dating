@@ -3105,14 +3105,33 @@
   let userSaves = 0;
 
   /**
-   * Whether this page's last `getUser` read of each account's users/{uid}
+   * Whether this page's newest `getUser` read of each account's users/{uid}
    * found it missing, by uid. `getUser` notes every read it makes, the deck's
    * budget reads among them (`canSpend` and `canSpendAll`); the reads inside
    * updateUser's and bumpUsage's transactions are not noted. recordSwipe asks
    * Firebase about an account noted missing before it writes a swipe for it;
    * see there.
+   *
+   * Newest by when the read was made, not by when it answered. The deck's
+   * reads overlap: the refresh after a swipe can still be out when the next
+   * like's budget check starts. Noted as each answered, a refresh that had
+   * found the document there, answering after the like's check had found it
+   * missing, put the note back, and recordSwipe stored the like from the
+   * deleted account without asking; 07-deletion holds the refresh's answer
+   * back to measure that. The SDK was not seen to answer in that order by
+   * itself (a get() made while another of the same document is out joins
+   * its listen, and the two are answered in the order they were made), but
+   * the note does not rest on that. Each read takes a number from
+   * `userReads` as it starts, and its answer is noted unless a read made
+   * after it has been noted already (`notedReads[uid]` is the newest noted).
+   * An answer that comes while a newer read is still out is noted at once:
+   * noting only the newest read made would drop it, and a pass whose read
+   * found the document missing while the like after it was still being
+   * checked was then stored without asking.
    */
   const foundMissing = Object.create(null);
+  const notedReads = Object.create(null);
+  let userReads = 0;
 
   const firestoreAdapter = {
     mode: 'firebase',
@@ -3123,9 +3142,14 @@
 
     async getUser(uid) {
       if (!uid) return null;
+      const read = (userReads += 1);
       const snap = await db().collection('users').doc(uid).get();
       if (snap && snap.exists) noteAge(uid, snap.data());
-      foundMissing[uid] = !(snap && snap.exists);
+      // Not over the answer of a read made after this one; see foundMissing.
+      if ((notedReads[uid] || 0) < read) {
+        notedReads[uid] = read;
+        foundMissing[uid] = !(snap && snap.exists);
+      }
       const user = docToUser(snap);
       if (user) noteUsage(uid, user.usage);
       return user;
