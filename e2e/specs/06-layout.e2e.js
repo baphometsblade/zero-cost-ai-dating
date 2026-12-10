@@ -4,8 +4,12 @@
    pages are measured too: none may scroll sideways, jump when the header
    mounts or shift by 0.1 or more as it loads, and the first paint has to be
    in the theme chosen in Settings. So is the sign-in page, signed out, in
-   both of its views: under 0.1 while its script draws the view. */
+   both of its views: under 0.1 while its script draws the view. And every
+   page marked noindex has to send a signed-out visitor to sign in. */
 'use strict';
+
+const fs = require('fs');
+const path = require('path');
 
 // components.css's --deck-floor: the deck never sizes its card below this.
 const MIN_CARD = 300;
@@ -461,6 +465,29 @@ module.exports = {
         shifted.every(function (one) { return one.ok; }),
         shifted.map(function (one) { return one.said; }).join('; '));
       t.check('and loading them logs no errors', guest.errors.length === 0, guest.errors.slice(0, 3).join(' | '));
+
+      // Every page that asks search engines to stay out (noindex) does so
+      // because it is behind sign-in. tests/static.test.js pairs the two by
+      // reading each page's script for its guard call, which a call left in a
+      // comment would still pass. So each is visited here, signed out, and has
+      // to end on the sign-in page.
+      const publicDir = path.join(__dirname, '..', '..', 'public');
+      const behind = fs.readdirSync(publicDir).filter(function (name) {
+        return /\.html$/.test(name) &&
+          /<meta name="robots" content="noindex">/.test(fs.readFileSync(path.join(publicDir, name), 'utf8'));
+      }).sort();
+      const stayed = [];
+      for (const name of behind) {
+        await guest.page.goto(ctx.base + '/' + name, { waitUntil: 'domcontentloaded' });
+        // With or without .html: the suite's server answers clean URLs, as
+        // Firebase Hosting does, so the guard's auth.html arrives as /auth.
+        const sent = await guest.page.waitForURL(/\/auth(?:\.html)?(?:\?|$)/, { timeout: 8000 })
+          .then(function () { return true; }, function () { return false; });
+        if (!sent) stayed.push(name + ' stayed at ' + guest.page.url());
+      }
+      t.check('each page marked noindex is behind sign-in: signed out, it sends the visitor to the sign-in page',
+        behind.length >= 5 && stayed.length === 0,
+        stayed.length ? stayed.join('; ') : behind.length + ' pages: ' + behind.join(', '));
     } finally {
       await guest.context.close();
     }
