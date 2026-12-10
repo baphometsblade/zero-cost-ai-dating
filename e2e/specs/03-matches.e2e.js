@@ -1357,6 +1357,31 @@ module.exports = {
           return body.children.length > 0 && !body.querySelector('[data-e2e-old]');
         });
       };
+      // Every read of this account the tab makes from here on is held for
+      // 400 ms, the panel's own re-read among them, so that a draw which does
+      // not wait for that read sorts with the copy the page loaded with. In
+      // demo mode the re-read's copy otherwise reaches the page before the
+      // likers do: with the wait taken out of renderLikes, the checks that
+      // use this passed without it. The reload after each check takes the
+      // hold away with the document.
+      const holdReads = function () {
+        return mt.evaluate(function () {
+          const store = window.ZC.store;
+          const real = store.getUser;
+          const uid = window.ZC.auth.current.uid;
+          window.__e2eHeld = 0;
+          store.getUser = function (asked) {
+            const args = arguments;
+            if (asked !== uid) return real.apply(store, args);
+            window.__e2eHeld += 1;
+            return new Promise(function (resolve) { window.setTimeout(resolve, 400); })
+              .then(function () { return real.apply(store, args); });
+          };
+        });
+      };
+      const readsHeld = function () {
+        return mt.evaluate(function () { return window.__e2eHeld || 0; });
+      };
       const unlocked = function () {
         return becomes(mt, function () {
           return document.getElementById('likes-badge').classList.contains('hidden') &&
@@ -1428,6 +1453,7 @@ module.exports = {
       await profileTab.close();
       await mt.bringToFront();
       await markPanel();
+      await holdReads();
       if (await mt.locator('#chat-back').isVisible()) await mt.click('#chat-back');
       await mt.locator('#match-list .match-row', { hasText: 'Sam' }).first().click();
       await mt.waitForSelector('#chat:not(.hidden)');
@@ -1440,11 +1466,12 @@ module.exports = {
       await h.clickModalAction(mt, 'Unmatch');
       await mt.waitForSelector('.modal-backdrop', { state: 'detached' });
       const drawnForUnmatch = (await drawnAgain()) && await panelNow();
+      const heldForUnmatch = await readsHeld();
       const afterUnmatch = await reloaded();
       t.check('and so does its draw after an unmatch here once a birthdate is saved in another tab, which tells this one nothing',
-        aged && !!drawnForUnmatch && afterUnmatch.discover.length === 0 && afterUnmatch.settings.length === 0 &&
+        aged && !!drawnForUnmatch && heldForUnmatch > 0 && afterUnmatch.discover.length === 0 && afterUnmatch.settings.length === 0 &&
           afterUnmatch.unlinked.length > 0 && sameAs(drawnForUnmatch, afterUnmatch),
-        (aged ? '' : 'the birthdate did not save; ') +
+        (aged ? '' : 'the birthdate did not save; ') + (heldForUnmatch > 0 ? '' : 'no read of the account was held; ') +
           (afterUnmatch.unlinked.length > 0 && afterUnmatch.settings.length === 0 ? '' : 'a reload did not list them all apart, so this tested nothing — ') +
           'drawn: ' + (drawnForUnmatch ? said(drawnForUnmatch) : 'not drawn again') + '; reload: ' + said(afterUnmatch) + errorsSaid());
 
@@ -1499,17 +1526,19 @@ module.exports = {
       const narrowedAgain = await saveAgeMax(await tabOn('/settings.html', settingsReady), 18);
       await mt.bringToFront();
       await markPanel();
+      await holdReads();
       panelSession.expectConsoleError(/conversation list stopped/);
       await mt.evaluate(function () { window.__e2eStopList(); });
       const retried = await mt.locator('#list-retry').click({ timeout: 5000 })
         .then(function () { return true; }, function () { return false; });
       const drawnForRetry = retried && (await drawnAgain()) && await panelNow();
+      const heldForRetry = await readsHeld();
       panelSession.expectConsoleError(null);
       const afterRetry = await reloaded();
       t.check('and so does its draw after "Try again" once the age range is narrowed in another tab while the list is down',
-        narrowedAgain && retried && !!drawnForRetry && afterRetry.discover.length === 0 && afterRetry.settings.length > 0 &&
+        narrowedAgain && retried && !!drawnForRetry && heldForRetry > 0 && afterRetry.discover.length === 0 && afterRetry.settings.length > 0 &&
           sameAs(drawnForRetry, afterRetry) && panelSession.errors.length === 0,
-        (narrowedAgain ? '' : 'the range did not save; ') +
+        (narrowedAgain ? '' : 'the range did not save; ') + (heldForRetry > 0 ? '' : 'no read of the account was held; ') +
           (afterRetry.discover.length === 0 && afterRetry.settings.length > 0 ? '' : 'a reload left likers in the deck, so this tested nothing — ') +
           'drawn: ' + (drawnForRetry ? said(drawnForRetry) : retried ? 'not drawn again' : 'no "Try again" to press') +
           '; reload: ' + said(afterRetry) + errorsSaid());
