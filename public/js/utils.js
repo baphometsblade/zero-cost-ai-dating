@@ -811,6 +811,36 @@
         close(null);
       });
 
+      // A double-click goes on into whatever opens under it, and so does a
+      // double-tap: a dialog that the first click opens can have its own
+      // buttons under the second. Measured in demo mode, on the matches page:
+      // a double-click on the "Block and unmatch" of an offer to block also
+      // pressed the "Block and unmatch" of the confirmation it opened, and the
+      // person was blocked and unmatched with no second decision, at 390x844,
+      // where both are sheets along the bottom of the window, and at 1280x800
+      // while the offer was still sliding in; a double-tap at 390x844 did the
+      // same. One on the Cancel or the × of the first of two offers turned the
+      // second down too, at both sizes, and at 1280x800 one on Unmatch in a
+      // conversation's menu, once the menu had settled, pressed Cancel in the
+      // confirmation it opened. On the plans page at 1280x800, one on Switch
+      // to Premium half way down the window pressed "Switch it on (no
+      // payment)". The second click carried `detail` 2. So until a press
+      // begins a click in this dialog (`detail` 1), the presses and clicks of
+      // one begun before it opened are let go: they answer nothing, and after
+      // preventDefault they move no focus, which stays where the dialog put
+      // it. A click made with Enter or Space carries `detail` 0, and a screen
+      // reader's 0 or 1, so those still answer it.
+      let pressedHere = false;
+      dialog.addEventListener('mousedown', function (event) {
+        if (event.detail < 2) pressedHere = true;
+        else if (!pressedHere) event.preventDefault();
+      }, true);
+      dialog.addEventListener('click', function (event) {
+        if (event.detail < 2 || pressedHere) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }, true);
+
       // Escape to dismiss, Tab to cycle inside the dialog.
       backdrop.addEventListener('keydown', function (event) {
         // A repeat is not a fresh press, by the rule the deck and its match

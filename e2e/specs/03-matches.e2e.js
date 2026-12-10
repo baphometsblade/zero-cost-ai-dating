@@ -657,6 +657,46 @@ module.exports = {
       confirmFocus === 'Cancel' && held.unmatches === 0 && !!held.m && held.rows === 2,
       'focus on opening: ' + JSON.stringify(confirmFocus) + '; after the repeat: ' + JSON.stringify(held));
 
+    // Nor can a double-click on the menu's Unmatch. Its second click went on
+    // into the confirmation that the first opened: at 1280x800, with the menu
+    // settled, it landed on the confirmation's Cancel and turned it down
+    // before anybody had read it; at 390x844, and at 1280x800 when the menu is
+    // double-clicked as soon as it is up, as here, it landed elsewhere in the
+    // confirmation and took the focus off its Cancel. The second click carried
+    // `detail` 2. Counted at the facade, as above; then the confirmation's
+    // Cancel is pressed once.
+    const unmatchesBefore = await page.evaluate(function () { return window.__zcUnmatches; });
+    await page.click('#chat-menu');
+    await page.waitForSelector('.modal-backdrop .modal-foot');
+    const unmatchBox = await page.locator('.modal-backdrop .modal-foot button', { hasText: /^Unmatch$/ }).boundingBox();
+    await page.mouse.dblclick(Math.round(unmatchBox.x + unmatchBox.width / 2), Math.round(unmatchBox.y + unmatchBox.height / 2));
+    await page.waitForFunction(function () {
+      const title = document.querySelector('.modal-backdrop .modal-title');
+      return !!title && /^Unmatch /.test(title.textContent);
+    }, null, { timeout: 5000 }).catch(function () {});
+    const doubled = await page.evaluate(function () {
+      const title = document.querySelector('.modal-backdrop .modal-title');
+      const active = document.activeElement;
+      return {
+        open: title ? title.textContent.replace(/[⁦-⁩]/g, '').trim() : null,
+        focus: active ? (active.tagName === 'BUTTON' ? active.textContent.trim() : active.tagName) : null,
+        unmatches: window.__zcUnmatches
+      };
+    });
+    if (doubled.open) await page.locator('.modal-backdrop .modal-foot button', { hasText: /^Cancel$/ }).click();
+    await page.waitForSelector('.modal-backdrop', { state: 'detached' });
+    const stayed = await page.evaluate(function () {
+      return {
+        unmatches: window.__zcUnmatches,
+        m: window.ZC.util.qs('m'),
+        rows: document.querySelectorAll('#match-list .match-row').length
+      };
+    });
+    t.check('a double-click on Unmatch in the conversation\'s menu goes no further than the confirmation it opens: that stays up with the focus on its Cancel, and a press on its Cancel keeps the match',
+      /^Unmatch .+\?$/.test(doubled.open || '') && doubled.focus === 'Cancel' && doubled.unmatches === unmatchesBefore &&
+        stayed.unmatches === unmatchesBefore && !!stayed.m && stayed.rows === 2,
+      'after the double-click: ' + JSON.stringify(doubled) + '; after a press on Cancel: ' + JSON.stringify(stayed));
+
     /* ---- the thread nobody has written to ---- */
     // On phones the chat covers the list, so step back to it first.
     if (ctx.viewport.key === 'mobile') {

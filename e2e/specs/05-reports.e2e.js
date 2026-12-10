@@ -381,9 +381,9 @@ module.exports = {
 
     // The dialogs open, as inTurn reads them, and where the focus is: a button
     // by its label, anything else by its tag, and either one with the dialog it
-    // is in, or the page.
-    const layers = function () {
-      return page.evaluate(function () {
+    // is in, or the page. On this page, or on the one given.
+    const layers = function (where) {
+      return (where || page).evaluate(function () {
         const open = Array.prototype.map.call(document.querySelectorAll('.modal-backdrop .modal'), function (node) {
           return node.querySelector('.modal-title').textContent.replace(/[\u2066-\u2069]/g, '').trim() + ' ' +
             node.querySelector('.modal-body').textContent.trim().split(' ')[0];
@@ -478,6 +478,134 @@ module.exports = {
       'after the double-click ' + JSON.stringify(afterDouble) + ', after a press ' + JSON.stringify(afterSingle.open) + ', ' +
         doubleErrors + ' error(s); before it ' + JSON.stringify(beforeDouble) +
         (besideBackdrop ? '' : '; the press was not on the backdrop'));
+
+    // A double-click on the first offer's Cancel, rather than beside it. The
+    // second offer opens with its Cancel where the first's was, so the second
+    // click of the double-click turned the second down too, before anybody had
+    // read it: measured at 390x844 and at 1280x800, and the same on the
+    // first's ×. The second click carried `detail` 2. So two offers are let go
+    // together again, the first's Cancel is double-clicked, and then the
+    // second's Cancel is pressed once.
+    errorsBefore = ctx.session.errors.length;
+    await sendHeld(first);
+    await sendHeld(second);
+    await letGo();
+    await page.waitForSelector('.modal-backdrop .modal-foot');
+    const beforeCancels = await layers();
+    const cancelBox = await page.locator('.modal-backdrop .modal-foot button', { hasText: /^Cancel$/ }).boundingBox();
+    await page.mouse.dblclick(Math.round(cancelBox.x + cancelBox.width / 2), Math.round(cancelBox.y + cancelBox.height / 2));
+    await page.waitForFunction(function (title) {
+      const open = document.querySelector('.modal-backdrop .modal-title');
+      return !!open && open.textContent.replace(/[⁦-⁩]/g, '').trim() === title;
+    }, 'Block ' + second + '?', { timeout: 5000 }).catch(function () {});
+    const afterCancels = await layers();
+    if (afterCancels.open.length) await page.locator('.modal-backdrop .modal-foot button', { hasText: /^Cancel$/ }).click();
+    const afterCancelPress = await layers();
+    if (await page.locator('.modal-backdrop').count()) await inTurn(function () { return 'Cancel'; });
+    const cancelErrors = ctx.session.errors.length - errorsBefore;
+    t.check('a double-click on the Cancel of the first of two offers turns only that one down: the second stays up with the focus on its Cancel, and a press on its Cancel then turns it down',
+      beforeCancels.open.length === 1 && beforeCancels.open[0] === 'Block ' + first + '? Also' &&
+        afterCancels.open.length === 1 && afterCancels.open[0] === 'Block ' + second + '? Also' &&
+        afterCancels.focus === '"Cancel" in Block ' + second + '?' &&
+        afterCancelPress.open.length === 0 && cancelErrors === 0,
+      'after the double-click ' + JSON.stringify(afterCancels) + ', after a press ' + JSON.stringify(afterCancelPress.open) + ', ' +
+        cancelErrors + ' error(s); before it ' + JSON.stringify(beforeCancels));
+
+    // A double-click on an offer's "Block and unmatch". Its second click went
+    // on into the confirmation that accepting the offer opens, and pressed
+    // that one's "Block and unmatch" too: the person was blocked and
+    // unmatched with no second decision, at 390x844, where both are sheets
+    // along the bottom of the window, and at 1280x800 while the offer was
+    // still sliding in, as it is when it is double-clicked here. A double-tap
+    // at 390x844 did the same, measured with touch on, which these sessions do
+    // not have. At 1280x800, with the offer settled, the second click landed
+    // beside the confirmation's buttons and took the focus off its Cancel. So
+    // one offer is let go and its "Block and unmatch" double-clicked, and then
+    // the confirmation's "Block and unmatch" is pressed once, which has to
+    // block. In a session of its own, since it blocks one of the two seeded
+    // matches, and the branch below needs both.
+    const doubled = await (async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      const seen = {};
+      const blocked = function () {
+        return p.evaluate(function () {
+          return window.ZC.store.getUser(window.ZC.auth.current.uid).then(function (user) {
+            return (user && user.blocked) || [];
+          });
+        });
+      };
+      try {
+        await h.signIn(p, ctx.base);
+        await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#match-list .match-row');
+        // The first row's person, to report.
+        seen.reported = await p.evaluate(function () {
+          window.__zcHeld = [];
+          window.ZC.store.reportUser = function () {
+            return new Promise(function (resolve) { window.__zcHeld.push(resolve); });
+          };
+          const row = document.querySelector('#match-list .match-row');
+          return window.ZC.store.getMatches(window.ZC.auth.current.uid).then(function (list) {
+            const match = list.filter(function (item) { return item.matchId === row.dataset.matchId; })[0];
+            return { uid: match ? match.otherUid : null, name: row.querySelector('.match-row-name').textContent.trim() };
+          });
+        });
+        await p.locator('#match-list .match-row').first().click();
+        await p.waitForSelector('#chat:not(.hidden)');
+        await p.click('#chat-menu');
+        await h.clickModalAction(p, 'Report');
+        await p.waitForSelector('.modal-backdrop select.select');
+        await p.selectOption('.modal-backdrop select.select', { index: 1 });
+        await h.clickModalAction(p, 'Send report');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+        await p.evaluate(function () {
+          window.__zcHeld.splice(0).forEach(function (resolve) { resolve({ duplicate: false }); });
+        });
+        await p.waitForSelector('.modal-backdrop .modal-foot');
+        seen.before = await layers(p);
+        const box = await p.locator('.modal-backdrop .modal-foot button', { hasText: /^Block and unmatch$/ }).boundingBox();
+        await p.mouse.dblclick(Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2));
+        await p.waitForFunction(function () {
+          const body = document.querySelector('.modal-backdrop .modal-body');
+          return !!body && /^Blocking /.test(body.textContent.trim());
+        }, null, { timeout: 5000 }).catch(function () {});
+        seen.after = await layers(p);
+        seen.blockedAfter = await blocked();
+        if (seen.after.open.length) {
+          await p.locator('.modal-backdrop .modal-foot button', { hasText: /^Block and unmatch$/ }).click();
+          // The toast that says the unmatch and the block both went through.
+          seen.settled = await p.waitForFunction(function () {
+            const host = document.querySelector('.toast-host');
+            return !!host && /is blocked and the match is gone/.test(host.textContent);
+          }, null, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        }
+        seen.pressed = await layers(p);
+        seen.blocked = await blocked();
+      } catch (err) {
+        // Said by the check below, so the branch after it still runs.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return { seen: seen, errors: s.errors.slice() };
+    })();
+    const twice = doubled.seen;
+    const twiceTitle = 'Block ' + ((twice.reported && twice.reported.name) || '?') + '?';
+    t.check('a double-click on an offer\'s "Block and unmatch" goes no further than the confirmation it opens: that stays up with the focus on its Cancel and nobody is blocked, and a press on its "Block and unmatch" then blocks',
+      !twice.error && doubled.errors.length === 0 &&
+        !!twice.before && twice.before.open.length === 1 && twice.before.open[0] === twiceTitle + ' Also' &&
+        !!twice.after && twice.after.open.length === 1 && twice.after.open[0] === twiceTitle + ' Blocking' &&
+        twice.after.focus === '"Cancel" in ' + twiceTitle &&
+        !!twice.blockedAfter && twice.blockedAfter.length === 0 &&
+        twice.settled === true && !!twice.pressed && twice.pressed.open.length === 0 &&
+        !!twice.blocked && twice.blocked.length === 1 && twice.blocked[0] === twice.reported.uid,
+      (twice.error ? twice.error + '; ' : '') +
+        (doubled.errors.length ? doubled.errors.length + ' error(s); ' : '') +
+        'after the double-click ' + JSON.stringify(twice.after || null) + ', blocked ' + JSON.stringify(twice.blockedAfter || null) +
+        '; after a press ' + JSON.stringify(twice.pressed ? twice.pressed.open : null) + ', blocked ' + JSON.stringify(twice.blocked || null) +
+        ', settled ' + twice.settled + '; before it ' + JSON.stringify(twice.before || null) +
+        (doubled.errors.length ? ' | ' + doubled.errors[0] : ''));
 
     // An Escape held down on the dialog an offer waits behind, here the
     // conversation's menu. The press closes the menu and the offer opens
