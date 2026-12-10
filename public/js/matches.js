@@ -2129,7 +2129,10 @@
    * and for the confirmation and the block that accepting it leads to (see
    * endMatch). Each person gets an offer of their own, rather than one folded
    * into the first: a block is permanent and confirmed on its own, and one
-   * answer would have decided it for both.
+   * answer would have decided it for both. The next offer opens during the
+   * keydown that answers this one, so an offer takes only a fresh Enter: the
+   * first repeat of an Enter held on the first of two offers turned the
+   * second down before anybody had read it (see ZC.ui.modal).
    * @param {Object} match the reported MatchView
    * @param {string} name their name as the page shows it
    * @returns {Promise<void>}
@@ -2142,7 +2145,8 @@
         ? await ZC.ui.confirm('Also block ' + quoted + ' and remove ' + whichConversation(match) + '?', {
           title: 'Block ' + quoted + '?',
           confirmLabel: 'Block and unmatch',
-          variant: 'danger'
+          variant: 'danger',
+          freshEnter: true
         })
         : false;
       if (alsoBlock) await endMatch(match, true);

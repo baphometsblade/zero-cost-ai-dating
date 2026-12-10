@@ -718,6 +718,8 @@
    * @param {string|Node} [options.body] body content (strings are inserted as text)
    * @param {Array<{id:string,label:string,variant?:string}>} [options.actions] footer buttons
    * @param {boolean} [options.dismissible=true] allow Escape / backdrop / close button
+   * @param {boolean} [options.freshEnter=false] answer only a fresh press of
+   *   Enter, not the repeats of one held down (see the keydown listener)
    * @returns {Promise<string|null>}
    */
   function modal(options) {
@@ -733,6 +735,7 @@
     if (showing) return showing.then(function () { return modal(options); });
     const opts = options || {};
     const dismissible = opts.dismissible !== false;
+    const freshEnter = opts.freshEnter === true;
     const actions = Array.isArray(opts.actions) && opts.actions.length
       ? opts.actions
       : [{ id: 'ok', label: 'OK', variant: 'primary' }];
@@ -822,6 +825,23 @@
           event.stopPropagation();
           return;
         }
+        // An Enter held down repeats too, and Chromium clicks the focused
+        // button on every repeated Enter. An offer to block opens during the
+        // keydown that answers the one before it (offerBlock in matches.js),
+        // so the first repeat of an Enter held on the first of two offers
+        // answered the second, before anybody had read it: measured on the
+        // matches page at 390x844 and at 1280x800, with two reports held and
+        // let go together and Enter held on the first offer's Cancel. A
+        // dialog that asks for it takes only a fresh Enter, and the repeat
+        // stops here, as an Escape's does. Not every dialog asks: a repeat is
+        // what dismisses a destructive confirmation, which opens on Cancel
+        // (see where the focus starts, below), when the Enter that opened it
+        // is held.
+        if (freshEnter && event.key === 'Enter' && event.repeat) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (event.key === 'Escape' && dismissible) {
           // The Escape was spent closing this dialog, so it stops here. Left to
           // bubble, it reached the document after close() had already removed
@@ -907,6 +927,8 @@
    * @param {string} [options.confirmLabel='Confirm'] confirm button label
    * @param {string} [options.cancelLabel='Cancel'] cancel button label
    * @param {string} [options.variant='primary'] confirm button variant
+   * @param {boolean} [options.freshEnter=false] answer only a fresh press of
+   *   Enter (see modal)
    * @returns {Promise<boolean>}
    */
   function confirm(message, options) {
@@ -914,6 +936,7 @@
     return modal({
       title: opts.title || 'Are you sure?',
       body: message,
+      freshEnter: opts.freshEnter === true,
       actions: [
         { id: 'cancel', label: opts.cancelLabel || 'Cancel', variant: 'ghost' },
         { id: 'confirm', label: opts.confirmLabel || 'Confirm', variant: opts.variant || 'primary' }

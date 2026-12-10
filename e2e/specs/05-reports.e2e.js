@@ -508,6 +508,60 @@ module.exports = {
       'after the press ' + JSON.stringify(afterPressed) + ', after its repeat ' + JSON.stringify(afterRepeat.open) + ', ' +
         heldErrors + ' error(s); before it ' + JSON.stringify(behindMenu.open));
 
+    // An Enter held on the first of two offers. The press turns it down, and
+    // the second opens during that same keydown with the focus on its Cancel,
+    // so the repeats land on the second, and the first of them turned it down
+    // before anybody had read it. Held as above, with four repeats, each
+    // counted where it lands by a listener on the window, which hears each key
+    // before the page does, so that a Playwright that stopped sending them
+    // could not pass this by sending none. Then a fresh Enter, pressed and let
+    // go, has to turn the second down. Whatever is left is closed with
+    // Escape, which closes any of the dialogs the repeats could have opened.
+    errorsBefore = ctx.session.errors.length;
+    await page.evaluate(function () {
+      window.__zcEnterRepeats = [];
+      if (window.__zcEnterRepeatsHeard) return;
+      window.__zcEnterRepeatsHeard = true;
+      window.addEventListener('keydown', function (event) {
+        if (!event.repeat || event.key !== 'Enter') return;
+        const dialog = event.target && event.target.closest ? event.target.closest('.modal') : null;
+        window.__zcEnterRepeats.push(dialog
+          ? dialog.querySelector('.modal-title').textContent.replace(/[⁦-⁩]/g, '').trim()
+          : 'the page');
+      }, true);
+    });
+    await sendHeld(first);
+    await sendHeld(second);
+    await letGo();
+    await page.waitForSelector('.modal-backdrop .modal-foot');
+    const beforeEnter = await layers();
+    await page.keyboard.down('Enter');
+    await page.waitForFunction(function (title) {
+      const open = document.querySelector('.modal-backdrop .modal-title');
+      return !!open && open.textContent.replace(/[⁦-⁩]/g, '').trim() === title;
+    }, 'Block ' + second + '?', { timeout: 5000 }).catch(function () {});
+    const afterEnter = await layers();
+    for (let i = 0; i < 4; i += 1) await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    const afterEnterRepeats = await layers();
+    const enterRepeats = await page.evaluate(function () { return window.__zcEnterRepeats.slice(); });
+    await page.keyboard.press('Enter');
+    const afterFreshEnter = await layers();
+    for (let i = 0; i < 3 && await page.locator('.modal-backdrop').count(); i += 1) await page.keyboard.press('Escape');
+    const enterErrors = ctx.session.errors.length - errorsBefore;
+    const secondTitle = 'Block ' + second + '?';
+    t.check('an Enter held on the first of two offers turns that one down, and its repeats leave the second up with the focus on its Cancel, where a fresh Enter turns it down',
+      beforeEnter.open.length === 1 && beforeEnter.open[0] === 'Block ' + first + '? Also' &&
+        beforeEnter.focus === '"Cancel" in Block ' + first + '?' &&
+        afterEnter.open.length === 1 && afterEnter.open[0] === secondTitle + ' Also' &&
+        afterEnterRepeats.open.length === 1 && afterEnterRepeats.open[0] === secondTitle + ' Also' &&
+        afterEnterRepeats.focus === '"Cancel" in ' + secondTitle &&
+        enterRepeats.length === 4 && enterRepeats.every(function (where) { return where === secondTitle; }) &&
+        afterFreshEnter.open.length === 0 && enterErrors === 0,
+      'after the repeats ' + JSON.stringify(afterEnterRepeats) + ', repeats in ' + JSON.stringify(enterRepeats) +
+        ', after a fresh Enter ' + JSON.stringify(afterFreshEnter.open) + ', ' + enterErrors + ' error(s); after the press ' +
+        JSON.stringify(afterEnter) + '; before it ' + JSON.stringify(beforeEnter));
+
     /* ---- a block accepted with somebody else's conversation open ---- */
 
     // A report held for the connection offers the block when it comes back,
