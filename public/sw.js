@@ -45,6 +45,16 @@ const CORE = [
   '404.html',
   'favicon.svg',
   'manifest.webmanifest',
+  // The install icons and the link-preview image (scripts/build-og-image.js),
+  // and the two files crawlers read. Offline needs none of them, but this list
+  // names everything Hosting deploys, so nothing in it can be missed by hand.
+  'img/icons/apple-touch-icon.png',
+  'img/icons/icon-192.png',
+  'img/icons/icon-512.png',
+  'img/icons/icon-maskable-512.png',
+  'img/og-image.png',
+  'robots.txt',
+  'sitemap.xml',
   'css/style.css',
   'css/components.css',
   'js/theme-boot.js',

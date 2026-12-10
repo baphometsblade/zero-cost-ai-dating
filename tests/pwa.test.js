@@ -118,6 +118,133 @@ test('every manifest icon resolves to a file in public/', function () {
 });
 
 /* ------------------------------------------------------------------------
+   The manifest's icons, read as images
+
+   The manifest used to list favicon.svg twice, once as "maskable". Chrome's
+   install criteria name a 192px and a 512px icon, not every launcher draws an
+   SVG, and a maskable icon is one a launcher may cut to any shape that keeps
+   its central circle, 80% of the width across: the favicon's rounded,
+   see-through corners are exactly what such a cut must never find. So the
+   icons are read here as the pixels they are, with zlib and nothing else.
+   ------------------------------------------------------------------------ */
+
+const zlib = require('node:zlib');
+
+/**
+ * Decode a PNG — 8-bit, non-interlaced, RGB or RGBA, which is all
+ * scripts/build-og-image.js writes — into RGBA pixels.
+ * @param {string} file absolute path
+ * @returns {{width:number, height:number, colorType:number, rgba:Buffer}} the image
+ */
+function readPng(file) {
+  const png = fs.readFileSync(file);
+  assert.ok(png.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    path.relative(ROOT, file) + ' is not a PNG');
+  let header = null;
+  const idat = [];
+  for (let offset = 8; offset + 8 <= png.length; offset += 12 + png.readUInt32BE(offset)) {
+    const type = png.toString('latin1', offset + 4, offset + 8);
+    const data = png.subarray(offset + 8, offset + 8 + png.readUInt32BE(offset));
+    if (type === 'IHDR') header = data;
+    if (type === 'IDAT') idat.push(data);
+  }
+  const width = header.readUInt32BE(0);
+  const height = header.readUInt32BE(4);
+  const colorType = header[9];
+  assert.ok(header[8] === 8 && (colorType === 2 || colorType === 6) && header[12] === 0,
+    path.relative(ROOT, file) + ' is not an 8-bit, non-interlaced RGB or RGBA PNG; rebuild it with scripts/build-og-image.js');
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const rows = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)];
+    for (let x = 0; x < stride; x += 1) {
+      const at = y * stride + x;
+      const a = x >= bpp ? rows[at - bpp] : 0;
+      const b = y > 0 ? rows[at - stride] : 0;
+      const c = x >= bpp && y > 0 ? rows[at - stride - bpp] : 0;
+      const p = a + b - c;
+      const paeth = Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c) ? a
+        : Math.abs(p - b) <= Math.abs(p - c) ? b : c;
+      const predicted = [0, a, b, (a + b) >> 1, paeth][filter];
+      rows[at] = (raw[y * (stride + 1) + 1 + x] + predicted) & 0xff;
+    }
+  }
+  const rgba = Buffer.alloc(width * height * 4, 255);
+  for (let i = 0, j = 0; i < rows.length; i += bpp, j += 4) rows.copy(rgba, j, i, i + bpp);
+  return { width: width, height: height, colorType: colorType, rgba: rgba };
+}
+
+/** The purposes an icon entry declares; the spec's default is "any". */
+function purposes(icon) {
+  return String(icon.purpose || 'any').trim().split(/\s+/);
+}
+
+test('the manifest offers PNG icons at 192 and 512, and a maskable PNG, each the size it declares', function () {
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+  const problems = [];
+  const offered = [];
+  manifest.icons.forEach(function (icon, i) {
+    const file = path.join(PUBLIC_DIR, icon.src || '');
+    if (!icon.src || !fs.existsSync(file)) return; // the test above names it
+    if (/\.png$/i.test(icon.src) !== (icon.type === 'image/png')) {
+      problems.push('icons[' + i + '] ' + icon.src + ' says type "' + icon.type + '"');
+    }
+    if (icon.type !== 'image/png') {
+      // An SVG scales, but it is drawn with whatever corners it has: the
+      // favicon's are rounded and see-through, which no mask accounts for.
+      if (purposes(icon).indexOf('maskable') !== -1) problems.push('icons[' + i + '] ' + icon.src + ' is maskable but not a PNG');
+      return;
+    }
+    const png = readPng(file);
+    const size = png.width + 'x' + png.height;
+    if (icon.sizes !== size) problems.push('icons[' + i + '] ' + icon.src + ' declares sizes "' + icon.sizes + '" but is ' + size);
+    purposes(icon).forEach(function (purpose) { offered.push(purpose + ' ' + size); });
+  });
+  ['any 192x192', 'any 512x512', 'maskable 512x512'].forEach(function (wanted) {
+    if (offered.indexOf(wanted) === -1) problems.push('no PNG icon for "' + wanted + '"; the manifest offers ' + JSON.stringify(offered));
+  });
+  assert.equal(problems.length, 0, report('Manifest icon problems:', problems));
+});
+
+test('every maskable icon fills its square and keeps the mark inside the central safe zone', function () {
+  // A launcher may cut a maskable icon to any shape that contains the circle
+  // centred on it with a radius of 40% of its width. So every pixel must be
+  // opaque — the cut can reach the corners — and the mark, the white heart,
+  // must stay inside that circle. "White" here is the mark's own colour, far
+  // from the brand gradient behind it, whose lightest stop (#ff6b8a) has
+  // green 0x6b: a pixel with green and blue both over 0xc0 is the mark.
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+  const maskable = manifest.icons.filter(function (icon) {
+    return purposes(icon).indexOf('maskable') !== -1 && icon.type === 'image/png';
+  });
+  assert.ok(maskable.length > 0, 'the manifest has no maskable PNG to check');
+  const problems = [];
+  maskable.forEach(function (icon) {
+    const png = readPng(path.join(PUBLIC_DIR, icon.src));
+    const radius = 0.4 * png.width;
+    let seeThrough = 0;
+    let outside = 0;
+    let mark = 0;
+    for (let y = 0; y < png.height; y += 1) {
+      for (let x = 0; x < png.width; x += 1) {
+        const at = (y * png.width + x) * 4;
+        if (png.rgba[at + 3] !== 255) seeThrough += 1;
+        if (png.rgba[at + 1] <= 0xc0 || png.rgba[at + 2] <= 0xc0) continue;
+        mark += 1;
+        if (Math.hypot(x + 0.5 - png.width / 2, y + 0.5 - png.height / 2) > radius) outside += 1;
+      }
+    }
+    if (seeThrough) problems.push(icon.src + ' has ' + seeThrough + ' pixels that are not fully opaque');
+    if (outside) problems.push(icon.src + ' draws ' + outside + ' pixels of the mark outside the safe circle');
+    // A mark this check stopped finding would pass by checking nothing.
+    if (mark < png.width * png.height * 0.05) problems.push(icon.src + ' shows almost no mark (' + mark + ' pixels)');
+  });
+  assert.equal(problems.length, 0, report('Maskable icon problems:', problems));
+});
+
+/* ------------------------------------------------------------------------
    The service worker: all paths flow through BASE, never a hard-coded root
    ------------------------------------------------------------------------ */
 
