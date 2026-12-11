@@ -838,9 +838,10 @@
    * A tap is left to its own mousedown and mouseup: with every lift taken
    * for a press, a tap's own pointerup was the press before its mousedown,
    * and a tap on "Keep swiping" after the half second was let go too. A pen
-   * sent its mousedown and mouseup as the mouse does, however far it slid,
-   * so for a pen the pointerup says again where and when the same press was
-   * let up.
+   * driven through CDP (Input.dispatchMouseEvent with pointerType pen) sent
+   * its mousedown and mouseup as the mouse does, after slides of 0 to 150px,
+   * so for such a pen the pointerup says again where and when the same press
+   * was let up.
    *
    * One is made for each dialog as it opens, and every press and every click
    * in it are put to it: press() says whether a press is let go, and click()
