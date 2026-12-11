@@ -694,6 +694,139 @@ module.exports = {
           (afterSwipe.errors.length ? afterSwipe.errors.length + ' error(s); ' : '') +
           JSON.stringify({ liker: swipe.liker || null, tap: swipe.tap || null, afterTheTap: swipe.after || null, afterATap: swipe.tapped || null }) +
           (afterSwipe.errors.length ? ' | ' + afterSwipe.errors[0] : ''));
+
+      // Nor does a tap where the finger went down. The swipe is placed where
+      // the finger went down as well as where it lifted, and the check above
+      // taps only where it lifted: with the swipe placed only where it
+      // lifted, that check still passed, and 02 with it, 18 checks of 18 at
+      // 390x844, while a tap where the swipe went down, 150px from where it
+      // lifted and 153 to 167 ms after the lift, opened the conversation from
+      // the opener it landed on. So, in a session of its own with touch on
+      // and a liker brought to the top, the same swipe is made, and 150 ms
+      // after the finger lifted, a tap is made where it went down. It has to
+      // land where a press goes further when nothing holds it back: on a link
+      // or a button of the overlay, which opens the conversation or, for
+      // "Keep swiping", closes the overlay, or on the surround, which closes
+      // it too. At 390x844 that is an opener. Once the overlay is up, the
+      // card, 114 to 610px down the screen, lies under its panel, 127 to
+      // 736px down, with the openers 372 to 583px down: "Keep swiping" begins
+      // 49px below the card, and the surround reaches 13px into its top. The
+      // panel's pop-in is finished as soon as the overlay is up, and the page
+      // is asked what is under the spot. While the liked card flies out, the
+      // page is laid out 1102px by 2385px with the part on the screen in its
+      // middle, so the spot is looked up where window.visualViewport puts the
+      // screen; looked up at its own coordinates in the page, it was on the
+      // surround. The tap is made only where the page says a press goes
+      // further, and has to land on what the page named. It came 152 to 169
+      // ms after the lift, on "You're into Coffee too"; the check says when,
+      // which has to be within the half second, and where. Then, as above,
+      // the overlay is read once the half second has passed, and "Keep
+      // swiping" is tapped once.
+      const downSwipe = await (async function () {
+        const s = await h.openSession(page.context().browser(), ctx.viewport, { touch: true });
+        const p = s.page;
+        const seen = {};
+        const overlayNow = function () {
+          return p.evaluate(function () {
+            const burst = document.querySelector('.match-burst');
+            return {
+              page: location.pathname + location.search,
+              burst: !!burst,
+              same: !!burst && burst === window.__zcFirstBurst,
+              focusInBurst: !!burst && burst.contains(document.activeElement)
+            };
+          });
+        };
+        try {
+          await h.signIn(p, ctx.base);
+          seen.liker = await likerOnTop(p, h);
+          if (seen.liker) {
+            const from = await p.evaluate(function () {
+              const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+              card.scrollIntoView({ block: 'center' });
+              const box = card.getBoundingClientRect();
+              return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) + 120 };
+            });
+            // When the finger lifted, and the tap after it as the page hears
+            // it: its count, what it landed on, whether a press there goes
+            // further when nothing holds it back, and when, in milliseconds
+            // after the lift. Kept in sessionStorage, which outlives a
+            // navigation the tap makes. A spot the page is asked about is
+            // told the same way.
+            await p.evaluate(function () {
+              window.__zcLift = null;
+              window.__zcSpot = function (node) {
+                const burst = document.querySelector('.match-burst');
+                if (!burst || !node) return null;
+                const control = node.closest ? node.closest('a, button') : null;
+                const named = control || node;
+                return {
+                  on: node === burst ? 'the surround' : node.classList && node.classList.contains('match-burst-inner') ? 'the panel'
+                    : (named.id || (named.textContent || '').trim().slice(0, 24)),
+                  further: node === burst || (!!control && burst.contains(control))
+                };
+              };
+              document.addEventListener('pointerup', function (event) {
+                if (window.__zcLift === null && event.pointerType === 'touch') window.__zcLift = event.timeStamp;
+              }, true);
+              document.addEventListener('mousedown', function (event) {
+                if (window.__zcLift === null || sessionStorage.getItem('__zcSwipeTap')) return;
+                const spot = window.__zcSpot(event.target) || {};
+                sessionStorage.setItem('__zcSwipeTap', JSON.stringify({
+                  detail: event.detail,
+                  on: spot.on || null,
+                  further: !!spot.further,
+                  ms: Math.round(event.timeStamp - window.__zcLift)
+                }));
+              }, true);
+            });
+            const cdp = await p.context().newCDPSession(p);
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from.x, y: from.y }] });
+            for (let i = 1; i <= 15; i += 1) {
+              await p.waitForTimeout(16);
+              await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x + i * 10, y: from.y }] });
+            }
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            await p.waitForSelector('.match-burst', { timeout: 5000 });
+            seen.spot = await p.evaluate(function (down) {
+              const burst = document.querySelector('.match-burst');
+              window.__zcFirstBurst = burst;
+              if (!burst) return null;
+              Array.prototype.forEach.call(burst.querySelectorAll('.match-burst-inner'), function (panel) {
+                panel.getAnimations().forEach(function (animation) { animation.finish(); });
+              });
+              const view = window.visualViewport;
+              return window.__zcSpot(document.elementFromPoint(view.offsetLeft + down.x / view.scale, view.offsetTop + down.y / view.scale));
+            }, from);
+            await p.waitForFunction(function () {
+              return window.__zcLift !== null && performance.now() - window.__zcLift >= 150;
+            }, null, { timeout: 5000 });
+            if (seen.spot && seen.spot.further) await p.touchscreen.tap(from.x, from.y);
+            await h.waitOutRun(p);
+            seen.after = await overlayNow();
+            seen.tap = await p.evaluate(function () { return JSON.parse(sessionStorage.getItem('__zcSwipeTap') || 'null'); });
+            if (seen.after.burst) await p.locator('.match-burst button', { hasText: 'Keep swiping' }).tap();
+            seen.tapped = await overlayNow();
+          }
+        } catch (err) {
+          // Said by the check below.
+          seen.error = String((err && err.message) || err).split('\n')[0];
+        } finally {
+          await s.context.close();
+        }
+        return { seen: seen, errors: s.errors.slice() };
+      })();
+      const down = downSwipe.seen;
+      t.check('a finger\'s swipe of the card with a liker on top, made at 390x844 with touch on and lifted 150px to the right, raises the match overlay, and a tap where the finger went down, 150px from where it lifted, within the half second, on a link or a button of the overlay or on its surround, goes no further: the overlay stays up with the focus in it and the page on the dashboard, and a tap on Keep swiping then closes it',
+        !down.error && downSwipe.errors.length === 0 && !!down.liker && !!down.spot && down.spot.further &&
+          !!down.tap && down.tap.detail === 1 && down.tap.ms < 500 && down.tap.further && down.tap.on === down.spot.on &&
+          !!down.after && down.after.burst && down.after.same && down.after.focusInBurst &&
+          h.pageUrl('dashboard').test(down.after.page) &&
+          !!down.tapped && !down.tapped.burst,
+        (down.error ? down.error + '; ' : '') +
+          (downSwipe.errors.length ? downSwipe.errors.length + ' error(s); ' : '') +
+          JSON.stringify({ liker: down.liker || null, tap: down.tap || null, afterTheTap: down.after || null, spot: down.spot || null, afterATap: down.tapped || null }) +
+          (downSwipe.errors.length ? ' | ' + downSwipe.errors[0] : ''));
     }
   }
 };
