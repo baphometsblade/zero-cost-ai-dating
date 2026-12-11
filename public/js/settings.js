@@ -1315,6 +1315,7 @@
   // the last one.
   const NOT_CONFIRMED = {
     cancelled: 'Nothing was deleted.',
+    empty: 'No password was entered, so nothing was deleted. Enter it and try again.',
     'auth/wrong-password': 'That password is not right, so nothing was deleted. Try again.',
     'auth/invalid-credential': 'That password is not right, so nothing was deleted. Try again.',
     'auth/too-many-requests': 'Too many attempts from this device, so nothing was deleted. Wait a minute, then try again.',
@@ -1332,7 +1333,8 @@
    * click asks for it while the click's activation lasts (see onDeleteAccount).
    * @param {Object} account firebase.auth().currentUser
    * @returns {Promise<string>} '' when it went through; otherwise 'cancelled'
-   *   when the person did not answer, or the code Firebase refused it with
+   *   when the person did not answer, 'empty' when they answered Continue
+   *   with the box empty, or the code Firebase refused it with
    */
   async function reauthenticateForDeletion(account) {
     const providers = Array.isArray(account.providerData) ? account.providerData : [];
@@ -1354,7 +1356,25 @@
     const input = ZC.util.el('input', {
       class: 'input',
       attrs: { type: 'password', autocomplete: 'current-password', 'aria-label': 'Current password' },
-      on: { input: function (event) { password = event.target.value; } }
+      on: {
+        input: function (event) { password = event.target.value; },
+        // Enter in the box answers as Continue does. It did nothing: with
+        // the right password typed, Enter left the prompt open and sent no
+        // request in 1,200 ms. Only a fresh press of it, though. The prompt
+        // opens in the keydown of an Enter that presses "Delete my account",
+        // with the focus put in this box, so the repeats of that Enter held
+        // down land here, measured all ten of ten, and each would answer the
+        // box empty. This listener hears them before the dialog's own does,
+        // so it is the one that has to let them go.
+        keydown: function (event) {
+          if (event.key !== 'Enter' || event.repeat) return;
+          const dialog = input.closest('.modal');
+          const go = dialog && dialog.querySelector('.modal-foot .btn-danger');
+          if (!go) return;
+          event.preventDefault();
+          go.click();
+        }
+      }
     });
     const body = ZC.util.el('div', { class: 'stack stack-sm' }, [
       ZC.util.el('p', { text: 'Deleting your account needs your password. Enter it to continue.' }),
@@ -1369,7 +1389,8 @@
       ]
     });
     swallowRestOfRun();
-    if (choice !== 'confirm' || !password) return 'cancelled';
+    if (choice !== 'confirm') return 'cancelled';
+    if (!password) return 'empty';
     try {
       const credential = firebase.auth.EmailAuthProvider.credential(account.email, password);
       await account.reauthenticateWithCredential(credential);
@@ -1495,7 +1516,8 @@
    * Delete the Firebase sign-in itself. The person was asked who they are
    * just before the purge (see onDeleteAccount), so this normally goes
    * through at once; a purge that outlasted Firebase's recent-login window is
-   * answered auth/requires-recent-login, and they are asked again here.
+   * answered auth/requires-recent-login, and they are asked again here,
+   * outside the click, where a browser may block a provider's popup.
    * Throws when the login could not be removed, so the caller never reports a
    * deletion that did not fully happen.
    * @returns {Promise<void>}
@@ -1532,20 +1554,20 @@
     const uid = me.uid;
     const email = me.email;
     // 1. Who is asking, before anything is deleted (firebase mode). Firebase
-    //    deletes a sign-in only within a few minutes of signing in, and this
-    //    used to find that out by trying: the purge ran, account.delete()
-    //    answered auth/requires-recent-login, and only then was the password
-    //    asked for. While that prompt was open, for as long as the person
-    //    took, the data was gone and the sign-in still worked. Measured
-    //    against the emulators, with account.delete() made to answer that
-    //    once, as Firebase does for an older sign-in: the prompt opened
-    //    274 ms after the click with every document of the account already
-    //    deleted; meanwhile a Settings save on a second device signed in to
-    //    it built users/{uid} and discovery/{uid} again, and a Like on a deck
-    //    on a third was stored from it; then Cancel, and a wrong password the
-    //    same, left "Your data was deleted, but the sign-in itself was not."
-    //    A Google account's popup was asked for after the purge's round trips
-    //    as well: 352 ms after the click at the emulator's own speed,
+    //    deletes a sign-in only when the session signed in recently, and does
+    //    not say how recently; this used to find that out by trying: the purge
+    //    ran, account.delete() answered auth/requires-recent-login, and only
+    //    then was the password asked for. While that prompt was open, for as
+    //    long as the person took, the data was gone and the sign-in still
+    //    worked. Measured against the emulators, with account.delete() made to
+    //    answer that once, as Firebase does for an older sign-in: the prompt
+    //    opened 274 ms after the click with every document of the account
+    //    already deleted; meanwhile a Settings save on a second device signed
+    //    in to it built users/{uid} and discovery/{uid} again, and a Like on a
+    //    deck on a third was stored from it; then Cancel, and a wrong password
+    //    the same, left "Your data was deleted, but the sign-in itself was
+    //    not." A Google account's popup was asked for after the purge's round
+    //    trips as well: 352 ms after the click at the emulator's own speed,
     //    4,581 ms with 500 ms added to every request, and 10,423 ms with
     //    800 ms, by when the click's activation had run out
     //    (navigator.userActivation.isActive was false), so a popup blocker
@@ -1575,7 +1597,11 @@
       busy(dom.deleteButton, false);
       if (refused) {
         const said = NOT_CONFIRMED[refused] || NOT_CONFIRMED.unknown;
-        setFieldError(dom.deleteField, dom.deleteError, said, dom.deleteInput);
+        // Said in the box's error line, with the box itself left unmarked:
+        // it holds the phrase it asks for, and what was not given is the
+        // password. Marked, it read aria-invalid="true" and was drawn in the
+        // error colour after a Cancel or a wrong password.
+        setFieldError(null, dom.deleteError, said);
         toast(said, refused === 'cancelled' ? 'info' : 'warn');
         return;
       }
@@ -1623,9 +1649,9 @@
       if (dataGone) {
         // The data was removed but the sign-in survives; be precise about it.
         setFieldError(dom.deleteField, dom.deleteError,
-          'Your data was deleted, but the sign-in itself was not. Sign in again and repeat “Delete account” to finish.',
+          'Your data was deleted, but the sign-in itself was not. Press “Delete my account” again to finish.',
           dom.deleteInput);
-        toast('Data deleted, but the sign-in remains. Sign in again to finish.', 'warn', 8000);
+        toast('Data deleted, but the sign-in remains. Press Delete my account again to finish.', 'warn', 8000);
       } else {
         // Deliberately not "nothing was changed". The purge is a traversal of
         // several collections with no transaction around it — there cannot be

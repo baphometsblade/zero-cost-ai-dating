@@ -2024,8 +2024,9 @@ module.exports = {
         return true;
       };
       // What the delete section says once a press has settled, waiting for
-      // it a while: its message, its button, and the toasts on screen.
-      const nothingSaid = { error: '', button: '', toasts: [] };
+      // it a while: its message, its button, the toasts on screen, and
+      // whether the box is marked as wrong, to a screen reader and to the eye.
+      const nothingSaid = { error: '', button: '', toasts: [], invalid: null, marked: null };
       const deleteSaid = async function (tab) {
         await tab.waitForFunction(function () {
           const error = document.getElementById('error-delete');
@@ -2035,12 +2036,16 @@ module.exports = {
         return tab.evaluate(function () {
           const error = document.getElementById('error-delete');
           const button = document.getElementById('delete-account');
+          const box = document.getElementById('delete-confirm');
+          const field = document.getElementById('field-delete');
           return {
             error: error ? error.textContent.trim() : '',
             button: button ? button.textContent.trim() + (button.disabled ? ' (disabled)' : '') : '',
             toasts: Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
               return node.textContent.trim();
-            })
+            }),
+            invalid: box ? box.getAttribute('aria-invalid') : null,
+            marked: field ? field.classList.contains('has-error') : null
           };
         }).catch(function () { return nothingSaid; });
       };
@@ -2058,7 +2063,7 @@ module.exports = {
         return back;
       };
       const askedOut = {
-        before: [], whileOpen: [], afterCancel: [], afterWrong: [], after: [], at: '',
+        before: [], whileOpen: [], stillOpen: [], afterCancel: [], afterWrong: [], after: [], at: '',
         cancelSaid: nothingSaid, wrongSaid: nothingSaid
       };
       try {
@@ -2074,6 +2079,14 @@ module.exports = {
         await ap.click('#delete-account');
         askedOut.opened = await promptOpen(ap);
         askedOut.whileOpen = await storedOf(askedFootprint, askedWho.uid);
+        // And again with the prompt held open a while. Read only as it opened,
+        // the check below passed with the purge started alongside the prompt
+        // rather than after it: its first read came before the purge's first
+        // delete. 1,500 ms is three to four times as long as a whole deletion
+        // of an account like this one takes against the emulators, from
+        // Continue to the home page (355 to 514 ms, measured).
+        await ap.waitForTimeout(1500);
+        askedOut.stillOpen = await storedOf(askedFootprint, askedWho.uid);
         // Each answer waits for what the one before it left: a page that
         // asked nothing has gone on without it, and the checks say so.
         if (askedOut.opened) {
@@ -2092,9 +2105,10 @@ module.exports = {
         await confirming.context.close();
       }
       t.check('deleting an account asks for its password before anything is deleted: the prompt is open with every document and the sign-in still there',
-        askedOut.before.length === askedWhole && askedOut.opened && askedOut.whileOpen.length === askedWhole,
+        askedOut.before.length === askedWhole && askedOut.opened && askedOut.whileOpen.length === askedWhole &&
+          askedOut.stillOpen.length === askedWhole,
         'before ' + askedOut.before.length + ' of ' + askedWhole + '; prompt ' + (askedOut.opened ? 'open' : 'never opened') +
-          '; while open: ' + (askedOut.whileOpen.join(' ') || 'nothing'));
+          '; while open: ' + (askedOut.whileOpen.join(' ') || 'nothing') + '; 1.5 s on: ' + askedOut.stillOpen.length + ' of ' + askedWhole);
       t.check('and Cancel deletes nothing, says so, and gives the button back',
         askedOut.cancelSaid.error === 'Nothing was deleted.' && askedOut.cancelSaid.button === 'Delete my account' &&
           askedOut.cancelSaid.toasts.indexOf('Nothing was deleted.') !== -1 && askedOut.afterCancel.length === askedWhole,
@@ -2363,7 +2377,8 @@ module.exports = {
       hp.on('dialog', function (dialog) { holdAsked.push(dialog.type()); });
       const holdOut = {
         idle: null, started: false, tappedAt: '', whileHeld: null,
-        stopped: false, stoppedSaid: nothingSaid, afterStopped: null, leaving: false, leftByItself: null, kept: []
+        stopped: false, stoppedSaid: nothingSaid, afterStopped: null, leaving: false, leftByItself: null,
+        offline: false, offlineSaid: nothingSaid, offlinePurges: -1, kept: []
       };
       try {
         await hp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
@@ -2425,6 +2440,27 @@ module.exports = {
         holdOut.leaving = await startDeletion();
         await hp.evaluate(function () { window.dispatchEvent(new Event('zc:leaving')); });
         holdOut.leftByItself = await leave();
+        // Delete pressed with no connection: the password cannot be checked,
+        // and nothing is asked of the store. The reports panel has loaded
+        // first: its read, made as the page opens, failed when the connection
+        // went with it still out, and Settings logged that as an error. The
+        // browser logs the check's failed requests, and Firestore that it
+        // cannot reach its backend, both tolerated from here until the
+        // session closes.
+        await hp.waitForFunction(function () {
+          const status = document.getElementById('reports-status');
+          return !!status && status.textContent === 'You have not reported anyone.';
+        }, null, { timeout: 10000 }).catch(function () { /* the log check says what was left out */ });
+        holding.expectNetworkErrors(true);
+        holding.expectConsoleError(/Could not reach Cloud Firestore backend/);
+        await holding.context.setOffline(true);
+        await holdPurge(false);
+        await hp.fill('#delete-confirm', 'DELETE');
+        await hp.click('#delete-account');
+        holdOut.offline = await confirmItsMe(hp, password);
+        holdOut.offlineSaid = await deleteSaid(hp);
+        holdOut.offlinePurges = await hp.evaluate(function () { return window.__purge.asked; }).catch(function () { return -1; });
+        await holding.context.setOffline(false);
         holdOut.kept = await storedOf(holdFootprint, holdWho.uid);
       } finally {
         await holding.context.close();
@@ -2442,11 +2478,175 @@ module.exports = {
         'stopped: said ' + JSON.stringify(holdOut.stoppedSaid.error.slice(0, 24)) + ', then ' + askedOf(holdOut.afterStopped) +
           '; ' + (holdOut.leaving ? 'zc:leaving' : 'no purge') + ', then ' + askedOf(holdOut.leftByItself) +
           '; kept ' + holdOut.kept.join(' '));
+      t.check('and Delete pressed with no connection deletes nothing and says the network did not answer',
+        holdOut.offline && holdOut.offlinePurges === 0 &&
+          holdOut.offlineSaid.error === 'The network did not answer, so nothing was deleted. Check your connection and try again.' &&
+          holdOut.offlineSaid.button === 'Delete my account' && holdOut.kept.length === 2,
+        (holdOut.offline ? 'asked' : 'no prompt') + '; said ' + JSON.stringify(holdOut.offlineSaid.error.slice(0, 40)) +
+          '; purge asked for ' + holdOut.offlinePurges + ' time(s); kept ' + holdOut.kept.join(' '));
       const runRefused = drain(running.errors, 'accounts:signInWithPassword', 400);
       t.check('and the two sessions log nothing else but the wrong password\'s refusal',
         runRefused.length === 1 && running.errors.length === 0 && holding.errors.length === 0,
         runRefused.length + ' refused password(s) set aside; ' +
           (running.errors.concat(holding.errors).slice(0, 3).join(' | ') || 'nothing else'));
+
+      /* ---- a purge that outlasts Firebase's recent-login window ---- */
+
+      // The prompt comes before the purge, so the purge and the sign-in's
+      // deletion run inside Firebase's recent-login window; a purge that
+      // outlasts it is refused the sign-in's deletion
+      // (auth/requires-recent-login), and the person is asked again after
+      // it. The Auth emulator never refuses that, so account.delete() is made
+      // to, once, as Firebase does for an older sign-in. Measured that way
+      // before the page said otherwise: Cancel on the prompt asked again said
+      // "Sign in again and repeat “Delete account” to finish.", where the
+      // person was still signed in, the button reads "Delete my account",
+      // and pressing it again asked once for the password and finished the
+      // deletion. The prompt answered with its box empty said only "Nothing
+      // was deleted.", and marked the DELETE box, which read DELETE as it
+      // should, with aria-invalid="true" and the error colour; and Enter in
+      // its box with the password typed did nothing in 1,200 ms, the prompt
+      // still open and no request sent; an Enter held on Delete my account
+      // opened the prompt, and the ten repeats that followed landed in its
+      // box. A session of its own, with an account of its own that has
+      // something in every collection the purge reaches, holds Enter on
+      // Delete my account, answers the prompt with its box empty, then with
+      // the password and Enter, then Cancel on the prompt asked again after
+      // the purge, and presses Delete my account again.
+      const lateEmail = 'e2e-late-' + Date.now() + '@example.com';
+      const lateMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: lateEmail, password: password, returnSecureToken: true });
+      const lateWho = { uid: lateMade.body && lateMade.body.localId, name: 'Lee Late', age: 35, gender: 'man' };
+      const lateFootprint = footprintOf(lateWho, lateEmail, CANDIDATES[2]);
+      await seedFootprint(lateFootprint);
+      const lateWhole = Object.keys(lateFootprint).length + 1;
+      const late = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const lp = late.page;
+      const lateOut = {
+        heldOpened: false, held: { open: 0, inBox: false, said: '' },
+        emptyOpened: false, emptySaid: nothingSaid, afterEmpty: [], enterOpened: false, enterAnswered: false,
+        askedAgain: false, whileAskedAgain: [], lateSaid: nothingSaid, afterLate: [], thirdOpened: false,
+        at: '', after: []
+      };
+      // Delete pressed again, once the page has given the button back and
+      // the half second after the press that closed the prompt has passed;
+      // says whether it had.
+      const pressDeleteAgain = async function () {
+        await h.waitOutRun(lp);
+        const back = await lp.evaluate(function () {
+          const button = document.getElementById('delete-account');
+          return !!button && !button.disabled;
+        }).catch(function () { return false; });
+        if (back) await lp.click('#delete-account');
+        return back;
+      };
+      try {
+        await lp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await lp.waitForSelector('#auth-form');
+        await lp.fill('#input-email', lateEmail);
+        await lp.fill('#input-password', password);
+        await lp.click('#submit-btn');
+        await lp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(lp);
+        // account.delete() refused the first time it is asked, as Firebase
+        // refuses a session that signed in too long ago, and counted.
+        await lp.evaluate(function () {
+          const user = window.ZC.firebase.auth.currentUser;
+          const real = user.delete.bind(user);
+          window.__deletes = 0;
+          user.delete = function () {
+            window.__deletes += 1;
+            if (window.__deletes > 1) return real();
+            const stale = new Error('Firebase: This operation is sensitive and requires recent authentication. (auth/requires-recent-login).');
+            stale.code = 'auth/requires-recent-login';
+            return Promise.reject(stale);
+          };
+        });
+        // An Enter held on Delete my account, from the keyboard: the first
+        // press, then ten repeats.
+        await lp.fill('#delete-confirm', 'DELETE');
+        await lp.focus('#delete-account');
+        await lp.keyboard.down('Enter');
+        for (let i = 0; i < 10; i += 1) {
+          await lp.waitForTimeout(35);
+          await lp.keyboard.down('Enter');
+        }
+        await lp.keyboard.up('Enter');
+        lateOut.heldOpened = await promptOpen(lp);
+        lateOut.held = await lp.evaluate(function () {
+          const focus = document.activeElement;
+          const error = document.getElementById('error-delete');
+          return {
+            open: document.querySelectorAll('.modal-backdrop').length,
+            inBox: !!focus && focus.matches('.modal-backdrop input[type="password"]'),
+            said: error ? error.textContent.trim() : ''
+          };
+        }).catch(function () { return { open: 0, inBox: false, said: 'not read' }; });
+        if (lateOut.held.open) {
+          await h.clickModalAction(lp, 'Cancel');
+          await deleteSaid(lp);
+        }
+        lateOut.emptyOpened = await pressDeleteAgain() && await promptOpen(lp);
+        if (lateOut.emptyOpened) {
+          await h.clickModalAction(lp, 'Continue');
+          lateOut.emptySaid = await deleteSaid(lp);
+          lateOut.afterEmpty = await storedOf(lateFootprint, lateWho.uid);
+          lateOut.enterOpened = await pressDeleteAgain() && await promptOpen(lp);
+        }
+        if (lateOut.enterOpened) {
+          await lp.fill('.modal-backdrop input[type="password"]', password);
+          await lp.press('.modal-backdrop input[type="password"]', 'Enter');
+          // Answered, the purge runs and then the sign-in's deletion is asked
+          // for, and refused.
+          lateOut.enterAnswered = await lp.waitForFunction(function () { return window.__deletes === 1; }, null, { timeout: 10000 })
+            .then(function () { return true; }, function () { return false; });
+          // Left open, Continue answers it instead, so that what follows is
+          // measured all the same.
+          if (!lateOut.enterAnswered) {
+            await h.clickModalAction(lp, 'Continue');
+            await lp.waitForFunction(function () { return window.__deletes === 1; }, null, { timeout: 10000 }).catch(function () {});
+          }
+          lateOut.askedAgain = await promptOpen(lp);
+          lateOut.whileAskedAgain = await storedOf(lateFootprint, lateWho.uid);
+        }
+        if (lateOut.askedAgain) {
+          // Settings logs every failed deletion as an error: tolerated by its
+          // words alone, and only while this one stops.
+          late.expectConsoleError(/\[zc\] Account deletion failed/);
+          await h.clickModalAction(lp, 'Cancel');
+          lateOut.lateSaid = await deleteSaid(lp);
+          late.expectConsoleError(null);
+          lateOut.afterLate = await storedOf(lateFootprint, lateWho.uid);
+          lateOut.thirdOpened = await pressDeleteAgain() && await confirmItsMe(lp, password);
+        }
+        await lp.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        lateOut.at = lp.url().replace(base, '');
+        lateOut.after = await storedOf(lateFootprint, lateWho.uid);
+      } finally {
+        await late.context.close();
+      }
+      t.check('an Enter held on Delete my account opens the prompt with the focus in its password box, and its repeats answer nothing',
+        lateOut.heldOpened && lateOut.held.open === 1 && lateOut.held.inBox && lateOut.held.said === '',
+        (lateOut.heldOpened ? 'open' : 'not open') + ' after the repeats; ' + JSON.stringify(lateOut.held));
+      t.check('answered with its box empty, the prompt deletes nothing and says no password was entered, the DELETE box left unmarked',
+        lateOut.emptyOpened && lateOut.emptySaid.error === 'No password was entered, so nothing was deleted. Enter it and try again.' &&
+          lateOut.emptySaid.toasts.indexOf(lateOut.emptySaid.error) !== -1 && lateOut.emptySaid.button === 'Delete my account' &&
+          lateOut.emptySaid.invalid === null && lateOut.emptySaid.marked === false && lateOut.afterEmpty.length === lateWhole,
+        'said ' + JSON.stringify(lateOut.emptySaid.error.slice(0, 40)) + '; aria-invalid ' + lateOut.emptySaid.invalid +
+          ', marked ' + lateOut.emptySaid.marked + '; kept ' + lateOut.afterEmpty.length + ' of ' + lateWhole);
+      t.check('and Enter in its box, with the password typed, answers it as Continue does',
+        lateOut.enterOpened && lateOut.enterAnswered,
+        lateOut.enterOpened ? (lateOut.enterAnswered ? 'the purge ran' : 'still open after 10 s') : 'no prompt');
+      t.check('a purge that outlasts Firebase\'s recent-login window asks again after it; Cancel there says the data was deleted and the sign-in was not, and Delete my account pressed again finishes',
+        lateOut.askedAgain && JSON.stringify(lateOut.whileAskedAgain) === '["signIn"]' &&
+          lateOut.lateSaid.error === 'Your data was deleted, but the sign-in itself was not. Press “Delete my account” again to finish.' &&
+          lateOut.lateSaid.button === 'Delete my account' && JSON.stringify(lateOut.afterLate) === '["signIn"]' &&
+          lateOut.thirdOpened && h.pageUrl('index').test(lateOut.at) && lateOut.after.length === 0,
+        (lateOut.askedAgain ? 'asked again, ' + lateOut.whileAskedAgain.join(' ') + ' left' : 'not asked again') + '; said ' +
+          JSON.stringify(lateOut.lateSaid.error.slice(55, 100)) + '; at ' + lateOut.at + '; left: ' + (lateOut.after.join(' ') || 'nothing'));
+      t.check('and the session logs nothing else',
+        late.errors.length === 0, late.errors.slice(0, 3).join(' | ') || 'nothing');
 
       /* ---- a save from another device, after the account was deleted ---- */
 
