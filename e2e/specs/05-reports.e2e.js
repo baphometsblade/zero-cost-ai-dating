@@ -1002,6 +1002,156 @@ module.exports = {
         ', after a fresh Enter ' + JSON.stringify(afterFreshEnter.open) + ', ' + enterErrors + ' error(s); after the press ' +
         JSON.stringify(afterEnter) + '; before it ' + JSON.stringify(beforeEnter));
 
+    // An Enter held on the conversation's menu while an offer waits behind
+    // it. The press answers the menu, and what opens next opens during that
+    // press: the offer, when the press is on the menu's Close, and the card
+    // that View profile opens, which the offer then waits behind. The offer
+    // takes only a fresh Enter, and so do the menu and the card. Without
+    // that, the first repeat answered whatever had opened: the offer's
+    // Cancel, turning the block down before anybody had read it (round 29,
+    // on its pages track), or the card's Close, shutting the card, after
+    // which the offer opened and took the repeats after that (measured on
+    // round 30's merged tree at 390x844 and at 1280x800: the repeat 500 ms
+    // after the press clicked Close). And an Enter held on ⋯ went on through
+    // the menu it opened: round 29 counted 20 turns of ⋯, View profile and
+    // the card's Close in 60 repeats. Held as above, each repeat counted
+    // where it lands, by dialog, with the menu and the card told apart,
+    // since both are titled with the name. Then a fresh Enter has to answer
+    // what is on top, and what was waiting has to open with the focus on its
+    // Cancel. Nobody is blocked by any of it.
+    await page.evaluate(function () {
+      window.__zcMenuRepeats = [];
+      if (window.__zcMenuRepeatsHeard) return;
+      window.__zcMenuRepeatsHeard = true;
+      window.__zcDialogNamed = function (dialog) {
+        const title = dialog.querySelector('.modal-title').textContent.replace(/[⁦-⁩]/g, '').trim();
+        if (dialog.querySelector('.modal-body .swipe-card')) return title + ' card';
+        if (/^Read their full card/.test(dialog.querySelector('.modal-body').textContent.trim())) return title + ' menu';
+        return title;
+      };
+      window.addEventListener('keydown', function (event) {
+        if (!event.repeat || event.key !== 'Enter') return;
+        const dialog = event.target && event.target.closest ? event.target.closest('.modal') : null;
+        window.__zcMenuRepeats.push(dialog ? window.__zcDialogNamed(dialog) : 'the page');
+      }, true);
+    });
+    // The dialogs open, top last, and where the focus is, as layers() reads
+    // them, with each dialog named as the repeats are.
+    const dialogsNamed = function () {
+      return page.evaluate(function () {
+        const active = document.activeElement;
+        const dialog = active && active.closest('.modal');
+        const what = !active ? 'nothing' : active.tagName === 'BUTTON'
+          ? '"' + (active.getAttribute('aria-label') || active.textContent.trim()) + '"'
+          : active.tagName;
+        return {
+          open: Array.prototype.map.call(document.querySelectorAll('.modal-backdrop .modal'), window.__zcDialogNamed),
+          focus: what + ' in ' + (dialog ? window.__zcDialogNamed(dialog) : 'the page')
+        };
+      });
+    };
+    const blockedNow = function () {
+      return page.evaluate(function () {
+        return window.ZC.store.getUser(window.ZC.auth.current.uid).then(function (doc) {
+          return (doc && doc.blocked) || [];
+        });
+      });
+    };
+    // Holds Enter on what has the focus: the press, then four repeats, then
+    // the key let up. Says what was open after the press, after the repeats,
+    // and where each repeat landed.
+    const holdEnter = async function (opened) {
+      await page.evaluate(function () { window.__zcMenuRepeats = []; });
+      await page.keyboard.down('Enter');
+      await page.waitForFunction(function (want) {
+        const open = document.querySelectorAll('.modal-backdrop .modal');
+        return open.length > 0 && window.__zcDialogNamed(open[open.length - 1]) === want;
+      }, opened, { timeout: 5000 }).catch(function () {});
+      const pressed = await dialogsNamed();
+      for (let i = 0; i < 4; i += 1) await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+      return {
+        pressed: pressed,
+        held: await dialogsNamed(),
+        repeats: await page.evaluate(function () { return window.__zcMenuRepeats.slice(); })
+      };
+    };
+    // Sends a report about the first person, held, opens the second person's
+    // conversation and its menu, and lets the report go: the offer to block
+    // waits behind the menu. Says what was open then.
+    const offerBehindMenu = async function () {
+      await sendHeld(first);
+      if (await page.locator('#chat-back').isVisible()) await page.click('#chat-back');
+      await page.locator('#match-list .match-row', { hasText: second }).first().click();
+      await page.waitForSelector('#chat:not(.hidden)');
+      await page.click('#chat-menu');
+      await page.waitForSelector('.modal-backdrop .modal-foot');
+      await letGo();
+      // The offer is asked for once the report has settled.
+      await page.waitForTimeout(300);
+      return dialogsNamed();
+    };
+    const waitingTitle = 'Block ' + first + '?';
+    const menuOf = second + ' menu';
+    const cardOf = second + ' card';
+    const blockedBefore = await blockedNow();
+
+    errorsBefore = ctx.session.errors.length;
+    const closeBehind = await offerBehindMenu();
+    await page.locator('.modal-backdrop .modal-foot button', { hasText: /^Close$/ }).focus();
+    const closeFocus = (await dialogsNamed()).focus;
+    const onClose = await holdEnter(waitingTitle);
+    const closeBlocked = await blockedNow();
+    await page.keyboard.press('Enter');
+    const closeFresh = await dialogsNamed();
+    for (let i = 0; i < 3 && await page.locator('.modal-backdrop').count(); i += 1) await page.keyboard.press('Escape');
+    const closeErrors = ctx.session.errors.length - errorsBefore;
+    t.check('an Enter held on the Close of the conversation\'s menu while an offer to block waits behind it closes the menu, and its repeats leave the offer up, unanswered, with the focus on its Cancel and nobody blocked, where a fresh Enter turns it down',
+      closeBehind.open.length === 1 && closeBehind.open[0] === menuOf && closeFocus === '"Close" in ' + menuOf &&
+        onClose.pressed.open.length === 1 && onClose.pressed.open[0] === waitingTitle &&
+        onClose.held.open.length === 1 && onClose.held.open[0] === waitingTitle && onClose.held.focus === '"Cancel" in ' + waitingTitle &&
+        onClose.repeats.length === 4 && onClose.repeats.every(function (where) { return where === waitingTitle; }) &&
+        closeBlocked.length === blockedBefore.length && closeFresh.open.length === 0 && closeErrors === 0,
+      'after the repeats ' + JSON.stringify(onClose.held) + ', repeats in ' + JSON.stringify(onClose.repeats) +
+        ', blocked ' + closeBlocked.length + ' (' + blockedBefore.length + ' before), after a fresh Enter ' +
+        JSON.stringify(closeFresh.open) + ', ' + closeErrors + ' error(s); after the press ' + JSON.stringify(onClose.pressed.open) +
+        '; behind ' + JSON.stringify(closeBehind) + ', pressed on ' + closeFocus);
+
+    errorsBefore = ctx.session.errors.length;
+    const profileBehind = await offerBehindMenu();
+    const onProfile = await holdEnter(cardOf);
+    await page.keyboard.press('Enter');
+    const profileShut = await dialogsNamed();
+    await page.keyboard.press('Enter');
+    const profileFresh = await dialogsNamed();
+    const profileBlocked = await blockedNow();
+    for (let i = 0; i < 3 && await page.locator('.modal-backdrop').count(); i += 1) await page.keyboard.press('Escape');
+    const profileErrors = ctx.session.errors.length - errorsBefore;
+    t.check('and one held on the menu\'s View profile, where the menu puts the focus, opens the card and leaves it up, its repeats answering nothing, with the offer waiting behind it; a fresh Enter shuts the card, and the offer opens with the focus on its Cancel',
+      profileBehind.open.length === 1 && profileBehind.open[0] === menuOf && profileBehind.focus === '"View profile" in ' + menuOf &&
+        onProfile.pressed.open.length === 1 && onProfile.pressed.open[0] === cardOf &&
+        onProfile.held.open.length === 1 && onProfile.held.open[0] === cardOf && onProfile.held.focus === '"Close" in ' + cardOf &&
+        onProfile.repeats.length === 4 && onProfile.repeats.every(function (where) { return where === cardOf; }) &&
+        profileShut.open.length === 1 && profileShut.open[0] === waitingTitle && profileShut.focus === '"Cancel" in ' + waitingTitle &&
+        profileFresh.open.length === 0 && profileBlocked.length === blockedBefore.length && profileErrors === 0,
+      'after the repeats ' + JSON.stringify(onProfile.held) + ', repeats in ' + JSON.stringify(onProfile.repeats) +
+        ', after a fresh Enter ' + JSON.stringify(profileShut) + ', after another ' + JSON.stringify(profileFresh.open) +
+        ', blocked ' + profileBlocked.length + ', ' + profileErrors + ' error(s); behind ' + JSON.stringify(profileBehind));
+
+    errorsBefore = ctx.session.errors.length;
+    await page.focus('#chat-menu');
+    const onMenu = await holdEnter(menuOf);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.modal-backdrop', { state: 'detached', timeout: 5000 }).catch(function () {});
+    for (let i = 0; i < 3 && await page.locator('.modal-backdrop').count(); i += 1) await page.keyboard.press('Escape');
+    const menuErrors = ctx.session.errors.length - errorsBefore;
+    t.check('and an Enter held on the conversation\'s ⋯ opens its menu and goes no further: the menu stays up with the focus on its View profile, all four repeats landing there',
+      onMenu.pressed.open.length === 1 && onMenu.pressed.open[0] === menuOf &&
+        onMenu.held.open.length === 1 && onMenu.held.open[0] === menuOf && onMenu.held.focus === '"View profile" in ' + menuOf &&
+        onMenu.repeats.length === 4 && onMenu.repeats.every(function (where) { return where === menuOf; }) && menuErrors === 0,
+      'after the repeats ' + JSON.stringify(onMenu.held) + ', repeats in ' + JSON.stringify(onMenu.repeats) + ', ' + menuErrors +
+        ' error(s); after the press ' + JSON.stringify(onMenu.pressed.open));
+
     /* ---- a block accepted with somebody else's conversation open ---- */
 
     // A report held for the connection offers the block when it comes back,

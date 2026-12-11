@@ -1911,7 +1911,15 @@
   }
 
   /**
-   * Show their full card in a dialog.
+   * Show their full card in a dialog. It takes only a fresh Enter (see
+   * ZC.ui.modal), as the menu that opens it does (see openMenu): it opens
+   * during the press of an Enter on the menu's "View profile", where the
+   * menu puts the focus, with the focus on its own Close, so the first repeat
+   * of that Enter held a moment too long pressed Close. Measured in demo mode
+   * on the matches page, at 390x844 and at 1280x800, with an offer to block
+   * waiting behind the menu: the repeat 500 ms after the press clicked Close
+   * (a click counted 0), the card shut before anybody had read it, and the
+   * offer opened in its place and took the repeats after that.
    * @param {Object} match the open MatchView
    * @returns {Promise<void>}
    */
@@ -1920,7 +1928,8 @@
     await ZC.ui.modal({
       title: ZC.util.isolate(nameOf(match.other)),
       body: buildProfileCard(match),
-      actions: [{ id: 'close', label: 'Close', variant: 'primary' }]
+      actions: [{ id: 'close', label: 'Close', variant: 'primary' }],
+      freshEnter: true
     });
   }
 
@@ -2188,7 +2197,15 @@
 
   /**
    * The ⋯ menu. It is a dialog rather than a dropdown so it inherits the
-   * shared focus trap, Escape handling and mobile sizing for free.
+   * shared focus trap, Escape handling and mobile sizing for free. It takes
+   * only a fresh Enter (see ZC.ui.modal): it opens during the press of an
+   * Enter on ⋯ with the focus on its "View profile", so the repeats of that
+   * Enter held a moment too long went on through the card it opens, and
+   * back to ⋯ once the card had shut (see viewProfile). Measured in round
+   * 29, with the focus handed back to ⋯ by an offer that an Enter held on
+   * it turned down: the 60 repeats after that press pressed ⋯, View profile
+   * and the card's Close in turn, 20 times over. The repeats now stop at
+   * the menu, as they stop at the card.
    * @returns {Promise<void>}
    */
   async function openMenu() {
@@ -2205,7 +2222,8 @@
         { id: 'block', label: 'Block and unmatch', variant: 'danger' },
         { id: 'unmatch', label: 'Unmatch', variant: 'danger' },
         { id: 'profile', label: 'View profile', variant: 'primary' }
-      ]
+      ],
+      freshEnter: true
     });
 
     if (choice === 'profile') await viewProfile(match);
