@@ -544,9 +544,18 @@ module.exports = {
     // sent, and read again in its bubble: the marks that set the place apart
     // go into the box with it. In a session of its own, because three
     // accounts are changed.
+    //
+    // The full card's pill for their pronouns holds nothing else either.
+    // Written right to left first and then in English, "היא / she" took the
+    // page's left-to-right and read "she / היא" from the right, at 390x844
+    // and at 1280x800. Devin is given "היא / she" and Sam "she / היא", and
+    // each pill is read on its own, Sam's from the left, so dir="rtl" in
+    // place of "auto" fails as well. Its reads have an error slot of their
+    // own.
     const PLACE = 'תל אביב, Israel';
     const LTR_PLACE = 'Washington, D.C.';
-    const placeRead = { pills: [], openers: [] };
+    const PRONOUNS = ['היא / she', 'she / היא'];
+    const placeRead = { pills: [], openers: [], pronouns: [] };
     const placeSession = await h.openSession(page.context().browser(), ctx.viewport);
     try {
       const p = placeSession.page;
@@ -564,13 +573,15 @@ module.exports = {
         };
         await store.updateUser(devin.otherUid, { profile: { location: placed(devin.other, want.place) } });
         await store.updateUser(sam.otherUid, { profile: { location: placed(sam.other, want.ltrPlace) } });
+        await store.updateUser(devin.otherUid, { profile: { pronouns: want.pronouns[0] } });
+        await store.updateUser(sam.otherUid, { profile: { pronouns: want.pronouns[1] } });
         const liker = window.ZC.SEED_INBOUND_LIKES[0].from;
         const made = (await store.recordSwipe(me, liker, 'like')).matchId;
         await store.updateUser(liker, {
           profile: { interests: [], bio: '', location: placed(await store.getUser(liker), want.place) }
         });
         return { devin: devin.matchId, sam: sam.matchId, made: made };
-      }, { place: PLACE, ltrPlace: LTR_PLACE });
+      }, { place: PLACE, ltrPlace: LTR_PLACE, pronouns: PRONOUNS });
       const open = async function (id) {
         if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
         await p.locator('#match-list .match-row[data-match-id="' + id + '"]').click();
@@ -578,12 +589,26 @@ module.exports = {
           return !document.getElementById('chat').classList.contains('hidden') && window.ZC.util.qs('m') === want;
         }, id);
       };
-      // The pill on their full card that holds `label`, read on its own.
-      const pill = async function (id, label) {
+      // The pills on their full card that hold `label` and `pronouns`, each
+      // read on its own.
+      const pill = async function (id, label, pronouns) {
         await open(id);
         await p.click('#chat-menu');
         await h.clickModalAction(p, 'View profile');
         await p.waitForSelector('.modal-backdrop .swipe-card');
+        try {
+          const taggedPronouns = await p.evaluate(function (want) {
+            const node = Array.prototype.filter.call(document.querySelectorAll('.modal-backdrop .swipe-card .pill'),
+              function (one) { return one.textContent === want; })[0];
+            if (node) node.dataset.zcPronouns = '1';
+            return !!node;
+          }, pronouns);
+          placeRead.pronouns.push(taggedPronouns
+            ? await h.drawnAsWritten(p, '.modal-backdrop [data-zc-pronouns="1"]', pronouns) : null);
+        } catch (err) {
+          // Its own check says so, and the others are left to their own reads.
+          placeRead.pronounsError = placeRead.pronounsError || String(err && err.message || err).split('\n')[0];
+        }
         const tagged = await p.evaluate(function (want) {
           const node = Array.prototype.filter.call(document.querySelectorAll('.modal-backdrop .swipe-card .pill'),
             function (one) { return one.textContent === want; })[0];
@@ -600,8 +625,8 @@ module.exports = {
       await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
       await p.waitForSelector('#match-list .match-row[data-match-id="' + ids.made + '"]', { timeout: 5000 });
       try {
-        await pill(ids.devin, PLACE);
-        await pill(ids.sam, LTR_PLACE);
+        await pill(ids.devin, PLACE, PRONOUNS[0]);
+        await pill(ids.sam, LTR_PLACE, PRONOUNS[1]);
       } catch (err) {
         // Its own check says so, and the opener's is left to its own reads.
         placeRead.pillError = String(err && err.message || err).split('\n')[0];
@@ -639,6 +664,17 @@ module.exports = {
       (placeRead.error || placeRead.pillError ? (placeRead.error || placeRead.pillError) + '; ' : '') +
         (placeSession.errors.length ? placeSession.errors[0] + '; ' : '') +
         placeRead.pills.map(function (drawn, i) {
+          return (readsAsTyped(drawn) ? '' : 'NOT ') + shown(drawn) + (i ? ' from the left' : ' from the right');
+        }).join(', '));
+    // A full card that did not open leaves its pronouns unread too, and the
+    // reason is the place pills' error.
+    const pronounsWhy = placeRead.error || placeRead.pronounsError ||
+      (placeRead.pronouns.length < 2 ? placeRead.pillError : null);
+    t.check('and a match\'s full card draws the pronouns in their own direction: written right to left first, read from the right, and left to right first, from the left',
+      !placeRead.error && !placeRead.pronounsError && placeRead.pronouns.length === 2 &&
+        placeRead.pronouns.every(readsAsTyped) && placeSession.errors.length === 0,
+      (pronounsWhy ? pronounsWhy + '; ' : '') + (placeSession.errors.length ? placeSession.errors[0] + '; ' : '') +
+        placeRead.pronouns.map(function (drawn, i) {
           return (readsAsTyped(drawn) ? '' : 'NOT ') + shown(drawn) + (i ? ' from the left' : ' from the right');
         }).join(', '));
     t.check('an opener in a conversation nobody has written in draws the place it quotes in its own direction, in its place, and so does its bubble once it is sent',

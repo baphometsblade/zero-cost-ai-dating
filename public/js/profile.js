@@ -1091,15 +1091,18 @@
     setImage(refs.heroPhoto, state.photos[0] || '');
     refs.heroName.textContent = state.displayName.trim() || 'Your profile';
 
-    // The place is set apart in this line of ours (ZC.util.isolate). With
-    // nothing around it, "תל אביב, Israel" read "Israel , תל אביב" from the
-    // right, and Hebrew pronouns before it, "היא/שלה", ran into it: the two
-    // were drawn in each other's place, at 390x844 and at 1280x800. Set
-    // apart, the place leaves the pronouns as written.
+    // The pronouns and the place are set apart in this line of ours
+    // (ZC.util.isolate). With nothing around it, "תל אביב, Israel" read
+    // "Israel , תל אביב" from the right, and Hebrew pronouns before it,
+    // "היא/שלה", ran into it: the two were drawn in each other's place, at
+    // 390x844 and at 1280x800. Set apart, the place leaves the pronouns as
+    // written. Pronouns written right to left first and then in English,
+    // "היא / she", read "she / היא" from the right with nothing around them,
+    // at both sizes, as on the deck's card (see buildCard in dashboard.js).
     const bits = [];
     const age = util.ageFromBirthdate(state.birthdate);
     if (age !== null) bits.push(age + ' years old');
-    if (state.pronouns.trim()) bits.push(state.pronouns.trim());
+    if (state.pronouns.trim()) bits.push(util.isolate(state.pronouns.trim()));
     if (state.coords && state.locationLabel.trim()) bits.push(util.isolate(state.locationLabel.trim()));
     refs.heroMeta.textContent = bits.length ? bits.join(' · ') : 'Nothing filled in yet';
     renderPlanBadge();
@@ -1144,10 +1147,15 @@
     // Meta pills: pronouns, gender, place, plus honest notes about what you
     // have chosen to hide. The place is set apart from the pin in front of
     // it, as in the header (see renderHero): "📍 תל אביב, Israel" read the
-    // place "Israel , תל אביב" from the right, at both sizes.
+    // place "Israel , תל אביב" from the right, at both sizes. The pronouns'
+    // pill holds nothing but what you wrote, so it is drawn in its own
+    // direction, as on the deck's card: "היא / she" read "she / היא" from
+    // the right there, at both sizes.
     clearNode(refs.previewMeta);
+    if (state.pronouns.trim()) {
+      refs.previewMeta.appendChild(el('span', { class: 'pill', text: state.pronouns.trim(), attrs: { dir: 'auto' } }));
+    }
     const pills = [];
-    if (state.pronouns.trim()) pills.push(state.pronouns.trim());
     pills.push(GENDERS[state.gender] || GENDERS.other);
     if (state.coords && state.locationLabel.trim()) pills.push('📍 ' + util.isolate(state.locationLabel.trim()));
     if (!state.showAge) pills.push('Age hidden');

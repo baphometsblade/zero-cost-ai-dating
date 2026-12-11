@@ -317,10 +317,23 @@ module.exports = {
     // "auto" fails as well. Its reads have an error slot of their own.
     const pillRead = [];
     let pillError = null;
+    // And the pill for their pronouns, which holds nothing else either.
+    // Written right to left first and then in English, "היא / she" took the
+    // page's left-to-right and read "she / היא" from the right, at 390x844
+    // and at 1280x800; pronouns in one script, "היא/שלה", read the same from
+    // either side. Everybody the deck could show is given "היא / she" with
+    // the Hebrew label and "she / היא" with the English one, and the top
+    // card's pill is read on its own (harness.drawnAsWritten), the second
+    // from the left, so dir="rtl" in place of "auto" fails as well. Its reads
+    // have an error slot of their own.
+    const PRONOUNS = ['היא / she', 'she / היא'];
+    const pronounsRead = [];
+    let pronounsError = null;
     try {
       const p = labelDeck.page;
       await h.signIn(p, ctx.base);
-      for (const label of LABELS) {
+      for (let i = 0; i < LABELS.length; i += 1) {
+        const label = LABELS[i];
         await p.evaluate(function (want) {
           const store = window.ZC.store;
           return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
@@ -331,8 +344,27 @@ module.exports = {
             }));
           });
         }, label);
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
+            return Promise.all(list.map(function (doc) { return store.updateUser(doc.uid, { profile: { pronouns: want } }); }));
+          });
+        }, PRONOUNS[i]);
         await p.reload({ waitUntil: 'domcontentloaded' });
         await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+        try {
+          const tagged = await p.evaluate(function (want) {
+            const pill = Array.prototype.filter.call(
+              document.querySelectorAll('#deck-stack .swipe-card:not([data-exiting]) .pill'),
+              function (node) { return node.textContent === want.text; })[0];
+            if (pill) pill.dataset.zcPronouns = want.tag;
+            return !!pill;
+          }, { text: PRONOUNS[i], tag: String(i) });
+          pronounsRead.push(tagged ? await h.drawnAsWritten(p, '#deck-stack [data-zc-pronouns="' + i + '"]', PRONOUNS[i]) : null);
+        } catch (err) {
+          // Its own check says so, and the others are left to their own reads.
+          pronounsError = pronounsError || String(err && err.message || err).split('\n')[0];
+        }
         try {
           const tagged = await p.evaluate(function (want) {
             const pill = Array.prototype.filter.call(
@@ -374,6 +406,14 @@ module.exports = {
       (labelError || pillError ? (labelError || pillError) + '; ' : '') +
         (labelDeck.errors.length ? labelDeck.errors[0] + '; ' : '') +
         pillRead.map(function (drawn, i) {
+          return (readsAsTyped(drawn) ? '' : 'NOT ') + shown(drawn) + (i ? ' from the left' : ' from the right');
+        }).join(', '));
+    t.check('and the top card\'s pill draws the pronouns in their own direction: written right to left first, read from the right, and left to right first, from the left',
+      !labelError && !pronounsError && pronounsRead.length === PRONOUNS.length && pronounsRead.every(readsAsTyped) &&
+        labelDeck.errors.length === 0,
+      (labelError || pronounsError ? (labelError || pronounsError) + '; ' : '') +
+        (labelDeck.errors.length ? labelDeck.errors[0] + '; ' : '') +
+        pronounsRead.map(function (drawn, i) {
           return (readsAsTyped(drawn) ? '' : 'NOT ') + shown(drawn) + (i ? ' from the left' : ' from the right');
         }).join(', '));
 

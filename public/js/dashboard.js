@@ -280,11 +280,13 @@
       age === null ? null : el('span', { class: 'swipe-age', text: String(age) })
     ]));
 
-    // The location label is what they wrote, and its pill holds nothing else,
-    // so it is drawn in its own direction as well. With the page's
-    // left-to-right, "תל אביב, Israel" read "Israel , תל אביב" from the right,
-    // where its reader starts, at 390x844 and at 1280x800. The pronouns' pill
-    // is left as it is: "היא/שלה" read as written there at both sizes.
+    // The location label and the pronouns are what they wrote, and the pill
+    // of each holds nothing else, so they are drawn in their own direction as
+    // well. With the page's left-to-right, "תל אביב, Israel" read "Israel ,
+    // תל אביב" from the right, where its reader starts, and pronouns written
+    // right to left first, "היא / she", read "she / היא", at 390x844 and at
+    // 1280x800. Pronouns in one script, "היא/שלה", read as written either
+    // way: it takes both directions in them to show it.
     const meta = el('div', { class: 'swipe-meta' });
     const where = distanceText(result);
     if (where) meta.appendChild(el('span', { class: 'pill', text: '📍 ' + where }));
@@ -293,7 +295,7 @@
     }
     const active = activeText(doc);
     if (active) meta.appendChild(el('span', { class: 'pill', text: '⚡ ' + active }));
-    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns) }));
+    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
     if (meta.childNodes.length) info.appendChild(meta);
 
     if (typeof p.bio === 'string' && p.bio.trim()) {

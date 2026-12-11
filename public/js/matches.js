@@ -1840,15 +1840,16 @@
       ])
     ]);
 
-    // The location label's pill holds nothing but what they wrote, so it is
-    // drawn in its own direction too, as on the deck's card (see buildCard
-    // in dashboard.js): with the page's left-to-right, "תל אביב, Israel" read
-    // "Israel , תל אביב" from the right, at 390x844 and at 1280x800.
+    // The pills of the location label and the pronouns hold nothing but what
+    // they wrote, so each is drawn in its own direction too, as on the deck's
+    // card (see buildCard in dashboard.js): with the page's left-to-right,
+    // "תל אביב, Israel" read "Israel , תל אביב" from the right, and "היא /
+    // she" read "she / היא", at 390x844 and at 1280x800.
     const meta = el('div', { class: 'swipe-meta' });
     if (p.location && p.location.label) {
       meta.appendChild(el('span', { class: 'pill', text: String(p.location.label), attrs: { dir: 'auto' } }));
     }
-    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns) }));
+    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
     const active = activeText(other);
     if (active) meta.appendChild(el('span', { class: 'pill', text: '⚡ ' + active }));
     if (meta.childNodes.length) info.appendChild(meta);

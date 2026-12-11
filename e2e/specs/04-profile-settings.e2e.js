@@ -275,6 +275,56 @@ module.exports = {
           ', its line of facts from x=' + Math.round(placed.facts)
         : (header.error || 'the name typed was not shown'));
 
+    // And the pronouns, in the header's line of facts and in the preview's
+    // pill, which holds nothing else. Written right to left first and then
+    // in English, "היא / she" took the page's left-to-right in both and read
+    // "she / היא" from the right, at 390x844 and at 1280x800; "היא/שלה" above
+    // is one word, which reads the same from either side. The line of facts
+    // is read with the pronouns in their place (harness.quotedAsWritten),
+    // between the age and the account's own place, and the pill on its own
+    // (harness.drawnAsWritten). "she / היא" is read from the left in both,
+    // so dir="rtl" in place of "auto" on the pill fails as well. The box gets
+    // back what it held, and the reads have an error slot of their own.
+    const PRONOUNS = ['היא / she', 'she / היא'];
+    const pronounsRead = [];
+    let pronounsError = null;
+    const pronounsWas = await page.inputValue('#input-pronouns');
+    try {
+      for (let i = 0; i < PRONOUNS.length; i += 1) {
+        await page.fill('#input-pronouns', PRONOUNS[i]);
+        const shown = await page.waitForFunction(function (want) {
+          const facts = document.getElementById('hero-meta');
+          const pill = Array.prototype.filter.call(document.querySelectorAll('#preview-meta .pill'), function (node) {
+            return node.textContent === want.text;
+          })[0];
+          if (pill) pill.dataset.zcPronouns = want.tag;
+          return !!pill && facts.textContent.replace(/[⁦-⁩]/g, '').indexOf(want.text) !== -1;
+        }, { text: PRONOUNS[i], tag: String(i) }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        const from = i ? ' from the left' : ' from the right';
+        pronounsRead.push({ label: 'facts' + from, drawn: shown ? await h.quotedAsWritten(page, '#hero-meta', PRONOUNS[i]) : null });
+        pronounsRead.push({
+          label: 'pill' + from,
+          drawn: shown ? await h.drawnAsWritten(page, '#preview-meta [data-zc-pronouns="' + i + '"]', PRONOUNS[i]) : null
+        });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      pronounsError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-pronouns', pronounsWas);
+    }
+    // The ones not drawn as written first, as above.
+    const pronounsShown = pronounsRead.slice().sort(function (a, b) {
+      return (headerAsWritten(a) ? 1 : 0) - (headerAsWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return (drawn.ok ? '' : 'NOT ') + one.label + ' ' + JSON.stringify(typeof drawn.read === 'string' ? drawn.read : drawn.read.join(' / '));
+    });
+    t.check('and the header\'s line of facts and the preview\'s pill draw the pronouns typed in their own direction: written right to left first, read from the right, and left to right first, from the left',
+      !pronounsError && pronounsRead.length === 2 * PRONOUNS.length && pronounsRead.every(headerAsWritten),
+      (pronounsError ? pronounsError + '; ' : '') + pronounsShown.join(', '));
+
     // The name is typed in two more boxes, the sign-up form's and Settings',
     // and both kept the page's left-to-right while they held "נועה ל.", at
     // 390x844 and at 1280x800. Each box's computed direction is read, as the
