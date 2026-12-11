@@ -1089,7 +1089,20 @@
   function renderHero() {
     // The photo sits right beside the name, so it stays decorative (alt="").
     setImage(refs.heroPhoto, state.photos[0] || '');
-    refs.heroName.textContent = state.displayName.trim() || 'Your profile';
+    // The name as the store will keep it, without the controls that set a
+    // direction and with a space for each character that ends a paragraph
+    // (ZC.util.withoutDirectionControls), and not as the box holds it. Its
+    // direction is on an inline <span> (see profile.html), and an inline
+    // isolate ends at the first U+2069 in its text and at a paragraph's end,
+    // so what came after took the <p>'s left-to-right: typed, "נועה" then
+    // U+2069 and " ל." read ". ל נועה" from the right, U+2069 then "נועה ל."
+    // read ". נועה ל", and "נועה" then U+2029 and " ל." read ". ל נועה", at
+    // 390x844 and at 1280x800. With dir="auto" on the <p>, the three read as
+    // written. "נועה" then U+2066 and " ל." read "נועה . ל" either way, as
+    // did "Maya" then U+2067 and " O." from the left, "Maya . O". Each still
+    // read so after Save, which leaves the box as typed, until a reload drew
+    // the name the store kept. Without the controls, each reads as written.
+    refs.heroName.textContent = util.withoutDirectionControls(state.displayName).trim() || 'Your profile';
 
     // The pronouns and the place are set apart in this line of ours
     // (ZC.util.isolate). With nothing around it, "תל אביב, Israel" read

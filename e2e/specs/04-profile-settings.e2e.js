@@ -325,6 +325,61 @@ module.exports = {
       !pronounsError && pronounsRead.length === 2 * PRONOUNS.length && pronounsRead.every(headerAsWritten),
       (pronounsError ? pronounsError + '; ' : '') + pronounsShown.join(', '));
 
+    // And a name typed with controls in it that set a direction, which the
+    // store takes out when it saves the name (ZC.util.withoutDirectionControls).
+    // The header's direction is on an inline <span>, and an inline isolate
+    // ends at the first U+2069 in its text and at a paragraph's end: "נועה"
+    // then U+2069 and " ל." read ". ל נועה" from the right, and so did "נועה"
+    // then U+2029 and " ל.", at 390x844 and at 1280x800, where with
+    // dir="auto" on the <p> both read as written. "נועה" then U+2066 and
+    // " ל." read "נועה . ל", and "Maya" then U+2067 and " O." read
+    // "Maya . O" from the left, with either. Each is read against the name
+    // the store keeps (harness.drawnAsWritten), so a control left in the
+    // header fails as well, as a word that is not the one written. The box
+    // gets back what it held, and the reads have an error slot of their own.
+    const CONTROLLED_NAMES = [
+      ['U+2069', 'נועה\u2069 ל.', 'נועה ל.'],
+      ['U+2029', 'נועה\u2029 ל.', 'נועה  ל.'],
+      ['U+2066', 'נועה\u2066 ל.', 'נועה ל.'],
+      ['U+2067', 'Maya\u2067 O.', 'Maya O.']
+    ];
+    // A control left in what is read, by its code point, which the runner's
+    // line would draw as nothing, or as a space.
+    const visible = function (text) {
+      return String(text).replace(/[\u2029\u2066-\u2069]/g, function (c) {
+        return '<' + c.charCodeAt(0).toString(16).toUpperCase() + '>';
+      });
+    };
+    const controlledRead = [];
+    let controlledError = null;
+    const controlledWas = await page.inputValue('#input-name');
+    try {
+      for (const name of CONTROLLED_NAMES) {
+        await page.fill('#input-name', name[1]);
+        const shown = await page.waitForFunction(function (want) {
+          const text = document.getElementById('hero-name').textContent;
+          return text === want.typed || text === want.kept;
+        }, { typed: name[1], kept: name[2] }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        controlledRead.push({ label: name[0], drawn: shown ? await h.drawnAsWritten(page, '#hero-name', name[2]) : null });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      controlledError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-name', controlledWas);
+    }
+    // The ones not drawn as written first, as above.
+    const controlledShown = controlledRead.slice().sort(function (a, b) {
+      return (headerAsWritten(a) ? 1 : 0) - (headerAsWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return (drawn.ok ? '' : 'NOT ') + one.label + ' ' + JSON.stringify(visible(drawn.read.join(' / ')));
+    });
+    t.check('and the header draws a name typed with controls in it that set a direction as the store keeps it, without them, a Hebrew one read from the right and an English one from the left',
+      !controlledError && controlledRead.length === CONTROLLED_NAMES.length && controlledRead.every(headerAsWritten),
+      (controlledError ? controlledError + '; ' : '') + controlledShown.join(', '));
+
     // The name is typed in two more boxes, the sign-up form's and Settings',
     // and both kept the page's left-to-right while they held "נועה ל.", at
     // 390x844 and at 1280x800. Each box's computed direction is read, as the
