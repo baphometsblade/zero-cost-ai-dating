@@ -136,13 +136,15 @@
   }
 
   /**
-   * Display name, never empty. A line of ours that quotes it sets it apart
-   * (ZC.util.isolate), as the lines on the matches page do. With nothing
-   * around it, "נועה ל." had its period drawn first, at its right, where its
-   * reader starts, in the toasts that say a rewind put the card back, that a
-   * rewind was refused and that a decision on record stands, in the one that
-   * says a second match is waiting, and in the match burst's "You and … both
-   * said yes", at 390x844 and at 1280x800.
+   * Display name, never empty. A line of ours that is drawn and quotes it
+   * sets it apart (ZC.util.isolate), as the lines on the matches page do; the
+   * deck's live region (announce) is not drawn, and quotes it as it is. With
+   * nothing around it, "נועה ל." had its period drawn first, at its right,
+   * where its reader starts, in the toasts that say a rewind put the card
+   * back, that a rewind was refused, that a rewind went through while the
+   * rest of the update did not and that a decision on record stands, in the
+   * one that says a second match is waiting, and in the match burst's "You
+   * and … both said yes", at 390x844 and at 1280x800.
    */
   function nameOf(doc) {
     const name = doc && typeof doc.displayName === 'string' ? doc.displayName.trim() : '';
@@ -1721,7 +1723,10 @@
     // Israel?" the place read "Israel , תל אביב" from the right at 1280x800,
     // and ", תל אביב Israel" at 390x844, where the line broke inside it. The
     // marks go into the box with the opener, so the message it becomes draws
-    // the place the same way.
+    // the place the same way. The marks are text in the box: a Backspace past
+    // the "?" removes the closing one, which shows nothing, and what is typed
+    // after it goes inside the place's isolate, where a "!" typed there was
+    // drawn in front of the place, at its left, at 1280x800.
     let lines = [];
     try {
       lines = ZC.matching.icebreakers(state.me, other, { count: 3, quote: ZC.util.isolate }) || [];
