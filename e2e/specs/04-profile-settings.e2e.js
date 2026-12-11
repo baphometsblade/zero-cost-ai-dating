@@ -338,24 +338,30 @@ module.exports = {
     // after a reload, at both sizes, where with dir="auto" on the <p> both
     // read as written. "נועה" then U+2066 and " ל." read "נועה . ל", and
     // "Maya" then U+2067 and " O." read "Maya . O" from the left, with
-    // either. Each is read against the name the store keeps
-    // (harness.drawnAsWritten), so a U+2069, U+2066, U+2067 or U+001F left in
-    // the header fails as well, in a word that is not the one written; the
-    // reader takes a U+2029 or a U+000B for a space, which only its order
-    // tells apart. The box gets back what it held, and the reads have an
-    // error slot of their own.
+    // either. An embedding or an override does the same where the header
+    // keeps it: on a copy whose header took out only the isolates, "נועה"
+    // then U+202D or U+202A and " ל." read "נועה . ל", and "Maya" then U+202E
+    // or U+202B and " O." read "Maya . O", at both sizes, so "נועה" with
+    // U+202D and "Maya" with U+202E are typed as well. Each is read against
+    // the name the store keeps (harness.drawnAsWritten), so a U+2069, U+2066,
+    // U+2067, U+202D, U+202E or U+001F left in the header fails as well, in
+    // a word that is not the one written; the reader takes a U+2029 or a
+    // U+000B for a space, which only its order tells apart. The box gets back
+    // what it held, and the reads have an error slot of their own.
     const CONTROLLED_NAMES = [
       ['U+2069', 'נועה\u2069 ל.', 'נועה ל.'],
       ['U+2029', 'נועה\u2029 ל.', 'נועה  ל.'],
       ['U+2066', 'נועה\u2066 ל.', 'נועה ל.'],
       ['U+2067', 'Maya\u2067 O.', 'Maya O.'],
       ['U+000B', 'נועה\u000B ל.', 'נועה  ל.'],
-      ['U+001F', 'נועה\u001F ל.', 'נועה  ל.']
+      ['U+001F', 'נועה\u001F ל.', 'נועה  ל.'],
+      ['U+202D', 'נועה\u202D ל.', 'נועה ל.'],
+      ['U+202E', 'Maya\u202E O.', 'Maya O.']
     ];
     // A control left in what is read, by its code point, which the runner's
     // line would draw as nothing, or as a space.
     const visible = function (text) {
-      return String(text).replace(/[\u000B\u001F\u2029\u2066-\u2069]/g, function (c) {
+      return String(text).replace(/[\u000B\u001F\u2029\u202A-\u202E\u2066-\u2069]/g, function (c) {
         return '<' + c.charCodeAt(0).toString(16).toUpperCase() + '>';
       });
     };
@@ -401,10 +407,10 @@ module.exports = {
     // 390x844 and at 1280x800.
     // The names above are typed again, and these pronouns, and each is read
     // against what the store keeps (harness.drawnAsWritten), so a U+2069,
-    // U+2066, U+2067 or U+001F left in the preview fails here too, as in the
-    // header, the U+2069 and the U+001F in a name drawn in order included. The
-    // boxes get back what they held, and the reads have an error slot of
-    // their own.
+    // U+2066, U+2067, U+202D, U+202E or U+001F left in the preview fails here
+    // too, as in the header, the U+2069 and the U+001F in a name drawn in
+    // order included. The boxes get back what they held, and the reads have
+    // an error slot of their own.
     const CONTROLLED_PRONOUNS = [
       ['pill U+2066', 'היא\u2066 / she', 'היא / she'],
       ['pill U+2067', 'she\u2067 / היא', 'she / היא']
