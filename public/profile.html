@@ -101,6 +101,12 @@
 
           <form class="stack-lg" id="profile-form" novalidate>
 
+            <!-- The boxes for what is written in your own words, the name, the
+                 pronouns, the bio and the location label, carry dir="auto": each
+                 takes the direction of what is typed in it, as the composer does
+                 (matches.html), and the bio's lines each take their own. They kept
+                 the page's left-to-right while they held "נועה ל." or a Hebrew bio. -->
+
             <!-- 1. Basics -->
             <section class="card">
               <div class="card-head"><span>Basics</span></div>
@@ -108,7 +114,7 @@
 
                 <div class="field" id="field-name">
                   <label class="field-label" for="input-name">Display name</label>
-                  <input class="input" type="text" id="input-name" name="displayName" maxlength="40" autocomplete="nickname" aria-describedby="hint-name error-name">
+                  <input class="input" type="text" id="input-name" name="displayName" maxlength="40" autocomplete="nickname" dir="auto" aria-describedby="hint-name error-name">
                   <p class="field-hint" id="hint-name">2–40 characters. This is the name on your card.</p>
                   <p class="field-error" id="error-name"></p>
                 </div>
@@ -135,7 +141,7 @@
 
                   <div class="field" id="field-pronouns">
                     <label class="field-label" for="input-pronouns">Pronouns</label>
-                    <input class="input" type="text" id="input-pronouns" name="pronouns" maxlength="40" list="pronoun-options" autocomplete="off" aria-describedby="hint-pronouns error-pronouns">
+                    <input class="input" type="text" id="input-pronouns" name="pronouns" maxlength="40" list="pronoun-options" autocomplete="off" dir="auto" aria-describedby="hint-pronouns error-pronouns">
                     <datalist id="pronoun-options">
                       <option value="she/her"></option>
                       <option value="he/him"></option>
@@ -158,7 +164,7 @@
               <div class="card-body stack">
                 <div class="field" id="field-bio">
                   <label class="field-label" for="input-bio">Bio</label>
-                  <textarea class="textarea" id="input-bio" name="bio" rows="5" maxlength="500" aria-describedby="hint-bio bio-count error-bio"></textarea>
+                  <textarea class="textarea" id="input-bio" name="bio" rows="5" maxlength="500" dir="auto" aria-describedby="hint-bio bio-count error-bio"></textarea>
                   <p class="char-count" id="bio-count">0 / 500</p>
                   <p class="field-hint" id="hint-bio">
                     Two or three specific sentences work best: the engine compares the words in
@@ -264,7 +270,7 @@
 
                 <div class="field" id="field-location">
                   <label class="field-label" for="input-location">Location label</label>
-                  <input class="input" type="text" id="input-location" name="location" maxlength="60" autocomplete="address-level2" aria-describedby="location-status error-location">
+                  <input class="input" type="text" id="input-location" name="location" maxlength="60" autocomplete="address-level2" dir="auto" aria-describedby="location-status error-location">
                   <p class="field-hint" id="location-status" role="status" aria-live="polite">No location set.</p>
                   <p class="field-error" id="error-location"></p>
                 </div>

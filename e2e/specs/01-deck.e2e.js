@@ -261,6 +261,59 @@ module.exports = {
       'read from the left: card ' + shown(rtlRead.ltrName) + ', in full ' + shown(rtlRead.ltrFullName) +
         (rtlRead.error ? '; ' + rtlRead.error : ''));
 
+    // "Why this card, in full" ends with a line of facts, and one of them
+    // quotes the location label the other person wrote: "Based in …". With
+    // nothing around it the label took the sentence's left-to-right, and
+    // "תל אביב, Israel" read "Israel , תל אביב" from the right, where its
+    // reader starts. The label is read as quoted, in its place in the line
+    // (harness.quotedAsWritten), and an English one with a period at its
+    // end, "Washington, D.C.", from the left as written, so a right-to-left
+    // isolate in place of the first strong one fails too. Everybody the deck
+    // could show is given each label in turn, their coordinates kept, in a
+    // session of its own, as the checks above have theirs.
+    const LABELS = ['תל אביב, Israel', 'Washington, D.C.'];
+    const labelDeck = await h.openSession(page.context().browser(), ctx.viewport);
+    const labelRead = [];
+    let labelError = null;
+    try {
+      const p = labelDeck.page;
+      await h.signIn(p, ctx.base);
+      for (const label of LABELS) {
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
+            return Promise.all(list.map(function (doc) {
+              const at = doc.profile && doc.profile.location;
+              if (!at || typeof at.lat !== 'number') return null;
+              return store.updateUser(doc.uid, { profile: { location: { label: want, lat: at.lat, lng: at.lng } } });
+            }));
+          });
+        }, label);
+        await p.reload({ waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+        await p.click('#btn-info');
+        await p.waitForSelector('#deck-details:not(.hidden) #details-body strong', { timeout: 5000 });
+        await p.evaluate(function () {
+          const facts = Array.prototype.filter.call(document.querySelectorAll('#details-body p'), function (node) {
+            return node.textContent.indexOf('Based in ') !== -1;
+          })[0];
+          if (facts) facts.dataset.zcFacts = '1';
+        });
+        labelRead.push(await h.quotedAsWritten(p, '#details-body [data-zc-facts="1"]', label));
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      labelError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await labelDeck.context.close();
+    }
+    t.check('and "Based in" in "Why this card, in full" draws the location label in its own direction, in its place: a Hebrew one read from the right, an English one from the left',
+      !labelError && labelRead.length === LABELS.length && labelRead.every(readsAsTyped) && labelDeck.errors.length === 0,
+      (labelError ? labelError + '; ' : '') + (labelDeck.errors.length ? labelDeck.errors[0] + '; ' : '') +
+        labelRead.map(function (drawn) {
+          return (drawn.ok ? '' : 'NOT ') + JSON.stringify(drawn.read) + ' in ' + JSON.stringify(drawn.lines.join(' / '));
+        }).join(', '));
+
     /* ---- the like count drops as the card leaves, not when the write lands ---- */
 
     // `remainingOf` subtracts a `reserved` counter that `commit` bumps the moment

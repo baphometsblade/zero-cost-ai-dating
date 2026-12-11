@@ -95,8 +95,11 @@
     asking: 0,           // sends and reports still on their way, each asking before the page is left (see startAsking)
     firstPaint: true,    // suppresses "new message" announcements on open
     gotFirst: false,     // whether the live list has delivered at least once
+    listFailed: false,   // whether the page has said its list failed, which "Try again" does not undo (see firstViews)
+    putAway: false,      // whether the page was put away before its list's first delivery (see teardown and firstViews)
     ended: false,        // the open conversation was ended by the other side
-    readRefused: null    // matchId whose unread counter the store last refused to clear
+    readRefused: null,   // matchId whose unread counter the store last refused to clear
+    offering: null       // the last offer to block, settled once it is answered and its block made (see offerBlock)
   };
 
   // Wide enough for both panes at once — the same breakpoint .two-pane uses.
@@ -331,6 +334,12 @@
 
   /**
    * One entry in the horizontally scrolling "new matches" strip.
+   *
+   * The first word under the face is drawn in its own direction, as the
+   * list's name is (see buildRow). With the page's left-to-right, the first
+   * word of "נ. כהן", an initial and a surname, had its period drawn first,
+   * at its right, where its reader starts. "Who liked you" draws the same
+   * word the same way (see likerStrip).
    * @param {Object} match a MatchView with no messages yet
    * @returns {HTMLElement}
    */
@@ -348,7 +357,7 @@
         class: 'new-match-avatar',
         attrs: { src: ZC.util.photoOf(match.other), alt: '', width: '64', height: '64', decoding: 'async' }
       }),
-      el('span', { text: shortNameOf(match.other) })
+      el('span', { text: shortNameOf(match.other), attrs: { dir: 'auto' } })
     ]), match.matchId);
   }
 
@@ -380,6 +389,14 @@
     // right edge (measured: the page grew to 688px wide on a 390px phone).
     // Reading the stamp from the DOM also ends a staleness: the label was
     // never refreshed, so its "last activity" outlived the stamp beside it.
+    //
+    // The name and the preview are drawn in their own direction, as the
+    // bubbles are (see buildMessage). With the page's left-to-right, "נועה ל."
+    // had its period drawn first, and "אני אוהבת jazz וגם קפה!" read from its
+    // "!" and its last clause, the message's or the other person's. dir="auto"
+    // takes the direction of the first letter that has one and passes over
+    // anything with a dir of its own, so the hidden English in front of an
+    // unread message carries dir="ltr", and the message decides.
     const unreadText = unread ? unread + ' unread ' + (unread === 1 ? 'message' : 'messages') + ': ' : '';
 
     const row = el('a', {
@@ -394,9 +411,9 @@
         attrs: { src: ZC.util.photoOf(match.other), alt: '', width: '52', height: '52', decoding: 'async' }
       }),
       el('span', { class: 'match-row-body' }, [
-        el('span', { class: 'match-row-name', text: name }),
-        el('span', { class: 'match-row-preview' }, [
-          unreadText ? el('span', { class: 'sr-only', text: unreadText }) : null,
+        el('span', { class: 'match-row-name', text: name, attrs: { dir: 'auto' } }),
+        el('span', { class: 'match-row-preview', attrs: { dir: 'auto' } }, [
+          unreadText ? el('span', { class: 'sr-only', text: unreadText, attrs: { dir: 'ltr' } }) : null,
           preview
         ])
       ]),
@@ -547,6 +564,9 @@
   /**
    * One strip of likers' faces. Each is a link to where answering them
    * happens, or not a link at all when nothing this account can do would.
+   * The first word under each face is drawn in its own direction, as the
+   * new-matches strip's is (see buildNewMatch): "נ." had its period drawn
+   * first here too.
    * @param {Object[]} likes UserDocs
    * @param {string|null} href where a tap goes, or null for no link
    * @param {string} says what follows the name in each link's accessible name
@@ -559,7 +579,7 @@
           class: 'new-match-avatar',
           attrs: { src: ZC.util.photoOf(doc), alt: '', width: '64', height: '64', decoding: 'async' }
         }),
-        el('span', { text: shortNameOf(doc) })
+        el('span', { text: shortNameOf(doc), attrs: { dir: 'auto' } })
       ];
       return href
         ? el('a', { class: 'new-match', attrs: { href: href, 'aria-label': nameOf(doc) + says } }, face)
@@ -660,9 +680,14 @@
 
   /**
    * Load and render the "who liked you" panel for the current plan.
+   * @param {boolean} [reread] on a plan that sees who liked you, read the
+   *   account again before sorting them: the draws after an unmatch or a
+   *   block here, and for a list whose first delivery came after the page
+   *   said it failed or after the page was put away (see firstViews), ask
+   *   for this
    * @returns {Promise<void>}
    */
-  async function renderLikes() {
+  async function renderLikes(reread) {
     if (!dom.likesCard || !dom.likesBody || !state.me) return;
     likesAsked += 1;
     const asked = likesAsked;
@@ -676,6 +701,25 @@
       const unlocked = canSeeLikes();
       let body;
       if (unlocked) {
+        // Premium sorts the people with this page's copy of the account (see
+        // deckStanding and onAccountDoc), so a draw the page makes by itself,
+        // after an unmatch or a block here or for a list that came after a
+        // failure or after the page was put away, reads the account again
+        // first: one more read of users/{uid} each, on Premium alone. A
+        // discovery or profile save tells no other tab, and another device
+        // can tell no tab at all. In demo mode, with the age range narrowed
+        // to 18 in Settings in another tab and Sam then unmatched here, the
+        // panel drawn again said all nine likers were "still in your deck",
+        // where a reload put all nine outside the filters. The first draw of
+        // a list that came with no failure, on a page that was not put away
+        // before it, sorts with the copy the page's guard read just before
+        // it (see firstViews), and a plan switch's with the copy that brought
+        // it. A copy with another plan has the panel drawn again for that plan
+        // (onAccountDoc), and this draw goes no further.
+        if (reread && typeof ZC.auth.refresh === 'function') {
+          await ZC.auth.refresh();
+          if (asked !== likesAsked) return;
+        }
         const received = await ZC.store.getLikesReceived(state.me.uid);
         body = likesUnlocked(Array.isArray(received) ? received : []);
       } else {
@@ -695,20 +739,44 @@
   }
 
   /**
-   * Take up the plan of each newer copy of the account handed to this page,
-   * such as the re-read another tab's plan switch has it make (app.js
-   * `accountChanged`), and draw the who-liked-you panel again when that
-   * changes what it may show. The page kept the plan it loaded with, so after
-   * a switch to Premium elsewhere it went on blurring who liked you beside a
-   * nav counting them. Only the plan is taken: the rest of `state.me` is this
-   * page's, a block made here among it. Drawing it again reads what the panel
-   * reads on a page load, for the plan it is on now; before the page has
+   * Take up each newer copy of the account handed to this page, such as the
+   * re-read another tab's plan switch has it make (app.js `accountChanged`)
+   * or the one `renderLikes` makes, and draw the who-liked-you panel again
+   * when its plan changes what the panel may show. The page kept the plan it
+   * loaded with, so after a switch to Premium elsewhere it went on blurring
+   * who liked you beside a nav counting them. It kept the rest of the copy it
+   * loaded with as well, and Premium's panel sorts who liked you with that
+   * copy (see deckStanding): the preferences, the profile, whose age, gender
+   * and place the engine's filters read because they are mutual, and the
+   * block list. In demo mode, with the age range narrowed to 18 in Settings
+   * in another tab and Premium then switched on in a third, the panel drawn
+   * for the switch said all nine likers were "still in your deck", where a
+   * reload put all nine outside the filters; so it did with "Show me" cut to
+   * men there, where a reload kept one of the nine in the deck, and with a
+   * birthdate saved 99 years back in a profile tab, where a reload said
+   * widening the filters would not bring them back. Those three are taken
+   * whole, as the deck takes them (dashboard.js `onAccountDoc`), and the
+   * scoring corpus, which holds this account's bio, is built again when next
+   * asked for. The page writes only the block list, each block from a fresh
+   * read of the account (see endMatch), so a copy read before a block made
+   * here can land after it and leave that block out. Nothing on screen
+   * changes: the unmatch that goes before a block ends the conversation and
+   * leaves this account's pass on record, so the person blocked is neither a
+   * match here nor waiting on an answer. Drawing the panel again reads what
+   * it reads on a page load, for the plan it is on now; before the page has
    * asked for the panel at all, its first draw does that.
    * @param {Object|null} doc UserDoc, or null once signed out
    * @returns {void}
    */
   function onAccountDoc(doc) {
-    if (!doc || !state.me || doc.uid !== state.me.uid || doc.plan === state.me.plan) return;
+    if (!doc || !state.me || doc.uid !== state.me.uid) return;
+    if (doc.preferences) state.me.preferences = doc.preferences;
+    if (doc.profile) {
+      state.me.profile = doc.profile;
+      state.corpus = null;
+    }
+    if (Array.isArray(doc.blocked)) state.me.blocked = doc.blocked;
+    if (doc.plan === state.me.plan) return;
     const could = canSeeLikes();
     state.me.plan = doc.plan;
     if (likesAsked > 0 && canSeeLikes() !== could) renderLikes();
@@ -790,10 +858,16 @@
    * right-to-left message of mine stays on the right. The composer, and the
    * names and the bios on the cards (here, in dashboard.js and in the profile
    * preview) and in the deck's "Why this card, in full" (dashboard.js), are
-   * given their own direction with dir="auto" as well. A bio keeps its line
-   * breaks and each of its lines takes its own direction, as a bubble's do
-   * (.swipe-bio and .details-bio in css/components.css); a name has no line
-   * breaks, so one direction serves the whole of it.
+   * given their own direction with dir="auto" as well, and so are a list
+   * row's name and preview (buildRow) and the first word under a face in
+   * the new-matches strip and in "Who liked you" (buildNewMatch,
+   * likerStrip). A bio keeps its line breaks and each
+   * of its lines takes its own direction, as a bubble's do (.swipe-bio and
+   * .details-bio in css/components.css); a name has no line breaks, so one
+   * direction serves the whole of it. A line of ours that quotes a name, in
+   * the header, a dialog, a toast or a notice, or the heading of a
+   * conversation with nothing in it (buildNoMessages), sets the name apart
+   * with ZC.util.isolate, so the line keeps the page's direction around it.
    * @param {Object} message a MessageDoc
    * @returns {HTMLElement}
    */
@@ -849,7 +923,10 @@
 
     return el('div', { class: 'empty' }, [
       el('span', { class: 'empty-icon', text: '✨', attrs: { 'aria-hidden': 'true' } }),
-      el('h3', { text: 'Say hello to ' + name }),
+      // The name is set apart, as the header's is (see buildMessage). With
+      // nothing around it, "Say hello to נועה ל." drew the name's period
+      // first, at its right, where its reader starts.
+      el('h3', { text: 'Say hello to ' + ZC.util.isolate(name) }),
       el('p', {
         text: lines.length
           ? 'Nobody has written anything yet. These openers were built from what the two of you actually have in common — tap one to drop it in the box, then make it yours.'
@@ -866,7 +943,10 @@
                 setComposer(line);
                 if (dom.input) dom.input.focus();
                 announce('Opener loaded into the message box. Edit it, then press Enter to send.');
-              }
+              },
+              // A press puts the opener in the box over whatever is there, so
+              // a repeat must not be one (see onePress).
+              keydown: onePress
             }
           })
         ]);
@@ -1290,7 +1370,7 @@
       return;
     }
     state.unsent[match.matchId] = { text: text, name: name };
-    toast('Your message to ' + name + ' could not be sent. Open that conversation again on this page and it will be back in its box.', 'error');
+    toast('Your message to ' + ZC.util.isolate(name) + ' could not be sent. Open that conversation again on this page and it will be back in its box.', 'error');
     announce('Your message to ' + name + ' could not be sent.');
   }
 
@@ -1304,7 +1384,7 @@
    * @returns {void}
    */
   function sayUnsentEnded(name) {
-    toast('Your message to ' + name + ' was not sent: that conversation has ended.', 'error');
+    toast('Your message to ' + ZC.util.isolate(name) + ' was not sent: that conversation has ended.', 'error');
     announce('Your message to ' + name + ' was not sent: that conversation has ended.');
   }
 
@@ -1414,7 +1494,16 @@
     }
   }
 
-  /** Fill the chat header from the open match. */
+  /**
+   * Fill the chat header from the open match. The name is set apart
+   * (ZC.util.isolate), so it is drawn in its own direction and the age stays
+   * after it in the page's. With nothing around it, "נועה ל., 33" was drawn as
+   * one right-to-left run: the age at its left, ahead of the name, and the
+   * name's period between them. The box's placeholder quotes the name the
+   * same way.
+   * @param {Object} match the open MatchView
+   * @returns {void}
+   */
   function renderHead(match) {
     const other = match.other;
     const name = nameOf(other);
@@ -1423,7 +1512,7 @@
       dom.peerPhoto.setAttribute('src', ZC.util.photoOf(other));
       dom.peerPhoto.setAttribute('alt', '');
     }
-    if (dom.peerName) dom.peerName.textContent = name + (age === null ? '' : ', ' + age);
+    if (dom.peerName) dom.peerName.textContent = ZC.util.isolate(name) + (age === null ? '' : ', ' + age);
 
     const bits = [];
     const active = activeText(other);
@@ -1432,7 +1521,7 @@
     if (matched) bits.push('matched ' + matched);
     if (dom.peerMeta) dom.peerMeta.textContent = bits.join(' · ');
     if (dom.menu) dom.menu.setAttribute('aria-label', 'Options for your conversation with ' + name);
-    if (dom.input) dom.input.setAttribute('placeholder', 'Message ' + nameOf(other) + '…');
+    if (dom.input) dom.input.setAttribute('placeholder', 'Message ' + ZC.util.isolate(nameOf(other)) + '…');
   }
 
   /**
@@ -1573,8 +1662,11 @@
       dom.log.appendChild(el('div', { class: 'empty', attrs: { id: 'chat-ended' } }, [
         el('span', { class: 'empty-icon', text: '🚪', attrs: { 'aria-hidden': 'true' } }),
         el('h3', { text: 'This conversation has ended' }),
+        // The first name is set apart, as the header's name is (see
+        // buildMessage). With nothing around it, the "נ." of "נ. כהן" was
+        // drawn with its period first, at its right, where its reader starts.
         el('p', {
-          text: shortNameOf(state.active.other) + ' is no longer matched with you, so ' +
+          text: ZC.util.isolate(shortNameOf(state.active.other)) + ' is no longer matched with you, so ' +
             'nothing more can be sent here. What you had typed is still in the box.'
         })
       ]));
@@ -1796,28 +1888,49 @@
   async function viewProfile(match) {
     if (!ZC.ui || typeof ZC.ui.modal !== 'function') return;
     await ZC.ui.modal({
-      title: nameOf(match.other),
+      title: ZC.util.isolate(nameOf(match.other)),
       body: buildProfileCard(match),
       actions: [{ id: 'close', label: 'Close', variant: 'primary' }]
     });
   }
 
   /**
-   * Unmatch, optionally blocking them first. Both are confirmed, and both are
-   * described honestly before they happen.
-   * @param {Object} match the open MatchView
+   * How a dialog that ends a match names the conversation that goes: "this
+   * conversation" while it is the one open, and "your conversation with them"
+   * while it is not. A report held for the connection offers the block when
+   * it settles (see offerBlock), and by then another conversation can be the
+   * one open, which the block leaves alone; "this conversation" named that
+   * one.
+   * @param {Object} match the MatchView that is ending
+   * @returns {string}
+   */
+  function whichConversation(match) {
+    return state.active && state.active.matchId === match.matchId
+      ? 'this conversation'
+      : 'your conversation with them';
+  }
+
+  /**
+   * Unmatch, and block them as well when asked, once the unmatch has landed
+   * (see below). Both are confirmed, and both are described honestly before
+   * they happen.
+   * @param {Object} match the MatchView to end: the open one, or the one a
+   *   report was about, which need not be open by the time the report
+   *   settles (see offerBlock)
    * @param {boolean} alsoBlock true to add them to `blocked` as well
    * @returns {Promise<void>}
    */
   async function endMatch(match, alsoBlock) {
     const name = nameOf(match.other);
+    // The name as the lines below quote it (see buildMessage).
+    const quoted = ZC.util.isolate(name);
     const question = alsoBlock
-      ? 'Blocking ' + name + ' removes this conversation and keeps the two of you out of each other\'s decks from now on. This cannot be undone from here.'
-      : 'Unmatching removes this conversation for both of you. You will not see ' + name + ' in your deck again, and this cannot be undone.';
+      ? 'Blocking ' + quoted + ' removes ' + whichConversation(match) + ' and keeps the two of you out of each other\'s decks from now on. This cannot be undone from here.'
+      : 'Unmatching removes this conversation for both of you. You will not see ' + quoted + ' in your deck again, and this cannot be undone.';
 
     const ok = ZC.ui && typeof ZC.ui.confirm === 'function'
       ? await ZC.ui.confirm(question, {
-        title: alsoBlock ? 'Block ' + name + '?' : 'Unmatch ' + name + '?',
+        title: alsoBlock ? 'Block ' + quoted + '?' : 'Unmatch ' + quoted + '?',
         confirmLabel: alsoBlock ? 'Block and unmatch' : 'Unmatch',
         variant: 'danger'
       })
@@ -1837,9 +1950,16 @@
 
     state.matches = state.matches.filter(function (item) { return item.matchId !== match.matchId; });
     state.corpus = null;
-    closeMatch(true);
+    // Their conversation closes if it is the one open, and no other does. A
+    // block offered by a report held for the connection can be accepted with
+    // somebody else's conversation open, and this closed whichever was.
+    // Measured with a report held, another conversation opened and a reply
+    // typed in it, and both confirmations accepted once the report was filed,
+    // at 390x844 and at 1280x800, against the emulators and in demo mode: that
+    // conversation closed, `?m=` went and the reply was gone from its box.
+    if (state.active && state.active.matchId === match.matchId) closeMatch(true);
     renderList();
-    renderLikes();
+    renderLikes(true);
     if (ZC.app && typeof ZC.app.refreshBadges === 'function') ZC.app.refreshBadges(true);
 
     if (alsoBlock) {
@@ -1855,13 +1975,13 @@
         if (updated) state.me = updated;
       } catch (err) {
         console.warn('[zc] Could not block after unmatching:', err);
-        toast('You are no longer matched with ' + name + ', but the block did not save — they can turn up in your deck again.', 'warn');
+        toast('You are no longer matched with ' + quoted + ', but the block did not save — they can turn up in your deck again.', 'warn');
         announce(name + ' unmatched. The block did not save.');
         return;
       }
     }
 
-    toast(alsoBlock ? name + ' is blocked and the match is gone.' : 'You are no longer matched with ' + name + '.', 'success');
+    toast(alsoBlock ? quoted + ' is blocked and the match is gone.' : 'You are no longer matched with ' + quoted + '.', 'success');
     announce(alsoBlock ? name + ' blocked.' : name + ' unmatched.');
   }
 
@@ -1901,6 +2021,8 @@
   async function reportUser(match) {
     if (!ZC.ui || typeof ZC.ui.modal !== 'function') return;
     const name = nameOf(match.other);
+    // The name as the lines below quote it (see buildMessage).
+    const quoted = ZC.util.isolate(name);
     const el = ZC.util.el;
 
     // Reasons and labels come from the store's single closed list, so the
@@ -1920,18 +2042,21 @@
         rows: '3',
         maxlength: '500',
         placeholder: 'Anything that helps review this (optional)',
-        'aria-label': 'More detail about the report (optional)'
+        'aria-label': 'More detail about the report (optional)',
+        // The box takes the direction of what is typed in it, as the
+        // composer does (matches.html).
+        dir: 'auto'
       },
       on: { input: function (event) { details = event.target.value; } }
     });
     const body = el('div', { class: 'stack stack-sm' }, [
-      el('p', { text: 'Tell us what is wrong with this profile or conversation. Reports are kept for review and cannot be seen by ' + name + '.' }),
+      el('p', { text: 'Tell us what is wrong with this profile or conversation. Reports are kept for review and cannot be seen by ' + quoted + '.' }),
       select,
       textarea
     ]);
 
     const choice = await ZC.ui.modal({
-      title: 'Report ' + name,
+      title: 'Report ' + quoted,
       body: body,
       actions: [
         { id: 'cancel', label: 'Cancel', variant: 'ghost' },
@@ -1964,7 +2089,7 @@
       // only logged, and the filing is awaited whatever became of it.
       try {
         if (ZC.app && typeof ZC.app.whileOffline === 'function') {
-          ZC.app.whileOffline(filing, 'You are offline. Your report about ' + name +
+          ZC.app.whileOffline(filing, 'You are offline. Your report about ' + quoted +
             ' is waiting for the connection to come back. Keep this page open until it is filed.', sayHeld);
         }
       } catch (noticeErr) {
@@ -1972,7 +2097,7 @@
       }
       const filed = await filing;
       toast(filed && filed.duplicate
-        ? 'You already reported ' + name + ' — it is in the review queue.'
+        ? 'You already reported ' + quoted + ' — it is in the review queue.'
         : 'Thanks — the report has been filed.', 'success');
       announce('Report filed.');
     } catch (err) {
@@ -1989,14 +2114,46 @@
     }
 
     // Most people who report also want distance; offer it without forcing it.
-    const alsoBlock = ZC.ui && typeof ZC.ui.confirm === 'function'
-      ? await ZC.ui.confirm('Also block ' + name + ' and remove this conversation?', {
-        title: 'Block ' + name + '?',
-        confirmLabel: 'Block and unmatch',
-        variant: 'danger'
-      })
-      : false;
-    if (alsoBlock) await endMatch(match, true);
+    await offerBlock(match, name);
+  }
+
+  /**
+   * Offer to block someone just reported, once every offer made before it has
+   * been answered and the block it led to made. Two reports held for the
+   * connection settle together when it comes back, and each offered the block
+   * at once. Measured in demo mode with both held at the store and let go
+   * together: both dialogs opened, and their focus traps fought until the page
+   * threw (see ZC.ui.modal). Taken one at a time by the dialog alone, the
+   * offer accepted first was followed by the other person's offer, and its own
+   * confirmation came after that. So an offer waits for the one before it
+   * and for the confirmation and the block that accepting it leads to (see
+   * endMatch). Each person gets an offer of their own, rather than one folded
+   * into the first: a block is permanent and confirmed on its own, and one
+   * answer would have decided it for both. The next offer opens during the
+   * press that answers this one, so an offer takes only a fresh Enter: the
+   * first repeat of an Enter held on the first of two offers turned the
+   * second down before anybody had read it (see ZC.ui.modal).
+   * @param {Object} match the reported MatchView
+   * @param {string} name their name as the page shows it
+   * @returns {Promise<void>}
+   */
+  function offerBlock(match, name) {
+    // The name as the lines below quote it (see buildMessage).
+    const quoted = ZC.util.isolate(name);
+    const turn = Promise.resolve(state.offering).then(async function () {
+      const alsoBlock = ZC.ui && typeof ZC.ui.confirm === 'function'
+        ? await ZC.ui.confirm('Also block ' + quoted + ' and remove ' + whichConversation(match) + '?', {
+          title: 'Block ' + quoted + '?',
+          confirmLabel: 'Block and unmatch',
+          variant: 'danger',
+          freshEnter: true
+        })
+        : false;
+      if (alsoBlock) await endMatch(match, true);
+    });
+    // The next offer waits for this one whichever way it ends.
+    state.offering = turn.catch(function () {});
+    return turn;
   }
 
   /**
@@ -2010,7 +2167,7 @@
     const name = nameOf(match.other);
 
     const choice = await ZC.ui.modal({
-      title: name,
+      title: ZC.util.isolate(name),
       body: 'Read their full card, report a problem, or end the conversation. Blocking also keeps the two of you out of each other\'s decks.',
       actions: [
         { id: 'close', label: 'Close', variant: 'ghost' },
@@ -2124,7 +2281,36 @@
     // delivery.
     state.draft = null;
 
-    renderLikes();
+    // The panel's first draw sorts with the copy of the account the guard
+    // read just before the list was asked for (see renderLikes). Once the
+    // page has said the list failed, a first delivery can come any time after
+    // that read: late, on the subscription the deadline gave up on, or on the
+    // one "Try again" or a return to the tab opens. So its draw reads the
+    // account again first. In demo mode, with the list failing before it
+    // delivered anything and the age range narrowed to 18 meanwhile, the
+    // panel drawn for "Try again" sent all nine likers to Discover, where a
+    // load of the page sent them to Settings; so did the panel drawn for a
+    // delivery that landed after the page had said the list could not load.
+    // Only "Try again" sets the page waiting for a first delivery again (see
+    // load), so a first delivery after the panel has been drawn always
+    // follows a failure.
+    //
+    // The other case is a page put away before its first delivery. The
+    // back-forward cache can hand it back any time later, with no failure
+    // said, because `teardown` stops the deadline; its first delivery then
+    // comes on the subscription the return to the tab opens, and its draw
+    // reads the account again too. Measured in full Chromium with the cache
+    // on and the first delivery held back, as one still on its way is: the
+    // page was left for Settings in the same tab, the range narrowed to 18
+    // there and Back pressed, and the page handed back sent all nine likers
+    // to Discover, where a load sent them to Settings, in demo mode; against
+    // the emulators, with the range narrowed straight into users/{uid} while
+    // the page was on Settings, it sent all three to Discover where a load
+    // sent them to Settings. The flag is set as the page is put away (see
+    // teardown), not as it is shown again: a restore fires
+    // `visibilitychange` before `pageshow`, and in demo mode the new
+    // subscription's first delivery drew the panel in between.
+    renderLikes(state.listFailed || state.putAway);
   }
 
   /**
@@ -2161,6 +2347,7 @@
     console.error('[zc] The conversation list stopped:', err);
     state.loading = false;
     state.error = err;
+    state.listFailed = true;
     stopListDeadline();
     renderList();
     announce('Your matches could not load. Use the Try again button.');
@@ -2263,6 +2450,13 @@
 
   /** Release the message listener, the subscription and the timers. */
   function teardown() {
+    // Until the list's first delivery, the copy of the account the guard
+    // read is only as old as the page's wait for the list, which the
+    // deadline keeps short: past it the page says the list failed, and the
+    // first draw reads the account again. The deadline stops here, and the
+    // back-forward cache may hand the page back much later, so that draw
+    // reads it again too (see firstViews).
+    if (!state.gotFirst) state.putAway = true;
     stopListening();
     stopStampTicker();
     stopListDeadline();
@@ -2285,6 +2479,30 @@
   function retry() {
     if (state.me) load();
     else window.location.reload();
+  }
+
+  /**
+   * One press, one action, on Send, Back and the openers. Holding a key makes
+   * the operating system send its keydown again, many times a second, with
+   * `repeat` set, and Chromium clicks a focused button again on every
+   * repeated Enter.
+   * A dialog gives the focus back to the button that had it as it opened, so
+   * the repeats of an Enter held on the dialog pressed that button. Measured
+   * in demo mode, with a held report's offer to block opening while a reply
+   * typed in somebody else's conversation waited: with the focus on Send, an
+   * Enter held on the offer or on its confirmation's "Block and unmatch" sent
+   * the reply, at 390x844 and at 1280x800; with the focus on Back, at
+   * 390x844, it closed the conversation and emptied its box. With the focus
+   * on an opener, in a conversation nobody had written in yet, the first
+   * repeat pressed it and put the opener in the box over the reply, which
+   * was gone: at both sizes, on the offer and on the confirmation, in demo
+   * mode and, on the confirmation, against the emulators. The repeats are
+   * swallowed, as the deck swallows them.
+   * @param {KeyboardEvent} event keydown on a button
+   * @returns {void}
+   */
+  function onePress(event) {
+    if (event.repeat && event.key === 'Enter') event.preventDefault();
   }
 
   /** Wire every control on the page exactly once, once the guard has let it in. */
@@ -2313,9 +2531,26 @@
         // Enter sends, Shift+Enter starts a line. IME composition is left alone.
         if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
         event.preventDefault();
+        // Only a fresh press sends. A repeat is not one, by the rule the deck
+        // keeps (dashboard.js), and it is still prevented above, so a held
+        // Enter does not fill the box with new lines either. A dialog gives
+        // the focus back to what had it as it opened, and a held report's
+        // offer to block opens while the reader may be writing somewhere else,
+        // so the repeats of an Enter held on that dialog came here once it had
+        // closed. Measured with a reply typed in somebody else's conversation,
+        // at 390x844 and at 1280x800: an Enter held on the confirmation's
+        // "Block and unmatch" blocked the reported person and its repeats sent
+        // the reply, in demo mode and against the emulators; held on the
+        // offer, which opens on Cancel, it turned the block down and its
+        // repeats sent the reply.
+        if (event.repeat) return;
         sendMessage();
       });
     }
+
+    // One press, one action, on Send and Back too (see onePress).
+    if (dom.send) dom.send.addEventListener('keydown', onePress);
+    if (dom.back) dom.back.addEventListener('keydown', onePress);
 
     // Escape backs out of a conversation on a phone, where the list is hidden,
     // but not an Escape something else has already acted on. A dialog removes
@@ -2323,8 +2558,14 @@
     // the backdrop check alone let one keypress close the dialog and then the
     // conversation behind it, unsent reply and all. ZC.ui.modal now stops that
     // event; this guard holds for any other handler that consumes an Escape.
+    // Nor a repeat, which is not a fresh press, by the rule the deck keeps
+    // (dashboard.js). The repeats of an Escape held down on a dialog come once
+    // the dialog has closed, and go where the focus went back to, on the page:
+    // measured at 390x844 in demo mode, an Escape held on the conversation's
+    // menu closed the menu, and its repeats then closed the conversation and
+    // discarded its unsent reply, on dabb5c1 as well.
     document.addEventListener('keydown', function (event) {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || event.repeat) return;
       if (event.key !== 'Escape' || !state.active || isWide()) return;
       if ($('.modal-backdrop')) return;
       closeMatch();

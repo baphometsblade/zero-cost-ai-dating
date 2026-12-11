@@ -248,5 +248,452 @@ module.exports = {
       firstEscape.burst && clicked && !secondEscape.burst,
       JSON.stringify({ afterEscape: firstEscape, focusOnThePageAfterTheClick: clicked, afterTheNextEscape: secondEscape }));
     await releaseSwipeWrites(page);
+
+    /* ---- a double-click on the Like button raises the overlay, and no more ---- */
+
+    // The overlay goes up over the Like button (♥) as the like's write
+    // answers, and in demo mode that is before a second click comes. With a
+    // liker on top, a double-click on the button liked and raised the overlay
+    // with its first click, and its second closed the overlay before anybody
+    // had seen its openers, on "Keep swiping" at 390x844 and on the surround
+    // at 1280x800. So, in a session of its own with a liker brought to the
+    // top, the button is clicked, and once the overlay is up the second click
+    // of the double-click is sent where the first was, with its count of 2,
+    // as the browser counts a second click that comes that soon. Then "Keep
+    // swiping" is pressed once, after the half second within which a press is
+    // still the rest of the double-click (h.waitOutRun), as a person's is.
+    const doubled = await (async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      const seen = {};
+      const overlayNow = function () {
+        return p.evaluate(function () {
+          const burst = document.querySelector('.match-burst');
+          return { burst: !!burst, focusInBurst: !!burst && burst.contains(document.activeElement) };
+        });
+      };
+      try {
+        await h.signIn(p, ctx.base);
+        seen.liker = await likerOnTop(p, h);
+        if (seen.liker) {
+          await p.locator('#btn-like').scrollIntoViewIfNeeded();
+          const box = await p.locator('#btn-like').boundingBox();
+          await p.mouse.click(Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2));
+          await p.waitForSelector('.match-burst', { timeout: 5000 });
+          await p.mouse.down({ clickCount: 2 });
+          await p.mouse.up({ clickCount: 2 });
+          seen.after = await overlayNow();
+          await h.waitOutRun(p);
+          if (seen.after.burst) await p.locator('.match-burst button', { hasText: 'Keep swiping' }).click();
+          seen.pressed = await overlayNow();
+        }
+      } catch (err) {
+        // Said by the check below.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return { seen: seen, errors: s.errors.slice() };
+    })();
+    const twice = doubled.seen;
+    t.check('a double-click on the Like button with a liker on top raises the match overlay and goes no further: it stays up with the focus in it, and a press on Keep swiping then closes it',
+      !twice.error && doubled.errors.length === 0 && !!twice.liker &&
+        !!twice.after && twice.after.burst && twice.after.focusInBurst &&
+        !!twice.pressed && !twice.pressed.burst,
+      (twice.error ? twice.error + '; ' : '') +
+        (doubled.errors.length ? doubled.errors.length + ' error(s); ' : '') +
+        JSON.stringify({ liker: twice.liker || null, afterTheDoubleClick: twice.after || null, afterAPress: twice.pressed || null }) +
+        (doubled.errors.length ? ' | ' + doubled.errors[0] : ''));
+
+    // Nor do four quick presses on it go further, counted 1, 2, 3 and 1 as
+    // Chromium counts four quick taps, starting again at 1 after 3. Four taps
+    // at 390x844 with touch on closed the overlay with the fourth, on "Keep
+    // swiping", and the same counts sent with the mouse closed it at both
+    // sizes, on the surround at 1280x800. So, in a session of its own with a
+    // liker brought to the top, the button is clicked, and once the overlay
+    // is up and has finished popping in, the other three presses are sent
+    // where the first was, 100 ms apart (h.pressRun): on "Keep swiping" at
+    // 390x844 and on the surround at 1280x800, where they land on the overlay
+    // at rest. Sent sooner, they landed on whatever it held there part way
+    // in. The overlay has to be the one the first press raised: with the
+    // clicks of the presses let go not stopped, the second closed it at
+    // 390x844, and the third landed on the Like button and raised another,
+    // for the next liker. Then, after the half second, "Keep swiping" is
+    // pressed once.
+    const fourTimes = await (async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      const seen = {};
+      const overlayNow = function () {
+        return p.evaluate(function () {
+          const burst = document.querySelector('.match-burst');
+          return {
+            burst: !!burst,
+            same: !!burst && burst === window.__zcFirstBurst,
+            focusInBurst: !!burst && burst.contains(document.activeElement)
+          };
+        });
+      };
+      try {
+        await h.signIn(p, ctx.base);
+        seen.liker = await likerOnTop(p, h);
+        if (seen.liker) {
+          await p.locator('#btn-like').scrollIntoViewIfNeeded();
+          const box = await p.locator('#btn-like').boundingBox();
+          const at = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+          await p.mouse.click(at.x, at.y);
+          await p.waitForSelector('.match-burst', { timeout: 5000 });
+          await p.waitForFunction(function () {
+            const burst = document.querySelector('.match-burst');
+            window.__zcFirstBurst = burst;
+            return !!burst && burst.getAnimations({ subtree: true }).every(function (animation) {
+              return animation.playState === 'finished';
+            });
+          }, null, { timeout: 5000 });
+          await h.pressRun(p, at, [2, 3, 1]);
+          seen.after = await overlayNow();
+          await h.waitOutRun(p);
+          if (seen.after.burst) await p.locator('.match-burst button', { hasText: 'Keep swiping' }).click();
+          seen.pressed = await overlayNow();
+        }
+      } catch (err) {
+        // Said by the check below.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return { seen: seen, errors: s.errors.slice() };
+    })();
+    const four = fourTimes.seen;
+    t.check('four quick presses on the Like button with a liker on top, counted 1, 2, 3 and 1 as Chromium counts quick taps, raise the match overlay and go no further: it stays up with the focus in it, and a press on Keep swiping then closes it',
+      !four.error && fourTimes.errors.length === 0 && !!four.liker &&
+        !!four.after && four.after.burst && four.after.same && four.after.focusInBurst &&
+        !!four.pressed && !four.pressed.burst,
+      (four.error ? four.error + '; ' : '') +
+        (fourTimes.errors.length ? fourTimes.errors.length + ' error(s); ' : '') +
+        JSON.stringify({ liker: four.liker || null, afterTheFourPresses: four.after || null, afterAPress: four.pressed || null }) +
+        (fourTimes.errors.length ? ' | ' + fourTimes.errors[0] : ''));
+
+    // Nor do two quick presses on it, each counted 1, the second 30px from
+    // the first. Chromium counts a second tap 1 when it lands more than 20px
+    // from the first, however soon it comes, and two taps on the Like button
+    // 100 ms apart at 390x844 with touch on, the second 21 or 30px to its
+    // left, closed the overlay with the second, on "Keep swiping". They still
+    // did with the second tap let go only within 48px of the first in the
+    // page's own coordinates: while the liked card flew out of the deck, the
+    // page was laid out 1102px by 2385px wide and tall, with the part on the
+    // screen in its middle, so the second tap came 827 to 836px from the
+    // first there. So, in a session of its own with a liker brought to the
+    // top, the button is pressed in its middle, and as soon as the overlay is
+    // up a second press, counted 1, is made 30px from the first: at 390x844
+    // as taps, in a session with touch on, and at 1280x800 with the mouse.
+    // It goes to the right, the left, up or down, whichever comes first of
+    // those the page says is on "Keep swiping" or on the surround, where a
+    // press closes the overlay when nothing holds it back. A press on the
+    // panel around them closes nothing either way, so it could not tell, and
+    // one landed there: to the right was the surround at 1280x800 until the
+    // deck was fitted to a laptop's window, and since then the Like button's
+    // middle there is under the panel, and the press to its right came while
+    // the panel was still popping in and landed on it. The page is asked once
+    // the pop is finished, and to the right is then "Keep swiping" at both
+    // sizes. It came 35 to 133 ms after the first; the check says where it
+    // landed. The overlay has to be the one the first press raised. Then,
+    // after the half second, "Keep swiping" is pressed once.
+    const besideTwice = await (async function () {
+      const touch = ctx.viewport.key === 'mobile';
+      const s = await h.openSession(page.context().browser(), ctx.viewport, { touch: touch });
+      const p = s.page;
+      const seen = {};
+      const overlayNow = function () {
+        return p.evaluate(function () {
+          const burst = document.querySelector('.match-burst');
+          return {
+            burst: !!burst,
+            same: !!burst && burst === window.__zcFirstBurst,
+            focusInBurst: !!burst && burst.contains(document.activeElement)
+          };
+        });
+      };
+      try {
+        await h.signIn(p, ctx.base);
+        seen.liker = await likerOnTop(p, h);
+        if (seen.liker) {
+          await p.locator('#btn-like').scrollIntoViewIfNeeded();
+          const box = await p.locator('#btn-like').boundingBox();
+          const at = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+          // Each press as the page hears it: its count, what it landed on, and
+          // when, in milliseconds after the first.
+          await p.evaluate(function () {
+            window.__zcPresses = [];
+            document.addEventListener('mousedown', function (event) {
+              const node = event.target;
+              const first = window.__zcPresses[0];
+              window.__zcPresses.push({
+                detail: event.detail,
+                on: node.classList && node.classList.contains('match-burst') ? 'the surround' : (node.id || (node.textContent || '').trim()),
+                ms: first ? Math.round(event.timeStamp - first.stamp) : 0,
+                stamp: event.timeStamp
+              });
+            }, true);
+          });
+          if (touch) await p.touchscreen.tap(at.x, at.y);
+          else await p.mouse.click(at.x, at.y);
+          await p.waitForSelector('.match-burst', { timeout: 5000 });
+          seen.toward = await p.evaluate(function (first) {
+            const burst = document.querySelector('.match-burst');
+            window.__zcFirstBurst = burst;
+            if (!burst) return null;
+            // The panel pops in, growing and rising for a third of a second,
+            // so where it is now is not where it is when the press lands.
+            // Finished now, it is where it stays.
+            Array.prototype.forEach.call(burst.querySelectorAll('.match-burst-inner'), function (panel) {
+              panel.getAnimations().forEach(function (animation) { animation.finish(); });
+            });
+            const sides = [['right', 30, 0], ['left', -30, 0], ['up', 0, -30], ['down', 0, 30]];
+            for (let i = 0; i < sides.length; i += 1) {
+              const x = first.x + sides[i][1];
+              const y = first.y + sides[i][2];
+              const node = document.elementFromPoint(x, y);
+              const button = node && node.closest('button');
+              if (node === burst || (button && burst.contains(button) && /Keep swiping/.test(button.textContent))) {
+                return { side: sides[i][0], x: x, y: y };
+              }
+            }
+            return null;
+          }, at);
+          if (seen.toward) {
+            const second = { x: seen.toward.x, y: seen.toward.y };
+            if (touch) await p.touchscreen.tap(second.x, second.y);
+            else await h.pressRun(p, second, [1]);
+          }
+          seen.after = await overlayNow();
+          seen.presses = await p.evaluate(function () {
+            return window.__zcPresses.map(function (press) {
+              return { detail: press.detail, on: press.on, ms: press.ms };
+            });
+          });
+          await h.waitOutRun(p);
+          const keep = p.locator('.match-burst button', { hasText: 'Keep swiping' });
+          if (seen.after.burst) {
+            if (touch) await keep.tap();
+            else await keep.click();
+          }
+          seen.pressed = await overlayNow();
+        }
+      } catch (err) {
+        // Said by the check below.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return { seen: seen, errors: s.errors.slice() };
+    })();
+    const beside = besideTwice.seen;
+    const secondPress = (beside.presses || [])[1] || null;
+    t.check('two quick presses on the Like button with a liker on top, each counted 1, the second 30px from the first on Keep swiping or the surround (taps with touch on at 390x844, clicks at 1280x800), raise the match overlay and go no further: it stays up with the focus in it, and a press on Keep swiping then closes it',
+      !beside.error && besideTwice.errors.length === 0 && !!beside.liker &&
+        !!beside.presses && beside.presses.length === 2 && beside.presses[0].detail === 1 &&
+        !!secondPress && secondPress.detail === 1 && (secondPress.on === 'Keep swiping' || secondPress.on === 'the surround') &&
+        !!beside.after && beside.after.burst && beside.after.same && beside.after.focusInBurst &&
+        !!beside.pressed && !beside.pressed.burst,
+      (beside.error ? beside.error + '; ' : '') +
+        (besideTwice.errors.length ? besideTwice.errors.length + ' error(s); ' : '') +
+        JSON.stringify({ liker: beside.liker || null, toward: beside.toward ? beside.toward.side : null, presses: beside.presses || null, afterTheTwoPresses: beside.after || null, afterAPress: beside.pressed || null }) +
+        (besideTwice.errors.length ? ' | ' + besideTwice.errors[0] : ''));
+
+    // Nor does a press where a drag of the card was let up. The overlay goes
+    // up as the like's write answers, which in demo mode came 6 to 12 ms after
+    // a drag with the mouse was let up, under the pointer. With a liker on
+    // top, a drag of the card 180px to the right, then a press counted 1 where
+    // it was let up, 100 ms after, closed the overlay at 390x844 and took the
+    // focus out of it at 1280x800: the press before it was placed where it
+    // went down, 180px away, and not also where it was let up. So, in a
+    // session of its own with a liker brought to the top, the card is dragged
+    // 180px to the right with the mouse, and as soon as the overlay is up one
+    // press, counted 1, is made where the drag was let up. It came 25 to 120
+    // ms after the release, and landed on the surround at 390x844 and on the
+    // panel at 1280x800; the check says when, which has to be within the half
+    // second, and where. The overlay has to be the one the drag raised. Then,
+    // after the half second, "Keep swiping" is pressed once.
+    const afterDrag = await (async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      const seen = {};
+      const overlayNow = function () {
+        return p.evaluate(function () {
+          const burst = document.querySelector('.match-burst');
+          return {
+            burst: !!burst,
+            same: !!burst && burst === window.__zcFirstBurst,
+            focusInBurst: !!burst && burst.contains(document.activeElement)
+          };
+        });
+      };
+      try {
+        await h.signIn(p, ctx.base);
+        seen.liker = await likerOnTop(p, h);
+        if (seen.liker) {
+          const at = await p.evaluate(function () {
+            const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+            card.scrollIntoView({ block: 'center' });
+            const box = card.getBoundingClientRect();
+            return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+          });
+          // When the drag was let up, and the press after it as the page hears
+          // it: its count, what it landed on, and when, in milliseconds after
+          // the release.
+          await p.evaluate(function () {
+            window.__zcDrag = { up: null, press: null };
+            document.addEventListener('mouseup', function (event) {
+              if (window.__zcDrag.up === null) window.__zcDrag.up = event.timeStamp;
+            }, true);
+            document.addEventListener('mousedown', function (event) {
+              if (window.__zcDrag.up === null || window.__zcDrag.press) return;
+              const node = event.target;
+              const has = function (name) { return !!node.classList && node.classList.contains(name); };
+              window.__zcDrag.press = {
+                detail: event.detail,
+                on: has('match-burst') ? 'the surround' : has('match-burst-inner') ? 'the panel' : (node.id || (node.textContent || '').trim().slice(0, 40)),
+                ms: Math.round(event.timeStamp - window.__zcDrag.up)
+              };
+            }, true);
+          });
+          await p.mouse.move(at.x, at.y);
+          await p.mouse.down();
+          for (let i = 1; i <= 15; i += 1) await p.mouse.move(at.x + i * 12, at.y);
+          await p.mouse.up();
+          await p.waitForSelector('.match-burst', { timeout: 5000 });
+          await p.evaluate(function () { window.__zcFirstBurst = document.querySelector('.match-burst'); });
+          await h.pressRun(p, { x: at.x + 180, y: at.y }, [1]);
+          seen.after = await overlayNow();
+          seen.press = await p.evaluate(function () { return window.__zcDrag.press; });
+          await h.waitOutRun(p);
+          if (seen.after.burst) await p.locator('.match-burst button', { hasText: 'Keep swiping' }).click();
+          seen.pressed = await overlayNow();
+        }
+      } catch (err) {
+        // Said by the check below.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return { seen: seen, errors: s.errors.slice() };
+    })();
+    const drag = afterDrag.seen;
+    t.check('a drag of the card with a liker on top, made with the mouse and let up 180px to the right, raises the match overlay, and a press counted 1 where it was let up, within the half second, goes no further: the overlay stays up with the focus in it, and a press on Keep swiping then closes it',
+      !drag.error && afterDrag.errors.length === 0 && !!drag.liker &&
+        !!drag.press && drag.press.detail === 1 && drag.press.ms < 500 &&
+        !!drag.after && drag.after.burst && drag.after.same && drag.after.focusInBurst &&
+        !!drag.pressed && !drag.pressed.burst,
+      (drag.error ? drag.error + '; ' : '') +
+        (afterDrag.errors.length ? afterDrag.errors.length + ' error(s); ' : '') +
+        JSON.stringify({ liker: drag.liker || null, press: drag.press || null, afterThePress: drag.after || null, afterAPress: drag.pressed || null }) +
+        (afterDrag.errors.length ? ' | ' + afterDrag.errors[0] : ''));
+
+    // Nor does a tap where a finger's swipe of the card lifted, at 390x844
+    // with touch on. A finger's swipe sends pointer events and no mousedown
+    // or mouseup, and while a press was heard by its mousedown and mouseup
+    // alone, the swipe was no press at all: with a liker on top, a swipe
+    // 150px to the right from 120px below the card's middle raised the
+    // overlay under the finger, and a tap where it lifted, 193 to 341 ms
+    // after, opened the conversation from the opener it landed on. Lifted on
+    // "Open the conversation", a tap opened it too, and lifted on "Keep
+    // swiping", a tap closed the overlay. So, in a session of its own with
+    // touch on and a liker brought to the top, the card is swiped 150px to
+    // the right from 120px below its middle, in 15 moves 16 ms apart sent as
+    // touches (CDP Input.dispatchTouchEvent), and 150 ms after the finger
+    // lifted, a tap is made where it lifted. It came 152 to 167 ms after the
+    // lift, and landed on an opener; the check says when, which has to be
+    // within the half second, and where. The overlay is read once the half
+    // second has passed, so that a conversation the tap opened has had the
+    // time to load: it has to be the one the swipe raised, with the focus in
+    // it, and the page the dashboard still. Then "Keep swiping" is tapped
+    // once.
+    if (ctx.viewport.key === 'mobile') {
+      const afterSwipe = await (async function () {
+        const s = await h.openSession(page.context().browser(), ctx.viewport, { touch: true });
+        const p = s.page;
+        const seen = {};
+        const overlayNow = function () {
+          return p.evaluate(function () {
+            const burst = document.querySelector('.match-burst');
+            return {
+              page: location.pathname + location.search,
+              burst: !!burst,
+              same: !!burst && burst === window.__zcFirstBurst,
+              focusInBurst: !!burst && burst.contains(document.activeElement)
+            };
+          });
+        };
+        try {
+          await h.signIn(p, ctx.base);
+          seen.liker = await likerOnTop(p, h);
+          if (seen.liker) {
+            const from = await p.evaluate(function () {
+              const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+              card.scrollIntoView({ block: 'center' });
+              const box = card.getBoundingClientRect();
+              return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) + 120 };
+            });
+            const to = { x: from.x + 150, y: from.y };
+            // When the finger lifted, and the tap after it as the page hears
+            // it: its count, what it landed on, and when, in milliseconds
+            // after the lift. Kept in sessionStorage, which outlives a
+            // navigation the tap makes.
+            await p.evaluate(function () {
+              window.__zcLift = null;
+              document.addEventListener('pointerup', function (event) {
+                if (window.__zcLift === null && event.pointerType === 'touch') window.__zcLift = event.timeStamp;
+              }, true);
+              document.addEventListener('mousedown', function (event) {
+                if (window.__zcLift === null || sessionStorage.getItem('__zcSwipeTap')) return;
+                const node = event.target;
+                const has = function (name) { return !!node.classList && node.classList.contains(name); };
+                sessionStorage.setItem('__zcSwipeTap', JSON.stringify({
+                  detail: event.detail,
+                  on: has('match-burst') ? 'the surround' : has('match-burst-inner') ? 'the panel' : (node.id || (node.textContent || '').trim().slice(0, 40)),
+                  ms: Math.round(event.timeStamp - window.__zcLift)
+                }));
+              }, true);
+            });
+            const cdp = await p.context().newCDPSession(p);
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from.x, y: from.y }] });
+            for (let i = 1; i <= 15; i += 1) {
+              await p.waitForTimeout(16);
+              await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x + i * 10, y: from.y }] });
+            }
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            await p.waitForSelector('.match-burst', { timeout: 5000 });
+            await p.evaluate(function () { window.__zcFirstBurst = document.querySelector('.match-burst'); });
+            await p.waitForFunction(function () {
+              return window.__zcLift !== null && performance.now() - window.__zcLift >= 150;
+            }, null, { timeout: 5000 });
+            await p.touchscreen.tap(to.x, to.y);
+            await h.waitOutRun(p);
+            seen.after = await overlayNow();
+            seen.tap = await p.evaluate(function () { return JSON.parse(sessionStorage.getItem('__zcSwipeTap') || 'null'); });
+            if (seen.after.burst) await p.locator('.match-burst button', { hasText: 'Keep swiping' }).tap();
+            seen.tapped = await overlayNow();
+          }
+        } catch (err) {
+          // Said by the check below.
+          seen.error = String((err && err.message) || err).split('\n')[0];
+        } finally {
+          await s.context.close();
+        }
+        return { seen: seen, errors: s.errors.slice() };
+      })();
+      const swipe = afterSwipe.seen;
+      t.check('a finger\'s swipe of the card with a liker on top, made at 390x844 with touch on and lifted 150px to the right, raises the match overlay, and a tap where the finger lifted, within the half second, goes no further: the overlay stays up with the focus in it and the page on the dashboard, and a tap on Keep swiping then closes it',
+        !swipe.error && afterSwipe.errors.length === 0 && !!swipe.liker &&
+          !!swipe.tap && swipe.tap.detail === 1 && swipe.tap.ms < 500 &&
+          !!swipe.after && swipe.after.burst && swipe.after.same && swipe.after.focusInBurst &&
+          h.pageUrl('dashboard').test(swipe.after.page) &&
+          !!swipe.tapped && !swipe.tapped.burst,
+        (swipe.error ? swipe.error + '; ' : '') +
+          (afterSwipe.errors.length ? afterSwipe.errors.length + ' error(s); ' : '') +
+          JSON.stringify({ liker: swipe.liker || null, tap: swipe.tap || null, afterTheTap: swipe.after || null, afterATap: swipe.tapped || null }) +
+          (afterSwipe.errors.length ? ' | ' + afterSwipe.errors[0] : ''));
+    }
   }
 };

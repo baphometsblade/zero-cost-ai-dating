@@ -420,6 +420,107 @@ module.exports = {
     t.check('declining the confirmation leaves the plan alone',
       (await planOf()) === 'free', String(await planOf()));
 
+    // Nor is a double-click on Switch to Premium an answer. The second click
+    // of the double-click went on into the confirmation that the first opened,
+    // wherever the page had the button under one of the confirmation's own:
+    // at 1280x800, with the button half way down the window, under "Switch it
+    // on (no payment)", and the plan was switched on with no second decision;
+    // at 390x844, where the confirmation is a sheet along the bottom of the
+    // window, under "Not now", which turned it down before anybody had read
+    // it. The second click carried `detail` 2. So the confirmation is opened
+    // once, to read where its buttons are, and turned down; the page is
+    // scrolled to put Switch to Premium level with the first of them that it
+    // lies across, clear of the tab bar where there is one, and the button is
+    // double-clicked there; then "Not now" is pressed once, after the half
+    // second within which a press is still the rest of the double-click
+    // (h.waitOutRun), as a person's is. In a session of its own, so that a
+    // plan switched on here cannot stand in the way of the checks below.
+    const doubled = await (async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      const seen = {};
+      try {
+        await h.signIn(p, ctx.base);
+        await p.goto(ctx.base + '/subscription.html', { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#usage-list[aria-busy="false"]');
+        await p.click('#premium-cta');
+        await p.waitForSelector('.modal-backdrop .modal-foot');
+        // Read once it has finished sliding in.
+        await p.waitForFunction(function () {
+          const dialog = document.querySelector('.modal-backdrop .modal');
+          return !!dialog && dialog.getAnimations().every(function (animation) {
+            return animation.playState === 'finished';
+          });
+        });
+        const buttons = await p.evaluate(function () {
+          return Array.prototype.map.call(document.querySelectorAll('.modal-backdrop .modal-foot button'), function (button) {
+            const box = button.getBoundingClientRect();
+            return { label: button.textContent.trim(), left: box.left, right: box.right, top: box.top, bottom: box.bottom };
+          });
+        });
+        await h.clickModalAction(p, 'Not now');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+        seen.at = await p.evaluate(function (list) {
+          const cta = document.getElementById('premium-cta');
+          const bar = document.querySelector('.tabbar');
+          const floor = bar && bar.getClientRects().length ? bar.getBoundingClientRect().top : Infinity;
+          for (let i = 0; i < list.length; i += 1) {
+            const b = list[i];
+            const was = cta.getBoundingClientRect();
+            if (was.right <= b.left || was.left >= b.right) continue;
+            window.scrollTo({ top: window.scrollY + was.top - b.top, behavior: 'instant' });
+            const box = cta.getBoundingClientRect();
+            const x0 = Math.max(box.left, b.left);
+            const x1 = Math.min(box.right, b.right);
+            const y0 = Math.max(box.top, b.top);
+            const y1 = Math.min(box.bottom, b.bottom, floor);
+            if (x1 <= x0 || y1 <= y0) continue;
+            const at = { label: b.label, x: Math.round((x0 + x1) / 2), y: Math.round((y0 + y1) / 2) };
+            if (document.elementFromPoint(at.x, at.y) === cta) return at;
+          }
+          return null;
+        }, buttons);
+        if (seen.at) {
+          await p.mouse.dblclick(seen.at.x, seen.at.y);
+          seen.after = await p.evaluate(function () {
+            const title = document.querySelector('.modal-backdrop .modal-title');
+            const active = document.activeElement;
+            return {
+              open: title ? title.textContent.trim() : null,
+              focus: active ? (active.tagName === 'BUTTON' ? active.textContent.trim() : active.tagName) : null
+            };
+          });
+          if (seen.after.open) {
+            await h.waitOutRun(p);
+            await h.clickModalAction(p, 'Not now');
+            await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+          } else {
+            // A switch the second click made, given the time to land.
+            await p.waitForFunction(function () {
+              return window.ZC.auth.doc && window.ZC.auth.doc.plan === 'premium';
+            }, null, { timeout: 3000 }).catch(function () {});
+          }
+          seen.plan = await p.evaluate(function () { return window.ZC.auth.doc ? window.ZC.auth.doc.plan : null; });
+        }
+      } catch (err) {
+        // Said by the check below, so the checks after it still run.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return { seen: seen, errors: s.errors.slice() };
+    })();
+    const twice = doubled.seen;
+    t.check('a double-click on Switch to Premium, with the button under one of its confirmation\'s, goes no further than the confirmation: that stays up with the focus where it opened, and a press on Not now keeps the plan Free',
+      !twice.error && doubled.errors.length === 0 && !!twice.at && !!twice.after &&
+        twice.after.open === 'Switch on the simulated Premium plan?' && twice.after.focus === 'Switch it on (no payment)' &&
+        twice.plan === 'free',
+      (twice.error ? twice.error + '; ' : '') +
+        (doubled.errors.length ? doubled.errors.length + ' error(s); ' : '') +
+        (twice.at ? 'double-clicked under ' + JSON.stringify(twice.at.label) : 'the page could not put the button under any of the confirmation\'s') +
+        '; after it ' + JSON.stringify(twice.after || null) + '; plan ' + JSON.stringify(twice.plan || null) +
+        (doubled.errors.length ? ' | ' + doubled.errors[0] : ''));
+
     /* ---- accepting it, and the entitlement that follows ---- */
 
     // And a tab of the same account already open on Settings, for the check
@@ -539,6 +640,11 @@ module.exports = {
     const scored = await page.evaluate(function () { return window.__zcScored.slice(); });
     t.check('and so does a match\'s card on the matches page',
       scored.length > 0 && scored.every(function (adaptive) { return adaptive === false; }), JSON.stringify(scored));
+    // After the half second (h.waitOutRun): at 390x844 the card's Close is
+    // 21px from where View profile was pressed, and a press on it 284 to
+    // 351 ms after that one was let go, as the rest of its run. Nothing here
+    // waits for the card to close, so the page went on with it open.
+    await h.waitOutRun(page);
     await h.clickModalAction(page, 'Close');
 
     /* ---- a usage read that fails is not a day with nothing used ---- */

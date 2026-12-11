@@ -495,14 +495,22 @@ function installEmulatorWiring(config) {
  *   then let through, because the real SDK has to load.
  * @param {string} [opts.serviceWorkers] 'block' to keep the service worker
  *   out, so page.route sees navigations the worker would otherwise fetch
+ * @param {boolean} [opts.touch] a phone's touch screen: page.touchscreen taps,
+ *   and the page laid out as a phone's browser lays it out (Playwright's
+ *   hasTouch and isMobile). Every other session has a mouse and no touch.
  * @returns {Promise<{context:Object, page:Object, errors:string[]}>}
  */
 async function openSession(browser, viewport, opts) {
   const firebase = (opts && opts.firebase) || null;
-  const context = await browser.newContext({
+  const contextOptions = {
     viewport: { width: viewport.width, height: viewport.height },
     serviceWorkers: (opts && opts.serviceWorkers) || 'allow'
-  });
+  };
+  if (opts && opts.touch) {
+    contextOptions.hasTouch = true;
+    contextOptions.isMobile = true;
+  }
+  const context = await browser.newContext(contextOptions);
 
   if (!firebase) {
     // Blocking the Firebase CDN is what puts the app into demo mode, which is
@@ -708,6 +716,59 @@ async function clickModalAction(page, label) {
 }
 
 /**
+ * Make a run of quick presses on one spot, each counted as given: [1, 2] is a
+ * double-click, and [1, 2, 3, 1] four quick taps as Chromium counts them,
+ * starting again at 1 after 3. Sent with the mouse, which every session has,
+ * with touch or without; a spot of its own can be given for each press. Each
+ * press is let up as soon as it goes down, except that the first can be held
+ * down a while, as a slow first click is, and can slide while it is held, to
+ * be let up somewhere else.
+ * @param {Object} page a Playwright Page
+ * @param {{x:number, y:number}|Array<{x:number, y:number}>} at where, in the
+ *   window: one spot for every press, or one for each
+ * @param {number[]} counts the count each press carries, in order
+ * @param {number} [gap=100] milliseconds from one press being let up to the
+ *   next going down
+ * @param {number} [hold=0] milliseconds the first press is held down
+ * @param {{x:number, y:number}} [letUp] where, in the window, the first press
+ *   is let up: it slides there in 5 steps half way through its hold (where it
+ *   went down if not given)
+ * @returns {Promise<void>}
+ */
+async function pressRun(page, at, counts, gap, hold, letUp) {
+  const wait = typeof gap === 'number' ? gap : 100;
+  const held = hold || 0;
+  for (let i = 0; i < counts.length; i += 1) {
+    const spot = Array.isArray(at) ? at[i] : at;
+    if (i) await page.waitForTimeout(wait);
+    await page.mouse.move(spot.x, spot.y);
+    await page.mouse.down({ clickCount: counts[i] });
+    if (!i && letUp) {
+      await page.waitForTimeout(Math.round(held / 2));
+      await page.mouse.move(letUp.x, letUp.y, { steps: 5 });
+      await page.waitForTimeout(held - Math.round(held / 2));
+    } else if (!i && held) {
+      await page.waitForTimeout(held);
+    }
+    await page.mouse.up({ clickCount: counts[i] });
+  }
+}
+
+/**
+ * Let the half second pass within which a press is still the rest of the run
+ * before it (leftOverPresses in public/js/utils.js), counted from when the
+ * last press was let up, so that the press made next is a fresh one, as a
+ * person's is once they have read what opened. A press made sooner, within
+ * 48px of where the last one went down or was let up on the screen, or after
+ * one a dialog let go, answers nothing there.
+ * @param {Object} page a Playwright Page
+ * @returns {Promise<void>}
+ */
+async function waitOutRun(page) {
+  await page.waitForTimeout(600);
+}
+
+/**
  * Whether the text in `selector` is drawn in the order it was written, read
  * the way its own reader reads it.
  *
@@ -782,6 +843,96 @@ async function drawnAsWritten(page, selector, written) {
   return { ok: ok, read: words.length ? read : [] };
 }
 
+/**
+ * Whether something somebody wrote is drawn as written where a line of ours
+ * quotes it: a name in a dialog's title, a toast or a notice, or a whole
+ * preview with hidden words in front of it.
+ *
+ * The line is all the text under the first match but what is in .sr-only,
+ * which is not drawn, and the marks that set a quote apart, U+2066 to
+ * U+2069 (ZC.util.isolate), are not words. `quote` is found in it as
+ * written. Each word's place is measured with a DOM Range, as in
+ * drawnAsWritten, a word being a run of letters or one punctuation mark,
+ * and each drawn line is read from the left, as the page's English is: its
+ * words have to be met in the order they were written, and the quote's
+ * words together, in the quote's place in the line. A quote whose first
+ * letter with a direction is Hebrew is read from the right, so there its
+ * words are met in the reverse of that order. A quote that is the whole
+ * line is read the same way. As in drawnAsWritten, an English word inside a
+ * Hebrew quote is read with it, from the right, so the specs keep such a
+ * run to one word.
+ * @param {Object} page a Playwright Page
+ * @param {string} selector the element holding the line
+ * @param {string} quote what was written, as it was typed
+ * @returns {Promise<{ok:boolean, read:string, lines:string[]}>} whether it
+ *   is drawn so; the quote's words in the order its reader meets them; and
+ *   each drawn line read from the left, the quote's words in brackets
+ */
+async function quotedAsWritten(page, selector, quote) {
+  const WORD = /[^\s!?.,\u2066-\u2069]+|[!?.,]/g;
+  const found = await page.$$eval(selector, function (nodes, source) {
+    const out = { text: '', words: [] };
+    if (!nodes.length) return out;
+    const walker = document.createTreeWalker(nodes[0], NodeFilter.SHOW_TEXT);
+    const pattern = new RegExp(source, 'g');
+    let text;
+    while ((text = walker.nextNode())) {
+      if (text.parentNode && text.parentNode.closest && text.parentNode.closest('.sr-only')) continue;
+      let match;
+      pattern.lastIndex = 0;
+      while ((match = pattern.exec(text.data))) {
+        const range = document.createRange();
+        range.setStart(text, match.index);
+        range.setEnd(text, match.index + match[0].length);
+        const box = range.getBoundingClientRect();
+        out.words.push({
+          word: match[0],
+          at: (out.text + text.data.slice(0, match.index)).replace(/[\u2066-\u2069]/g, '').length,
+          middle: (box.top + box.bottom) / 2,
+          left: box.left,
+          drawn: box.width > 0 && box.height > 0
+        });
+      }
+      out.text += text.data;
+    }
+    out.text = out.text.replace(/[\u2066-\u2069]/g, '');
+    return out;
+  }, WORD.source);
+  const start = found.text.indexOf(quote);
+  const end = start + String(quote).length;
+  const words = found.words;
+  words.forEach(function (word) { word.quoted = start !== -1 && word.at >= start && word.at < end; });
+  const mine = words.filter(function (word) { return word.quoted; });
+  const fromTheRight = /^[^A-Za-z֐-׿]*[֐-׿]/.test(quote);
+  let ok = start !== -1 && mine.length > 0 && words.every(function (word) { return word.drawn; }) &&
+    mine.map(function (word) { return word.word; }).join(' ') === (String(quote).match(WORD) || []).join(' ');
+  // Its lines, top to bottom, as drawnAsWritten groups them.
+  const lines = [];
+  words.forEach(function (word) {
+    let line = lines.filter(function (l) { return Math.abs(l.middle - word.middle) < 5; })[0];
+    if (!line) {
+      line = { middle: word.middle, words: [] };
+      lines.push(line);
+    }
+    line.words.push(word);
+  });
+  lines.sort(function (a, b) { return a.middle - b.middle; });
+  const shown = lines.map(function (line) {
+    const quoted = line.words.filter(function (word) { return word.quoted; });
+    const expected = line.words.filter(function (word) { return !word.quoted && word.at < start; })
+      .concat(fromTheRight ? quoted.slice().reverse() : quoted)
+      .concat(line.words.filter(function (word) { return !word.quoted && word.at >= end; }));
+    const drawn = line.words.slice().sort(function (a, b) { return a.left - b.left; });
+    if (drawn.map(function (word) { return word.word; }).join(' ') !== expected.map(function (word) { return word.word; }).join(' ')) {
+      ok = false;
+    }
+    return drawn.map(function (word) { return word.quoted ? '[' + word.word + ']' : word.word; }).join(' ');
+  });
+  const read = mine.slice().sort(function (a, b) { return fromTheRight ? b.left - a.left : a.left - b.left; })
+    .map(function (word) { return word.word; }).join(' ');
+  return { ok: ok, read: read, lines: shown };
+}
+
 module.exports = {
   PUBLIC_DIR: PUBLIC_DIR,
   INSTALL_HINT: INSTALL_HINT,
@@ -796,5 +947,8 @@ module.exports = {
   pressDeckKey: pressDeckKey,
   closeBurst: closeBurst,
   clickModalAction: clickModalAction,
-  drawnAsWritten: drawnAsWritten
+  pressRun: pressRun,
+  waitOutRun: waitOutRun,
+  drawnAsWritten: drawnAsWritten,
+  quotedAsWritten: quotedAsWritten
 };
