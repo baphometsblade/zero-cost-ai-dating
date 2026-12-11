@@ -1356,15 +1356,26 @@
   // The refusals that can mean the account itself has gone, which Firebase
   // is asked about before the page says anything (see onDeleteAccount).
   // Measured against the emulators, with the account's sign-in deleted while
-  // this prompt was open, as another device deletes it: the right password
-  // was refused auth/user-mismatch, since Firebase answers a password checked
-  // for a deleted account auth/user-not-found and its reauthentication turns
-  // that into the answer to another account's password, and the page said
-  // "That is not the account signed in here, so nothing was deleted." and
-  // stayed on Settings, signed in. The other three are the answers auth.js
-  // reads as an account that has gone. Gone, or disabled, the account is
-  // taken to the sign-in page, which says which (leaveIfGone in auth.js).
-  const ACCOUNT_GONE_ANSWERS = ['auth/user-mismatch', 'auth/user-not-found', 'auth/user-disabled', 'auth/user-token-expired'];
+  // this prompt was open, as another device deletes it. With email
+  // enumeration protection off, as the Auth emulator runs and as projects
+  // made before 15 September 2023 run unless it was turned on: the right
+  // password was refused auth/user-mismatch, since Firebase answers a
+  // password checked for a deleted account EMAIL_NOT_FOUND, which the SDK
+  // reports as auth/user-not-found and its reauthentication turns into the
+  // answer to another account's password, and the page said "That is not the
+  // account signed in here, so nothing was deleted." and stayed on Settings,
+  // signed in. With protection on, as projects made since then run and as
+  // docs/DEPLOY.md recommends, Firebase answers that password
+  // INVALID_LOGIN_CREDENTIALS, as it answers a wrong one, which SDK 10.12.2
+  // reports as auth/invalid-credential, and the page said "That password is
+  // not right, so nothing was deleted. Try again." and stayed on Settings,
+  // signed in, saying it again at every press of Delete with the right
+  // password. Asked about, a wrong password costs one round trip more
+  // (accounts:lookup) before it is said. The other three are the answers
+  // auth.js reads as an account that has gone. Gone, or disabled, the
+  // account is taken to the sign-in page, which says which (leaveIfGone in
+  // auth.js).
+  const ACCOUNT_GONE_ANSWERS = ['auth/user-mismatch', 'auth/invalid-credential', 'auth/user-not-found', 'auth/user-disabled', 'auth/user-token-expired'];
 
   /**
    * Ask who is there, and reauthenticate the Firebase session with the
@@ -1717,16 +1728,20 @@
       busy(dom.deleteButton, false);
       if (refused) {
         // auth/user-mismatch answers another Google account chosen in the
-        // popup, and a password checked for an account deleted elsewhere
-        // too (see ACCOUNT_GONE_ANSWERS): only the question above tells the
-        // two apart, and when it did not reach Firebase ('unknown') neither
-        // is known. Measured against the emulators at 390x844 before this
-        // was told apart, with the account's sign-in deleted through the
-        // emulator while the prompt was open and accounts:lookup failing as
-        // a dropped connection fails: the right password was answered "That
-        // is not the account signed in here, so nothing was deleted.", false
-        // for the account the person had signed in as.
-        const said = refused === 'auth/user-mismatch' && asked === 'unknown'
+        // popup, and auth/invalid-credential a wrong password; each also
+        // answers a password checked for an account deleted elsewhere, the
+        // first with email enumeration protection off and the second with it
+        // on (see ACCOUNT_GONE_ANSWERS). Only the question above tells them
+        // apart, and when it did not reach Firebase ('unknown') neither is
+        // known. Measured against the emulators at 390x844, with the
+        // account's sign-in deleted through the emulator while the prompt
+        // was open and accounts:lookup failing as a dropped connection
+        // fails, before each was told apart here: the right password was
+        // answered "That is not the account signed in here, so nothing was
+        // deleted." with protection off, and "That password is not right, so
+        // nothing was deleted. Try again." with it on, false both times for
+        // the account the person had signed in as.
+        const said = (refused === 'auth/user-mismatch' || refused === 'auth/invalid-credential') && asked === 'unknown'
           ? NOT_CONFIRMED.unknown
           : (NOT_CONFIRMED[refused] || NOT_CONFIRMED.unknown);
         // Said in the box's error line, with the box itself left unmarked:

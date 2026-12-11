@@ -2919,7 +2919,11 @@ module.exports = {
       // which was false twice over: it was that account, and the other device
       // had deleted it. A session of its own, with an account of its own,
       // whose sign-in is deleted through the emulator while the prompt is
-      // open.
+      // open. The Auth emulator runs with email enumeration protection off,
+      // as the reset check above has it, so this, and every deletion here up
+      // to the sessions that switch it on (below the could-not-confirm one),
+      // holds for a project with it off; with it on, Firebase answers that
+      // password as it answers a wrong one.
       //
       // The sentence is read on the sign-in page the person lands on, once it
       // has settled, not on Settings as it goes. Settings used to say it
@@ -3427,6 +3431,7 @@ module.exports = {
           quitOut.signedOut + '; kept ' + (quitOut.kept.join(' ') || 'nothing') + '; ' + quitRefused.length + ' refusal(s), ' +
           (quitting.errors.slice(0, 2).join(' | ') || 'nothing else'));
 
+      // With email enumeration protection off, as the Auth emulator runs it,
       // Firebase answers a password checked for an account deleted elsewhere
       // auth/user-mismatch, as it answers another Google account chosen in
       // the popup, and only the lookup that asks after the account
@@ -3515,6 +3520,224 @@ module.exports = {
           unsureOut.at + ', signed in ' + unsureOut.signedIn + '; kept ' + (unsureOut.kept.join(' ') || 'nothing') +
           '; again: sign-in page says ' + JSON.stringify(unsureOut.signIn.text.slice(0, 30)) + '; ' + unsureRefused.length +
           ' refusal(s), ' + (unsuring.errors.slice(0, 2).join(' | ') || 'nothing else'));
+
+      /* ---- the same, on a project with email enumeration protection on ---- */
+
+      // Every deletion above runs with email enumeration protection off, as
+      // the Auth emulator runs it and as projects made before 15 September
+      // 2023 run. Projects made since run with it on, and docs/DEPLOY.md
+      // recommends turning it on. Firebase then answers a password checked
+      // for an account that has gone INVALID_LOGIN_CREDENTIALS, as it answers
+      // a wrong password, and SDK 10.12.2 reports that as
+      // auth/invalid-credential, not auth/user-mismatch. Measured against the
+      // emulators at 390x844 with protection on, before Settings asked
+      // Firebase about that answer: the right password given for an account
+      // deleted on another device while the prompt was open was answered
+      // "That password is not right, so nothing was deleted. Try again.",
+      // with no lookup made, and the page stayed on Settings, signed in, and
+      // said the same when Delete my account was pressed again with the right
+      // password. Two sessions of their own, each with an account of its own,
+      // with protection switched on through the emulator's config and off
+      // again after them whatever happens. In the first the account is
+      // deleted while the prompt is open, as above. In the second a wrong
+      // password is given for the account while it is still there, which
+      // must still be told it was not right; then the account is deleted
+      // while the prompt is open again, and the lookup that asks after it
+      // fails as a dropped connection fails, as in the session above. What
+      // Firebase answered each Auth request is read off the network, so that
+      // a config the emulator did not take cannot pass for one it did.
+      const privacy = function (on) {
+        return emulator(AUTH, 'PATCH', '/emulator/v1/projects/' + PROJECT + '/config',
+          { emailPrivacyConfig: { enableImprovedEmailPrivacy: on } });
+      };
+      // Each Auth request a tab makes from now on, as its method, its status
+      // and, for a refusal, the message Firebase gave, once that is read.
+      const authAnswers = function (tab) {
+        const prefix = '/identitytoolkit.googleapis.com/v1/';
+        const answers = [];
+        tab.on('response', function (response) {
+          const at = response.url().indexOf(prefix);
+          if (at === -1) return;
+          const entry = { said: response.url().slice(at + prefix.length).split('?')[0] + ' ' + response.status(), read: null };
+          answers.push(entry);
+          if (response.status() === 200) return;
+          entry.read = response.text().then(function (body) {
+            const message = /"message"\s*:\s*"([^"]+)"/.exec(body);
+            if (message) entry.said += ' ' + message[1];
+          }).catch(function () { /* its page had gone */ });
+        });
+        return {
+          from: function () { return answers.length; },
+          since: async function (from) {
+            const these = answers.slice(from);
+            await Promise.all(these.map(function (entry) { return entry.read; }));
+            return these.map(function (entry) { return entry.said; });
+          }
+        };
+      };
+      const shutEmail = 'e2e-shut-' + Date.now() + '@example.com';
+      const shutMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: shutEmail, password: password, returnSecureToken: true });
+      const shutWho = { uid: shutMade.body && shutMade.body.localId, name: 'Pia Private', age: 35, gender: 'woman' };
+      await seedFootprint({ users: ['users/' + shutWho.uid, Object.assign(userDoc(shutWho), { email: shutEmail })] });
+      const keptEmail = 'e2e-kept-' + Date.now() + '@example.com';
+      const keptMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: keptEmail, password: password, returnSecureToken: true });
+      const keptWho = { uid: keptMade.body && keptMade.body.localId, name: 'Hal Hidden', age: 39, gender: 'man' };
+      const keptFootprint = { users: ['users/' + keptWho.uid, Object.assign(userDoc(keptWho), { email: keptEmail })] };
+      await seedFootprint(keptFootprint);
+      const shutOut = {
+        on: null, opened: false, removed: 0, answers: [], at: '', said: [], leaving: 0, as: { signedIn: null, firebase: null },
+        signIn: { text: '', drawn: false, at: '' }, errors: []
+      };
+      const keptOut = {
+        opened: false, wrong: nothingSaid, wrongAnswers: [], wrongKept: [], reopened: false, removed: 0, cut: 0,
+        unsure: nothingSaid, unsureAnswers: [], at: '', signedIn: null, kept: [], errors: []
+      };
+      try {
+        const switched = await privacy(true);
+        shutOut.on = !!(switched.body && switched.body.emailPrivacyConfig &&
+          switched.body.emailPrivacyConfig.enableImprovedEmailPrivacy === true);
+        const shutting = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+          { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+        const sp = shutting.page;
+        const shutAsked = authAnswers(sp);
+        try {
+          await sp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+          await sp.waitForSelector('#auth-form');
+          await sp.fill('#input-email', shutEmail);
+          await sp.fill('#input-password', password);
+          await sp.click('#submit-btn');
+          await sp.waitForURL(h.pageUrl('settings'));
+          await settingsReady(sp);
+          await watchLeaving(sp);
+          await sp.fill('#delete-confirm', 'DELETE');
+          await sp.click('#delete-account');
+          shutOut.opened = await promptOpen(sp);
+          shutOut.removed = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:delete',
+            { localId: shutWho.uid })).status;
+          const from = shutAsked.from();
+          if (shutOut.opened) {
+            await sp.fill('.modal-backdrop input[type="password"]', password);
+            await h.clickModalAction(sp, 'Continue');
+          }
+          // Bounded: a page that stays signed in never goes.
+          await sp.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+          shutOut.signIn = await signInPageSays(sp);
+          shutOut.at = sp.url();
+          shutOut.answers = await shutAsked.since(from);
+          const left = await leavingOf(sp);
+          shutOut.said = left.said;
+          shutOut.leaving = left.leaving;
+          shutOut.as = await sp.evaluate(function () {
+            return window.ZC.auth.ready.then(function () {
+              const fb = window.ZC.firebase && window.ZC.firebase.auth;
+              return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
+            });
+          }).catch(function () { return { signedIn: null, firebase: null }; });
+        } finally {
+          await shutting.context.close();
+        }
+        // Firebase refuses the password for the deleted account, and then the
+        // lookup that asks after it, as with protection off.
+        shutOut.refused = drain(shutting.errors, 'accounts:signInWithPassword', 400)
+          .concat(drain(shutting.errors, 'accounts:lookup', 400)).length;
+        shutOut.errors = shutting.errors.slice();
+
+        const keeping = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+          { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+        const kp = keeping.page;
+        const keptAsked = authAnswers(kp);
+        // The lookup, failed as a dropped connection fails it, and counted.
+        const cutKeptLookup = function (route) {
+          keptOut.cut += 1;
+          return route.abort('internetdisconnected');
+        };
+        try {
+          await kp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+          await kp.waitForSelector('#auth-form');
+          await kp.fill('#input-email', keptEmail);
+          await kp.fill('#input-password', password);
+          await kp.click('#submit-btn');
+          await kp.waitForURL(h.pageUrl('settings'));
+          await settingsReady(kp);
+          await kp.fill('#delete-confirm', 'DELETE');
+          await kp.click('#delete-account');
+          keptOut.opened = await promptOpen(kp);
+          let from = keptAsked.from();
+          if (keptOut.opened) {
+            await kp.fill('.modal-backdrop input[type="password"]', 'not-the-password');
+            await h.clickModalAction(kp, 'Continue');
+            keptOut.wrong = await deleteSaid(kp);
+          }
+          keptOut.wrongAnswers = await keptAsked.since(from);
+          keptOut.wrongKept = await storedOf(keptFootprint, keptWho.uid);
+          // Asked again, and the account deleted on another device while the
+          // prompt is open, with the lookup that asks after it cut.
+          await h.waitOutRun(kp);
+          if (keptOut.wrong.button === 'Delete my account') {
+            await kp.click('#delete-account');
+            keptOut.reopened = await promptOpen(kp);
+          }
+          keptOut.removed = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:delete',
+            { localId: keptWho.uid })).status;
+          // The browser logs the failed lookup as a failed resource: tolerated
+          // by its words alone, and only while the lookup fails.
+          keeping.expectConsoleError(/net::ERR_INTERNET_DISCONNECTED/);
+          await kp.route('**/accounts:lookup*', cutKeptLookup);
+          from = keptAsked.from();
+          if (keptOut.reopened) {
+            await kp.fill('.modal-backdrop input[type="password"]', password);
+            await h.clickModalAction(kp, 'Continue');
+            keptOut.unsure = await deleteSaid(kp);
+          }
+          await kp.unroute('**/accounts:lookup*', cutKeptLookup);
+          keeping.expectConsoleError(null);
+          keptOut.unsureAnswers = await keptAsked.since(from);
+          keptOut.at = kp.url().replace(base, '');
+          keptOut.signedIn = await kp.evaluate(function () { return !!window.ZC.firebase.auth.currentUser; })
+            .catch(function () { return null; });
+          keptOut.kept = await storedOf(keptFootprint, keptWho.uid);
+        } finally {
+          await keeping.context.close();
+        }
+        // Firebase refuses both passwords; the lookup that reaches it answers.
+        keptOut.refused = drain(keeping.errors, 'accounts:signInWithPassword', 400).length;
+        keptOut.errors = keeping.errors.slice();
+      } finally {
+        await privacy(false);
+      }
+      t.check('with email enumeration protection on, as projects made since 15 September 2023 have it, a password given for an account deleted on another device while the prompt was open still sends the page to the sign-in page, signed out, which says, once it has settled, that the account no longer exists',
+        shutOut.on === true && shutOut.opened && shutOut.removed === 200 &&
+          JSON.stringify(shutOut.answers) === '["accounts:signInWithPassword 400 INVALID_LOGIN_CREDENTIALS","accounts:lookup 400 USER_NOT_FOUND"]' &&
+          shutOut.signIn.text === 'This account no longer exists.' && shutOut.signIn.drawn &&
+          shutOut.said.length === 0 && shutOut.leaving === 1 &&
+          h.pageUrl('auth').test(shutOut.at) && h.pageUrl('settings').test(new URL(shutOut.at).searchParams.get('next') || '') &&
+          shutOut.as.signedIn === false && shutOut.as.firebase === false &&
+          shutOut.refused === 2 && shutOut.errors.length === 0,
+        (shutOut.on ? '' : 'protection not switched on; ') + 'answered ' + JSON.stringify(shutOut.answers).slice(0, 70) +
+          '; sign-in page says ' + JSON.stringify(shutOut.signIn.text.slice(0, 30)) + (shutOut.signIn.drawn ? '' : ' (not drawn)') +
+          '; Settings said ' + JSON.stringify(shutOut.said).slice(0, 60) + ', left ' + shutOut.leaving + 'x; at ' +
+          shutOut.at.replace(base, '') + '; ' + JSON.stringify(shutOut.as) + '; ' + (shutOut.errors.slice(0, 2).join(' | ') || 'nothing else'));
+      t.check('and a wrong password given for an account that is still there is told it was not right, once Firebase has been asked after the account, at one lookup more, and nothing is deleted',
+        keptOut.opened &&
+          keptOut.wrong.error === 'That password is not right, so nothing was deleted. Try again.' &&
+          keptOut.wrong.toasts.indexOf(keptOut.wrong.error) !== -1 && keptOut.wrong.button === 'Delete my account' &&
+          JSON.stringify(keptOut.wrongAnswers) === '["accounts:signInWithPassword 400 INVALID_LOGIN_CREDENTIALS","accounts:lookup 200"]' &&
+          JSON.stringify(keptOut.wrongKept) === '["signIn","users"]',
+        'said ' + JSON.stringify(keptOut.wrong.error.slice(0, 40)) + ', button ' + JSON.stringify(keptOut.wrong.button) +
+          '; answered ' + JSON.stringify(keptOut.wrongAnswers).slice(0, 80) + '; kept ' + (keptOut.wrongKept.join(' ') || 'nothing'));
+      t.check('and one given for an account deleted on another device while the prompt was open, when the lookup that asks after it does not reach Firebase, is told it could not be confirmed, not that the password was wrong, and gets the button back',
+        keptOut.reopened && keptOut.removed === 200 && keptOut.cut === 1 &&
+          keptOut.unsure.error === 'It could not be confirmed that this is you, so nothing was deleted. Try again.' &&
+          keptOut.unsure.toasts.indexOf(keptOut.unsure.error) !== -1 && keptOut.unsure.button === 'Delete my account' &&
+          JSON.stringify(keptOut.unsureAnswers) === '["accounts:signInWithPassword 400 INVALID_LOGIN_CREDENTIALS"]' &&
+          h.pageUrl('settings').test(keptOut.at) && keptOut.signedIn === true && JSON.stringify(keptOut.kept) === '["users"]' &&
+          keptOut.refused === 2 && keptOut.errors.length === 0,
+        (keptOut.reopened ? 'asked' : 'no prompt') + '; lookup cut ' + keptOut.cut + 'x; said ' +
+          JSON.stringify(keptOut.unsure.error.slice(0, 40)) + ', button ' + JSON.stringify(keptOut.unsure.button) + '; at ' +
+          keptOut.at + ', signed in ' + keptOut.signedIn + '; kept ' + (keptOut.kept.join(' ') || 'nothing') + '; ' +
+          keptOut.refused + ' refusal(s), ' + (keptOut.errors.slice(0, 2).join(' | ') || 'nothing else'));
 
       /* ---- a save from another device, after the account was deleted ---- */
 
