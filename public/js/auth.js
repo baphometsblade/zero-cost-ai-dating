@@ -172,6 +172,29 @@
 
   const GENERIC_ERROR = 'Something went wrong. Please try again.';
 
+  /* What the sign-in page says, once, in its status line, of why the page
+     that sent the person there found the account gone, by the word that page
+     put in ?ended= (leaveIfGone). A page whose session has ended is on its
+     way to the sign-in page, and a sentence it writes as it goes is on screen
+     only until that page comes up: 13 to 19 ms, measured, for the two below
+     when Settings wrote them itself (see leaveIfGone). Words travel in the
+     address, not sentences, so a link can bring up only one of these. */
+  const ENDED_TEXT = {
+    'deletion-disabled': 'This account has been disabled, so nothing was deleted.',
+    'deletion-gone': 'This account no longer exists.'
+  };
+
+  /**
+   * The sentence for an ?ended= word, or '' for any other value: a word not
+   * listed, or one every object answers for itself, such as "constructor".
+   * @param {*} word the ?ended= value
+   * @returns {string}
+   */
+  function endedText(word) {
+    const key = String(word || '');
+    return Object.prototype.hasOwnProperty.call(ENDED_TEXT, key) ? ENDED_TEXT[key] : '';
+  }
+
   /**
    * Turn any thrown value into a sentence a person can act on.
    * @param {*} err an Error, a Firebase error or a string
@@ -560,6 +583,45 @@
       }
       return 'gone';
     }
+  }
+
+  /**
+   * Ask what Firebase says of the signed-in account `uid` (accountState), and
+   * when it has gone, take the page to the sign-in page, which says why by
+   * `word` (ENDED_TEXT), where the person can read it.
+   *
+   * A "gone" answer ends the session, and the session's end is what sends a
+   * guarded page to the sign-in page (followSessionChange), so a sentence the
+   * page wrote on hearing the answer was written on a page already leaving.
+   * Measured against the emulators at 390x844, with a deletion prompt in
+   * Settings answered with the right password for an account disabled while
+   * it was open: the page began to leave 284 ms after Continue, the sentence
+   * came 2 ms later, and it was on screen for 13 ms, one frame, before the
+   * page went; at 1280x800 for 19 ms, and for 18 ms with no frame drawn for an
+   * account deleted elsewhere. With the sign-in page's load 1,300 ms slower it
+   * stayed 1,310 ms: exactly as long as that page took to come up, and that
+   * page said nothing. So the session's end is marked as this page's own
+   * while Firebase is asked, as a sign-out made here is, and the page leaves
+   * once it knows what the sign-in page is to say. An account that is still
+   * there, or that Firebase could not answer for, takes the mark off again,
+   * and a change made in another tab while it was up is followed then: the
+   * mark held that one back, and nothing else looks at the session again.
+   * @param {string} uid the signed-in account
+   * @param {string} word a key of ENDED_TEXT; any other leaves saying nothing
+   * @returns {Promise<'live'|'gone'|'unknown'>} what accountState answered
+   */
+  async function leaveIfGone(uid, word) {
+    const marked = endingHere;
+    endingHere = true;
+    const answer = await accountState(uid);
+    if (answer !== 'gone') {
+      endingHere = marked;
+      followSessionChange();
+      return answer;
+    }
+    guardedUid = null;
+    leaveTo(withNext(endedText(word) ? 'auth.html?ended=' + encodeURIComponent(word) : 'auth.html'));
+    return answer;
   }
 
   /**
@@ -1441,6 +1503,19 @@
     },
 
     /**
+     * accountState, and when the account has gone, the sign-in page, which
+     * says why by `word` once it is there; see leaveIfGone. Settings asks it
+     * when a deletion prompt is refused in a way that can mean the account
+     * has gone, or been disabled.
+     * @param {string} uid the signed-in account
+     * @param {string} word what the sign-in page is to say (ENDED_TEXT)
+     * @returns {Promise<'live'|'gone'|'unknown'>}
+     */
+    leaveIfGone: function (uid, word) {
+      return leaveIfGone(uid, word);
+    },
+
+    /**
      * Guard a page that only makes sense signed out (the auth page itself).
      * A visitor allowed to stay is sent to the same place later, if somebody
      * signs in somewhere else while the page is open (followSessionChange).
@@ -1963,6 +2038,9 @@
         } else {
           params.delete('mode');
         }
+        // Said once, as the page is first drawn (see the first paint below),
+        // and not again on a reload or from a link copied off the address.
+        params.delete('ended');
         const query = params.toString();
         window.history.replaceState(null, '', window.location.pathname + (query ? '?' + query : ''));
       } catch (err) {
@@ -2244,11 +2322,22 @@
     }
     toggle(dom.configBlock, savedConfig);
 
+    // Why the page that sent the person here found the account gone, when it
+    // says (leaveIfGone). Read before the view is drawn, which takes the word
+    // out of the address (syncUrl), and said after, since drawing the view
+    // empties the status line. Firebase mode only: no page sends anyone here
+    // with one in demo mode. Said after the first paint, it moves the form
+    // down. Measured against the emulators, whose sessions also show the
+    // saved-config notice above after the first paint: the page's one layout
+    // shift, 0.189 without a sentence, was 0.227 and 0.241 with the two at
+    // 390x844, and 0.044 against 0.054 and 0.057 at 1280x800.
+    const ended = MODE === 'firebase' ? endedText(readQuery('ended')) : '';
     const requested = String(readQuery('mode') || '').toLowerCase();
     setView(requested === 'signup' || requested === 'register' ? 'signup' : 'signin', false);
     // auth-boot.js laid the sign-up form out before the first paint; the view
     // is this script's from here, and a stale mark would overrule the tabs.
     document.documentElement.removeAttribute('data-auth-view');
+    if (ended) showAlert(ended, 'warn');
 
     // Signed-in visitors have no business on this page.
     ZC.auth.requireGuest().catch(function (err) {

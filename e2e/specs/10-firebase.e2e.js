@@ -2878,8 +2878,33 @@ module.exports = {
       // which was false twice over: it was that account, and the other device
       // had deleted it. A session of its own, with an account of its own,
       // whose sign-in is deleted through the emulator while the prompt is
-      // open. What the page says is kept in sessionStorage as it says it,
-      // since the page then goes.
+      // open.
+      //
+      // The sentence is read on the sign-in page the person lands on, once it
+      // has settled, not on Settings as it goes. Settings used to say it
+      // itself, after the session's end had begun to take the page to the
+      // sign-in page, and this check read it from an observer that copied each
+      // line into sessionStorage as it was written, which never asked whether
+      // anyone could have read it. Measured against the emulators at 390x844:
+      // it was written 2 ms after the page began to leave and was on screen
+      // for 13 ms, one frame, and the sign-in page said nothing; at 1280x800
+      // for 18 ms with no frame drawn. That observer is kept for what
+      // Settings must never say, however briefly, and a listener beside it
+      // counts how often the page says it is leaving (`zc:leaving`): once,
+      // straight for the sign-in page that says why.
+      const signInPageSays = async function (tab) {
+        await tab.waitForSelector('[data-auth-page][data-view]', { timeout: 10000 }).catch(function () { /* read below */ });
+        await tab.waitForTimeout(1000);
+        return tab.evaluate(function () {
+          const line = document.getElementById('auth-alert');
+          const box = line ? line.getBoundingClientRect() : null;
+          return {
+            text: line ? line.textContent.trim() : '',
+            drawn: !!line && !line.classList.contains('hidden') && !!box && box.width > 0 && box.height > 0,
+            at: location.pathname + location.search
+          };
+        }).catch(function () { return { text: '', drawn: false, at: '' }; });
+      };
       const vanishEmail = 'e2e-vanish-' + Date.now() + '@example.com';
       const vanishMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
         { email: vanishEmail, password: password, returnSecureToken: true });
@@ -2888,7 +2913,10 @@ module.exports = {
       const vanishing = await h.openSession(ctx.session.context.browser(), ctx.viewport,
         { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
       const vp = vanishing.page;
-      const vanishOut = { opened: false, removed: 0, at: '', said: [], as: { signedIn: null, firebase: null } };
+      const vanishOut = {
+        opened: false, removed: 0, at: '', said: [], leaving: 0, as: { signedIn: null, firebase: null },
+        signIn: { text: '', drawn: false, at: '' }
+      };
       try {
         await vp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
         await vp.waitForSelector('#auth-form');
@@ -2898,9 +2926,13 @@ module.exports = {
         await vp.waitForURL(h.pageUrl('settings'));
         await settingsReady(vp);
         // Every line the delete section and the toasts say, once each, in
-        // the order said.
+        // the order said, and each time the page says it is leaving.
         await vp.evaluate(function () {
           sessionStorage.setItem('e2e-said', '[]');
+          sessionStorage.setItem('e2e-leaving', '0');
+          window.addEventListener('zc:leaving', function () {
+            sessionStorage.setItem('e2e-leaving', String(Number(sessionStorage.getItem('e2e-leaving')) + 1));
+          });
           new MutationObserver(function () {
             const said = JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
             const lines = Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
@@ -2923,10 +2955,14 @@ module.exports = {
         }
         // Bounded: a page that stays signed in never goes.
         await vp.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        vanishOut.signIn = await signInPageSays(vp);
         vanishOut.at = vp.url();
         vanishOut.said = await vp.evaluate(function () {
           return JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
         }).catch(function () { return []; });
+        vanishOut.leaving = await vp.evaluate(function () {
+          return Number(sessionStorage.getItem('e2e-leaving'));
+        }).catch(function () { return 0; });
         vanishOut.as = await vp.evaluate(function () {
           return window.ZC.auth.ready.then(function () {
             const fb = window.ZC.firebase && window.ZC.firebase.auth;
@@ -2941,15 +2977,17 @@ module.exports = {
       // failed resource; nothing else may be logged.
       const vanishRefused = drain(vanishing.errors, 'accounts:signInWithPassword', 400)
         .concat(drain(vanishing.errors, 'accounts:lookup', 400));
-      t.check('a password given for an account deleted on another device while the prompt was open is told the account no longer exists, and the page goes to the sign-in page, signed out',
-        vanishOut.opened && vanishOut.removed === 200 && vanishOut.said.indexOf('This account no longer exists.') !== -1 &&
-          vanishOut.said.indexOf('That is not the account signed in here, so nothing was deleted.') === -1 &&
+      t.check('a password given for an account deleted on another device while the prompt was open sends the page to the sign-in page, signed out, which says, once it has settled, that the account no longer exists',
+        vanishOut.opened && vanishOut.removed === 200 &&
+          vanishOut.signIn.text === 'This account no longer exists.' && vanishOut.signIn.drawn &&
+          vanishOut.said.indexOf('That is not the account signed in here, so nothing was deleted.') === -1 && vanishOut.leaving === 1 &&
           h.pageUrl('auth').test(vanishOut.at) && h.pageUrl('settings').test(new URL(vanishOut.at).searchParams.get('next') || '') &&
+          !new URL(vanishOut.at).searchParams.has('ended') &&
           vanishOut.as.signedIn === false && vanishOut.as.firebase === false &&
           vanishRefused.length === 2 && vanishing.errors.length === 0,
-        'said ' + JSON.stringify(vanishOut.said.map(function (line) { return line.slice(0, 30); })) + '; at ' +
-          vanishOut.at.replace(base, '') + '; ' + JSON.stringify(vanishOut.as) + '; ' + vanishRefused.length + ' refusal(s), ' +
-          vanishing.errors.length + ' other');
+        'sign-in page says ' + JSON.stringify(vanishOut.signIn.text.slice(0, 30)) + (vanishOut.signIn.drawn ? '' : ' (not drawn)') +
+          '; Settings said ' + vanishOut.said.length + ', left ' + vanishOut.leaving + 'x; at ' + vanishOut.at.replace(base, '') + '; ' +
+          JSON.stringify(vanishOut.as) + '; ' + vanishRefused.length + ' refusal(s), ' + vanishing.errors.length + ' other');
 
       // A disabled account has not gone: its sign-in and its documents are
       // still stored, and Firebase will not serve it. Measured against the
@@ -2961,7 +2999,10 @@ module.exports = {
       // disabled, and its session still ends, as for an account that has
       // gone. A session of its own, with an account of its own holding its
       // account document, disabled through the emulator while the prompt is
-      // open; what the page says is kept as it says it, as above.
+      // open. The sentence is read on the sign-in page once it has settled,
+      // as above: Settings used to write it 2 ms after the page began to
+      // leave, and it was on screen for 13 ms, one frame, at 390x844. The
+      // sign-in page says it once: loaded again, it says nothing.
       const disabledEmail = 'e2e-disabled-' + Date.now() + '@example.com';
       const disabledMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
         { email: disabledEmail, password: password, returnSecureToken: true });
@@ -2971,7 +3012,10 @@ module.exports = {
       const disabling = await h.openSession(ctx.session.context.browser(), ctx.viewport,
         { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
       const dp = disabling.page;
-      const disabledOut = { opened: false, disabled: 0, at: '', said: [], as: { signedIn: null, firebase: null }, kept: [] };
+      const disabledOut = {
+        opened: false, disabled: 0, at: '', said: [], leaving: 0, as: { signedIn: null, firebase: null }, kept: [],
+        signIn: { text: '', drawn: false, at: '' }, reloaded: { text: '', drawn: false, at: '' }
+      };
       try {
         await dp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
         await dp.waitForSelector('#auth-form');
@@ -2982,6 +3026,10 @@ module.exports = {
         await settingsReady(dp);
         await dp.evaluate(function () {
           sessionStorage.setItem('e2e-said', '[]');
+          sessionStorage.setItem('e2e-leaving', '0');
+          window.addEventListener('zc:leaving', function () {
+            sessionStorage.setItem('e2e-leaving', String(Number(sessionStorage.getItem('e2e-leaving')) + 1));
+          });
           new MutationObserver(function () {
             const said = JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
             const lines = Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
@@ -3004,16 +3052,24 @@ module.exports = {
         }
         // Bounded: a page that stays signed in never goes.
         await dp.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        disabledOut.signIn = await signInPageSays(dp);
         disabledOut.at = dp.url();
         disabledOut.said = await dp.evaluate(function () {
           return JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
         }).catch(function () { return []; });
+        disabledOut.leaving = await dp.evaluate(function () {
+          return Number(sessionStorage.getItem('e2e-leaving'));
+        }).catch(function () { return 0; });
         disabledOut.as = await dp.evaluate(function () {
           return window.ZC.auth.ready.then(function () {
             const fb = window.ZC.firebase && window.ZC.firebase.auth;
             return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
           });
         }).catch(function () { return { signedIn: null, firebase: null }; });
+        if (h.pageUrl('auth').test(dp.url())) {
+          await dp.reload({ waitUntil: 'domcontentloaded' });
+          disabledOut.reloaded = await signInPageSays(dp);
+        }
       } finally {
         await disabling.context.close();
       }
@@ -3022,16 +3078,20 @@ module.exports = {
       // lookup that asks after it, as for the deleted one above.
       const disabledRefused = drain(disabling.errors, 'accounts:signInWithPassword', 400)
         .concat(drain(disabling.errors, 'accounts:lookup', 400));
-      t.check('and one given for an account disabled while the prompt was open is told the account has been disabled, nothing of it is deleted, and the page goes to the sign-in page, signed out',
+      t.check('and one given for an account disabled while the prompt was open deletes nothing of it and sends the page to the sign-in page, signed out, which says, once it has settled, that the account has been disabled, and says nothing loaded again',
         disabledOut.opened && disabledOut.disabled === 200 &&
-          disabledOut.said.indexOf('This account has been disabled, so nothing was deleted.') !== -1 &&
-          disabledOut.said.indexOf('This account no longer exists.') === -1 && disabledOut.kept.length === 2 &&
+          disabledOut.signIn.text === 'This account has been disabled, so nothing was deleted.' && disabledOut.signIn.drawn &&
+          disabledOut.reloaded.text === '' && !disabledOut.reloaded.drawn && h.pageUrl('auth').test(disabledOut.reloaded.at) &&
+          disabledOut.said.indexOf('This account no longer exists.') === -1 && disabledOut.leaving === 1 && disabledOut.kept.length === 2 &&
           h.pageUrl('auth').test(disabledOut.at) && h.pageUrl('settings').test(new URL(disabledOut.at).searchParams.get('next') || '') &&
+          !new URL(disabledOut.at).searchParams.has('ended') &&
           disabledOut.as.signedIn === false && disabledOut.as.firebase === false &&
           disabledRefused.length === 2 && disabling.errors.length === 0,
-        'said ' + JSON.stringify(disabledOut.said.map(function (line) { return line.slice(0, 30); })) + '; kept ' +
-          (disabledOut.kept.join(' ') || 'nothing') + '; at ' + disabledOut.at.replace(base, '') + '; ' +
-          JSON.stringify(disabledOut.as) + '; ' + disabledRefused.length + ' refusal(s), ' + disabling.errors.length + ' other');
+        'sign-in page says ' + JSON.stringify(disabledOut.signIn.text.slice(0, 30)) + (disabledOut.signIn.drawn ? '' : ' (not drawn)') +
+          ', reloaded ' + JSON.stringify(disabledOut.reloaded.text.slice(0, 20)) + '; Settings said ' + disabledOut.said.length +
+          ', left ' + disabledOut.leaving + 'x; kept ' + (disabledOut.kept.join(' ') || 'nothing') + '; at ' +
+          disabledOut.at.replace(base, '') + '; ' + JSON.stringify(disabledOut.as) + '; ' + disabledRefused.length + ' refusal(s), ' +
+          disabling.errors.length + ' other');
 
       /* ---- a save from another device, after the account was deleted ---- */
 

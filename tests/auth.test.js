@@ -2277,6 +2277,101 @@ test('accountState, the question the store asks before a save, ends the session 
   }
 });
 
+// Settings asks the same question when a deletion prompt is refused in a way
+// that can mean the account has gone, and the person has to be told what
+// happened to it. Said by Settings on hearing "gone", the sentence was
+// written on a page already on its way to the sign-in page, since the
+// session's end is what sends a guarded page there, and it was on screen for
+// 13 to 19 ms (see leaveIfGone). leaveIfGone holds the guard back while it
+// asks, and leaves once, for a sign-in page told by a word what to say.
+test('leaveIfGone takes a page whose account has gone to the sign-in page once, carrying the word that page says why by', async function () {
+  await resetWorld();
+  const gone = { now: false };
+  try {
+    const booted = await quiet(function () {
+      return bootFirebaseSession({ uid: 'fb-xia', email: 'xia@example.com', displayName: 'Xia' }, gone);
+    });
+    locationShim.pathname = '/settings.html';
+    locationShim.replaced.length = 0;
+    const doc = await booted.auth.requireAuth();
+    assert.equal(doc && doc.uid, 'fb-xia', 'the page is open as the account');
+    assert.equal(await booted.auth.leaveIfGone('fb-xia', 'deletion-disabled'), 'live', 'asked while the account exists');
+    await tick();
+    assert.equal(booted.auth.current && booted.auth.current.uid, 'fb-xia', 'and the session is left as it is');
+    assert.deepEqual(locationShim.replaced, [], 'and the page stays');
+
+    // Disabled, or deleted, on another device: Firebase ends the session as it
+    // answers (the reload signs it out first, as the SDK does), and the guard
+    // would follow that at once, for a sign-in page with nothing to say.
+    gone.now = true;
+    assert.equal(await quiet(function () { return booted.auth.leaveIfGone('fb-xia', 'deletion-disabled'); }), 'gone');
+    await tick();
+    assert.equal(booted.auth.current, null, 'the session is over');
+    assert.deepEqual(locationShim.replaced, ['auth.html?ended=deletion-disabled&next=%2Fsettings.html'],
+      'and the page leaves once, for a sign-in page told what to say');
+  } finally {
+    delete window.ZC.firebase;
+  }
+});
+
+test('leaveIfGone carries only a word the sign-in page has a sentence for', async function () {
+  for (const word of ['deletion-gone', 'constructor', 'something-else', '']) {
+    await resetWorld();
+    const gone = { now: false };
+    try {
+      const booted = await quiet(function () {
+        return bootFirebaseSession({ uid: 'fb-xia', email: 'xia@example.com', displayName: 'Xia' }, gone);
+      });
+      locationShim.pathname = '/settings.html';
+      locationShim.replaced.length = 0;
+      const doc = await booted.auth.requireAuth();
+      assert.equal(doc && doc.uid, 'fb-xia', 'the page is open as the account');
+      gone.now = true;
+      assert.equal(await quiet(function () { return booted.auth.leaveIfGone('fb-xia', word); }), 'gone');
+      await tick();
+      assert.deepEqual(locationShim.replaced,
+        [word === 'deletion-gone' ? 'auth.html?ended=deletion-gone&next=%2Fsettings.html' : 'auth.html?next=%2Fsettings.html'],
+        'for ' + JSON.stringify(word));
+    } finally {
+      delete window.ZC.firebase;
+    }
+  }
+});
+
+// The guard is held back while the question is out, and a session change
+// made in another tab meanwhile is held back with it. When the answer is that
+// the account is still there, nothing else would look at the session again.
+test('when the account is still there, leaveIfGone follows a sign-out made in another tab while it asked', async function () {
+  await resetWorld();
+  try {
+    const booted = await quiet(function () {
+      return bootFirebaseSession({ uid: 'fb-xia', email: 'xia@example.com', displayName: 'Xia' }, { now: false });
+    });
+    locationShim.pathname = '/settings.html';
+    locationShim.replaced.length = 0;
+    const doc = await booted.auth.requireAuth();
+    assert.equal(doc && doc.uid, 'fb-xia', 'the page is open as the account');
+    let release = null;
+    const held = new Promise(function (resolve) { release = resolve; });
+    const account = booted.handle.currentUser;
+    account.reload = async function () { await held; };
+    const asked = booted.auth.leaveIfGone('fb-xia', 'deletion-gone');
+    await tick();
+    // Signed out in another tab while Firebase is being asked.
+    booted.handle.currentUser = null;
+    authStateChanged(null);
+    await tick();
+    assert.deepEqual(locationShim.replaced, [], 'held back while the question is out');
+    release();
+    assert.equal(await asked, 'live', 'the account is still there');
+    await tick();
+    assert.deepEqual(locationShim.replaced, ['auth.html?next=%2Fsettings.html'],
+      'and the sign-out made meanwhile sends the page to the sign-in page, with nothing to say');
+  } finally {
+    delete window.ZC.firebase;
+  }
+});
+
 // While a sign-up is out, auth.js holds the typed email and name for the
 // adoption that races it (onAuthStateChanged reports the new account before
 // updateProfile has run). It applied them to whatever account was reported

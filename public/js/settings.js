@@ -1311,12 +1311,12 @@
 
   // What the page says when the person was not confirmed before a deletion,
   // by the reason reauthenticateForDeletion gives. Nothing has been deleted
-  // then, and each one says so, but for an account that has gone, whose
-  // deletion was finished elsewhere (see ACCOUNT_GONE_ANSWERS); a reason with
-  // no sentence of its own is given the last one.
+  // then, and each one says so. An account Firebase says has gone, or been
+  // disabled, is told so on the sign-in page it is taken to instead (see
+  // ACCOUNT_GONE_ANSWERS); a disabled one Firebase could not answer for is
+  // told here. A reason with no sentence of its own is given the last one.
   const NOT_CONFIRMED = {
     cancelled: 'Nothing was deleted.',
-    gone: 'This account no longer exists.',
     empty: 'No password was entered, so nothing was deleted. Enter it and try again.',
     'auth/wrong-password': 'That password is not right, so nothing was deleted. Try again.',
     'auth/invalid-credential': 'That password is not right, so nothing was deleted. Try again.',
@@ -1337,8 +1337,8 @@
   // that into the answer to another account's password, and the page said
   // "That is not the account signed in here, so nothing was deleted." and
   // stayed on Settings, signed in. The other three are the answers auth.js
-  // reads as an account that has gone; a disabled one is told it was
-  // disabled.
+  // reads as an account that has gone. Gone, or disabled, the account is
+  // taken to the sign-in page, which says which (leaveIfGone in auth.js).
   const ACCOUNT_GONE_ANSWERS = ['auth/user-mismatch', 'auth/user-not-found', 'auth/user-disabled', 'auth/user-token-expired'];
 
   /**
@@ -1649,22 +1649,27 @@
     busy(dom.deleteButton, true, account ? 'Confirming…' : 'Deleting…');
     if (account) {
       clearFieldError(dom.deleteField, dom.deleteError, dom.deleteInput);
-      let refused = await reauthenticateForDeletion(account);
-      busy(dom.deleteButton, false);
+      const refused = await reauthenticateForDeletion(account);
       // Asked of Firebase itself, as a save on a deleted account asks it:
-      // when the account has gone, accountState ends the session, and
-      // auth.js sends the page to the sign-in page. Another Google account
-      // chosen in the popup is refused auth/user-mismatch too, and is still
-      // there to be told so. A disabled account is ended the same way, but
-      // it has not gone, and it is told what happened to it. Measured with
-      // the account disabled through the emulator while the prompt was open,
-      // before it was told apart: the right password was answered "This
-      // account no longer exists.", and the page went to the sign-in page
-      // with the account's sign-in and its seven documents still stored.
-      if (ACCOUNT_GONE_ANSWERS.indexOf(refused) !== -1 && ZC.auth && typeof ZC.auth.accountState === 'function' &&
-          await ZC.auth.accountState(uid) === 'gone') {
-        refused = refused === 'auth/user-disabled' ? refused : 'gone';
+      // when the account has gone, its session is ended, and the page is
+      // taken to the sign-in page, which says what happened to it there
+      // (leaveIfGone in auth.js): "This account no longer exists." Another
+      // Google account chosen in the popup is refused auth/user-mismatch too,
+      // and is still there to be told so here. A disabled account is ended
+      // the same way, but it has not gone, and it is told it was disabled:
+      // "This account has been disabled, so nothing was deleted." Measured
+      // with the account disabled through the emulator while the prompt was
+      // open, before it was told apart: the right password was answered "This
+      // account no longer exists.", and the page went to the sign-in page with
+      // the account's sign-in and its seven documents still stored. Both used
+      // to be said here, on a page already on its way to the sign-in page, and
+      // were on screen for 13 to 19 ms (see leaveIfGone). The button is given
+      // back only once Firebase has answered, on a page that is staying.
+      if (ACCOUNT_GONE_ANSWERS.indexOf(refused) !== -1 && ZC.auth && typeof ZC.auth.leaveIfGone === 'function' &&
+          await ZC.auth.leaveIfGone(uid, refused === 'auth/user-disabled' ? 'deletion-disabled' : 'deletion-gone') === 'gone') {
+        return;
       }
+      busy(dom.deleteButton, false);
       if (refused) {
         const said = NOT_CONFIRMED[refused] || NOT_CONFIRMED.unknown;
         // Said in the box's error line, with the box itself left unmarked:
