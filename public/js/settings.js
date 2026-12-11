@@ -1324,6 +1324,7 @@
     'auth/network-request-failed': 'The network did not answer, so nothing was deleted. Check your connection and try again.',
     'auth/popup-blocked': 'Your browser blocked the Google window, so nothing was deleted. Allow pop-ups for this site and try again.',
     'auth/user-mismatch': 'That is not the account signed in here, so nothing was deleted.',
+    'auth/user-disabled': 'This account has been disabled, so nothing was deleted.',
     unknown: 'It could not be confirmed that this is you, so nothing was deleted. Try again.'
   };
 
@@ -1336,7 +1337,8 @@
   // that into the answer to another account's password, and the page said
   // "That is not the account signed in here, so nothing was deleted." and
   // stayed on Settings, signed in. The other three are the answers auth.js
-  // reads as an account that has gone.
+  // reads as an account that has gone; a disabled one is told it was
+  // disabled.
   const ACCOUNT_GONE_ANSWERS = ['auth/user-mismatch', 'auth/user-not-found', 'auth/user-disabled', 'auth/user-token-expired'];
 
   /**
@@ -1653,10 +1655,15 @@
       // when the account has gone, accountState ends the session, and
       // auth.js sends the page to the sign-in page. Another Google account
       // chosen in the popup is refused auth/user-mismatch too, and is still
-      // there to be told so.
+      // there to be told so. A disabled account is ended the same way, but
+      // it has not gone, and it is told what happened to it. Measured with
+      // the account disabled through the emulator while the prompt was open,
+      // before it was told apart: the right password was answered "This
+      // account no longer exists.", and the page went to the sign-in page
+      // with the account's sign-in and its seven documents still stored.
       if (ACCOUNT_GONE_ANSWERS.indexOf(refused) !== -1 && ZC.auth && typeof ZC.auth.accountState === 'function' &&
           await ZC.auth.accountState(uid) === 'gone') {
-        refused = 'gone';
+        refused = refused === 'auth/user-disabled' ? refused : 'gone';
       }
       if (refused) {
         const said = NOT_CONFIRMED[refused] || NOT_CONFIRMED.unknown;

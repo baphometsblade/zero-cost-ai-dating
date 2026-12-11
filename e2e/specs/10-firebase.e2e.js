@@ -2951,6 +2951,87 @@ module.exports = {
           vanishOut.at.replace(base, '') + '; ' + JSON.stringify(vanishOut.as) + '; ' + vanishRefused.length + ' refusal(s), ' +
           vanishing.errors.length + ' other');
 
+      // A disabled account has not gone: its sign-in and its documents are
+      // still stored, and Firebase will not serve it. Measured against the
+      // emulators before Settings told the two apart, with the account
+      // disabled through the emulator while the prompt was open: the right
+      // password was told "This account no longer exists.", and the page went
+      // to the sign-in page, signed out, with the account's sign-in and its
+      // seven documents still stored. It is now told the account has been
+      // disabled, and its session still ends, as for an account that has
+      // gone. A session of its own, with an account of its own holding its
+      // account document, disabled through the emulator while the prompt is
+      // open; what the page says is kept as it says it, as above.
+      const disabledEmail = 'e2e-disabled-' + Date.now() + '@example.com';
+      const disabledMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: disabledEmail, password: password, returnSecureToken: true });
+      const disabledWho = { uid: disabledMade.body && disabledMade.body.localId, name: 'Dee Disabled', age: 37, gender: 'woman' };
+      const disabledFootprint = { users: ['users/' + disabledWho.uid, Object.assign(userDoc(disabledWho), { email: disabledEmail })] };
+      await seedFootprint(disabledFootprint);
+      const disabling = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const dp = disabling.page;
+      const disabledOut = { opened: false, disabled: 0, at: '', said: [], as: { signedIn: null, firebase: null }, kept: [] };
+      try {
+        await dp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await dp.waitForSelector('#auth-form');
+        await dp.fill('#input-email', disabledEmail);
+        await dp.fill('#input-password', password);
+        await dp.click('#submit-btn');
+        await dp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(dp);
+        await dp.evaluate(function () {
+          sessionStorage.setItem('e2e-said', '[]');
+          new MutationObserver(function () {
+            const said = JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
+            const lines = Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+              return node.textContent.trim();
+            });
+            const error = document.getElementById('error-delete');
+            if (error && error.textContent.trim()) lines.push(error.textContent.trim());
+            lines.forEach(function (line) { if (said.indexOf(line) === -1) said.push(line); });
+            sessionStorage.setItem('e2e-said', JSON.stringify(said));
+          }).observe(document.body, { childList: true, subtree: true, characterData: true });
+        });
+        await dp.fill('#delete-confirm', 'DELETE');
+        await dp.click('#delete-account');
+        disabledOut.opened = await promptOpen(dp);
+        disabledOut.disabled = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:update',
+          { localId: disabledWho.uid, disableUser: true })).status;
+        if (disabledOut.opened) {
+          await dp.fill('.modal-backdrop input[type="password"]', password);
+          await h.clickModalAction(dp, 'Continue');
+        }
+        // Bounded: a page that stays signed in never goes.
+        await dp.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        disabledOut.at = dp.url();
+        disabledOut.said = await dp.evaluate(function () {
+          return JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
+        }).catch(function () { return []; });
+        disabledOut.as = await dp.evaluate(function () {
+          return window.ZC.auth.ready.then(function () {
+            const fb = window.ZC.firebase && window.ZC.firebase.auth;
+            return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
+          });
+        }).catch(function () { return { signedIn: null, firebase: null }; });
+      } finally {
+        await disabling.context.close();
+      }
+      disabledOut.kept = await storedOf(disabledFootprint, disabledWho.uid);
+      // Firebase refuses the password for the disabled account, and then the
+      // lookup that asks after it, as for the deleted one above.
+      const disabledRefused = drain(disabling.errors, 'accounts:signInWithPassword', 400)
+        .concat(drain(disabling.errors, 'accounts:lookup', 400));
+      t.check('and one given for an account disabled while the prompt was open is told the account has been disabled, nothing of it is deleted, and the page goes to the sign-in page, signed out',
+        disabledOut.opened && disabledOut.disabled === 200 &&
+          disabledOut.said.indexOf('This account has been disabled, so nothing was deleted.') !== -1 &&
+          disabledOut.said.indexOf('This account no longer exists.') === -1 && disabledOut.kept.length === 2 &&
+          h.pageUrl('auth').test(disabledOut.at) && h.pageUrl('settings').test(new URL(disabledOut.at).searchParams.get('next') || '') &&
+          disabledOut.as.signedIn === false && disabledOut.as.firebase === false &&
+          disabledRefused.length === 2 && disabling.errors.length === 0,
+        'said ' + JSON.stringify(disabledOut.said.map(function (line) { return line.slice(0, 30); })) + '; kept ' +
+          (disabledOut.kept.join(' ') || 'nothing') + '; at ' + disabledOut.at.replace(base, '') + '; ' +
+          JSON.stringify(disabledOut.as) + '; ' + disabledRefused.length + ' refusal(s), ' + disabling.errors.length + ' other');
 
       /* ---- a save from another device, after the account was deleted ---- */
 
