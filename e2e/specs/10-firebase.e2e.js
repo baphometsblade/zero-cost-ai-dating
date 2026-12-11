@@ -2648,6 +2648,89 @@ module.exports = {
       t.check('and the session logs nothing else',
         late.errors.length === 0, late.errors.slice(0, 3).join(' | ') || 'nothing');
 
+      /* ---- the account deleted on another device while the prompt is open ---- */
+
+      // The prompt can be open on one device while the account is deleted on
+      // another. Measured against the emulators before Settings asked
+      // Firebase about the refusal: the right password was refused
+      // auth/user-mismatch, and the page said "That is not the account signed
+      // in here, so nothing was deleted." and stayed on Settings, signed in,
+      // which was false twice over: it was that account, and the other device
+      // had deleted it. A session of its own, with an account of its own,
+      // whose sign-in is deleted through the emulator while the prompt is
+      // open. What the page says is kept in sessionStorage as it says it,
+      // since the page then goes.
+      const vanishEmail = 'e2e-vanish-' + Date.now() + '@example.com';
+      const vanishMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: vanishEmail, password: password, returnSecureToken: true });
+      const vanishWho = { uid: vanishMade.body && vanishMade.body.localId, name: 'Val Vanished', age: 36, gender: 'woman' };
+      await seedFootprint({ users: ['users/' + vanishWho.uid, Object.assign(userDoc(vanishWho), { email: vanishEmail })] });
+      const vanishing = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const vp = vanishing.page;
+      const vanishOut = { opened: false, removed: 0, at: '', said: [], as: { signedIn: null, firebase: null } };
+      try {
+        await vp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await vp.waitForSelector('#auth-form');
+        await vp.fill('#input-email', vanishEmail);
+        await vp.fill('#input-password', password);
+        await vp.click('#submit-btn');
+        await vp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(vp);
+        // Every line the delete section and the toasts say, once each, in
+        // the order said.
+        await vp.evaluate(function () {
+          sessionStorage.setItem('e2e-said', '[]');
+          new MutationObserver(function () {
+            const said = JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
+            const lines = Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+              return node.textContent.trim();
+            });
+            const error = document.getElementById('error-delete');
+            if (error && error.textContent.trim()) lines.push(error.textContent.trim());
+            lines.forEach(function (line) { if (said.indexOf(line) === -1) said.push(line); });
+            sessionStorage.setItem('e2e-said', JSON.stringify(said));
+          }).observe(document.body, { childList: true, subtree: true, characterData: true });
+        });
+        await vp.fill('#delete-confirm', 'DELETE');
+        await vp.click('#delete-account');
+        vanishOut.opened = await promptOpen(vp);
+        vanishOut.removed = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:delete',
+          { localId: vanishWho.uid })).status;
+        if (vanishOut.opened) {
+          await vp.fill('.modal-backdrop input[type="password"]', password);
+          await h.clickModalAction(vp, 'Continue');
+        }
+        // Bounded: a page that stays signed in never goes.
+        await vp.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        vanishOut.at = vp.url();
+        vanishOut.said = await vp.evaluate(function () {
+          return JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
+        }).catch(function () { return []; });
+        vanishOut.as = await vp.evaluate(function () {
+          return window.ZC.auth.ready.then(function () {
+            const fb = window.ZC.firebase && window.ZC.firebase.auth;
+            return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
+          });
+        }).catch(function () { return { signedIn: null, firebase: null }; });
+      } finally {
+        await vanishing.context.close();
+      }
+      // Firebase refuses the password for the deleted account, and then the
+      // lookup that asks after it, and the browser logs each refusal as a
+      // failed resource; nothing else may be logged.
+      const vanishRefused = drain(vanishing.errors, 'accounts:signInWithPassword', 400)
+        .concat(drain(vanishing.errors, 'accounts:lookup', 400));
+      t.check('a password given for an account deleted on another device while the prompt was open is told the account no longer exists, and the page goes to the sign-in page, signed out',
+        vanishOut.opened && vanishOut.removed === 200 && vanishOut.said.indexOf('This account no longer exists.') !== -1 &&
+          vanishOut.said.indexOf('That is not the account signed in here, so nothing was deleted.') === -1 &&
+          h.pageUrl('auth').test(vanishOut.at) && h.pageUrl('settings').test(new URL(vanishOut.at).searchParams.get('next') || '') &&
+          vanishOut.as.signedIn === false && vanishOut.as.firebase === false &&
+          vanishRefused.length === 2 && vanishing.errors.length === 0,
+        'said ' + JSON.stringify(vanishOut.said.map(function (line) { return line.slice(0, 30); })) + '; at ' +
+          vanishOut.at.replace(base, '') + '; ' + JSON.stringify(vanishOut.as) + '; ' + vanishRefused.length + ' refusal(s), ' +
+          vanishing.errors.length + ' other');
+
       /* ---- a save from another device, after the account was deleted ---- */
 
       // The rebuild above is for an account that is still signed in. Settings

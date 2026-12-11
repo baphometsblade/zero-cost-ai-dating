@@ -1311,10 +1311,12 @@
 
   // What the page says when the person was not confirmed before a deletion,
   // by the reason reauthenticateForDeletion gives. Nothing has been deleted
-  // then, and each one says so; a reason with no sentence of its own is given
-  // the last one.
+  // then, and each one says so, but for an account that has gone, whose
+  // deletion was finished elsewhere (see ACCOUNT_GONE_ANSWERS); a reason with
+  // no sentence of its own is given the last one.
   const NOT_CONFIRMED = {
     cancelled: 'Nothing was deleted.',
+    gone: 'This account no longer exists.',
     empty: 'No password was entered, so nothing was deleted. Enter it and try again.',
     'auth/wrong-password': 'That password is not right, so nothing was deleted. Try again.',
     'auth/invalid-credential': 'That password is not right, so nothing was deleted. Try again.',
@@ -1324,6 +1326,18 @@
     'auth/user-mismatch': 'That is not the account signed in here, so nothing was deleted.',
     unknown: 'It could not be confirmed that this is you, so nothing was deleted. Try again.'
   };
+
+  // The refusals that can mean the account itself has gone, which Firebase
+  // is asked about before the page says anything (see onDeleteAccount).
+  // Measured against the emulators, with the account's sign-in deleted while
+  // this prompt was open, as another device deletes it: the right password
+  // was refused auth/user-mismatch, since Firebase answers a password checked
+  // for a deleted account auth/user-not-found and its reauthentication turns
+  // that into the answer to another account's password, and the page said
+  // "That is not the account signed in here, so nothing was deleted." and
+  // stayed on Settings, signed in. The other three are the answers auth.js
+  // reads as an account that has gone.
+  const ACCOUNT_GONE_ANSWERS = ['auth/user-mismatch', 'auth/user-not-found', 'auth/user-disabled', 'auth/user-token-expired'];
 
   /**
    * Ask who is there, and reauthenticate the Firebase session with the
@@ -1593,8 +1607,17 @@
     busy(dom.deleteButton, true, account ? 'Confirming…' : 'Deleting…');
     if (account) {
       clearFieldError(dom.deleteField, dom.deleteError, dom.deleteInput);
-      const refused = await reauthenticateForDeletion(account);
+      let refused = await reauthenticateForDeletion(account);
       busy(dom.deleteButton, false);
+      // Asked of Firebase itself, as a save on a deleted account asks it:
+      // when the account has gone, accountState ends the session, and
+      // auth.js sends the page to the sign-in page. Another Google account
+      // chosen in the popup is refused auth/user-mismatch too, and is still
+      // there to be told so.
+      if (ACCOUNT_GONE_ANSWERS.indexOf(refused) !== -1 && ZC.auth && typeof ZC.auth.accountState === 'function' &&
+          await ZC.auth.accountState(uid) === 'gone') {
+        refused = 'gone';
+      }
       if (refused) {
         const said = NOT_CONFIRMED[refused] || NOT_CONFIRMED.unknown;
         // Said in the box's error line, with the box itself left unmarked:
