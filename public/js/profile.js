@@ -1118,11 +1118,21 @@
     // written. Pronouns written right to left first and then in English,
     // "היא / she", read "she / היא" from the right with nothing around them,
     // at both sizes, as on the deck's card (see buildCard in dashboard.js).
+    //
+    // Each goes in as the store will keep it, as the name does, and only
+    // when that is not empty. Tested as the box holds them, pronouns typed as
+    // U+2069 alone, or U+2066 and U+2069, left an empty quote between two
+    // dots, "31 years old ·  · Portland, OR", and U+001F alone a quote
+    // holding a space, typed and after Save, until a reload drew what the
+    // store kept, at 390x844 and at 1280x800. A place typed so left the same
+    // at the end of the line.
     const bits = [];
     const age = util.ageFromBirthdate(state.birthdate);
     if (age !== null) bits.push(age + ' years old');
-    if (state.pronouns.trim()) bits.push(util.isolate(state.pronouns.trim()));
-    if (state.coords && state.locationLabel.trim()) bits.push(util.isolate(state.locationLabel.trim()));
+    const pronouns = util.withoutDirectionControls(state.pronouns).trim();
+    if (pronouns) bits.push(util.isolate(pronouns));
+    const place = util.withoutDirectionControls(state.locationLabel).trim();
+    if (state.coords && place) bits.push(util.isolate(place));
     refs.heroMeta.textContent = bits.length ? bits.join(' · ') : 'Nothing filled in yet';
     renderPlanBadge();
   }
@@ -1181,7 +1191,10 @@
     // them, as the name is: "היא" then U+2066 and " / she" read "היא she /"
     // from the right, and "she" then U+2067 and " / היא" read "she היא /"
     // from the left, at both sizes. Pronouns that are nothing but controls
-    // are stored empty, and get no pill.
+    // are stored empty, and get no pill. Nor does a place that is nothing but
+    // controls: typed as U+2069 alone, it drew "📍" and an empty quote, and as
+    // U+001F alone "📍" and a quote holding a space, typed and after Save,
+    // until a reload, at both sizes.
     clearNode(refs.previewMeta);
     const pronouns = util.withoutDirectionControls(state.pronouns).trim();
     if (pronouns) {
@@ -1189,7 +1202,8 @@
     }
     const pills = [];
     pills.push(GENDERS[state.gender] || GENDERS.other);
-    if (state.coords && state.locationLabel.trim()) pills.push('📍 ' + util.isolate(state.locationLabel.trim()));
+    const place = util.withoutDirectionControls(state.locationLabel).trim();
+    if (state.coords && place) pills.push('📍 ' + util.isolate(place));
     if (!state.showAge) pills.push('Age hidden');
     if (!state.showDistance) pills.push('Distance hidden');
     pills.forEach(function (text) {

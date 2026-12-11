@@ -461,6 +461,62 @@ module.exports = {
       !previewError && previewRead.length === CONTROLLED_NAMES.length + CONTROLLED_PRONOUNS.length && previewRead.every(headerAsWritten),
       (previewError ? previewError + '; ' : '') + previewShown.join(', '));
 
+    // And pronouns, or a place, that are nothing but controls, which the
+    // store keeps empty, or as a space. Tested as the box held them, pronouns
+    // typed as U+2069 alone left an empty quote between two dots in the
+    // header's line of facts, "31 years old ·  · Portland, OR", and U+001F
+    // alone a quote holding a space, typed and after Save, until a reload, at
+    // 390x844 and at 1280x800. A place typed as U+2069 alone left the same at
+    // the end of the line, and a pill in the preview holding "📍" and an empty
+    // quote; the pronouns' pill was already left out. Each is typed in turn,
+    // and the line is read once the box's old value has left it: no part of
+    // it between the dots, nor any pill in the preview, may hold nothing but
+    // controls, white space and the pin. The boxes get back what they held,
+    // and the reads have an error slot of their own.
+    const NOTHING_BUT_CONTROLS = [
+      ['pronouns U+2069', '#input-pronouns', '\u2069'],
+      ['pronouns U+001F', '#input-pronouns', '\u001F'],
+      ['place U+2069', '#input-location', '\u2069']
+    ];
+    const emptyRead = [];
+    let emptyError = null;
+    const emptyWas = { pronouns: await page.inputValue('#input-pronouns'), location: await page.inputValue('#input-location') };
+    try {
+      for (const one of NOTHING_BUT_CONTROLS) {
+        const was = await page.inputValue(one[1]);
+        await page.fill(one[1], one[2]);
+        const drawn = await page.waitForFunction(function (old) {
+          return document.getElementById('hero-meta').textContent.replace(/[\u2066-\u2069]/g, '').indexOf(old) === -1;
+        }, was.trim(), { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        emptyRead.push(Object.assign({ label: one[0], drawn: drawn }, await page.evaluate(function () {
+          const blank = function (text) { return !text.replace(/[\u0000-\u001F\u202A-\u202E\u2066-\u2069]/g, '').replace('📍', '').trim(); };
+          const facts = document.getElementById('hero-meta').textContent;
+          return {
+            facts: facts.replace(/[\u0000-\u001F\u202A-\u202E\u2066-\u2069]/g, ''),
+            emptyFacts: facts.split(' · ').filter(blank).length,
+            emptyPills: Array.prototype.filter.call(document.querySelectorAll('#preview-meta .pill'), function (pill) {
+              return blank(pill.textContent);
+            }).length
+          };
+        })));
+        await page.fill(one[1], was);
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      emptyError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-pronouns', emptyWas.pronouns);
+      await page.fill('#input-location', emptyWas.location);
+    }
+    const emptyLeftOut = function (one) { return one.drawn && one.emptyFacts === 0 && one.emptyPills === 0; };
+    t.check('and the header\'s line of facts and the preview leave out pronouns and a place typed as nothing but controls: no empty place between the dots, and no pill',
+      !emptyError && emptyRead.length === NOTHING_BUT_CONTROLS.length && emptyRead.every(emptyLeftOut),
+      (emptyError ? emptyError + '; ' : '') + emptyRead.map(function (one) {
+        if (!one.drawn) return one.label + ' not drawn';
+        return (emptyLeftOut(one) ? '' : 'NOT ') + one.label + ' ' + JSON.stringify(one.facts) +
+          (one.emptyPills ? ', ' + one.emptyPills + ' empty pill' : '');
+      }).join(', '));
+
     // The name is typed in two more boxes, the sign-up form's and Settings',
     // and both kept the page's left-to-right while they held "נועה ל.", at
     // 390x844 and at 1280x800. Each box's computed direction is read, as the
