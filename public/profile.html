@@ -79,8 +79,17 @@
           <div class="profile-body">
             <!-- The name is drawn in its own direction, as the preview's is
                  below: with the page's left-to-right, "נועה ל." had its period
-                 drawn first, at its right, where its reader starts. -->
-            <p class="profile-name" id="hero-name" dir="auto">Your profile</p>
+                 drawn first, at its right, where its reader starts. The
+                 direction is on an inline <span>, as the preview's is, and not
+                 on the <p>: a block given dir="auto" lines its text up on the
+                 side its own direction starts on, and the name left the
+                 column's left edge, where its line of facts starts. "נועה ל."
+                 was drawn at x=1084-1151 at 1280x800 with the facts at 237,
+                 and at 282-349 at 390x844 with the facts at 41, and a name of
+                 40 Hebrew letters with no space ran 131px off the phone's left
+                 edge, where the page cannot scroll. Inside the span it is at
+                 237 and at 41, as before. -->
+            <p class="profile-name"><span id="hero-name" dir="auto">Your profile</span></p>
             <p class="row">
               <span id="hero-meta">Nothing filled in yet</span>
               <span class="badge hidden" id="hero-badge">Free</span>

@@ -2133,6 +2133,21 @@ module.exports = {
       const read = async function (label, drawn) { settingsRead.shown.push({ label: label, drawn: await drawn }); };
       await read('name', h.drawnAsWritten(p, '#reports-list [data-zc-row="0"] strong', RTL_NAME));
       await read('English name', h.drawnAsWritten(p, '#reports-list [data-zc-row="1"] strong', samName));
+      // Where Devin's name is drawn, beside where the line under it starts,
+      // for the check of its place below.
+      settingsRead.placed = await p.evaluate(function () {
+        const row = document.querySelector('#reports-list [data-zc-row="0"]');
+        const name = row && row.querySelector('strong');
+        const meta = row && row.querySelector('p.field-hint');
+        if (!name || !meta) return null;
+        const extent = function (node) {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const box = range.getBoundingClientRect();
+          return [box.left, box.right];
+        };
+        return { name: extent(name), meta: extent(meta)[0] };
+      });
       await p.evaluate(function () {
         const detail = Array.prototype.filter.call(document.querySelectorAll('#reports-list [data-zc-row="0"] p'),
           function (node) { return node.textContent.indexOf('“') === 0; })[0];
@@ -2167,6 +2182,22 @@ module.exports = {
       !settingsRead.error && settingsRead.shown.length === 4 && settingsRead.shown.every(asWritten) && settingsSession.errors.length === 0,
       (settingsRead.error ? settingsRead.error + '; ' : '') + (settingsSession.errors.length ? settingsSession.errors[0] + '; ' : '') +
         'as their readers read them: ' + settingsShown.join(', '));
+    // And where the name is drawn in its row. With dir="auto" on the
+    // <strong>, which the row's column (.stack, a flex column) makes a block,
+    // "נועה ל." was lined up on the side its direction starts on: drawn at
+    // x=223-274 at 1280x800 with the line under it, the reason and the time,
+    // starting at 129, and at 135-186 against 41 at 390x844, out of line with
+    // Sam's name in the next row. The order of its words was right, so the
+    // check above passed. Each left edge is measured with a DOM Range, in the
+    // session above once the rows are drawn, and they have to be the same to
+    // the pixel. A failure after that is the check above's to report.
+    const rowPlaced = settingsRead.placed;
+    t.check('and the list keeps a name written right to left at the left of its row, where the line under it starts',
+      !!rowPlaced && Math.abs(rowPlaced.name[0] - rowPlaced.meta) < 1,
+      rowPlaced
+        ? 'the name drawn at x=' + Math.round(rowPlaced.name[0]) + '-' + Math.round(rowPlaced.name[1]) +
+          ', the line under it from x=' + Math.round(rowPlaced.meta)
+        : (settingsRead.error || 'the row was not found'));
 
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });

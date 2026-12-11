@@ -208,6 +208,18 @@ module.exports = {
         header.shown.push({ label: label, drawn: drawn ? await h.drawnAsWritten(page, '#hero-name', name) : null });
       };
       await nameShown('header name', RTL_NAME);
+      // Where the Hebrew name is drawn, for the check of its place below.
+      header.placed = await page.evaluate(function (want) {
+        const name = document.getElementById('hero-name');
+        if (!name || name.textContent !== want) return null;
+        const extent = function (node) {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const box = range.getBoundingClientRect();
+          return [box.left, box.right];
+        };
+        return { name: extent(name), facts: extent(document.getElementById('hero-meta'))[0] };
+      }, RTL_NAME);
       await nameShown('English header name', LTR_NAME);
       await page.fill('#input-pronouns', 'היא/שלה');
       await page.fill('#input-location', PLACE);
@@ -245,6 +257,23 @@ module.exports = {
     t.check('and the header draws the name typed in its own direction, a Hebrew one read from the right and an English one from the left, and its line of facts and the preview\'s pill the place, in its place',
       !header.error && header.shown.length === 4 && header.shown.every(headerAsWritten),
       (header.error ? header.error + '; ' : '') + headerShown.join(', '));
+
+    // And where that name is drawn. With dir="auto" on the <p> that holds
+    // it, a block, the Hebrew name was lined up on the side its direction
+    // starts on and left the column's left edge, where the line of facts
+    // under it starts: "נועה ל." was drawn at x=1084-1151 at 1280x800, with
+    // the facts at 237, and at 282-349 at 390x844, with the facts at 41. The
+    // order of its words was right, so the check above passed. Each left
+    // edge is measured with a DOM Range, while the name is shown in the steps
+    // above, and they have to be the same to the pixel. A failure after that
+    // is the check above's to report.
+    const placed = header.placed;
+    t.check('and the header keeps a name written right to left at the left of its column, where its line of facts starts',
+      !!placed && Math.abs(placed.name[0] - placed.facts) < 1,
+      placed
+        ? 'the name drawn at x=' + Math.round(placed.name[0]) + '-' + Math.round(placed.name[1]) +
+          ', its line of facts from x=' + Math.round(placed.facts)
+        : (header.error || 'the name typed was not shown'));
 
     // The name is typed in two more boxes, the sign-up form's and Settings',
     // and both kept the page's left-to-right while they held "נועה ל.", at

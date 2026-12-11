@@ -956,9 +956,14 @@
     // is set apart (ZC.util.isolate). With the page's left-to-right, the name
     // "נועה ל." had its period drawn first, at its right, where its reader
     // starts, and "אני אוהבת jazz וגם קפה!" as the detail read from its "!"
-    // and its last clause, at 390x844 and at 1280x800.
+    // and its last clause, at 390x844 and at 1280x800. The direction is on an
+    // inline <span> in the <strong>, which this column (.stack, a flex
+    // column) makes a block: on the <strong>, the name was lined up on the
+    // side its direction starts on, x=223-274 at 1280x800 with its meta line
+    // at 129, and 135-186 against 41 at 390x844, out of line with the English
+    // name in the next row. In the span it starts where its meta line does.
     const body = util.el('div', { class: 'stack stack-sm' }, [
-      util.el('strong', { text: name, attrs: { dir: 'auto' } }),
+      util.el('strong', {}, [util.el('span', { text: name, attrs: { dir: 'auto' } })]),
       util.el('p', { class: 'field-hint', text: meta })
     ]);
     if (report.details) {
