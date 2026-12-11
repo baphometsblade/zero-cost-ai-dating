@@ -1309,12 +1309,30 @@
     }
   }
 
+  // What the page says when the person was not confirmed before a deletion,
+  // by the reason reauthenticateForDeletion gives. Nothing has been deleted
+  // then, and each one says so; a reason with no sentence of its own is given
+  // the last one.
+  const NOT_CONFIRMED = {
+    cancelled: 'Nothing was deleted.',
+    'auth/wrong-password': 'That password is not right, so nothing was deleted. Try again.',
+    'auth/invalid-credential': 'That password is not right, so nothing was deleted. Try again.',
+    'auth/too-many-requests': 'Too many attempts from this device, so nothing was deleted. Wait a minute, then try again.',
+    'auth/network-request-failed': 'The network did not answer, so nothing was deleted. Check your connection and try again.',
+    'auth/popup-blocked': 'Your browser blocked the Google window, so nothing was deleted. Allow pop-ups for this site and try again.',
+    'auth/user-mismatch': 'That is not the account signed in here, so nothing was deleted.',
+    unknown: 'It could not be confirmed that this is you, so nothing was deleted. Try again.'
+  };
+
   /**
-   * Ask for the account password and reauthenticate a stale Firebase session
-   * so it becomes fresh enough to delete itself. Google sign-ins reauth via
-   * the provider popup instead.
+   * Ask who is there, and reauthenticate the Firebase session with the
+   * answer, so that it is fresh enough to delete itself: the password, in a
+   * dialog, for a password account, and the provider's popup otherwise. The
+   * popup is asked for before anything here is awaited, so a call made from a
+   * click asks for it while the click's activation lasts (see onDeleteAccount).
    * @param {Object} account firebase.auth().currentUser
-   * @returns {Promise<boolean>} true when reauthentication succeeded
+   * @returns {Promise<string>} '' when it went through; otherwise 'cancelled'
+   *   when the person did not answer, or the code Firebase refused it with
    */
   async function reauthenticateForDeletion(account) {
     const providers = Array.isArray(account.providerData) ? account.providerData : [];
@@ -1324,10 +1342,10 @@
       // Google (or any popup provider): re-run the provider flow.
       try {
         await account.reauthenticateWithPopup(new firebase.auth.GoogleAuthProvider());
-        return true;
+        return '';
       } catch (err) {
         console.warn('[zc] Reauthentication popup failed.', err);
-        return false;
+        return refusal(err);
       }
     }
 
@@ -1339,7 +1357,7 @@
       on: { input: function (event) { password = event.target.value; } }
     });
     const body = ZC.util.el('div', { class: 'stack stack-sm' }, [
-      ZC.util.el('p', { text: 'Deleting an account needs a recent sign-in. Enter your password to continue.' }),
+      ZC.util.el('p', { text: 'Deleting your account needs your password. Enter it to continue.' }),
       input
     ]);
     const choice = await ZC.ui.modal({
@@ -1350,21 +1368,37 @@
         { id: 'confirm', label: 'Continue', variant: 'danger' }
       ]
     });
-    if (choice !== 'confirm' || !password) return false;
+    if (choice !== 'confirm' || !password) return 'cancelled';
     try {
       const credential = firebase.auth.EmailAuthProvider.credential(account.email, password);
       await account.reauthenticateWithCredential(credential);
-      return true;
+      return '';
     } catch (err) {
       console.warn('[zc] Reauthentication failed.', err);
-      return false;
+      return refusal(err);
     }
   }
 
   /**
-   * Delete the Firebase sign-in itself, reauthenticating first if the session
-   * is too old. Throws when the login could not be removed, so the caller
-   * never reports a deletion that did not fully happen.
+   * Why a reauthentication did not go through, as reauthenticateForDeletion
+   * reports it: a popup closed before it answered is a cancel, like the
+   * dialog's Cancel.
+   * @param {*} err what Firebase rejected with
+   * @returns {string} 'cancelled', the error's code, or 'unknown'
+   */
+  function refusal(err) {
+    const code = err && typeof err.code === 'string' ? err.code : '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return 'cancelled';
+    return code || 'unknown';
+  }
+
+  /**
+   * Delete the Firebase sign-in itself. The person was asked who they are
+   * just before the purge (see onDeleteAccount), so this normally goes
+   * through at once; a purge that outlasted Firebase's recent-login window is
+   * answered auth/requires-recent-login, and they are asked again here.
+   * Throws when the login could not be removed, so the caller never reports a
+   * deletion that did not fully happen.
    * @returns {Promise<void>}
    */
   async function deleteFirebaseSignIn() {
@@ -1375,8 +1409,7 @@
       await account.delete();
     } catch (err) {
       if (!err || err.code !== 'auth/requires-recent-login') throw err;
-      const fresh = await reauthenticateForDeletion(account);
-      if (!fresh) {
+      if (await reauthenticateForDeletion(account)) {
         const abort = new Error('Reauthentication was cancelled or failed.');
         abort.code = 'auth/requires-recent-login';
         throw abort;
@@ -1399,26 +1432,76 @@
 
     const uid = me.uid;
     const email = me.email;
-    busy(dom.deleteButton, true, 'Deleting…');
+    // 1. Who is asking, before anything is deleted (firebase mode). Firebase
+    //    deletes a sign-in only within a few minutes of signing in, and this
+    //    used to find that out by trying: the purge ran, account.delete()
+    //    answered auth/requires-recent-login, and only then was the password
+    //    asked for. While that prompt was open, for as long as the person
+    //    took, the data was gone and the sign-in still worked. Measured
+    //    against the emulators, with account.delete() made to answer that
+    //    once, as Firebase does for an older sign-in: the prompt opened
+    //    274 ms after the click with every document of the account already
+    //    deleted; meanwhile a Settings save on a second device signed in to
+    //    it built users/{uid} and discovery/{uid} again, and a Like on a deck
+    //    on a third was stored from it; then Cancel, and a wrong password the
+    //    same, left "Your data was deleted, but the sign-in itself was not."
+    //    A Google account's popup was asked for after the purge's round trips
+    //    as well: 352 ms after the click at the emulator's own speed,
+    //    4,581 ms with 500 ms added to every request, and 10,423 ms with
+    //    800 ms, by when the click's activation had run out
+    //    (navigator.userActivation.isActive was false), so a popup blocker
+    //    could refuse it.
+    //
+    //    So it asks every time, not only when the session signed in longer
+    //    ago than some margin. Firebase does not publish its window and the
+    //    emulator enforces none, so a margin would be a guess no suite could
+    //    check; asking for the password again before something that cannot
+    //    be undone is what people expect; and asking first closes the gap
+    //    whatever the window is. The popup is asked for in the click itself,
+    //    before anything is awaited, so it keeps the click's activation.
+    //    Once the person is confirmed the session has just signed in, so the
+    //    purge and the sign-in's deletion run inside the window; a purge that
+    //    outlasts it is asked again (deleteFirebaseSignIn). Cancel, or a
+    //    password Firebase refuses, deletes nothing, says so, and gives the
+    //    button back to try again. Measured the same way since: the prompt
+    //    opened 8 ms after the click with every document in place, and the
+    //    popup was asked for within 1 ms of it, the activation still on, with
+    //    nothing and with 300, 500, 800 or 1,200 ms added to every request.
+    const handles = ZC.store.mode === 'firebase' ? ZC.firebase : null;
+    const account = handles && handles.auth && handles.auth.currentUser;
+    busy(dom.deleteButton, true, account ? 'Confirming…' : 'Deleting…');
+    if (account) {
+      clearFieldError(dom.deleteField, dom.deleteError, dom.deleteInput);
+      const refused = await reauthenticateForDeletion(account);
+      busy(dom.deleteButton, false);
+      if (refused) {
+        const said = NOT_CONFIRMED[refused] || NOT_CONFIRMED.unknown;
+        setFieldError(dom.deleteField, dom.deleteError, said, dom.deleteInput);
+        toast(said, refused === 'cancelled' ? 'info' : 'warn');
+        return;
+      }
+      busy(dom.deleteButton, true, 'Deleting…');
+    }
     let dataGone = false;
     try {
-      // 1. Every stored trace of the account: its own swipes, the likes aimed
+      // 2. Every stored trace of the account: its own swipes, the likes aimed
       //    at it, matches with their messages, the discovery projection and the
       //    account document. A pass aimed at it is the passer's decision, which
       //    this account may not read, and it stays with them.
       await ZC.store.deleteAccountData(uid);
       dataGone = true;
 
-      // 2. The sign-in itself. In firebase mode this reauthenticates a stale
-      //    session first and throws if the login could not be removed — the
-      //    flow never claims success while the identity is still usable.
-      //    Deleting it ends the Firebase session, which a guarded page reads
-      //    as a sign-out in another tab unless told this one is on purpose.
+      // 3. The sign-in itself. In firebase mode this asks again when the
+      //    purge outlasted Firebase's window, and throws if the login could
+      //    not be removed — the flow never claims success while the identity
+      //    is still usable. Deleting it ends the Firebase session, which a
+      //    guarded page reads as a sign-out in another tab unless told this
+      //    one is on purpose.
       if (ZC.auth && typeof ZC.auth.endingSession === 'function') ZC.auth.endingSession();
       if (ZC.store.mode === 'firebase') await deleteFirebaseSignIn();
       else removeDemoCredentials(email);
 
-      // 3. End the session and leave.
+      // 4. End the session and leave.
       if (ZC.auth && typeof ZC.auth.signOut === 'function') {
         try {
           await ZC.auth.signOut();
