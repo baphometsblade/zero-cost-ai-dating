@@ -794,8 +794,9 @@
    * how the forms count, at a character boundary rather than through one.
    *
    * Without the controls that set a direction, and with a space for each
-   * character that ends a paragraph, as the store keeps a name (normalizeUser
-   * in data-store.js). The Firebase record also keeps the name
+   * character that ends a paragraph or separates segments of a line, as the
+   * store keeps a name (normalizeUser in data-store.js). The Firebase record
+   * also keeps the name
    * a sign-up typed, and loadOrCreateDoc puts this name into a stored name
    * that is empty. A name that was nothing but those controls is stored
    * empty, so taken as it was, it went in again on every page load: over

@@ -326,29 +326,36 @@ module.exports = {
       (pronounsError ? pronounsError + '; ' : '') + pronounsShown.join(', '));
 
     // And a name typed with controls in it that set a direction, which the
-    // store takes out when it saves the name (ZC.util.withoutDirectionControls).
+    // store takes out when it saves the name, or with a U+2029, U+000B or
+    // U+001F, which it saves as a space (ZC.util.withoutDirectionControls).
     // The header's direction is on an inline <span>, and an inline isolate
     // ends at the first U+2069 in its text and at a paragraph's end: "נועה"
     // then U+2069 and " ל." read ". ל נועה" from the right, and so did "נועה"
     // then U+2029 and " ל.", at 390x844 and at 1280x800, where with
-    // dir="auto" on the <p> both read as written. "נועה" then U+2066 and
-    // " ל." read "נועה . ל", and "Maya" then U+2067 and " O." read
-    // "Maya . O" from the left, with either. Each is read against the name
-    // the store keeps (harness.drawnAsWritten), so a U+2069, U+2066 or
-    // U+2067 left in the header fails as well, in a word that is not the one
-    // written; the reader takes a U+2029 for a space, which only its order
+    // dir="auto" on the <p> both read as written. U+000B and U+001F separate
+    // segments of a line, and each took the <p>'s left-to-right where it
+    // stood: "נועה" then either and " ל." read "ל . נועה", typed, saved and
+    // after a reload, at both sizes, where with dir="auto" on the <p> both
+    // read as written. "נועה" then U+2066 and " ל." read "נועה . ל", and
+    // "Maya" then U+2067 and " O." read "Maya . O" from the left, with
+    // either. Each is read against the name the store keeps
+    // (harness.drawnAsWritten), so a U+2069, U+2066, U+2067 or U+001F left in
+    // the header fails as well, in a word that is not the one written; the
+    // reader takes a U+2029 or a U+000B for a space, which only its order
     // tells apart. The box gets back what it held, and the reads have an
     // error slot of their own.
     const CONTROLLED_NAMES = [
       ['U+2069', 'נועה\u2069 ל.', 'נועה ל.'],
       ['U+2029', 'נועה\u2029 ל.', 'נועה  ל.'],
       ['U+2066', 'נועה\u2066 ל.', 'נועה ל.'],
-      ['U+2067', 'Maya\u2067 O.', 'Maya O.']
+      ['U+2067', 'Maya\u2067 O.', 'Maya O.'],
+      ['U+000B', 'נועה\u000B ל.', 'נועה  ל.'],
+      ['U+001F', 'נועה\u001F ל.', 'נועה  ל.']
     ];
     // A control left in what is read, by its code point, which the runner's
     // line would draw as nothing, or as a space.
     const visible = function (text) {
-      return String(text).replace(/[\u2029\u2066-\u2069]/g, function (c) {
+      return String(text).replace(/[\u000B\u001F\u2029\u2066-\u2069]/g, function (c) {
         return '<' + c.charCodeAt(0).toString(16).toUpperCase() + '>';
       });
     };
@@ -378,24 +385,26 @@ module.exports = {
       if (!drawn || !drawn.read.length) return one.label + ' not drawn';
       return (drawn.ok ? '' : 'NOT ') + one.label + ' ' + JSON.stringify(visible(drawn.read.join(' / ')));
     });
-    t.check('and the header draws a name typed with controls in it that set a direction as the store keeps it, without them, a Hebrew one read from the right and an English one from the left',
+    t.check('and the header draws a name typed with controls in it that set a direction, or with a character that ends a paragraph or a segment of a line, as the store keeps it, a Hebrew one read from the right and an English one from the left',
       !controlledError && controlledRead.length === CONTROLLED_NAMES.length && controlledRead.every(headerAsWritten),
       (controlledError ? controlledError + '; ' : '') + controlledShown.join(', '));
 
     // And the preview beside it, which drew the name and the pronouns as the
     // boxes hold them as well. Its name's <span> is a flex item of
     // .swipe-name, and so a block of its own, and the pronouns' pill holds
-    // nothing else, so a U+2069 or a U+2029 moved nothing there. A control
-    // that opens a direction of its own ran to the end of what was typed:
-    // "נועה" then U+2066 and " ל." read "נועה . ל" from the right, "Maya"
-    // then U+2067 and " O." read "Maya . O" from the left, "היא" then U+2066
-    // and " / she" read "היא she /" from the right, and "she" then U+2067 and
-    // " / היא" read "she היא /" from the left, at 390x844 and at 1280x800.
+    // nothing else, so a U+2069, a U+2029, a U+000B or a U+001F moved nothing
+    // there. A control that opens a direction of its own ran to the end of
+    // what was typed: "נועה" then U+2066 and " ל." read "נועה . ל" from the
+    // right, "Maya" then U+2067 and " O." read "Maya . O" from the left,
+    // "היא" then U+2066 and " / she" read "היא she /" from the right, and
+    // "she" then U+2067 and " / היא" read "she היא /" from the left, at
+    // 390x844 and at 1280x800.
     // The names above are typed again, and these pronouns, and each is read
     // against what the store keeps (harness.drawnAsWritten), so a U+2069,
-    // U+2066 or U+2067 left in the preview fails here too, as in the header,
-    // the U+2069 in a name drawn in order included. The boxes get back what
-    // they held, and the reads have an error slot of their own.
+    // U+2066, U+2067 or U+001F left in the preview fails here too, as in the
+    // header, the U+2069 and the U+001F in a name drawn in order included. The
+    // boxes get back what they held, and the reads have an error slot of
+    // their own.
     const CONTROLLED_PRONOUNS = [
       ['pill U+2066', 'היא\u2066 / she', 'היא / she'],
       ['pill U+2067', 'she\u2067 / היא', 'she / היא']
@@ -442,7 +451,7 @@ module.exports = {
       if (!drawn || !drawn.read.length) return one.label + ' not drawn';
       return (drawn.ok ? '' : 'NOT ') + one.label + ' ' + JSON.stringify(visible(drawn.read.join(' / ')));
     });
-    t.check('and the preview draws a name and pronouns typed with controls in them that set a direction as the store keeps them, without them, each read from the side its first letter starts it on',
+    t.check('and the preview draws a name and pronouns typed with controls in them that set a direction, or with a character that ends a paragraph or a segment of a line, as the store keeps them, each read from the side its first letter starts it on',
       !previewError && previewRead.length === CONTROLLED_NAMES.length + CONTROLLED_PRONOUNS.length && previewRead.every(headerAsWritten),
       (previewError ? previewError + '; ' : '') + previewShown.join(', '));
 

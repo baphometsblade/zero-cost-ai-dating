@@ -172,10 +172,27 @@
    * question in two at the name, as ZC.ui.confirm makes a paragraph of each
    * line it is given. A carriage return moved nothing on these lines, and
    * goes with the rest of its class. A space, rather than nothing, keeps the
-   * words on either side apart, as a line feed drawn as one did. The
-   * characters next to these end no paragraph and stay: a tab, U+000B, form
-   * feed, U+000E, U+001B, U+001F, U+0084, U+0086 and U+2028, each with
-   * U+200F after it, moved nothing at either size.
+   * words on either side apart, as a line feed drawn as one did.
+   *
+   * So does each character that separates segments of a line: a tab, U+000B
+   * and U+001F, the three that Unicode gives that class. Unicode puts each
+   * back at the level of its paragraph, inside an isolate or not, so one
+   * splits a name written right to left in two where the line that draws it
+   * runs left to right. "נועה" then U+000B and " ל." read "ל . נועה" from the
+   * right in the profile's header, typed, saved and after a reload, and in
+   * Settings' list of reports and the question asked before a retraction,
+   * at 390x844 and at 1280x800, as did U+001F in place of the U+000B. A
+   * place stored with a tab in it, "תל אביב" then a tab and ", Israel", read
+   * ", Israel תל אביב" from the right at 1280x800 in the bubble of an opener
+   * that quoted it, once sent, and "תל , Israel אביב" at 390x844, as the
+   * bubble keeps white space as written; where white space is collapsed, a
+   * tab is drawn as a space and moved nothing. Measured after "Eve", none of
+   * the three had anything written right to left to move. The characters
+   * next to these end neither and stay: form feed, U+000E, U+001B, U+0084,
+   * U+0086 and U+2028 moved nothing at either size, each after "Eve" with
+   * U+200F after it, and each between "נועה" and " ל." in the header, the
+   * list and the question, and form feed and U+2028 in that place in the
+   * bubble.
    *
    * The marks, U+200E, U+200F and U+061C, stay: right-to-left text uses
    * them, and with nothing left in a name that can end the isolate, they act
@@ -202,7 +219,7 @@
   function withoutDirectionControls(text) {
     return String(text === null || text === undefined ? '' : text)
       .replace(/[\u202A-\u202E\u2066-\u2069]/g, '')
-      .replace(/[\n\r\u001C-\u001E\u0085\u2029]/g, ' ');
+      .replace(/[\t\n\u000B\r\u001C-\u001F\u0085\u2029]/g, ' ');
   }
 
   /**
@@ -217,8 +234,10 @@
    * at its right, where its reader starts. The marks take no room: measured
    * in a toast, the line is as wide with them as without them. What was
    * written goes in without its own direction controls, and with a space for
-   * each character that ends a paragraph (withoutDirectionControls): either
-   * could otherwise close the isolate and turn the rest of the line around.
+   * each character that ends a paragraph or separates segments of a line
+   * (withoutDirectionControls): the first two could otherwise close the
+   * isolate and turn the rest of the line around, and the last split what
+   * was written in two inside it.
    * @param {*} text what was written
    * @returns {string}
    */

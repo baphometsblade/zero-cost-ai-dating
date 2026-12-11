@@ -91,9 +91,12 @@
                  at 41, as before. The span's direction ends at the first
                  U+2069 in its text and at a paragraph's end, and the <p>'s
                  left-to-right took the rest of the name, where with dir="auto"
-                 on the <p> it read as written. So the name goes in as the
-                 store keeps it, without the controls that set a direction (see
-                 renderHero in js/profile.js). -->
+                 on the <p> it read as written. U+000B and U+001F, which
+                 separate segments of a line, took the <p>'s left-to-right
+                 where they stood, and split the name in two there. So the
+                 name goes in as the store keeps it, without the controls that
+                 set a direction and with a space for each of those characters
+                 (see renderHero in js/profile.js). -->
             <p class="profile-name"><span id="hero-name" dir="auto">Your profile</span></p>
             <p class="row">
               <span id="hero-meta">Nothing filled in yet</span>

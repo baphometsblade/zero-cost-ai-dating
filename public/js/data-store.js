@@ -351,9 +351,10 @@
 
   /**
    * A line somebody wrote about themselves, without the controls that set a
-   * direction and with a space for each character that ends a paragraph
-   * (ZC.util.withoutDirectionControls, which says what they did to the lines
-   * of ours that quote it). Anything but a string is left as it is.
+   * direction and with a space for each character that ends a paragraph or
+   * separates segments of a line (ZC.util.withoutDirectionControls, which
+   * says what they did to the lines of ours that quote it). Anything but a
+   * string is left as it is.
    * @param {*} value text
    * @returns {*}
    */
@@ -420,10 +421,12 @@
     // toasts, dialogs and notices, the place in "Based in …" and in an opener,
     // the pronouns and the place in the profile's line of facts. Each is kept
     // without the controls that set a direction, and with a space for each
-    // character that ends a paragraph (plainLine), on every read and every
-    // save, in both adapters: a name holding U+2069 then U+202E turned the
-    // rest of a line that quoted it backwards, and one holding U+2029 then
-    // U+200F drew the header's "Eve, 33" as "Eve 33 ," (see
+    // character that ends a paragraph or separates segments of a line
+    // (plainLine), on every read and every save, in both adapters: a name
+    // holding U+2069 then U+202E turned the rest of a line that quoted it
+    // backwards, one holding U+2029 then U+200F drew the header's "Eve, 33"
+    // as "Eve 33 ,", and "נועה" then U+000B and " ל." read "ל . נועה" in the
+    // profile's header and in Settings' list of reports (see
     // ZC.util.withoutDirectionControls). Taken out on a read as well, they are
     // gone from a document another client wrote before any page has it, which
     // a line that quotes a name with nothing around it needs: for a name

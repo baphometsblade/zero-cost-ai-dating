@@ -542,8 +542,9 @@ module.exports = {
     // bio, so the place is what the first opener is built from. The opener
     // is read with the place in its place (harness.quotedAsWritten), and then
     // sent, and read again in its bubble: the marks that set the place apart
-    // go into the box with it. In a session of its own, because three
-    // accounts are changed.
+    // go into the box with it. In a session of its own, because four
+    // accounts are changed (the fourth for the check of a place written with
+    // a tab in it, below).
     //
     // The full card's pill for their pronouns holds nothing else either.
     // Written right to left first and then in English, "היא / she" took the
@@ -555,7 +556,11 @@ module.exports = {
     const PLACE = 'תל אביב, Israel';
     const LTR_PLACE = 'Washington, D.C.';
     const PRONOUNS = ['היא / she', 'she / היא'];
+    // The place written with a tab in it, and as the store keeps it.
+    const TABBED_PLACE = 'תל אביב\t, Israel';
+    const TABBED_KEPT = 'תל אביב , Israel';
     const placeRead = { pills: [], openers: [], pronouns: [] };
+    const tabbedRead = {};
     const placeSession = await h.openSession(page.context().browser(), ctx.viewport);
     try {
       const p = placeSession.page;
@@ -580,8 +585,13 @@ module.exports = {
         await store.updateUser(liker, {
           profile: { interests: [], bio: '', location: placed(await store.getUser(liker), want.place) }
         });
-        return { devin: devin.matchId, sam: sam.matchId, made: made };
-      }, { place: PLACE, ltrPlace: LTR_PLACE, pronouns: PRONOUNS });
+        const tabbed = window.ZC.SEED_INBOUND_LIKES[1].from;
+        const madeTabbed = (await store.recordSwipe(me, tabbed, 'like')).matchId;
+        await store.updateUser(tabbed, {
+          profile: { interests: [], bio: '', location: placed(await store.getUser(tabbed), want.tabbedPlace) }
+        });
+        return { devin: devin.matchId, sam: sam.matchId, made: made, tabbed: madeTabbed };
+      }, { place: PLACE, ltrPlace: LTR_PLACE, pronouns: PRONOUNS, tabbedPlace: TABBED_PLACE });
       const open = async function (id) {
         if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
         await p.locator('#match-list .match-row[data-match-id="' + id + '"]').click();
@@ -652,6 +662,39 @@ module.exports = {
         }, PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
         placeRead.openers.push(sent ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-place="1"]', PLACE) : null);
       }
+      // The place written with a tab in it: the opener that quotes it, as
+      // the store keeps it or as it was written, is sent, and its bubble
+      // read (see the check of it below).
+      try {
+        await open(ids.tabbed);
+        const want = { kept: TABBED_KEPT, typed: TABBED_PLACE };
+        tabbedRead.offered = await p.waitForFunction(function (place) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
+            const text = node.textContent.replace(/[\u2066-\u2069]/g, '');
+            if (text.indexOf(place.kept) === -1 && text.indexOf(place.typed) === -1) return false;
+            node.dataset.zcTabbed = '1';
+            return true;
+          });
+        }, want, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        if (tabbedRead.offered) {
+          await p.click('#chat-log .icebreaker[data-zc-tabbed="1"]');
+          await p.click('#chat-send');
+          tabbedRead.held = await p.waitForFunction(function (place) {
+            const node = Array.prototype.filter.call(document.querySelectorAll('#chat-log .msg-me .msg-text'), function (one) {
+              const text = one.textContent.replace(/[\u2066-\u2069]/g, '');
+              return text.indexOf(place.kept) !== -1 || text.indexOf(place.typed) !== -1;
+            })[0];
+            if (!node) return null;
+            node.dataset.zcTabbed = '1';
+            return node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(place.kept) !== -1 ? place.kept : place.typed;
+          }, want, { timeout: 5000 }).then(function (handle) { return handle.jsonValue(); }, function () { return null; });
+          tabbedRead.drawn = tabbedRead.held
+            ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-tabbed="1"]', tabbedRead.held) : null;
+        }
+      } catch (err) {
+        // Its own check says so, and the others are left to their own reads.
+        tabbedRead.error = String(err && err.message || err).split('\n')[0];
+      }
     } catch (err) {
       // The checks below say so, rather than the spec stopping here.
       placeRead.error = String(err && err.message || err).split('\n')[0];
@@ -686,6 +729,29 @@ module.exports = {
           if (!drawn) return label + ' not drawn';
           return label + (drawn.ok ? ' ' : ' NOT ') + JSON.stringify(drawn.read);
         }).join(', '));
+    // And a place written with a tab in it. A tab separates segments of a
+    // line, and Unicode puts it back at the level of its paragraph, inside an
+    // isolate or not. Where white space is collapsed, as in the opener
+    // offered, it is drawn as a space and moved nothing, but a bubble keeps
+    // white space as written (.msg-text), and there the place the opener
+    // quoted, once sent, was split in two at the tab: "תל אביב" then a tab
+    // and ", Israel" read ", Israel תל אביב" from the right at 1280x800, and
+    // "תל , Israel אביב" at 390x844, where the line broke inside it. The store
+    // keeps a space for a tab (ZC.util.withoutDirectionControls). A second
+    // person who liked this account is liked back in the session above and
+    // given that place, and the opener that quotes it is sent. Its bubble is
+    // read with the place as it holds it, in its place
+    // (harness.quotedAsWritten), which takes a tab for a space, so only the
+    // order of its words tells the two apart.
+    const tabbedWhy = placeRead.error || tabbedRead.error ||
+      (tabbedRead.offered === false ? 'no opener quoted the place' : (tabbedRead.offered && !tabbedRead.held ? 'the opener was not sent' : null));
+    t.check('and the bubble of an opener that quotes a place written with a tab in it draws the place in its own direction once it is sent, where white space is kept as written',
+      !tabbedWhy && !!tabbedRead.drawn && tabbedRead.drawn.ok && placeSession.errors.length === 0,
+      (tabbedWhy ? tabbedWhy + '; ' : '') + (placeSession.errors.length ? placeSession.errors[0] + '; ' : '') +
+        (tabbedRead.drawn
+          ? 'its bubble' + (tabbedRead.drawn.ok ? ' ' : ' NOT ') + JSON.stringify(tabbedRead.drawn.read) +
+            ', the place ' + (tabbedRead.held === TABBED_KEPT ? 'as the store keeps it' : 'with its tab')
+          : 'its bubble not drawn'));
 
     /* ---- a name's own direction controls stay inside its quote ---- */
 

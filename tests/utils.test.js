@@ -150,7 +150,8 @@ test('escapeHtml escapes all five entities, everywhere, and never throws on junk
    it. A name holding its own U+2069 closed that early, and a U+202E after it
    drew the rest of the line backwards (measured in utils.js). Every control
    that sets a direction goes, and each character that ends a paragraph,
-   which ended the quote too, becomes a space; the three marks stay.
+   which ended the quote too, or separates segments of a line, which split
+   it, becomes a space; the three marks stay.
    ------------------------------------------------------------------------ */
 
 const DIRECTION_CONTROLS = {
@@ -252,12 +253,15 @@ test('withoutDirectionControls turns each character that ends a paragraph into a
   assert.equal(util.withoutDirectionControls('Eve\r\n\u2029Smith'), 'Eve   Smith', 'one space for each of them');
   assert.equal(util.withoutDirectionControls('Eve\u2029\u2069\u202E'), 'Eve ', 'and the controls after one go, as before');
 
-  // The characters next to them end no paragraph and stay as written: a tab,
-  // U+000B and U+001F separate segments of a line, form feed and U+2028 are
-  // white space, and U+000E, U+001B, U+0084 and U+0086 have no direction.
-  // With U+200F after it, none of them moved a line that quoted a name, at
-  // 390x844 or at 1280x800.
-  ['\t', '\u000B', '\f', '\u000E', '\u001B', '\u001F', '\u0084', '\u0086', '\u2028'].forEach(function (ch) {
+  // The characters next to them that end neither a paragraph nor a segment
+  // of a line stay as written: form feed and U+2028 are white space, and
+  // U+000E, U+001B, U+0084 and U+0086 have no direction. None of them moved a
+  // line that quoted a name, with U+200F after it, nor a Hebrew name with it
+  // inside, at 390x844 or at 1280x800. A tab, U+000B and U+001F were pinned
+  // here as staying too, until U+000B and U+001F were measured splitting a
+  // Hebrew name in two, and a tab a place in a bubble (utils.js). They
+  // separate segments of a line, and now each becomes a space (tested below).
+  ['\f', '\u000E', '\u001B', '\u0084', '\u0086', '\u2028'].forEach(function (ch) {
     assert.equal(util.withoutDirectionControls('E' + ch + 've'), 'E' + ch + 've',
       'U+' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + ' stays');
   });
@@ -271,6 +275,35 @@ test('isolate turns each character that ends a paragraph into a space, so nothin
   // Nor can a line feed split a dialog's question in two at the name, as
   // ZC.ui.confirm makes a paragraph of each line it is given.
   assert.equal(util.isolate('Eve\n\u200F').indexOf('\n'), -1);
+});
+
+// Unicode gives three characters the class of a segment separator, and puts
+// each back at the level of its paragraph, inside the isolate around a quoted
+// name or not: in a name written right to left, one split the name in two
+// wherever the line that drew it ran left to right, and a tab in a place did
+// so in a bubble, which keeps white space as written (measured in utils.js).
+const SEGMENT_SEPARATORS = { TAB: '\t', 'U+000B': '\u000B', 'U+001F': '\u001F' };
+
+test('withoutDirectionControls turns each character that separates segments of a line into a space, wherever it is in a name', function () {
+  Object.keys(SEGMENT_SEPARATORS).forEach(function (name) {
+    const ch = SEGMENT_SEPARATORS[name];
+    assert.equal(util.withoutDirectionControls(ch + 'Eve'), ' Eve', name + ' at the start');
+    assert.equal(util.withoutDirectionControls('E' + ch + 've'), 'E ve', name + ' in the middle');
+    assert.equal(util.withoutDirectionControls('Eve' + ch), 'Eve ', name + ' at the end');
+    assert.equal(util.withoutDirectionControls('Eve' + ch + '\u200F'), 'Eve \u200F', name + ', and the mark after it stays');
+    assert.equal(util.withoutDirectionControls('נועה' + ch + ' ל.'), 'נועה  ל.', name + ' in a Hebrew name, beside the space written');
+  });
+  assert.equal(util.withoutDirectionControls('Eve\t\u000B\u001FSmith'), 'Eve   Smith', 'one space for each of them');
+  assert.equal(util.withoutDirectionControls('Eve\u001F\u2069\u202E'), 'Eve ', 'and the controls after one go, as before');
+  assert.equal(util.withoutDirectionControls('Eve\u000B\u2029Smith'), 'Eve  Smith', 'and a paragraph separator after one is a space too');
+});
+
+test('isolate turns each character that separates segments of a line into a space, so nothing in a name can split the quote', function () {
+  Object.keys(SEGMENT_SEPARATORS).forEach(function (name) {
+    const ch = SEGMENT_SEPARATORS[name];
+    assert.equal(util.isolate('Eve' + ch + '\u200F'), '\u2068Eve \u200F\u2069', name + ', the mark inside the quote');
+    assert.equal(util.isolate('נועה' + ch + ' ל.'), '\u2068נועה  ל.\u2069', name + ' in a Hebrew name');
+  });
 });
 
 /* ------------------------------------------------------------------------

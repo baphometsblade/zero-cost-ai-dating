@@ -962,6 +962,13 @@
     // side its direction starts on, x=223-274 at 1280x800 with its meta line
     // at 129, and 135-186 against 41 at 390x844, out of line with the English
     // name in the next row. In the span it starts where its meta line does.
+    // In the span, U+000B and U+001F, which separate segments of a line, took
+    // the <strong>'s left-to-right where they stood, and split the name in
+    // two there: stored with either, "נועה ל." read "ל . נועה" from the
+    // right, at both sizes, where on the <strong> it read as written. The
+    // store reads a name with a space for each, as it does for each character
+    // that ends a paragraph (normalizeUser in data-store.js), so neither
+    // reaches this row.
     const body = util.el('div', { class: 'stack stack-sm' }, [
       util.el('strong', {}, [util.el('span', { text: name, attrs: { dir: 'auto' } })]),
       util.el('p', { class: 'field-hint', text: meta })
