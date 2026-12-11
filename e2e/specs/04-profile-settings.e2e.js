@@ -380,6 +380,69 @@ module.exports = {
       !controlledError && controlledRead.length === CONTROLLED_NAMES.length && controlledRead.every(headerAsWritten),
       (controlledError ? controlledError + '; ' : '') + controlledShown.join(', '));
 
+    // And the preview beside it, which drew the name and the pronouns as the
+    // boxes hold them as well. Its name's <span> is a flex item of
+    // .swipe-name, and so a block of its own, and the pronouns' pill holds
+    // nothing else, so a U+2069 or a U+2029 moved nothing there. A control
+    // that opens a direction of its own ran to the end of what was typed:
+    // "נועה" then U+2066 and " ל." read "נועה . ל" from the right, "Maya"
+    // then U+2067 and " O." read "Maya . O" from the left, "היא" then U+2066
+    // and " / she" read "היא she /" from the right, and "she" then U+2067 and
+    // " / היא" read "she היא /" from the left, at 390x844 and at 1280x800.
+    // The names above are typed again, and these pronouns, and each is read
+    // against what the store keeps (harness.drawnAsWritten), so a control
+    // left in the preview fails here too. The boxes get back what they held,
+    // and the reads have an error slot of their own.
+    const CONTROLLED_PRONOUNS = [
+      ['pill U+2066', 'היא\u2066 / she', 'היא / she'],
+      ['pill U+2067', 'she\u2067 / היא', 'she / היא']
+    ];
+    const previewRead = [];
+    let previewError = null;
+    const previewWas = { name: await page.inputValue('#input-name'), pronouns: await page.inputValue('#input-pronouns') };
+    try {
+      for (const name of CONTROLLED_NAMES) {
+        await page.fill('#input-name', name[1]);
+        const shown = await page.waitForFunction(function (want) {
+          const text = document.getElementById('preview-name').textContent;
+          return text === want.typed || text === want.kept;
+        }, { typed: name[1], kept: name[2] }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        previewRead.push({ label: name[0], drawn: shown ? await h.drawnAsWritten(page, '#preview-name', name[2]) : null });
+      }
+      for (let i = 0; i < CONTROLLED_PRONOUNS.length; i += 1) {
+        const pronouns = CONTROLLED_PRONOUNS[i];
+        await page.fill('#input-pronouns', pronouns[1]);
+        const shown = await page.waitForFunction(function (want) {
+          const pill = Array.prototype.filter.call(document.querySelectorAll('#preview-meta .pill'), function (node) {
+            return node.textContent === want.typed || node.textContent === want.kept;
+          })[0];
+          if (pill) pill.dataset.zcControlled = want.tag;
+          return !!pill;
+        }, { typed: pronouns[1], kept: pronouns[2], tag: String(i) }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        previewRead.push({
+          label: pronouns[0],
+          drawn: shown ? await h.drawnAsWritten(page, '#preview-meta [data-zc-controlled="' + i + '"]', pronouns[2]) : null
+        });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      previewError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-name', previewWas.name);
+      await page.fill('#input-pronouns', previewWas.pronouns);
+    }
+    // The ones not drawn as written first, as above.
+    const previewShown = previewRead.slice().sort(function (a, b) {
+      return (headerAsWritten(a) ? 1 : 0) - (headerAsWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return (drawn.ok ? '' : 'NOT ') + one.label + ' ' + JSON.stringify(visible(drawn.read.join(' / ')));
+    });
+    t.check('and the preview draws a name and pronouns typed with controls in them that set a direction as the store keeps them, without them, each read from the side its first letter starts it on',
+      !previewError && previewRead.length === CONTROLLED_NAMES.length + CONTROLLED_PRONOUNS.length && previewRead.every(headerAsWritten),
+      (previewError ? previewError + '; ' : '') + previewShown.join(', '));
+
     // The name is typed in two more boxes, the sign-up form's and Settings',
     // and both kept the page's left-to-right while they held "נועה ל.", at
     // 390x844 and at 1280x800. Each box's computed direction is read, as the

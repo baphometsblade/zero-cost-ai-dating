@@ -1152,7 +1152,15 @@
    */
   function renderPreview() {
     setImage(refs.previewPhoto, state.photos[0] || '');
-    refs.previewName.textContent = state.displayName.trim() || 'Your name';
+    // The name as the store will keep it, as in the header (see renderHero).
+    // Its <span> here is a flex item of .swipe-name, and so a block of its
+    // own, where a U+2069 or a U+2029 in the name moved nothing. A control
+    // that opens a direction of its own still ran to the end of the name:
+    // typed, "נועה" then U+2066 and " ל." read "נועה . ל" from the right,
+    // and "Maya" then U+2067 and " O." read "Maya . O" from the left, at
+    // 390x844 and at 1280x800, while the name the store kept read as written
+    // after a reload.
+    refs.previewName.textContent = util.withoutDirectionControls(state.displayName).trim() || 'Your name';
 
     const age = util.ageFromBirthdate(state.birthdate);
     refs.previewAge.textContent = state.showAge && age !== null ? String(age) : '';
@@ -1163,10 +1171,15 @@
     // place "Israel , תל אביב" from the right, at both sizes. The pronouns'
     // pill holds nothing but what you wrote, so it is drawn in its own
     // direction, as on the deck's card: "היא / she" read "she / היא" from
-    // the right there, at both sizes.
+    // the right there, at both sizes. It holds them as the store will keep
+    // them, as the name is: "היא" then U+2066 and " / she" read "היא she /"
+    // from the right, and "she" then U+2067 and " / היא" read "she היא /"
+    // from the left, at both sizes. Pronouns that are nothing but controls
+    // are stored empty, and get no pill.
     clearNode(refs.previewMeta);
-    if (state.pronouns.trim()) {
-      refs.previewMeta.appendChild(el('span', { class: 'pill', text: state.pronouns.trim(), attrs: { dir: 'auto' } }));
+    const pronouns = util.withoutDirectionControls(state.pronouns).trim();
+    if (pronouns) {
+      refs.previewMeta.appendChild(el('span', { class: 'pill', text: pronouns, attrs: { dir: 'auto' } }));
     }
     const pills = [];
     pills.push(GENDERS[state.gender] || GENDERS.other);
