@@ -1,6 +1,7 @@
 /* ==========================================================================
-   A name, pronouns and a place keep no direction controls, in both
-   documents, saved through the store or written by another client.
+   A name, pronouns and a place are saved without direction controls in
+   both documents, and read without them from documents another client
+   wrote.
 
    A line of ours sets a name it quotes apart, U+2068 in front of it and
    U+2069 after it (ZC.util.isolate). A name holding its own U+2069 closed
@@ -43,7 +44,7 @@ function visible(text) {
 }
 
 module.exports = {
-  title: 'A name, pronouns and a place keep no direction controls, in both documents',
+  title: 'A name, pronouns and a place are saved and read without direction controls, in both documents',
 
   async run(t, k) {
     /* ---- saved through the store ---------------------------------------- */
