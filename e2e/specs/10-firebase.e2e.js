@@ -3427,6 +3427,95 @@ module.exports = {
           quitOut.signedOut + '; kept ' + (quitOut.kept.join(' ') || 'nothing') + '; ' + quitRefused.length + ' refusal(s), ' +
           (quitting.errors.slice(0, 2).join(' | ') || 'nothing else'));
 
+      // Firebase answers a password checked for an account deleted elsewhere
+      // auth/user-mismatch, as it answers another Google account chosen in
+      // the popup, and only the lookup that asks after the account
+      // (leaveIfGone) tells the two apart. Measured against the emulators at
+      // 390x844 before Settings told a lookup that did not reach Firebase
+      // apart, with the account's sign-in deleted through the emulator while
+      // the prompt was open and accounts:lookup failing as a dropped
+      // connection fails: the right password was answered "That is not the
+      // account signed in here, so nothing was deleted.", false for the
+      // account the person had signed in as. With the account disabled
+      // instead, Settings said, rightly, that it had been disabled. A session
+      // of its own, with an account of its own, answers the prompt so; then,
+      // with the lookup reaching Firebase again, Delete my account is pressed
+      // again and the same password given, which must find the account gone.
+      const unsureEmail = 'e2e-unsure-' + Date.now() + '@example.com';
+      const unsureMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: unsureEmail, password: password, returnSecureToken: true });
+      const unsureWho = { uid: unsureMade.body && unsureMade.body.localId, name: 'Uma Unsure', age: 34, gender: 'woman' };
+      const unsureFootprint = { users: ['users/' + unsureWho.uid, Object.assign(userDoc(unsureWho), { email: unsureEmail })] };
+      await seedFootprint(unsureFootprint);
+      const unsuring = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const up = unsuring.page;
+      const unsureOut = {
+        opened: false, removed: 0, cut: 0, said: nothingSaid, at: '', signedIn: null, kept: [],
+        again: false, signIn: { text: '', drawn: false, at: '' }
+      };
+      // The lookup, failed as a dropped connection fails it, and counted.
+      const cutLookup = function (route) {
+        unsureOut.cut += 1;
+        return route.abort('internetdisconnected');
+      };
+      try {
+        await up.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await up.waitForSelector('#auth-form');
+        await up.fill('#input-email', unsureEmail);
+        await up.fill('#input-password', password);
+        await up.click('#submit-btn');
+        await up.waitForURL(h.pageUrl('settings'));
+        await settingsReady(up);
+        await up.fill('#delete-confirm', 'DELETE');
+        await up.click('#delete-account');
+        unsureOut.opened = await promptOpen(up);
+        unsureOut.removed = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:delete',
+          { localId: unsureWho.uid })).status;
+        // The browser logs the failed lookup as a failed resource: tolerated
+        // by its words alone, and only while the lookup fails.
+        unsuring.expectConsoleError(/net::ERR_INTERNET_DISCONNECTED/);
+        await up.route('**/accounts:lookup*', cutLookup);
+        if (unsureOut.opened) {
+          await up.fill('.modal-backdrop input[type="password"]', password);
+          await h.clickModalAction(up, 'Continue');
+          unsureOut.said = await deleteSaid(up);
+        }
+        await up.unroute('**/accounts:lookup*', cutLookup);
+        unsuring.expectConsoleError(null);
+        unsureOut.at = up.url().replace(base, '');
+        unsureOut.signedIn = await up.evaluate(function () { return !!window.ZC.firebase.auth.currentUser; })
+          .catch(function () { return null; });
+        unsureOut.kept = await storedOf(unsureFootprint, unsureWho.uid);
+        // Pressed again, with the lookup reaching Firebase.
+        await h.waitOutRun(up);
+        if (unsureOut.said.button === 'Delete my account') {
+          await up.click('#delete-account');
+          unsureOut.again = await confirmItsMe(up, password);
+        }
+        // Bounded: a page that stays signed in never goes.
+        await up.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        unsureOut.signIn = await signInPageSays(up);
+      } finally {
+        await unsuring.context.close();
+      }
+      // Firebase refuses the password for the deleted account each time, and
+      // the lookup that reaches it the second time.
+      const unsureRefused = drain(unsuring.errors, 'accounts:signInWithPassword', 400)
+        .concat(drain(unsuring.errors, 'accounts:lookup', 400));
+      t.check('a password given for an account deleted on another device while the prompt was open, when the lookup that asks after it does not reach Firebase, says it could not be confirmed, not that it is another account, and gives the button back; given again once Firebase is reached, the sign-in page says the account no longer exists',
+        unsureOut.opened && unsureOut.removed === 200 && unsureOut.cut === 1 &&
+          unsureOut.said.error === 'It could not be confirmed that this is you, so nothing was deleted. Try again.' &&
+          unsureOut.said.toasts.indexOf(unsureOut.said.error) !== -1 && unsureOut.said.button === 'Delete my account' &&
+          h.pageUrl('settings').test(unsureOut.at) && unsureOut.signedIn === true && JSON.stringify(unsureOut.kept) === '["users"]' &&
+          unsureOut.again && unsureOut.signIn.text === 'This account no longer exists.' && unsureOut.signIn.drawn &&
+          unsureRefused.length === 3 && unsuring.errors.length === 0,
+        (unsureOut.opened ? 'asked' : 'no prompt') + '; lookup cut ' + unsureOut.cut + 'x; said ' +
+          JSON.stringify(unsureOut.said.error.slice(0, 40)) + ', button ' + JSON.stringify(unsureOut.said.button) + '; at ' +
+          unsureOut.at + ', signed in ' + unsureOut.signedIn + '; kept ' + (unsureOut.kept.join(' ') || 'nothing') +
+          '; again: sign-in page says ' + JSON.stringify(unsureOut.signIn.text.slice(0, 30)) + '; ' + unsureRefused.length +
+          ' refusal(s), ' + (unsuring.errors.slice(0, 2).join(' | ') || 'nothing else'));
+
       /* ---- a save from another device, after the account was deleted ---- */
 
       // The rebuild above is for an account that is still signed in. Settings

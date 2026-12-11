@@ -1317,7 +1317,9 @@
   // then, and each one says so. An account Firebase says has gone, or been
   // disabled, is told so on the sign-in page it is taken to instead (see
   // ACCOUNT_GONE_ANSWERS); a disabled one Firebase could not answer for is
-  // told here. A reason with no sentence of its own is given the last one.
+  // told here. A reason with no sentence of its own is given the last one,
+  // and so is another account's, when Firebase could not be asked whether
+  // the account had gone instead (see onDeleteAccount).
   const NOT_CONFIRMED = {
     cancelled: 'Nothing was deleted.',
     empty: 'No password was entered, so nothing was deleted. Enter it and try again.',
@@ -1675,10 +1677,10 @@
       // to be said here, on a page already on its way to the sign-in page, and
       // were on screen for 13 to 19 ms (see leaveIfGone). The button is given
       // back only once Firebase has answered, on a page that is staying.
-      if (ACCOUNT_GONE_ANSWERS.indexOf(refused) !== -1 && ZC.auth && typeof ZC.auth.leaveIfGone === 'function' &&
-          await ZC.auth.leaveIfGone(uid, refused === 'auth/user-disabled' ? 'deletion-disabled' : 'deletion-gone') === 'gone') {
-        return;
-      }
+      const asked = ACCOUNT_GONE_ANSWERS.indexOf(refused) !== -1 && ZC.auth && typeof ZC.auth.leaveIfGone === 'function'
+        ? await ZC.auth.leaveIfGone(uid, refused === 'auth/user-disabled' ? 'deletion-disabled' : 'deletion-gone')
+        : '';
+      if (asked === 'gone') return;
       // Nor is a refusal said on a page the app has begun to leave: for the
       // sign-in page, when another tab signed out while Firebase was asked,
       // or for the landing page, when this page's own Sign out was pressed
@@ -1694,7 +1696,19 @@
       if (refused && leaving) return;
       busy(dom.deleteButton, false);
       if (refused) {
-        const said = NOT_CONFIRMED[refused] || NOT_CONFIRMED.unknown;
+        // auth/user-mismatch answers another Google account chosen in the
+        // popup, and a password checked for an account deleted elsewhere
+        // too (see ACCOUNT_GONE_ANSWERS): only the question above tells the
+        // two apart, and when it did not reach Firebase ('unknown') neither
+        // is known. Measured against the emulators at 390x844 before this
+        // was told apart, with the account's sign-in deleted through the
+        // emulator while the prompt was open and accounts:lookup failing as
+        // a dropped connection fails: the right password was answered "That
+        // is not the account signed in here, so nothing was deleted.", false
+        // for the account the person had signed in as.
+        const said = refused === 'auth/user-mismatch' && asked === 'unknown'
+          ? NOT_CONFIRMED.unknown
+          : (NOT_CONFIRMED[refused] || NOT_CONFIRMED.unknown);
         // Said in the box's error line, with the box itself left unmarked:
         // it holds the phrase it asks for, and what was not given is the
         // password. Marked, it read aria-invalid="true" and was drawn in the
