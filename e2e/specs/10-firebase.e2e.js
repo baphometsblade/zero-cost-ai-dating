@@ -2751,6 +2751,107 @@ module.exports = {
         checkRefused.length === 1 && checking.errors.length === 0,
         checkRefused.length + ' refused password(s) set aside; ' + (checking.errors.slice(0, 3).join(' | ') || 'nothing else'));
 
+      /* ---- the same at 1280x800 ---- */
+
+      // This spec runs at 390x844, where the prompt is a sheet along the
+      // bottom of the window and the links are in the tab bar. Run whole at
+      // 1280x800 it stops early, on main as on this tree: 35 checks of 37,
+      // at the tab-bar focus check (the tab bar is the phone's alone) and
+      // then a click that times out, long before the deletions. So the prompt
+      // and the hold were checked at that size by a probe alone. A session of
+      // its own at 1280x800, with an account of its own that has something in
+      // every collection the purge reaches, where the prompt is a dialog in
+      // the middle of the window and the header carries the links: the
+      // prompt must open with every document and the sign-in there; with the
+      // right password's check held at the network, a click on the header's
+      // Matches link and one on Settings' Sign out must leave nothing and
+      // sign nothing out; and once the check is let through the deletion must
+      // finish whole and go to the home page and nowhere else, asking nothing.
+      const deskEmail = 'e2e-desk-' + Date.now() + '@example.com';
+      const deskMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: deskEmail, password: password, returnSecureToken: true });
+      const deskWho = { uid: deskMade.body && deskMade.body.localId, name: 'Wyn Wide', age: 41, gender: 'woman' };
+      const deskFootprint = footprintOf(deskWho, deskEmail, CANDIDATES[1]);
+      await seedFootprint(deskFootprint);
+      const deskWhole = Object.keys(deskFootprint).length + 1;
+      const desking = await h.openSession(ctx.session.context.browser(), h.VIEWPORTS.desktop,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const dk = desking.page;
+      const deskAsked = [];
+      const deskPages = [];
+      dk.on('dialog', function (dialog) { deskAsked.push(dialog.type()); });
+      const deskHeld = [];
+      const deskOut = {
+        viewport: '', opened: false, whilePrompt: [], centred: false, held: false, clickedAt: '', signOutAt: '',
+        signedIn: null, at: '', pages: [], asked: null, after: []
+      };
+      try {
+        await dk.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await dk.waitForSelector('#auth-form');
+        await dk.fill('#input-email', deskEmail);
+        await dk.fill('#input-password', password);
+        await dk.click('#submit-btn');
+        await dk.waitForURL(h.pageUrl('settings'));
+        await settingsReady(dk);
+        deskOut.viewport = await dk.evaluate(function () { return window.innerWidth + 'x' + window.innerHeight; });
+        dk.on('framenavigated', function (frame) {
+          if (frame === dk.mainFrame()) deskPages.push(frame.url().replace(base, ''));
+        });
+        await dk.route('**/accounts:signInWithPassword*', function (route) {
+          return new Promise(function (resolve) { deskHeld.push(resolve); }).then(function () {
+            return route.continue();
+          }).catch(function () { /* its page had gone */ });
+        });
+        await dk.fill('#delete-confirm', 'DELETE');
+        await dk.click('#delete-account');
+        deskOut.opened = await promptOpen(dk);
+        deskOut.whilePrompt = await storedOf(deskFootprint, deskWho.uid);
+        // A dialog in the middle of the window, not a sheet along its foot.
+        deskOut.centred = await dk.evaluate(function () {
+          const box = document.querySelector('.modal-backdrop .modal').getBoundingClientRect();
+          return box.bottom < window.innerHeight - 40 && box.width < window.innerWidth / 2;
+        }).catch(function () { return false; });
+        if (deskOut.opened) {
+          await dk.fill('.modal-backdrop input[type="password"]', password);
+          await h.clickModalAction(dk, 'Continue');
+          for (let i = 0; i < 100 && !deskHeld.length; i += 1) await dk.waitForTimeout(50);
+          deskOut.held = deskHeld.length > 0;
+        }
+        await h.waitOutRun(dk);
+        const pagesBefore = deskPages.length;
+        const askedBefore = deskAsked.length;
+        await dk.click('[data-zc-nav] .nav-links a[href$="matches.html"]');
+        await dk.waitForTimeout(600);
+        deskOut.clickedAt = dk.url().replace(base, '');
+        if (h.pageUrl('settings').test(dk.url())) {
+          await dk.click('button.btn-secondary[data-signout]');
+          await dk.waitForTimeout(600);
+        }
+        deskOut.signOutAt = dk.url().replace(base, '');
+        deskOut.signedIn = await dk.evaluate(function () {
+          return !!(window.ZC.firebase && window.ZC.firebase.auth && window.ZC.firebase.auth.currentUser);
+        }).catch(function () { return null; });
+        deskHeld.splice(0).forEach(function (go) { go(); });
+        await dk.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        deskOut.at = dk.url().replace(base, '');
+        deskOut.pages = deskPages.slice(pagesBefore);
+        deskOut.asked = deskAsked.slice(askedBefore);
+        deskOut.after = await storedOf(deskFootprint, deskWho.uid);
+      } finally {
+        await desking.context.close();
+      }
+      t.check('at 1280x800 too, the prompt opens with every document and the sign-in there, a click on the header\'s Matches link or on Sign out while the password is checked leaves nothing and signs nothing out, and the deletion then finishes whole on the home page and nowhere else, asking nothing',
+        deskOut.viewport === '1280x800' && deskOut.opened && deskOut.centred && deskOut.whilePrompt.length === deskWhole &&
+          deskOut.held && h.pageUrl('settings').test(deskOut.clickedAt) && h.pageUrl('settings').test(deskOut.signOutAt) &&
+          deskOut.signedIn === true && h.pageUrl('index').test(deskOut.at) && deskOut.pages.length > 0 &&
+          deskOut.pages.every(function (url) { return h.pageUrl('index').test(url); }) &&
+          JSON.stringify(deskOut.asked) === '[]' && deskOut.after.length === 0 && desking.errors.length === 0,
+        deskOut.viewport + '; ' + (deskOut.opened ? 'asked' + (deskOut.centred ? '' : ' (not centred)') : 'no prompt') +
+          ' with ' + deskOut.whilePrompt.length + ' of ' + deskWhole + ' there; ' + (deskOut.held ? 'check held' : 'no check held') +
+          '; clicked, at ' + deskOut.clickedAt + '; Sign out, at ' + deskOut.signOutAt + ', signed in ' + deskOut.signedIn +
+          '; at ' + deskOut.at + ' via ' + (deskOut.pages.join(' ') || 'no page') + '; asked ' + askedOf(deskOut.asked) +
+          '; left: ' + (deskOut.after.join(' ') || 'nothing') + (desking.errors.length ? '; ' + desking.errors[0] : ''));
+
       /* ---- a purge that outlasts Firebase's recent-login window ---- */
 
       // The prompt comes before the purge, so the purge and the sign-in's
@@ -3738,6 +3839,98 @@ module.exports = {
           JSON.stringify(keptOut.unsure.error.slice(0, 40)) + ', button ' + JSON.stringify(keptOut.unsure.button) + '; at ' +
           keptOut.at + ', signed in ' + keptOut.signedIn + '; kept ' + (keptOut.kept.join(' ') || 'nothing') + '; ' +
           keptOut.refused + ' refusal(s), ' + (keptOut.errors.slice(0, 2).join(' | ') || 'nothing else'));
+
+      /* ---- a refusal said on a page handed back after its own Sign out ---- */
+
+      // Settings says nothing of a refused prompt once the app has said it is
+      // leaving the page (`zc:leaving`), and the page's own Sign out says that
+      // just before it goes. The back-forward cache can hand that page back,
+      // still signed in as the same account when it signed in again while the
+      // page was away, and then a refusal must be said again; settings.js
+      // sets `leaving` back on `pageshow` for that, and nothing reached that
+      // line: taken out, every check passed (round 30's review). Left set,
+      // the prompt's refusal was said nowhere and the button stayed busy. A
+      // session of its own, with an account of its own: its Sign out is
+      // answered with 204 No Content for the landing page, which leaves the
+      // page where it was with the real sign-out done, as 03-matches keeps
+      // it; `pagehide`; the same account signed in through the form in
+      // another tab of the session, which the page's SDK hears; and a
+      // `pageshow` marked persisted, the restore the demo specs dispatch.
+      // Then a wrong password is given to the prompt, and must be told it was
+      // not right, with the button given back.
+      const backEmail = 'e2e-back-' + Date.now() + '@example.com';
+      const backMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: backEmail, password: password, returnSecureToken: true });
+      const backWho = { uid: backMade.body && backMade.body.localId, name: 'Bea Back', age: 32, gender: 'woman' };
+      const backFootprint = { users: ['users/' + backWho.uid, Object.assign(userDoc(backWho), { email: backEmail })] };
+      await seedFootprint(backFootprint);
+      const returning = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const bk = returning.page;
+      const backOut = { signedOut: false, leaving: 0, again: false, at: '', as: null, opened: false, said: nothingSaid, kept: [] };
+      const isLandingPage = function (url) { return /^\/(index(\.html)?)?$/.test(url.pathname); };
+      try {
+        await bk.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await bk.waitForSelector('#auth-form');
+        await bk.fill('#input-email', backEmail);
+        await bk.fill('#input-password', password);
+        await bk.click('#submit-btn');
+        await bk.waitForURL(h.pageUrl('settings'));
+        await settingsReady(bk);
+        await watchLeaving(bk);
+        let answered;
+        const landed = new Promise(function (resolve) { answered = resolve; });
+        await bk.route(isLandingPage, async function (route) {
+          await route.fulfill({ status: 204, body: '' });
+          answered();
+        });
+        await bk.click('button.btn-secondary[data-signout]');
+        await Promise.race([landed, bk.waitForTimeout(10000)]);
+        await bk.unroute(isLandingPage);
+        backOut.signedOut = await bk.waitForFunction(function () {
+          return !window.ZC.firebase.auth.currentUser && !window.ZC.auth.current;
+        }, null, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        backOut.leaving = (await leavingOf(bk)).leaving;
+        await bk.evaluate(function () { window.dispatchEvent(new Event('pagehide')); });
+        const twin = returning.watch(await returning.context.newPage());
+        await twin.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await twin.waitForSelector('#auth-form');
+        await twin.fill('#input-email', backEmail);
+        await twin.fill('#input-password', password);
+        await twin.click('#submit-btn');
+        await twin.waitForURL(h.pageUrl('settings'));
+        backOut.again = await bk.waitForFunction(function (uid) {
+          const fb = window.ZC.firebase.auth.currentUser;
+          return !!fb && fb.uid === uid && !!window.ZC.auth.current && window.ZC.auth.current.uid === uid;
+        }, backWho.uid, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        await twin.close();
+        await bk.evaluate(function () {
+          window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        });
+        await bk.waitForTimeout(500);
+        backOut.at = bk.url().replace(base, '');
+        backOut.as = await bk.evaluate(function () { return window.ZC.auth.current ? window.ZC.auth.current.uid : null; })
+          .catch(function () { return null; });
+        await bk.fill('#delete-confirm', 'DELETE');
+        await bk.click('#delete-account');
+        backOut.opened = await confirmItsMe(bk, 'not-' + password);
+        backOut.said = await deleteSaid(bk);
+        backOut.kept = await storedOf(backFootprint, backWho.uid);
+      } finally {
+        await returning.context.close();
+      }
+      const backRefused = drain(returning.errors, 'accounts:signInWithPassword', 400);
+      t.check('a Settings page the back-forward cache hands back after its own Sign out, with the same account signed in again in another tab while it was away, still says why a deletion prompt was refused: a wrong password is told it was not right, and the button comes back',
+        backOut.signedOut && backOut.leaving === 1 && backOut.again && h.pageUrl('settings').test(backOut.at) &&
+          backOut.as === backWho.uid && backOut.opened &&
+          backOut.said.error === 'That password is not right, so nothing was deleted. Try again.' &&
+          backOut.said.button === 'Delete my account' && JSON.stringify(backOut.kept) === '["signIn","users"]' &&
+          backRefused.length === 1 && returning.errors.length === 0,
+        (backOut.signedOut ? 'signed out' : 'still signed in') + ', said leaving ' + backOut.leaving + 'x; ' +
+          (backOut.again ? 'signed in again there' : 'not signed in again') + '; at ' + backOut.at + ' as ' +
+          (backOut.as === backWho.uid ? 'the account' : JSON.stringify(backOut.as)) + '; ' + (backOut.opened ? 'asked' : 'no prompt') +
+          '; said ' + JSON.stringify(backOut.said.error.slice(0, 32)) + ', button ' + JSON.stringify(backOut.said.button) +
+          '; kept ' + (backOut.kept.join(' ') || 'nothing') + (returning.errors.length ? '; ' + returning.errors[0] : ''));
 
       /* ---- a save from another device, after the account was deleted ---- */
 
