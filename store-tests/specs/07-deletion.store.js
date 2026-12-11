@@ -1119,7 +1119,7 @@ module.exports = {
     // check's answer held until the pass is written. Nor may two refreshes
     // held that way, both let through after the like's check, the older
     // first, put the note back: weighing the newer one's answer against the
-    // last to land, the older one's, would count it, and the like was then
+    // last to land, the older one's, counted it, and the like was then
     // stored without asking. Each runs as the account under the real rules,
     // after the read the deck made while the account was there, with
     // Firebase answering that the account is gone.
@@ -1148,8 +1148,8 @@ module.exports = {
         const gate = {};
         gate.fetched = new Promise(function (resolve) {
           // A read to hold that never goes through this get() fails the
-          // checks below after ten seconds instead of hanging the run. One
-          // that goes through and is never answered still hangs it.
+          // checks below, after ten seconds at most, instead of hanging the
+          // run. One that goes through and is never answered still hangs it.
           const timer = setTimeout(resolve, 10000);
           gate.answered = function () { clearTimeout(timer); resolve(); };
         });
