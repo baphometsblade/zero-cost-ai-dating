@@ -160,21 +160,21 @@ module.exports = {
     const segmentUserBase = k.h.userDoc(segmentOther);
     const segmentFaceBase = k.h.discoveryDoc(segmentOther);
     await k.admin.set('users', segmentOther, k.h.userDoc(segmentOther, {
-      displayName: 'Bob\u000B‏', profile: Object.assign(segmentUserBase.profile, segmentWritten)
+      displayName: 'Bob\u000B\u200F', profile: Object.assign(segmentUserBase.profile, segmentWritten)
     }));
     await k.admin.set('discovery', segmentOther, k.h.discoveryDoc(segmentOther, {
-      displayName: 'Bob\u000B‏', profile: Object.assign(segmentFaceBase.profile, segmentWritten)
+      displayName: 'Bob\u000B\u200F', profile: Object.assign(segmentFaceBase.profile, segmentWritten)
     }));
     const segmentOwn = await k.store.getUser(segmentOther);
     const segmentShown = (await k.store.getPublicProfiles([segmentOther]))[segmentOther];
     const segmentFiled = JSON.parse(globalThis.localStorage.getItem(k.store.KEYS.profiles) || '{}');
     const segmentCached = (await k.store.getPublicProfiles([segmentOther]))[segmentOther];
     k.ctx.drainWarnings();
-    const segmentRead = ['Bob ‏', 'he him', 'Bergen '];
+    const segmentRead = ['Bob \u200F', 'he him', 'Bergen '];
     const segmentInCache = !!(segmentFiled && segmentFiled.faces && segmentFiled.faces[segmentOther]);
     const segmentStoredUser = await k.admin.get('users', segmentOther);
     const segmentStoredFace = await k.admin.get('discovery', segmentOther);
-    const segmentAsWritten = ['Bob\u000B‏', 'he\u000Bhim', 'Bergen\u000B'];
+    const segmentAsWritten = ['Bob\u000B\u200F', 'he\u000Bhim', 'Bergen\u000B'];
     t.check(
       'and ones another client stored with U+000B are read with a space in its place, by the account itself and in the face another account is shown, read and then served from the face cache, while both documents stay as written',
       k.same(lines(segmentOwn), segmentRead) && k.same(lines(segmentShown), segmentRead) && segmentInCache &&

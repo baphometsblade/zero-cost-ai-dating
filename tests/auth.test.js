@@ -1432,9 +1432,9 @@ test('a provider name comes without direction controls, and one of nothing but t
 // out only the controls passed every other unit test.
 test('a provider name keeps a character that ends a paragraph or separates segments of a line only as a space, as the store keeps it', async function () {
   await resetWorld();
-  const paragraph = await bootFirebase({ uid: 'google-ps', email: 'ps@example.com', displayName: 'Eve ‏' });
-  assert.equal(paragraph.current.displayName, 'Eve ‏', 'a paragraph separator becomes a space, the mark after it stays');
-  assert.equal((await store.getUser('google-ps')).displayName, 'Eve ‏');
+  const paragraph = await bootFirebase({ uid: 'google-ps', email: 'ps@example.com', displayName: 'Eve\u2029\u200F' });
+  assert.equal(paragraph.current.displayName, 'Eve \u200F', 'a paragraph separator becomes a space, the mark after it stays');
+  assert.equal((await store.getUser('google-ps')).displayName, 'Eve \u200F');
   const segments = await bootFirebase({ uid: 'google-ss', email: 'ss@example.com', displayName: 'נועה\u000B ל.' });
   assert.equal(segments.current.displayName, 'נועה  ל.', 'U+000B becomes a space beside the one written');
   assert.equal((await store.getUser('google-ss')).displayName, 'נועה  ל.');

@@ -404,29 +404,29 @@ test('a name, pronouns and a place keep a character that separates segments of a
 
   const bio = 'Hi\tthere\u000Bfriend\u001F';
   const saved = await store.updateUser('alice', {
-    displayName: 'Eve\t‏',
+    displayName: 'Eve\t\u200F',
     profile: { pronouns: 'she\u001Fher', bio: bio, location: { label: 'תל אביב\t, Israel', lat: 32.08, lng: 34.78 } }
   });
   assert.deepEqual([saved.displayName, saved.profile.pronouns, saved.profile.location.label, saved.profile.bio],
-    ['Eve ‏', 'she her', 'תל אביב , Israel', bio]);
+    ['Eve \u200F', 'she her', 'תל אביב , Israel', bio]);
   const stored = raw(KEYS.users).alice;
   assert.deepEqual([stored.displayName, stored.profile.pronouns, stored.profile.location.label, stored.profile.bio],
-    ['Eve ‏', 'she her', 'תל אביב , Israel', bio], 'and they are stored so');
+    ['Eve \u200F', 'she her', 'תל אביב , Israel', bio], 'and they are stored so');
 
   // Written with them by another client, they are read with a space in their
   // place, and the document stays as it was written.
   const users = raw(KEYS.users);
   users.bob = {
-    uid: 'bob', email: 'bob@example.com', displayName: 'Bob\u000B‏',
+    uid: 'bob', email: 'bob@example.com', displayName: 'Bob\u000B\u200F',
     profile: { pronouns: 'he\thim', location: { label: '\u001F', lat: 60.39, lng: 5.32 } }
   };
   writeRaw(KEYS.users, users);
   const own = await store.getUser('bob');
-  assert.deepEqual([own.displayName, own.profile.pronouns, own.profile.location.label], ['Bob ‏', 'he him', ' '], 'its own read');
+  assert.deepEqual([own.displayName, own.profile.pronouns, own.profile.location.label], ['Bob \u200F', 'he him', ' '], 'its own read');
   const face = (await store.getPublicProfiles(['bob'])).bob;
-  assert.deepEqual([face.displayName, face.profile.pronouns, face.profile.location.label], ['Bob ‏', 'he him', ' '],
+  assert.deepEqual([face.displayName, face.profile.pronouns, face.profile.location.label], ['Bob \u200F', 'he him', ' '],
     'the face another account is shown');
-  assert.deepEqual([raw(KEYS.users).bob.displayName, raw(KEYS.users).bob.profile.location.label], ['Bob\u000B‏', '\u001F'],
+  assert.deepEqual([raw(KEYS.users).bob.displayName, raw(KEYS.users).bob.profile.location.label], ['Bob\u000B\u200F', '\u001F'],
     'reading it wrote nothing back');
 });
 
