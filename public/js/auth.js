@@ -371,9 +371,14 @@
      going next. The mark lasts until the sign-out or deletion that set it
      fails, or until the back-forward cache hands the page back, if it ever
      does (see the `pageshow` listener in section 11): by then that code has
-     gone where it was going. */
+     gone where it was going.
+
+     The guard also waits while leaveIfGone asks Firebase about the account,
+     and that wait is kept apart from the mark, so that a sign-out this page
+     makes meanwhile keeps its own (see leaveIfGone). */
   let guardedUid = null;
   let endingHere = false;
+  let askingHere = false;
 
   /* A guest page (the sign-in page), and where it sends a visitor who is
      signed in. requireGuest decides that once, as the page loads. Somebody
@@ -422,7 +427,7 @@
       leaveTo(target);
       return;
     }
-    if (!guardedUid || endingHere) return;
+    if (!guardedUid || endingHere || askingHere) return;
     const uid = nextUid !== undefined ? nextUid : (api.current ? api.current.uid : null);
     if (uid === guardedUid) return;
     guardedUid = null;
@@ -600,22 +605,39 @@
    * page went; at 1280x800 for 19 ms, and for 18 ms with no frame drawn for an
    * account deleted elsewhere. With the sign-in page's load 1,300 ms slower it
    * stayed 1,310 ms: exactly as long as that page took to come up, and that
-   * page said nothing. So the session's end is marked as this page's own
-   * while Firebase is asked, as a sign-out made here is, and the page leaves
-   * once it knows what the sign-in page is to say. An account that is still
-   * there, or that Firebase could not answer for, takes the mark off again,
-   * and a change made in another tab while it was up is followed then: the
-   * mark held that one back, and nothing else looks at the session again.
+   * page said nothing. So the guard is held back while Firebase is asked
+   * (`askingHere`), and the page leaves once it knows what the sign-in page
+   * is to say. An account that is still there, or that Firebase could not
+   * answer for, lets the guard go again, and a change made in another tab
+   * while it was held is followed then: nothing else looks at the session
+   * again.
+   *
+   * The hold is not the mark a sign-out made here sets. It used to be: the
+   * mark was set as the question went out and put back as it had been found
+   * once Firebase answered, which wiped out the mark of the page's own Sign
+   * out pressed meanwhile. Measured against the emulators at 390x844, with a
+   * Google account's popup refused auth/user-mismatch (another account
+   * chosen in it), accounts:lookup held at the network, the landing page's
+   * load 1,500 ms slower and Sign out pressed while the lookup was held, let
+   * through 400 ms later: Sign out began to leave at 2,643 ms, and at
+   * 3,044 ms the guard took the page's own sign-out for one made in another
+   * tab and left again, for the sign-in page instead of the landing page.
+   * A sign-out made here while Firebase is asked keeps its way out whatever
+   * the answer, an account found gone included: the code that made it
+   * already knows where it is going.
    * @param {string} uid the signed-in account
    * @param {string} word a key of ENDED_TEXT; any other leaves saying nothing
    * @returns {Promise<'live'|'gone'|'unknown'>} what accountState answered
    */
   async function leaveIfGone(uid, word) {
-    const marked = endingHere;
-    endingHere = true;
-    const answer = await accountState(uid);
-    if (answer !== 'gone') {
-      endingHere = marked;
+    askingHere = true;
+    let answer;
+    try {
+      answer = await accountState(uid);
+    } finally {
+      askingHere = false;
+    }
+    if (answer !== 'gone' || endingHere) {
       followSessionChange();
       return answer;
     }
@@ -1504,7 +1526,8 @@
 
     /**
      * accountState, and when the account has gone, the sign-in page, which
-     * says why by `word` once it is there; see leaveIfGone. Settings asks it
+     * says why by `word` once it is there, unless this page's own sign-out
+     * was made while Firebase was asked; see leaveIfGone. Settings asks it
      * when a deletion prompt is refused in a way that can mean the account
      * has gone, or been disabled.
      * @param {string} uid the signed-in account

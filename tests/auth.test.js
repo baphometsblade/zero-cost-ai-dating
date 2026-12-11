@@ -2372,6 +2372,53 @@ test('when the account is still there, leaveIfGone follows a sign-out made in an
   }
 });
 
+// The guard's wait is kept apart from the mark the page's own sign-out sets.
+// It used to be that mark, put back as it had been found once Firebase
+// answered, which wiped out the mark of a Sign out pressed meanwhile, and the
+// guard took the page's own sign-out for one made in another tab: measured in
+// a browser at 390x844, Sign out began to leave for the landing page at
+// 2,643 ms and the guard left again at 3,044 ms, for the sign-in page. app.js
+// makes Sign out's own way to the landing page, so here no leave at all is
+// what is right, whatever Firebase answers, an account found gone included.
+test('a Sign out made on the page while leaveIfGone asks keeps its own way out, whatever Firebase answers', async function () {
+  for (const answer of ['live', 'unknown', 'gone']) {
+    await resetWorld();
+    try {
+      const booted = await quiet(function () {
+        return bootFirebaseSession({ uid: 'fb-xia', email: 'xia@example.com', displayName: 'Xia' }, { now: false });
+      });
+      locationShim.pathname = '/settings.html';
+      locationShim.replaced.length = 0;
+      const doc = await booted.auth.requireAuth();
+      assert.equal(doc && doc.uid, 'fb-xia', 'the page is open as the account');
+      let release = null;
+      const held = new Promise(function (resolve) { release = resolve; });
+      booted.handle.currentUser.reload = async function () {
+        await held;
+        if (answer === 'live') return;
+        const code = answer === 'gone' ? 'auth/user-token-expired' : 'auth/network-request-failed';
+        const err = new Error('Firebase: Error (' + code + ').');
+        err.code = code;
+        throw err;
+      };
+      const asked = booted.auth.leaveIfGone('fb-xia', 'deletion-gone');
+      await tick();
+      // The page's own Sign out, while Firebase is being asked.
+      const out = await booted.auth.signOut();
+      assert.equal(out.ok, true);
+      await tick();
+      assert.deepEqual(locationShim.replaced, [], answer + ': its own sign-out is not followed');
+      release();
+      assert.equal(await quiet(function () { return asked; }), answer, answer + ': what Firebase answered');
+      await tick();
+      assert.deepEqual(locationShim.replaced, [], answer + ': nor once Firebase has answered');
+      assert.equal(booted.auth.current, null, answer + ': and the session is over');
+    } finally {
+      delete window.ZC.firebase;
+    }
+  }
+});
+
 // While a sign-up is out, auth.js holds the typed email and name for the
 // adoption that races it (onAuthStateChanged reports the new account before
 // updateProfile has run). It applied them to whatever account was reported

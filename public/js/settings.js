@@ -130,6 +130,9 @@
   let themeClicks = 0;
   let themeFailed = false;
 
+  /** Set once the app has said it is leaving this page (`zc:leaving`). */
+  let leaving = false;
+
   // The discovery preferences as the form last showed them stored, field by
   // field, as discoveryFields() writes them: painted from the document on
   // load and after Back or Forward, and taken up again after every discovery
@@ -1676,6 +1679,19 @@
           await ZC.auth.leaveIfGone(uid, refused === 'auth/user-disabled' ? 'deletion-disabled' : 'deletion-gone') === 'gone') {
         return;
       }
+      // Nor is a refusal said on a page the app has begun to leave: for the
+      // sign-in page, when another tab signed out while Firebase was asked,
+      // or for the landing page, when this page's own Sign out was pressed
+      // meanwhile (`zc:leaving`, see wire). Measured against the emulators at
+      // 390x844, with a Google account's popup refused auth/user-mismatch and
+      // accounts:lookup held at the network until let through: with a
+      // sign-out made in another tab, "That is not the account signed in
+      // here, so nothing was deleted." was written 2 ms after the page began
+      // to leave for the sign-in page, and drawn for one frame or none; with
+      // Sign out pressed and the landing page's load 1,500 ms slower, it was
+      // written 400 ms after the page began to leave for the landing page,
+      // and stayed on screen 1,111 ms, 66 frames, until that page came up.
+      if (refused && leaving) return;
       busy(dom.deleteButton, false);
       if (refused) {
         const said = NOT_CONFIRMED[refused] || NOT_CONFIRMED.unknown;
@@ -1826,11 +1842,19 @@
     dom.deleteButton.addEventListener('click', onDeleteAccount);
     // The question a deletion asks is for the person. auth.js and app.js say
     // `zc:leaving` just before the app itself leaves, for the sign-in page
-    // when the account signed out or changed in another tab: the deletion
-    // was being made as an account that has gone, and asking would only hold
-    // the way out (see holdThePage).
+    // when the account signed out or changed in another tab, and for the
+    // landing page after this page's own Sign out: the deletion was being
+    // made as an account that has gone, and asking would only hold the way
+    // out (see holdThePage). Nor does a refused prompt say anything on a page
+    // the app is leaving (see onDeleteAccount).
     window.addEventListener('zc:leaving', function () {
+      leaving = true;
       window.removeEventListener('beforeunload', askBeforeLeaving);
+    });
+    // A page the back-forward cache hands back is in use again, as profile.js
+    // has it: left set, `leaving` would keep a later refusal from being said.
+    window.addEventListener('pageshow', function (event) {
+      if (event.persisted) leaving = false;
     });
   }
 
