@@ -156,29 +156,53 @@
    * it: at 1280x800 the notice of a conversation that has ended read "Eve
    * can more nothing so , you with matched longer no is", the Block dialog's
    * question ran backwards the same way, and the header drew "Eve, 33" as
-   * "Eve 33 ,", as at 390x844.
-   * U+2069 then U+202B moved the notice's last period to the front of its
-   * line. The marks, U+200E, U+200F and U+061C, stay: right-to-left text
-   * uses them, and inside the isolate they cannot reach the line. "Eve" with
-   * any one of them after it, or with U+200F before it, left the header, the
-   * dialog and the notice as written; U+200F moved the header's age in front
-   * of its comma only after a U+2069 had closed the isolate.
+   * "Eve 33 ,", at 390x844 as well. U+2069 then U+202B moved the notice's
+   * last period to the front of its line.
    *
-   * A name, pronouns and a place are kept without them on every read and
-   * every save (normalizeUser in data-store.js), and isolate() takes them out
-   * of every quote, a document another client wrote included. Messages and
-   * bios keep them, as written. Each is drawn in an element of its own with
-   * dir="auto", and what the controls do ends where that element ends:
-   * measured with a message and a bio holding U+2069 then U+202E, only their
-   * own words after the controls were drawn backwards, in the bubble, the list
-   * row's preview and the card's bio, while the time under the bubble, the
-   * next bubble, the row's stamp, the next row and the card's interests were
-   * drawn as written, at 390x844 and at 1280x800.
+   * The end of a paragraph closes every isolate open before it as well, so
+   * each character that ends one becomes a space: line feed, carriage
+   * return, U+001C to U+001E, U+0085 and U+2029, the seven that Unicode
+   * gives the class of a paragraph separator. After one, what followed it in
+   * the name set the direction of the rest of our line: "Eve" then U+2029
+   * and U+200F drew the header's "Eve, 33" as "Eve 33 ,", at 390x844 and at
+   * 1280x800, as did U+001C, U+001D, U+001E or U+0085 in place of the
+   * U+2029, U+2029 then a Hebrew letter, and U+2029 between two U+061C.
+   * Settings saved the first of these as typed. The header draws a line feed
+   * as a space, so there it moved nothing, but it split the Block dialog's
+   * question in two at the name, as ZC.ui.confirm makes a paragraph of each
+   * line it is given. A carriage return moved nothing on these lines, and
+   * goes with the rest of its class. A space, rather than nothing, keeps the
+   * words on either side apart, as a line feed drawn as one did. The
+   * characters next to these end no paragraph and stay: a tab, U+000B, form
+   * feed, U+000E, U+001B, U+001F, U+0084, U+0086 and U+2028, each with
+   * U+200F after it, moved nothing at either size.
+   *
+   * The marks, U+200E, U+200F and U+061C, stay: right-to-left text uses
+   * them, and with nothing left in a name that can end the isolate, they act
+   * inside it alone. "Eve" with any one of them after it, or with U+200F
+   * before it, left the header, the dialog and the notice as written, and so
+   * did each name above once its controls were out and its separators were
+   * spaces, written past the store or saved through it, at both sizes.
+   *
+   * A name, pronouns and a place are kept so on every read and every save
+   * (normalizeUser in data-store.js), and isolate() does the same to every
+   * quote, a document another client wrote included. Messages and bios keep
+   * the controls and the separators, as written. Each is drawn in an element
+   * of its own with dir="auto", and what the controls do ends where that
+   * element ends: measured with a message and a bio holding U+2069 then
+   * U+202E, only their own words after the controls were drawn backwards, in
+   * the bubble, the list row's preview and the card's bio, while the time
+   * under the bubble, the next bubble, the row's stamp, the next row and the
+   * card's interests were drawn as written, at 390x844 and at 1280x800. With
+   * U+2029 then U+200F in place of the controls, every one of those was
+   * drawn as written, their own words included.
    * @param {*} text what was written
    * @returns {string}
    */
   function withoutDirectionControls(text) {
-    return String(text === null || text === undefined ? '' : text).replace(/[\u202A-\u202E\u2066-\u2069]/g, '');
+    return String(text === null || text === undefined ? '' : text)
+      .replace(/[\u202A-\u202E\u2066-\u2069]/g, '')
+      .replace(/[\n\r\u001C-\u001E\u0085\u2029]/g, ' ');
   }
 
   /**
@@ -192,9 +216,9 @@
    * that says a message to "נועה ל." could not be sent, its period was drawn
    * at its right, where its reader starts. The marks take no room: measured
    * in a toast, the line is as wide with them as without them. What was
-   * written goes in without its own direction controls
-   * (withoutDirectionControls), which could otherwise close the isolate and
-   * turn the rest of the line around.
+   * written goes in without its own direction controls, and with a space for
+   * each character that ends a paragraph (withoutDirectionControls): either
+   * could otherwise close the isolate and turn the rest of the line around.
    * @param {*} text what was written
    * @returns {string}
    */

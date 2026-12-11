@@ -351,8 +351,9 @@
 
   /**
    * A line somebody wrote about themselves, without the controls that set a
-   * direction (ZC.util.withoutDirectionControls, which says what they did to
-   * the lines of ours that quote it). Anything but a string is left as it is.
+   * direction and with a space for each character that ends a paragraph
+   * (ZC.util.withoutDirectionControls, which says what they did to the lines
+   * of ours that quote it). Anything but a string is left as it is.
    * @param {*} value text
    * @returns {*}
    */
@@ -418,9 +419,11 @@
     // writes about themselves, and lines of ours quote them: the name in
     // toasts, dialogs and notices, the place in "Based in …" and in an opener,
     // the pronouns and the place in the profile's line of facts. Each is kept
-    // without the controls that set a direction (plainLine), on every read and
-    // every save, in both adapters: a name holding U+2069 then U+202E turned
-    // the rest of a line that quoted it backwards (see
+    // without the controls that set a direction, and with a space for each
+    // character that ends a paragraph (plainLine), on every read and every
+    // save, in both adapters: a name holding U+2069 then U+202E turned the
+    // rest of a line that quoted it backwards, and one holding U+2029 then
+    // U+200F drew the header's "Eve, 33" as "Eve 33 ," (see
     // ZC.util.withoutDirectionControls). Taken out on a read as well, they are
     // gone from a document another client wrote before any page has it, which
     // a line that quotes a name with nothing around it needs: for a name
@@ -430,7 +433,7 @@
     // before the cut to 60, so a name of 60 letters with controls among them
     // keeps every letter. A name that was nothing but controls is left empty,
     // and each page shows an empty name as it always has ("Someone" in a
-    // conversation). The bio keeps them, as written.
+    // conversation). The bio keeps them, and its line breaks, as written.
     user.displayName = clampText(plainLine(user.displayName), DISPLAY_NAME_MAX);
     user.profile.pronouns = plainLine(user.profile.pronouns);
     const place = user.profile.location;

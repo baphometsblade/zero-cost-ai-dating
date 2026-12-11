@@ -540,24 +540,42 @@ module.exports = {
     // demo store, past the app's own saves, as such a client writes it. The
     // header is read once the conversation is open, the Block dialog is read
     // and turned down, and the match is then ended elsewhere, as another tab
-    // ends it. Each line is read with "Eve" in its place
-    // (harness.quotedAsWritten), and the rest of it from the left, as
-    // written. The name is still stored as it was written when the notice
-    // has been read, so what keeps the controls off these lines is how the
-    // page reads and quotes the name, not a write that took them out. Two
-    // things do that now, the store's read (normalizeUser) and the quote
-    // (ZC.util.isolate), and either alone keeps these lines as written, so
-    // tests/data-store.test.js and tests/utils.test.js hold each of them. In
-    // a session of its own, because the match ends.
+    // ends it.
+    //
+    // A character that ends a paragraph ends every isolate open before it as
+    // well. Two more people liked back are given "Eve" then U+2029 and
+    // U+200F, and "Eve" then a line feed and U+200F, the same way, and for
+    // each the header and the Block dialog are read. After the U+2029, the
+    // mark set the direction of the rest of the header, which drew "Eve, 29"
+    // as "Eve 29 ," at 390x844 and at 1280x800. The line feed split the Block
+    // dialog's question into two paragraphs at the name, as the dialog makes
+    // a paragraph of each line it is given, and the first of them, "Blocking
+    // Eve", still read as written, so each question also has to be one
+    // paragraph.
+    //
+    // Each line is read with "Eve" in its place (harness.quotedAsWritten),
+    // and the rest of it from the left, as written. Each name is still stored
+    // as it was written once its lines have been read, so what keeps the
+    // controls off these lines is how the page reads and quotes the name, not
+    // a write that took them out. Two things do that now, the store's read
+    // (normalizeUser) and the quote (ZC.util.isolate), and either alone keeps
+    // these lines as written, so tests/data-store.test.js and
+    // tests/utils.test.js hold each of them. In a session of its own, because
+    // the match ends.
     const CONTROLLED_NAME = 'Eve\u2069\u202E';
-    // The controls a failure shows, as code points: drawn into the runner's
-    // line, an override would turn the rest of that line around too.
+    const SEPARATED = [
+      { label: 'U+2029', name: 'Eve\u2029\u200F' },
+      { label: 'line feed', name: 'Eve\n\u200F' }
+    ];
+    // The controls, separators and marks a failure shows, as code points:
+    // drawn into the runner's line, an override would turn the rest of that
+    // line around too, and a separator would end it.
     const visible = function (text) {
-      return String(text).replace(/[\u202A-\u202E\u2066-\u2069]/g, function (ch) {
-        return '<U+' + ch.charCodeAt(0).toString(16).toUpperCase() + '>';
+      return String(text).replace(/[\u202A-\u202E\u2066-\u2069\n\r\u001C-\u001E\u0085\u2029\u200E\u200F\u061C]/g, function (ch) {
+        return '<U+' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '>';
       });
     };
-    const controlRead = { shown: [] };
+    const controlRead = { shown: [], separatedStored: [] };
     const controlSession = await h.openSession(page.context().browser(), ctx.viewport);
     try {
       const p = controlSession.page;
@@ -567,54 +585,82 @@ module.exports = {
           return JSON.parse(localStorage.getItem(window.ZC.store.KEYS.users))[want].displayName;
         }, uid);
       };
-      const made = await p.evaluate(async function (want) {
-        const store = window.ZC.store;
-        const liker = window.ZC.SEED_INBOUND_LIKES[0].from;
-        const id = (await store.recordSwipe(window.ZC.auth.current.uid, liker, 'like')).matchId;
-        const users = JSON.parse(localStorage.getItem(store.KEYS.users));
-        users[liker].displayName = want;
-        localStorage.setItem(store.KEYS.users, JSON.stringify(users));
-        return { id: id, liker: liker };
-      }, CONTROLLED_NAME);
+      // One of the people who liked this account, liked back and then given
+      // the name past the store.
+      const likedBack = function (index, name) {
+        return p.evaluate(async function (want) {
+          const store = window.ZC.store;
+          const liker = window.ZC.SEED_INBOUND_LIKES[want.index].from;
+          const id = (await store.recordSwipe(window.ZC.auth.current.uid, liker, 'like')).matchId;
+          const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+          users[liker].displayName = want.name;
+          localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+          return { id: id, liker: liker };
+        }, { index: index, name: name });
+      };
+      // The header, once the conversation is open, and the Block dialog's
+      // question and how many paragraphs it is drawn in. The dialog is turned
+      // down once the half second has passed within which a press is still
+      // the rest of the run before it (h.waitOutRun).
+      const readHeaderAndBlock = async function (id, label) {
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(id), { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#chat-log .empty h3', { timeout: 5000 });
+        controlRead.shown.push({ label: label + 'header', drawn: await h.quotedAsWritten(p, '#chat-peer-name', 'Eve') });
+        await p.click('#chat-menu');
+        await h.clickModalAction(p, 'Block and unmatch');
+        await p.waitForFunction(function () {
+          const title = document.querySelector('.modal-backdrop .modal-title');
+          return !!title && title.textContent.indexOf('Block ') === 0;
+        }, null, { timeout: 5000 });
+        controlRead.shown.push({
+          label: label + 'Block question',
+          drawn: await h.quotedAsWritten(p, '.modal-backdrop .modal-body p', 'Eve'),
+          paragraphs: await p.$$eval('.modal-backdrop .modal-body p', function (found) { return found.length; })
+        });
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Cancel');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached', timeout: 5000 });
+      };
+      const made = await likedBack(0, CONTROLLED_NAME);
       controlRead.storedBefore = await storedName(made.liker);
-      await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(made.id), { waitUntil: 'domcontentloaded' });
-      await p.waitForSelector('#chat-log .empty h3', { timeout: 5000 });
-      controlRead.shown.push({ label: 'header', drawn: await h.quotedAsWritten(p, '#chat-peer-name', 'Eve') });
-      await p.click('#chat-menu');
-      await h.clickModalAction(p, 'Block and unmatch');
-      await p.waitForFunction(function () {
-        const title = document.querySelector('.modal-backdrop .modal-title');
-        return !!title && title.textContent.indexOf('Block ') === 0;
-      }, null, { timeout: 5000 });
-      controlRead.shown.push({ label: 'Block question', drawn: await h.quotedAsWritten(p, '.modal-backdrop .modal-body p', 'Eve') });
-      // Turned down once the half second has passed within which a press is
-      // still the rest of the run before it (h.waitOutRun).
-      await h.waitOutRun(p);
-      await h.clickModalAction(p, 'Cancel');
-      await p.waitForSelector('.modal-backdrop', { state: 'detached', timeout: 5000 });
+      await readHeaderAndBlock(made.id, '');
       await p.evaluate(function (id) { return window.ZC.store.unmatch(id, window.ZC.auth.current.uid); }, made.id);
       await p.waitForSelector('#chat-ended p', { timeout: 5000 });
       controlRead.shown.push({ label: 'notice', drawn: await h.quotedAsWritten(p, '#chat-ended p', 'Eve') });
       controlRead.storedAfter = await storedName(made.liker);
+      for (let i = 0; i < SEPARATED.length; i += 1) {
+        const other = await likedBack(i + 1, SEPARATED[i].name);
+        await readHeaderAndBlock(other.id, SEPARATED[i].label + ' ');
+        controlRead.separatedStored.push(await storedName(other.liker));
+      }
     } catch (err) {
       // The check below says so, rather than the spec stopping here.
       controlRead.error = String(err && err.message || err).split('\n')[0];
     } finally {
       await controlSession.context.close();
     }
+    // A line is as written when it reads so, and a Block question when it is
+    // also one paragraph.
+    const asWritten = function (one) {
+      return readsAsTyped(one.drawn) && (one.paragraphs === undefined || one.paragraphs === 1);
+    };
     // The lines not drawn as written first: the runner shows 160 characters.
     const controlShown = controlRead.shown.slice().sort(function (a, b) {
-      return (readsAsTyped(a.drawn) ? 1 : 0) - (readsAsTyped(b.drawn) ? 1 : 0);
+      return (asWritten(a) ? 1 : 0) - (asWritten(b) ? 1 : 0);
     }).map(function (one) {
       if (!one.drawn) return one.label + ' not drawn';
-      return one.label + (one.drawn.ok ? ' ' : ' NOT ') + visible(JSON.stringify(one.drawn.lines.join(' / ')));
+      return one.label + (asWritten(one) ? ' ' : ' NOT ') + (one.paragraphs > 1 ? 'in ' + one.paragraphs + ' paragraphs ' : '') +
+        visible(JSON.stringify(one.drawn.lines.join(' / ')));
     });
-    t.check('a name stored with its own direction controls leaves the rest of each line that quotes it as written: the header\'s age, the Block dialog\'s question and the notice of a conversation that has ended',
-      !controlRead.error && controlRead.shown.length === 3 && controlRead.shown.every(function (one) { return readsAsTyped(one.drawn); }) &&
+    const separatedNames = SEPARATED.map(function (one) { return one.name; });
+    t.check('a name stored with its own direction controls, or with a character that ends a paragraph and a mark after it, leaves the rest of each line that quotes it as written: the header\'s age, the Block dialog\'s question, in one paragraph, and the notice of a conversation that has ended',
+      !controlRead.error && controlRead.shown.length === 3 + 2 * SEPARATED.length && controlRead.shown.every(asWritten) &&
         controlRead.storedBefore === CONTROLLED_NAME && controlRead.storedAfter === CONTROLLED_NAME &&
+        JSON.stringify(controlRead.separatedStored) === JSON.stringify(separatedNames) &&
         controlSession.errors.length === 0,
       (controlRead.error ? controlRead.error + '; ' : '') + (controlSession.errors.length ? controlSession.errors[0] + '; ' : '') +
-        'read from the left: ' + controlShown.join(', ') + '; still stored as ' + visible(JSON.stringify(controlRead.storedAfter)));
+        'read from the left: ' + controlShown.join(', ') + '; still stored as ' +
+        visible(JSON.stringify([controlRead.storedAfter].concat(controlRead.separatedStored))));
 
     /* ---- Escape on a dialog belongs to the dialog ---- */
 

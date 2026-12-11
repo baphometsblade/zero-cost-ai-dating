@@ -149,7 +149,8 @@ test('escapeHtml escapes all five entities, everywhere, and never throws on junk
    A line of ours puts U+2068 in front of a name it quotes and U+2069 after
    it. A name holding its own U+2069 closed that early, and a U+202E after it
    drew the rest of the line backwards (measured in utils.js). Every control
-   that sets a direction goes; the three marks stay.
+   that sets a direction goes, and each character that ends a paragraph,
+   which ended the quote too, becomes a space; the three marks stay.
    ------------------------------------------------------------------------ */
 
 const DIRECTION_CONTROLS = {
@@ -170,14 +171,19 @@ test('withoutDirectionControls takes out every control that sets a direction, wh
   assert.equal(util.withoutDirectionControls(EVERY_CONTROL + 'Eve' + EVERY_CONTROL + ' A.' + EVERY_CONTROL), 'Eve A.',
     'all of them at once, in runs, around and inside a name');
 
-  // The code points on either side of the two ranges are not controls and
-  // stay: the paragraph separator and the narrow no-break space below and
-  // above U+202A to U+202E, an unassigned one and INHIBIT SYMMETRIC SWAPPING
-  // below and above U+2066 to U+2069.
-  ['\u2029', '\u202F', '\u2065', '\u206A'].forEach(function (ch) {
+  // The code points on either side of the two ranges are not controls: the
+  // narrow no-break space above U+202A to U+202E, and an unassigned one and
+  // INHIBIT SYMMETRIC SWAPPING below and above U+2066 to U+2069, stay. The
+  // one below U+202A, the paragraph separator, was pinned here as staying
+  // too, until it was measured ending the isolate around a name as U+2069
+  // did (utils.js). It now becomes a space, as each character that ends a
+  // paragraph does (tested below), which still tells it from a control
+  // taken out.
+  ['\u202F', '\u2065', '\u206A'].forEach(function (ch) {
     assert.equal(util.withoutDirectionControls('E' + ch + 've'), 'E' + ch + 've',
       'U+' + ch.charCodeAt(0).toString(16).toUpperCase() + ' stays');
   });
+  assert.equal(util.withoutDirectionControls('E\u2029ve'), 'E ve', 'U+2029 becomes a space, not nothing');
 });
 
 test('withoutDirectionControls keeps the marks and everything else as it was written', function () {
@@ -223,6 +229,48 @@ test('isolate sets what was written between one U+2068 and one U+2069, without i
   assert.equal(util.isolate(''), '\u2068\u2069');
   assert.equal(util.isolate(EVERY_CONTROL), '\u2068\u2069');
   assert.equal(util.isolate(0), '\u20680\u2069');
+});
+
+// Unicode gives seven characters the class of a paragraph separator, and the
+// end of a paragraph ends every isolate open before it, the one around a
+// quoted name included: after one, a U+200F or a Hebrew letter in a name set
+// the direction of the rest of the line that quoted it (measured in
+// utils.js).
+const PARAGRAPH_SEPARATORS = {
+  'LINE FEED': '\n', 'CARRIAGE RETURN': '\r', 'U+001C': '\u001C', 'U+001D': '\u001D',
+  'U+001E': '\u001E', 'NEXT LINE': '\u0085', 'PARAGRAPH SEPARATOR': '\u2029'
+};
+
+test('withoutDirectionControls turns each character that ends a paragraph into a space, wherever it is in a name', function () {
+  Object.keys(PARAGRAPH_SEPARATORS).forEach(function (name) {
+    const ch = PARAGRAPH_SEPARATORS[name];
+    assert.equal(util.withoutDirectionControls(ch + 'Eve'), ' Eve', name + ' at the start');
+    assert.equal(util.withoutDirectionControls('E' + ch + 've'), 'E ve', name + ' in the middle');
+    assert.equal(util.withoutDirectionControls('Eve' + ch), 'Eve ', name + ' at the end');
+    assert.equal(util.withoutDirectionControls('Eve' + ch + '\u200F'), 'Eve \u200F', name + ', and the mark after it stays');
+  });
+  assert.equal(util.withoutDirectionControls('Eve\r\n\u2029Smith'), 'Eve   Smith', 'one space for each of them');
+  assert.equal(util.withoutDirectionControls('Eve\u2029\u2069\u202E'), 'Eve ', 'and the controls after one go, as before');
+
+  // The characters next to them end no paragraph and stay as written: a tab,
+  // U+000B and U+001F separate segments of a line, form feed and U+2028 are
+  // white space, and U+000E, U+001B, U+0084 and U+0086 have no direction.
+  // With U+200F after it, none of them moved a line that quoted a name, at
+  // 390x844 or at 1280x800.
+  ['\t', '\u000B', '\f', '\u000E', '\u001B', '\u001F', '\u0084', '\u0086', '\u2028'].forEach(function (ch) {
+    assert.equal(util.withoutDirectionControls('E' + ch + 've'), 'E' + ch + 've',
+      'U+' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + ' stays');
+  });
+});
+
+test('isolate turns each character that ends a paragraph into a space, so nothing in a name can end the quote early', function () {
+  assert.equal(util.isolate('Eve\u2029\u200F'), '\u2068Eve \u200F\u2069', 'the mark stays, inside the quote');
+  Object.keys(PARAGRAPH_SEPARATORS).forEach(function (name) {
+    assert.equal(util.isolate('Eve' + PARAGRAPH_SEPARATORS[name] + '\u200F'), '\u2068Eve \u200F\u2069', name);
+  });
+  // Nor can a line feed split a dialog's question in two at the name, as
+  // ZC.ui.confirm makes a paragraph of each line it is given.
+  assert.equal(util.isolate('Eve\n\u200F').indexOf('\n'), -1);
 });
 
 /* ------------------------------------------------------------------------
