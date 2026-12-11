@@ -478,7 +478,7 @@ module.exports = {
     // went down, 180px away, and not also where it was let up. So, in a
     // session of its own with a liker brought to the top, the card is dragged
     // 180px to the right with the mouse, and as soon as the overlay is up one
-    // press, counted 1, is made where the drag was let up. It came 32 to 105
+    // press, counted 1, is made where the drag was let up. It came 31 to 120
     // ms after the release, and landed on the surround at 390x844 and on the
     // panel at 1280x800; the check says when, which has to be within the half
     // second, and where. The overlay has to be the one the drag raised. Then,

@@ -674,10 +674,10 @@
   let showing = null;
 
   // When the last two presses on the page were let up, or went down while one
-  // is still held, and where on the screen they went down and were let up,
-  // heard on the document before anything inside it hears them (see
-  // leftOverPresses). The unit tests load this file in Node, where there is no
-  // document to hear.
+  // is still held, and where on the screen they went down and were let up (a
+  // press still held counts as let up where it went down), heard on the
+  // document before anything inside it hears them (see leftOverPresses). The
+  // unit tests load this file in Node, where there is no document to hear.
   let lastPress = null;
   let pressBefore = null;
   // How far on the screen a finger can slide and still tap (see
@@ -852,8 +852,8 @@
    * sent a mousedown counted 0 and a click counted 1, both at its middle. So
    * it answers once it comes half a second after the press before it was let
    * up, or more than 48px from where that one went down and where it was let
-   * up, and within that it is let go as a click is, with the focus left on
-   * the button it activated.
+   * up while no press of the run has been let go here, and within that it is
+   * let go as a click is, with the focus left on the button it activated.
    * @returns {{press: function(MouseEvent): boolean, click: function(MouseEvent): boolean}}
    */
   function leftOverPresses() {
@@ -1071,7 +1071,8 @@
       // comes with no press, so it still answers it. A screen reader's comes
       // with a press at the middle of the button, counted 0, and answers once
       // it comes half a second after the press before it was let up, or more
-      // than 48px from where that one went down and where it was let up.
+      // than 48px from where that one went down and where it was let up while
+      // no press of the run has been let go here.
       backdrop.addEventListener('mousedown', function (event) {
         if (leftOver.press(event)) event.preventDefault();
       }, true);
