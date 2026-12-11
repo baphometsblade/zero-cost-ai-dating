@@ -914,8 +914,10 @@ These are real, and worth knowing before you show this to anyone:
   page rather than over it: at the foot of the open conversation, above the composer, or at the
   top of the list while no conversation is open, so the box, Send and the conversation's menu
   can still be used. Leaving asks first until the report is filed, with the same exceptions,
-  and the offer to block comes once it is. With the server out of reach and the browser saying
-  it is online, nothing says the report is waiting, though leaving still asks.
+  and the offer to block comes once it is: for two reports filed together as the connection
+  returns, one offer and then the other, never two dialogs at once. With the server out of
+  reach and the browser saying it is online, nothing says the report is waiting, though
+  leaving still asks.
 - **An unsaved profile edit goes when the session does.** The profile editor asks before it is
   left with an edit unsaved, except when it leaves because the account signed out, here or in
   another tab, or another account signed in in another tab. The edit belonged to the account

@@ -1614,11 +1614,15 @@
       detailsBodyEl.appendChild(el('div', { class: 'stack stack-sm' }, rows));
     }
 
-    // Context that is not part of the score but is worth knowing.
+    // Context that is not part of the score but is worth knowing. The label
+    // is what they wrote, quoted in a sentence of ours, so it is set apart
+    // (ZC.util.isolate) and drawn in its own direction. With nothing around
+    // it, "תל אביב, Israel" took the sentence's left-to-right and read
+    // "Israel , תל אביב" from the right, where its reader starts.
     const facts = [];
     const where = distanceText(result);
     if (where) facts.push(where);
-    if (p.location && p.location.label) facts.push('Based in ' + p.location.label);
+    if (p.location && p.location.label) facts.push('Based in ' + ZC.util.isolate(p.location.label));
     const seen = activeText(doc);
     if (seen) facts.push(seen);
     if (facts.length) detailsBodyEl.appendChild(el('p', { class: 'text-muted', text: facts.join(' · ') }));
@@ -1773,9 +1777,42 @@
       }
     });
 
+    // The rest of the run of presses that raised it answers nothing in it, as
+    // in a dialog (ZC.ui.modal in utils.js). The overlay goes up as the like's
+    // write answers, over ♥: measured in demo mode with a liker on top of the
+    // deck, a double-click on ♥ liked and raised the overlay with its first
+    // click, and its second, `detail` 2, closed the overlay before anybody had
+    // seen its openers, on "Keep swiping" at 390x844 and on the surround at
+    // 1280x800. Four quick taps on ♥ at 390x844 with touch on, which Chromium
+    // counts 1, 2, 3 and 1, closed it with the fourth, on "Keep swiping", and
+    // the same counts sent with the mouse did at both sizes. Two taps on ♥
+    // 100 ms apart, the second 21 or 30px off, which Chromium counts 1 and 1,
+    // closed it with the second, on "Keep swiping" too. With the mouse, a drag
+    // of the card 180px to the right raised it 6 to 12 ms after the drag was
+    // let up, under the pointer, and a press counted 1 where the drag was let
+    // up, 100 ms after, closed it at 390x844 and took the focus out of it at
+    // 1280x800. A finger's swipe of the card 150px to the right raised it
+    // under the finger, and a tap where the finger lifted, 192 to 341 ms
+    // after, opened the conversation from the opener it landed on, at 390x844
+    // with touch on; lifted on "Keep swiping", the tap closed it. So until a
+    // press begins a click in it, the presses of a run begun before it went
+    // up are let go after preventDefault, closing nothing and moving no focus,
+    // and their clicks are stopped before they reach a button or an opener
+    // (ZC.ui.leftOverPresses says which presses those are, a finger's drag
+    // among them).
+    const leftOver = ZC.ui.leftOverPresses();
+    overlay.addEventListener('mousedown', function (event) {
+      if (leftOver.press(event)) event.preventDefault();
+    }, true);
+    overlay.addEventListener('click', function (event) {
+      if (!leftOver.click(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+
     // Clicking the surround dismisses it, the same as "Keep swiping".
     overlay.addEventListener('mousedown', function (event) {
-      if (event.target === overlay) closeBurst();
+      if (event.target === overlay && !leftOver.press(event)) closeBurst();
     });
 
     /**

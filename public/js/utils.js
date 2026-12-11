@@ -145,6 +145,24 @@
     });
   }
 
+  /**
+   * Something somebody wrote, set apart from a line of ours that quotes it,
+   * for a line that goes in as text: FIRST STRONG ISOLATE (U+2068) in front
+   * of it and POP DIRECTIONAL ISOLATE (U+2069) after it, which is what <bdi>
+   * is in markup. Inside them it is drawn in the direction of its own first
+   * letter that has one, as a name with dir="auto" is, and the line keeps the
+   * page's direction around it. With nothing around it, a name written right
+   * to left gave the marks at its edges the line's direction: in the toast
+   * that says a message to "נועה ל." could not be sent, its period was drawn
+   * at its right, where its reader starts. The marks take no room: measured
+   * in a toast, the line is as wide with them as without them.
+   * @param {*} text what was written
+   * @returns {string}
+   */
+  function isolate(text) {
+    return '\u2068' + String(text === null || text === undefined ? '' : text) + '\u2069';
+  }
+
   /* ------------------------------------------------------------------------
      2. Numbers, timing and ids
      ------------------------------------------------------------------------ */
@@ -566,6 +584,7 @@
     el: el,
     append: appendChildren,
     escapeHtml: escapeHtml,
+    isolate: isolate,
     clamp: clamp,
     debounce: debounce,
     throttle: throttle,
@@ -651,6 +670,228 @@
   const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
   let openModals = 0;
   let savedOverflow = '';
+  // The answer of the dialog that is open, while one is (see modal).
+  let showing = null;
+
+  // When the last two presses on the page were let up, or went down while one
+  // is still held, and where on the screen they went down and were let up (a
+  // press still held counts as let up where it went down), heard on the
+  // document before anything inside it hears them (see leftOverPresses). The
+  // unit tests load this file in Node, where there is no document to hear.
+  let lastPress = null;
+  let pressBefore = null;
+  // How far on the screen a finger can slide and still tap (see
+  // leftOverPresses), and where each finger or pen on the page went down, by
+  // its pointerId, until it lifts or is cancelled.
+  const TAP_SLOP_PX = 15;
+  const pointersDown = new Map();
+  if (typeof document !== 'undefined') {
+    document.addEventListener('mousedown', function (event) {
+      pressBefore = lastPress;
+      lastPress = {
+        event: event, at: event.timeStamp,
+        x: event.screenX, y: event.screenY, upX: event.screenX, upY: event.screenY
+      };
+    }, true);
+    // A press held down is timed from its release, when its click opens what
+    // it opens, and one that slid while it was held is placed where it was let
+    // up as well as where it went down (see leftOverPresses).
+    document.addEventListener('mouseup', function (event) {
+      if (!lastPress || event.timeStamp <= lastPress.at) return;
+      lastPress.at = event.timeStamp;
+      lastPress.upX = event.screenX;
+      lastPress.upY = event.screenY;
+    }, true);
+    // A finger's drag of the card sends pointer events and no mousedown or
+    // mouseup, so a finger or a pen that lifts more than 15px from where it
+    // went down is a press of its own, timed from when it lifted and placed
+    // where it went down and where it lifted. A tap, inside the 15px, is left
+    // to its own mousedown and mouseup, and the mouse to its own (see
+    // leftOverPresses).
+    document.addEventListener('pointerdown', function (event) {
+      if (event.pointerType === 'mouse') return;
+      pointersDown.set(event.pointerId, { x: event.screenX, y: event.screenY });
+    }, true);
+    document.addEventListener('pointercancel', function (event) {
+      pointersDown.delete(event.pointerId);
+    }, true);
+    document.addEventListener('pointerup', function (event) {
+      const down = pointersDown.get(event.pointerId);
+      pointersDown.delete(event.pointerId);
+      if (!down || event.pointerType === 'mouse') return;
+      if (Math.hypot(event.screenX - down.x, event.screenY - down.y) <= TAP_SLOP_PX) return;
+      pressBefore = lastPress;
+      lastPress = {
+        event: event, at: event.timeStamp,
+        x: down.x, y: down.y, upX: event.screenX, upY: event.screenY
+      };
+    }, true);
+  }
+
+  // How soon after the press before it was let up, in milliseconds, and how
+  // near on the screen (screenX and screenY) to where that one went down or
+  // was let up, a press can come and still be the rest of a run.
+  const RUN_MS = 500;
+  const RUN_PX = 48;
+
+  /**
+   * Tell the presses of a run that began before a dialog opened from the press
+   * that begins a click in it (see modal, where a double-click went on into
+   * the dialog its first click opened). A press is the rest of such a run when
+   * the browser counts it on from the press before it (`detail` above 1), and
+   * also when it comes within half a second after the press before it was let
+   * up, if a press of the run has been let go here already or if it lands
+   * within 48px on the screen of where that one went down or was let up.
+   *
+   * The count alone missed some. Chromium counts quick taps on one spot 1, 2,
+   * 3 and then 1 again: measured with taps 60, 150, 250 and 350 ms apart (with
+   * 450 ms between them, every tap counted 1). So at 390x844 with touch on,
+   * the fourth of four taps 100 ms apart on an offer's "Block and unmatch"
+   * pressed the "Block and unmatch" of the confirmation that the first had
+   * opened, and the person was blocked and unmatched with no second decision,
+   * in demo mode and in firebase mode, where users/{uid}.blocked held them and
+   * their match was gone. The fourth on the Cancel of the first of two offers
+   * turned the second down, and the fourth beside the first closed the second.
+   * On the settings page Retract, and on the plans page Switch to Premium and
+   * Switch back to Free, were each answered yes by the fourth tap, with the
+   * opener scrolled under the confirmation's own button. The same counts sent
+   * with the mouse, 1, 2, 3 and 1, blocked at 390x844 and at 1280x800.
+   *
+   * Nor does the count reach as far as a finger's second tap. Chromium counts
+   * a second tap 1 when it lands more than 20px from the first, however soon:
+   * 100 and 250 ms after it, it was counted 2 at 20px and 1 at 21px. So at
+   * 390x844 with touch on, the second of two taps 100 ms apart, 21, 25, 30 or
+   * 45px along an offer's "Block and unmatch", blocked and unmatched the
+   * person, and at 21 and 30px it did in firebase mode too; 25px along the
+   * Cancel of the first of two offers, or 25px off beside it, it turned the
+   * second down or closed it; and 21px off, it answered Retract, Switch to
+   * Premium and Switch back to Free yes. Two presses with the mouse, counted
+   * 1 and 1, the second 21 or 30px off, did the same at 390x844 and at
+   * 1280x800.
+   *
+   * The time alone let go too many. With every press within half a second of
+   * the one before it let go, the browser suite's presses on another of a
+   * dialog's buttons, made as soon as it had finished sliding in, were let go
+   * too: at 390x844, 05 could not get to its first check, and 03 stopped part
+   * way through. So a press counted 1 that lands more than 48px from where
+   * the one before it went down and from where it was let up, with no press
+   * of the run let go here, is taken for one aimed at what it lands on. 48px
+   * is past the farthest second tap measured to answer, 45px along an offer's
+   * "Block and unmatch", and more than twice Chromium's 20px; a second tap
+   * 49px along it still blocked. The suite's quick presses that landed 21 to
+   * 39px from the press before, on a full card's Close, an offer's "Block and
+   * unmatch" and a confirmation's Cancel or "Block and unmatch", now wait out
+   * the half second first (h.waitOutRun in e2e/harness.js); the nearest of
+   * the others landed 56px away. Half a second is longer than Chromium ran
+   * taps on for.
+   *
+   * Where a press lands is read on the screen (screenX and screenY), not in
+   * the page (clientX and clientY), which can move under the finger between
+   * two taps. At 390x844 with touch on, while a liked card flew out of the
+   * deck, the page was laid out 1102px by 2385px wide and tall, with the part
+   * on the screen in its middle, and the match burst across all of it: a tap
+   * on "Keep swiping" 21, 30 or 45px from where ♥ had been tapped came 827 to
+   * 836px from it in the page, and closed the burst.
+   *
+   * The half second is counted from when the press before was let up, which
+   * is when its click opens what it opens. It was counted from when that
+   * press went down, so a first press held 450 or 700 ms on an offer's "Block
+   * and unmatch", then a second, counted 1, on the same spot 100 ms after it
+   * was let up, pressed the "Block and unmatch" of the confirmation the first
+   * had opened, and the person was blocked and unmatched with no second
+   * decision, at 390x844 and at 1280x800. With the first held 700 ms, the
+   * same two presses on the Cancel or the × of the first of two offers turned
+   * the second offer down at both sizes; on Switch to Premium at 1280x800,
+   * and on Retract and Switch back to Free at 390x844, they answered it yes;
+   * and on ♥ the second closed the match burst at 1280x800 and took the focus
+   * out of it at 390x844. A finger's press comes with its release, when it
+   * lifts, however long it was held, so taps were timed from there already.
+   *
+   * Where the press before was let up counts as well as where it went down.
+   * Only where it went down was counted, so a first press held 700 ms on an
+   * offer's "Block and unmatch" that slid 60px along the button, and was let
+   * up still on it, then a second, counted 1, where the first was let up,
+   * 100 ms after, pressed the "Block and unmatch" of the confirmation the
+   * first had opened, and the person was blocked and unmatched with no second
+   * decision, at 390x844 and at 1280x800, in demo mode and in firebase mode.
+   * The first held 100 ms and slid 60px, or held 450 ms and slid 50px, did
+   * the same. And with a liker on top of the deck, a drag of the card 180px
+   * to the right with the mouse raised the match burst 6 to 12 ms after it
+   * was let up, and a press counted 1 where it was let up, 100 ms after,
+   * closed the burst at 390x844 and took the focus out of it at 1280x800.
+   *
+   * A finger's drag is a press as well. On a plain page at 390x844 with
+   * touch on, a finger that slid up to 15px was a tap, whose mousedown,
+   * mouseup and click came together where it lifted, right after its
+   * pointerup; one that slid 16px or more along a button was cancelled
+   * (pointercancel), with no click; and on a box that takes no scroll
+   * (touch-action: none, as the deck's card has), it lifted with a pointerup
+   * and no mouse events at all. So while a press was heard by its mousedown
+   * and mouseup alone, a finger's swipe of the card was no press: with a
+   * liker on top, a swipe 150px to the right raised the burst, and a tap
+   * where the finger lifted, 192 to 341 ms after, opened the conversation
+   * from the opener it landed on, at 390x844 with touch on; lifted on "Open
+   * the conversation", a tap 187 ms after opened it too, and lifted on "Keep
+   * swiping", one 191 ms after closed the burst. Now a finger or a pen that
+   * lifts more than 15px from where it went down is a press of its own,
+   * placed where it went down and where it lifted, and timed from the lift.
+   * A tap is left to its own mousedown and mouseup: with every lift taken
+   * for a press, a tap's own pointerup was the press before its mousedown,
+   * and a tap on "Keep swiping" after the half second was let go too. A pen
+   * sent its mousedown and mouseup as the mouse does, however far it slid,
+   * so for a pen the pointerup says again where and when the same press was
+   * let up.
+   *
+   * One is made for each dialog as it opens, and every press and every click
+   * in it are put to it: press() says whether a press is let go, and click()
+   * whether a click is stopped, which it is when it is counted above 1, or when
+   * the press it ends was let go. Once a press has begun a click in the dialog,
+   * nothing is. A click made with Enter or Space carries `detail` 0 and comes
+   * with no press, so it is not stopped either. A screen reader's comes with
+   * one: Chromium 158's accessibility default action focused the button, then
+   * sent a mousedown counted 0 and a click counted 1, both at its middle. So
+   * it answers once it comes half a second after the press before it was let
+   * up, or more than 48px from where that one went down and where it was let
+   * up while no press of the run has been let go here, and within that it is
+   * let go as a click is, with the focus left on the button it activated.
+   * @returns {{press: function(MouseEvent): boolean, click: function(MouseEvent): boolean}}
+   */
+  function leftOverPresses() {
+    // Whether a press has begun a click here, after which nothing is let go,
+    // and whether a press of the run has been let go here.
+    let begun = false;
+    let letGoHere = false;
+    // The press last put to press(), and what it was told, so that every
+    // listener that asks about one press is told the same.
+    let asked = null;
+    let answer = false;
+    // Whether the press that the next click ends was let go.
+    let clickLetGo = false;
+    return {
+      press: function (event) {
+        if (event === asked) return answer;
+        asked = event;
+        answer = false;
+        if (!begun) {
+          const before = lastPress && lastPress.event === event ? pressBefore : lastPress;
+          const soon = !!before && event.timeStamp - before.at < RUN_MS;
+          const near = !!before &&
+            (Math.hypot(event.screenX - before.x, event.screenY - before.y) <= RUN_PX ||
+              Math.hypot(event.screenX - before.upX, event.screenY - before.upY) <= RUN_PX);
+          answer = event.detail > 1 || (soon && (letGoHere || near));
+          if (answer) letGoHere = true;
+          else begun = true;
+        }
+        clickLetGo = answer;
+        return answer;
+      },
+      click: function (event) {
+        const stop = !begun && (event.detail > 1 || (clickLetGo && event.detail > 0));
+        clickLetGo = false;
+        return stop;
+      }
+    };
+  }
 
   function lockScroll() {
     openModals += 1;
@@ -690,22 +931,36 @@
   /**
    * Open a modal dialog and resolve with the id of the action the user chose,
    * or null when they dismissed it (Escape, backdrop, close button).
-   * Traps focus while open and restores focus to the opener on close.
+   * Traps focus while open and restores focus to the opener on close. Only
+   * one is ever open: one asked for meanwhile opens when it has closed.
    * @param {Object} options dialog options
    * @param {string} [options.title] heading text
    * @param {string|Node} [options.body] body content (strings are inserted as text)
    * @param {Array<{id:string,label:string,variant?:string}>} [options.actions] footer buttons
    * @param {boolean} [options.dismissible=true] allow Escape / backdrop / close button
+   * @param {boolean} [options.freshEnter=false] answer only a fresh press of
+   *   Enter, not the repeats of one held down (see the keydown listener)
    * @returns {Promise<string|null>}
    */
   function modal(options) {
+    // One at a time: a dialog asked for while another is open waits for that
+    // one to close, and opens on whatever the focus went back to. Two open at
+    // once fought over the focus. Each one's trap (enforceFocus) pulled it
+    // into its own dialog, which fired the other's, until the page threw
+    // "Maximum call stack size exceeded", twice as the second opened and twice
+    // more at the next press. Measured on the matches page in demo mode, with
+    // a report held at the store and let go while the conversation's menu, its
+    // Report dialog or the profile card was open: the offer to block opened
+    // over it.
+    if (showing) return showing.then(function () { return modal(options); });
     const opts = options || {};
     const dismissible = opts.dismissible !== false;
+    const freshEnter = opts.freshEnter === true;
     const actions = Array.isArray(opts.actions) && opts.actions.length
       ? opts.actions
       : [{ id: 'ok', label: 'OK', variant: 'primary' }];
 
-    return new Promise(function (resolve) {
+    showing = new Promise(function (resolve) {
       const opener = document.activeElement;
       const titleId = 'zc-modal-' + uid();
       let settled = false;
@@ -748,14 +1003,116 @@
 
       const backdrop = el('div', { class: 'modal-backdrop' }, [dialog]);
 
-      // Backdrop click (but not a click that started inside the dialog).
+      // Which presses here are the rest of a run begun before this dialog
+      // opened, and answer nothing (see below).
+      const leftOver = leftOverPresses();
+
+      // Backdrop click (but not a click that started inside the dialog). The
+      // press itself moves no focus. A press on something that cannot take the
+      // focus leaves it on <body>, and the browser does that after this
+      // listener has run: after close() has given the focus back to the
+      // opener, and after a dialog that waited for this one (see showing) has
+      // opened and put the focus in itself. Measured on the matches page, with
+      // two offers to block taking their turns: a press beside the first
+      // opened the second with the focus on <body>, where Escape did nothing,
+      // since a key pressed there never reaches the listener below, until a
+      // Tab brought the focus back into the dialog. With nothing waiting, the
+      // opener lost the focus that close() had given back to it.
       backdrop.addEventListener('mousedown', function (event) {
         if (!dismissible) return;
-        if (event.target === backdrop) close(null);
+        if (event.target !== backdrop) return;
+        event.preventDefault();
+        // Only the first press of a double-click closes it. A dialog that
+        // opens as this one closes opens where it was, laid out alike, so the
+        // second press landed on that one's backdrop and closed it too,
+        // before anybody had read it: measured on the matches page, with two
+        // offers to block taking their turns, a double-click beside the first
+        // at 390x844 and at 1280x800, and a double-tap at 390x844, turned both
+        // down. The second mousedown carried `detail` 2. It is let go after
+        // preventDefault, so it moves no focus either: let go before it, it
+        // left the second offer up with the focus on <body>. Nor does the rest
+        // of a longer run close it: the fourth of four quick taps there,
+        // counted 1, closed the second offer all the same, and so did the
+        // second of two taps 25px apart, counted 1 and 1 (see
+        // leftOverPresses).
+        if (event.detail > 1 || leftOver.press(event)) return;
+        close(null);
       });
+
+      // A double-click goes on into whatever opens under it, and so does a
+      // double-tap: a dialog that the first click opens can have its own
+      // buttons under the second. Measured in demo mode, on the matches page:
+      // a double-click on the "Block and unmatch" of an offer to block also
+      // pressed the "Block and unmatch" of the confirmation it opened, and the
+      // person was blocked and unmatched with no second decision, at 390x844,
+      // where both are sheets along the bottom of the window, and at 1280x800
+      // while the offer was still sliding in; a double-tap at 390x844 did the
+      // same. One on the Cancel or the × of the first of two offers turned the
+      // second down too, at both sizes, and at 1280x800 one on Unmatch in a
+      // conversation's menu, once the menu had settled, pressed Cancel in the
+      // confirmation it opened. On the plans page at 1280x800, one on Switch
+      // to Premium half way down the window pressed "Switch it on (no
+      // payment)". The second click carried `detail` 2. The fourth of four
+      // quick taps, which Chromium counts 1 again, answered each of these too,
+      // and so did the second of two taps that landed more than 20px from the
+      // first, which Chromium counts 1 as well. So did a press counted 1 that
+      // came 100 ms after a press held down 700 ms on the same spot was let
+      // up, on each but Unmatch, where it took the focus off Cancel, and so
+      // did one 100 ms after, where a press held 700 ms on an offer's "Block
+      // and unmatch" was let up once it had slid 60px along it. So until
+      // a press begins a click in this dialog or beside it, the presses and
+      // clicks of a run begun before it opened are let go: a press the
+      // browser counts on from the press before it, and any other that comes
+      // within half a second after the press before it was let up and lands
+      // within 48px on the screen of where that one went down or was let up,
+      // or follows a press let go here (leftOverPresses). They answer nothing,
+      // and after preventDefault they move no focus, which stays where the
+      // dialog put it. A click made with Enter or Space carries `detail` 0 and
+      // comes with no press, so it still answers it. A screen reader's comes
+      // with a press at the middle of the button, counted 0, and answers once
+      // it comes half a second after the press before it was let up, or more
+      // than 48px from where that one went down and where it was let up while
+      // no press of the run has been let go here.
+      backdrop.addEventListener('mousedown', function (event) {
+        if (leftOver.press(event)) event.preventDefault();
+      }, true);
+      backdrop.addEventListener('click', function (event) {
+        if (!leftOver.click(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }, true);
 
       // Escape to dismiss, Tab to cycle inside the dialog.
       backdrop.addEventListener('keydown', function (event) {
+        // A repeat is not a fresh press, by the rule the deck and its match
+        // overlay keep (dashboard.js). A dialog that waited for another (see
+        // showing) opens during the keydown that closes that one, so the first
+        // repeat of an Escape held a moment too long closed it as well, before
+        // anybody had read it: measured on the matches page, with an offer to
+        // block waiting behind the conversation's menu. The repeat stops here,
+        // so it reaches nothing behind the dialog either.
+        if (event.key === 'Escape' && event.repeat) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        // An Enter held down repeats too, and Chromium clicks the focused
+        // button on every repeated Enter. An offer to block opens during the
+        // press that answers the one before it (offerBlock in matches.js),
+        // so the first repeat of an Enter held on the first of two offers
+        // answered the second, before anybody had read it: measured on the
+        // matches page at 390x844 and at 1280x800, with two reports held and
+        // let go together and Enter held on the first offer's Cancel. A
+        // dialog that asks for it takes only a fresh Enter, and the repeat
+        // stops here, as an Escape's does. Not every dialog asks: a repeat is
+        // what dismisses a destructive confirmation, which opens on Cancel
+        // (see where the focus starts, below), when the Enter that opened it
+        // is held.
+        if (freshEnter && event.key === 'Enter' && event.repeat) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (event.key === 'Escape' && dismissible) {
           // The Escape was spent closing this dialog, so it stops here. Left to
           // bubble, it reached the document after close() had already removed
@@ -797,6 +1154,7 @@
         document.removeEventListener('focus', enforceFocus, true);
         if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
         unlockScroll();
+        showing = null;
         // Give focus back to whatever opened the dialog.
         if (opener && typeof opener.focus === 'function' && document.contains(opener)) opener.focus();
         resolve(result);
@@ -829,6 +1187,7 @@
       if (start && typeof start.focus === 'function') start.focus();
       else dialog.focus();
     });
+    return showing;
   }
 
   /**
@@ -839,6 +1198,8 @@
    * @param {string} [options.confirmLabel='Confirm'] confirm button label
    * @param {string} [options.cancelLabel='Cancel'] cancel button label
    * @param {string} [options.variant='primary'] confirm button variant
+   * @param {boolean} [options.freshEnter=false] answer only a fresh press of
+   *   Enter (see modal)
    * @returns {Promise<boolean>}
    */
   function confirm(message, options) {
@@ -846,6 +1207,7 @@
     return modal({
       title: opts.title || 'Are you sure?',
       body: message,
+      freshEnter: opts.freshEnter === true,
       actions: [
         { id: 'cancel', label: opts.cancelLabel || 'Cancel', variant: 'ghost' },
         { id: 'confirm', label: opts.confirmLabel || 'Confirm', variant: opts.variant || 'primary' }
@@ -984,6 +1346,7 @@
   ZC.ui = {
     toast: toast,
     modal: modal,
+    leftOverPresses: leftOverPresses,
     confirm: confirm,
     setBusy: setBusy,
     skeleton: skeleton,

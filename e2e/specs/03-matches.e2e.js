@@ -181,6 +181,11 @@ module.exports = {
         name: await h.drawnAsWritten(page, '.modal-backdrop .swipe-card .swipe-name', RTL_NAME),
         bio: await h.drawnAsWritten(page, '.modal-backdrop .swipe-card .swipe-bio', RTL_TEXT)
       };
+      // Closed once the half second has passed within which a press is still
+      // the rest of the run before it (h.waitOutRun): at 390x844 the card's
+      // Close is 21px from where View profile was pressed, and a press on it
+      // 299 to 353 ms after that one, as it came here, was let go.
+      await h.waitOutRun(page);
       await h.clickModalAction(page, 'Close');
       await page.waitForSelector('.modal-backdrop', { state: 'detached' });
     } catch (err) {
@@ -242,6 +247,282 @@ module.exports = {
       'each line read from its own side: ' + twoLines.map(function (drawn) {
         return drawn && drawn.read.length ? JSON.stringify(drawn.read) : 'not drawn';
       }).join(', '));
+
+    /* ---- the list, the header and the toasts that name somebody ---- */
+
+    // The conversation list and the conversation's header took the page's
+    // left-to-right too. A row drew "נועה ל." with its period first, and its
+    // preview of "אני אוהבת jazz וגם קפה!" from its "!" and its last clause,
+    // whoever wrote it. The header drew "נועה ל., 33" as one right-to-left
+    // run, the age at its left, ahead of the name. And the toasts that say a
+    // message to her was not sent drew the name's period first. Here Devin
+    // is given that name and Sam writes that sentence, which waits unread
+    // behind the row's hidden words; Sam's name and Devin's seeded message
+    // are English and are read from the left, so dir="rtl" in place of
+    // "auto" fails as well. A name in a line of ours is read as quoted, in
+    // its place (harness.quotedAsWritten): the header's with the age after
+    // it. The toasts are raised as a person meets them, by a send to Devin
+    // refused after Sam's conversation is opened, and then the end of his
+    // match. In a session of its own, because that match ends.
+    const listRead = { shown: [] };
+    const listSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = listSession.page;
+      await h.signIn(p, ctx.base);
+      const ids = await p.evaluate(async function (want) {
+        const store = window.ZC.store;
+        const list = await store.getMatches(window.ZC.auth.current.uid);
+        const devin = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        const sam = list.filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        await store.updateUser(devin.otherUid, { displayName: want.name });
+        await store.sendMessage(sam.matchId, sam.otherUid, want.text);
+        return { devin: devin.matchId, sam: sam.matchId, seeded: devin.lastMessage };
+      }, { name: RTL_NAME, text: RTL_TEXT });
+      const row = function (id) { return '#match-list .match-row[data-match-id="' + id + '"]'; };
+      const read = async function (label, drawn) { listRead.shown.push({ label: label, drawn: await drawn }); };
+      const open = async function (id) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        await p.locator(row(id)).click();
+        await p.waitForFunction(function (want) {
+          return !document.getElementById('chat').classList.contains('hidden') && window.ZC.util.qs('m') === want;
+        }, id);
+      };
+      const toastSaying = async function (needle) {
+        const tagged = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+            if (node.textContent.indexOf(want) === -1) return false;
+            node.dataset.zcSaid = want;
+            return true;
+          });
+        }, needle, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        return tagged ? h.quotedAsWritten(p, '.toast-host .toast[data-zc-said="' + needle + '"]', RTL_NAME) : null;
+      };
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector(row(ids.sam) + ' .match-row-preview .sr-only', { state: 'attached', timeout: 5000 });
+      await read('row name', h.drawnAsWritten(p, row(ids.devin) + ' .match-row-name', RTL_NAME));
+      await read('unread preview', h.quotedAsWritten(p, row(ids.sam) + ' .match-row-preview', RTL_TEXT));
+      await read('English row name', h.drawnAsWritten(p, row(ids.sam) + ' .match-row-name', 'Sam W.'));
+      await read('English preview', h.quotedAsWritten(p, row(ids.devin) + ' .match-row-preview', ids.seeded));
+      await open(ids.sam);
+      await read('English header', h.quotedAsWritten(p, '#chat-peer-name', 'Sam W.'));
+      await open(ids.devin);
+      await read('header', h.quotedAsWritten(p, '#chat-peer-name', RTL_NAME));
+      await p.fill('#chat-input', RTL_TEXT);
+      await p.click('#chat-send');
+      await p.waitForFunction(function (want) {
+        const preview = document.querySelector(want.row + ' .match-row-preview');
+        return !!preview && preview.textContent === want.text;
+      }, { row: row(ids.devin), text: RTL_TEXT }, { timeout: 5000 });
+      if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+      await read('my preview', h.drawnAsWritten(p, row(ids.devin) + ' .match-row-preview', RTL_TEXT));
+      // A send held until it is refused, as a Firestore write rejects, once
+      // Sam's conversation is open; then Devin's match ends.
+      await open(ids.devin);
+      await p.evaluate(function () {
+        const store = window.ZC.store;
+        const real = store.sendMessage;
+        store.sendMessage = function () {
+          store.sendMessage = real;
+          return new Promise(function (resolve, reject) {
+            window.__zcRefuse = function () { reject(new Error('Refused by the e2e suite.')); };
+          });
+        };
+      });
+      await p.fill('#chat-input', 'Held for Devin');
+      await p.press('#chat-input', 'Enter');
+      await p.waitForFunction(function () { return typeof window.__zcRefuse === 'function'; });
+      await open(ids.sam);
+      await p.evaluate(function () { window.__zcRefuse(); });
+      await read('toast, not sent', toastSaying('could not be sent'));
+      await p.evaluate(function (id) { return window.ZC.store.unmatch(id, window.ZC.auth.current.uid); }, ids.devin);
+      await read('toast, ended', toastSaying('that conversation has ended'));
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      listRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await listSession.context.close();
+    }
+    // The ones not drawn as written first, a quote with its line read from
+    // the left: the runner shows 160 characters.
+    const listShown = listRead.shown.slice().sort(function (a, b) {
+      return (readsAsTyped(a.drawn) ? 1 : 0) - (readsAsTyped(b.drawn) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn) return one.label + ' not drawn';
+      const quoted = typeof drawn.read === 'string';
+      return one.label + (drawn.ok ? ' ' : ' NOT ') + JSON.stringify(quoted ? drawn.read : drawn.read.join(' / ')) +
+        (quoted && !drawn.ok ? ' in ' + JSON.stringify(drawn.lines.join(' / ')) : '');
+    });
+    t.check('a name and a message are drawn in their own direction in the list, the header and the toasts that name somebody, the age after the name and an English name and message from the left',
+      !listRead.error && listRead.shown.length === 9 && listRead.shown.every(function (one) { return readsAsTyped(one.drawn); }) &&
+        listSession.errors.length === 0,
+      (listRead.error ? listRead.error + '; ' : '') + (listSession.errors.length ? listSession.errors[0] + '; ' : '') +
+        'as their readers read them: ' + listShown.join(', '));
+
+    /* ---- the lines a conversation shows in place of messages ---- */
+
+    // Every new match opens on "Say hello to <name>", a line of ours that
+    // quotes the name, and nothing set the name apart: "Say hello to נועה ל."
+    // drew the name's period first, at its right, where its reader starts.
+    // Here somebody who liked this account is liked back, which makes a
+    // conversation with nothing in it, and is given that name. Sam's seeded
+    // match has nothing in it either, and his English heading is read from
+    // the left, so a name set apart from the right fails as well. Each heading
+    // is read with the name in its place (harness.quotedAsWritten).
+    //
+    // A conversation whose match ends while it is open says "<first name> is
+    // no longer matched with you, …" in its place, and that quoted the name's
+    // first word with nothing around it. A first word with a mark at its edge
+    // showed it: for "נ. כהן", an initial and a surname, "נ." was drawn with
+    // its period first. A second person who liked this account is liked back
+    // and given that name, and their match is ended elsewhere, as another
+    // tab ends it, with their conversation open.
+    //
+    // That first word is also all the new-matches strip shows under a new
+    // match's face, and all "Who liked you" shows under a liker's on Premium,
+    // each in a span that had no direction of its own, and both drew "נ."
+    // with its period first. The second person is in the strip until their
+    // match ends, as nobody has written to them. A third is liked back as
+    // "J. Smith", whose "J." is read from the left, so a span set right to
+    // left fails as well. The account goes on Premium, and two more people
+    // who liked it are left waiting under the same two names, for the
+    // panel. Each word is read on its own (harness.drawnAsWritten) before a
+    // conversation is opened, while the list shows at both sizes. Last, the
+    // third person's match is ended as the second's was, and the notice's
+    // "J." is read from the left, so a notice that set the first word apart
+    // right to left fails as well. In a session of its own, because matches
+    // are made, two end and the plan changes.
+    const INITIAL_NAME = 'נ. כהן';
+    const LTR_INITIAL_NAME = 'J. Smith';
+    const helloRead = { shown: [], ended: null, first: [] };
+    const helloSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = helloSession.page;
+      await h.signIn(p, ctx.base);
+      const ids = await p.evaluate(async function (want) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const likers = window.ZC.SEED_INBOUND_LIKES.map(function (like) { return like.from; });
+        const made = [];
+        for (let i = 0; i < want.liked.length; i += 1) {
+          made.push((await store.recordSwipe(me, likers[i], 'like')).matchId);
+          await store.updateUser(likers[i], { displayName: want.liked[i] });
+        }
+        // The next ones are left waiting on an answer.
+        for (let j = 0; j < want.waiting.length; j += 1) {
+          await store.updateUser(likers[want.liked.length + j], { displayName: want.waiting[j] });
+        }
+        await store.updateUser(me, { plan: 'premium' });
+        const sam = (await store.getMatches(me)).filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        return {
+          made: made[0], ending: made[1], english: made[2],
+          sam: sam.matchId, samName: (sam.other.displayName || '').trim()
+        };
+      }, { liked: [RTL_NAME, INITIAL_NAME, LTR_INITIAL_NAME], waiting: [INITIAL_NAME, LTR_INITIAL_NAME] });
+      // Open a conversation nobody has written to, once its heading names who
+      // it is with.
+      const opened = async function (id, name) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        await p.locator('#match-list .match-row[data-match-id="' + id + '"]').click();
+        await p.waitForFunction(function (want) {
+          const line = document.querySelector('#chat-log .empty h3');
+          return window.ZC.util.qs('m') === want.id && !!line &&
+            line.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want.name) !== -1;
+        }, { id: id, name: name }, { timeout: 5000 });
+      };
+      const heading = async function (label, id, name) {
+        await opened(id, name);
+        helloRead.shown.push({ label: label, drawn: await h.quotedAsWritten(p, '#chat-log .empty h3', name) });
+      };
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#match-list .match-row[data-match-id="' + ids.ending + '"]', { timeout: 5000 });
+      try {
+        const words = [INITIAL_NAME.split(' ')[0], LTR_INITIAL_NAME.split(' ')[0]];
+        const face = function (id) { return '#new-matches .new-match[data-match-id="' + id + '"] > span'; };
+        await p.waitForSelector(face(ids.english), { timeout: 5000 });
+        helloRead.first.push({ label: 'new match', drawn: await h.drawnAsWritten(p, face(ids.ending), words[0]) });
+        helloRead.first.push({ label: 'English new match', drawn: await h.drawnAsWritten(p, face(ids.english), words[1]) });
+        // A liker's face carries no id, and each of these first words is
+        // under one face in the panel, so the face is found by it.
+        await p.waitForFunction(function (wanted) {
+          const spans = document.querySelectorAll('#likes-body .new-match > span');
+          return wanted.every(function (word, i) {
+            return Array.prototype.some.call(spans, function (span) {
+              if (span.textContent !== word) return false;
+              span.dataset.zcFirst = String(i);
+              return true;
+            });
+          });
+        }, words, { timeout: 5000 });
+        helloRead.first.push({ label: 'who liked you', drawn: await h.drawnAsWritten(p, '#likes-body [data-zc-first="0"]', words[0]) });
+        helloRead.first.push({ label: 'English who liked you', drawn: await h.drawnAsWritten(p, '#likes-body [data-zc-first="1"]', words[1]) });
+      } catch (err) {
+        // Its own check says so, and the others are left to their own reads.
+        helloRead.firstError = String(err && err.message || err).split('\n')[0];
+      }
+      await heading('English heading', ids.sam, ids.samName);
+      await heading('heading', ids.made, RTL_NAME);
+      try {
+        await opened(ids.ending, INITIAL_NAME);
+        await p.evaluate(function (id) { return window.ZC.store.unmatch(id, window.ZC.auth.current.uid); }, ids.ending);
+        await p.waitForSelector('#chat-ended p', { timeout: 5000 });
+        helloRead.ended = await h.quotedAsWritten(p, '#chat-ended p', INITIAL_NAME.split(' ')[0]);
+        // The English control: the "J. Smith" match is ended the same way,
+        // with its conversation open, and "J." read from the left, so a
+        // notice that set the first word apart right to left fails too.
+        await opened(ids.english, LTR_INITIAL_NAME);
+        await p.evaluate(function (id) { return window.ZC.store.unmatch(id, window.ZC.auth.current.uid); }, ids.english);
+        await p.waitForSelector('#chat-ended p', { timeout: 5000 });
+        helloRead.endedEnglish = await h.quotedAsWritten(p, '#chat-ended p', LTR_INITIAL_NAME.split(' ')[0]);
+      } catch (err) {
+        // Its own check says so, and the headings' is left to its own reads.
+        helloRead.endedError = String(err && err.message || err).split('\n')[0];
+      }
+    } catch (err) {
+      // The checks below say so, rather than the spec stopping here.
+      helloRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await helloSession.context.close();
+    }
+    const helloShown = helloRead.shown.slice().sort(function (a, b) {
+      return (readsAsTyped(a.drawn) ? 1 : 0) - (readsAsTyped(b.drawn) ? 1 : 0);
+    }).map(function (one) {
+      if (!one.drawn) return one.label + ' not drawn';
+      return one.label + (one.drawn.ok ? ' ' : ' NOT ') + JSON.stringify(one.drawn.read) +
+        (one.drawn.ok ? '' : ' in ' + JSON.stringify(one.drawn.lines.join(' / ')));
+    });
+    t.check('the heading of a conversation nobody has written to draws a name written right to left in its own direction, and an English name from the left as written',
+      !helloRead.error && helloRead.shown.length === 2 && helloRead.shown.every(function (one) { return readsAsTyped(one.drawn); }) &&
+        helloSession.errors.length === 0,
+      (helloRead.error ? helloRead.error + '; ' : '') + (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') +
+        'as their readers read them: ' + helloShown.join(', '));
+    const notice = helloRead.ended;
+    const englishNotice = helloRead.endedEnglish;
+    // Each notice as its reader reads it, the one not read as written first.
+    const noticeShown = [{ label: 'the notice', drawn: notice }, { label: 'the English notice', drawn: englishNotice }]
+      .sort(function (a, b) { return (readsAsTyped(a.drawn) ? 1 : 0) - (readsAsTyped(b.drawn) ? 1 : 0); })
+      .map(function (one) {
+        const drawn = one.drawn;
+        if (!drawn) return one.label + ' not drawn';
+        return one.label + (drawn.ok ? ' read ' : ' NOT ') + JSON.stringify(drawn.read) +
+          (drawn.ok ? '' : ' in ' + JSON.stringify(drawn.lines.join(' / ')));
+      });
+    t.check('the notice in a conversation whose match has ended draws the first name it quotes in its own direction, an initial written right to left with its period where its reader ends, and an English initial from the left',
+      !helloRead.error && !helloRead.endedError && readsAsTyped(notice) && readsAsTyped(englishNotice) && helloSession.errors.length === 0,
+      (helloRead.error || helloRead.endedError ? (helloRead.error || helloRead.endedError) + '; ' : '') +
+        (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') + noticeShown.join(', '));
+    const firstShown = helloRead.first.slice().sort(function (a, b) {
+      return (readsAsTyped(a.drawn) ? 1 : 0) - (readsAsTyped(b.drawn) ? 1 : 0);
+    }).map(function (one) {
+      if (!one.drawn || !one.drawn.read.length) return one.label + ' not drawn';
+      return one.label + (one.drawn.ok ? ' ' : ' NOT ') + JSON.stringify(one.drawn.read.join(' / '));
+    });
+    t.check('the new-matches strip and who liked you draw a first name in its own direction, an initial written right to left with its period where its reader ends, and an English initial from the left',
+      !helloRead.error && !helloRead.firstError && helloRead.first.length === 4 &&
+        helloRead.first.every(function (one) { return readsAsTyped(one.drawn); }) && helloSession.errors.length === 0,
+      (helloRead.error || helloRead.firstError ? (helloRead.error || helloRead.firstError) + '; ' : '') +
+        (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') +
+        'as their readers read them: ' + firstShown.join(', '));
 
     /* ---- Escape on a dialog belongs to the dialog ---- */
 
@@ -310,6 +591,28 @@ module.exports = {
         consumed.escapesSeen - escaped.escapesSeen === 1,
       JSON.stringify(consumed) + ' (one more Escape reached the document, or this tested nothing)');
     if (!consumed.chatOpen) await openConversation(page, 'Devin');
+
+    // And the repeats of an Escape held down on the dialog. The press closes
+    // the dialog and gives the focus back to the menu's button, on the page,
+    // so the repeats that follow, once the operating system's auto-repeat
+    // delay has passed, reach the page's handler with no dialog left to find,
+    // and they closed the conversation and emptied the composer. Held as
+    // 02-match-burst holds it: a second keydown before the keyup is sent with
+    // `repeat` set. Only the phone viewport can fail this one, as above.
+    await page.fill('#chat-input', unsent);
+    await page.focus('#chat-menu');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.modal-backdrop .modal-foot');
+    await page.keyboard.down('Escape');
+    await page.keyboard.down('Escape');
+    await page.keyboard.up('Escape');
+    await page.waitForSelector('.modal-backdrop', { state: 'detached' });
+    const heldDown = await chatState();
+    t.check('and the repeat of an Escape held down on a dialog over a conversation does not close the conversation either',
+      heldDown.chatOpen && !!heldDown.m && heldDown.draft === unsent && heldDown.focus === 'chat-menu' &&
+        heldDown.escapesSeen - consumed.escapesSeen === 1,
+      JSON.stringify(heldDown) + ' (the repeat, and only the repeat, reached the document, or this tested nothing)');
+    if (!heldDown.chatOpen) await openConversation(page, 'Devin');
     await page.fill('#chat-input', '');
 
     /* ---- a held Enter cannot carry through a destructive confirmation ---- */
@@ -358,6 +661,48 @@ module.exports = {
     t.check('a destructive confirmation opens on Cancel, so a held Enter dismisses it instead of unmatching',
       confirmFocus === 'Cancel' && held.unmatches === 0 && !!held.m && held.rows === 2,
       'focus on opening: ' + JSON.stringify(confirmFocus) + '; after the repeat: ' + JSON.stringify(held));
+
+    // Nor can a double-click on the menu's Unmatch. Its second click went on
+    // into the confirmation that the first opened: at 1280x800, with the menu
+    // settled, it landed on the confirmation's Cancel and turned it down
+    // before anybody had read it; at 390x844, and at 1280x800 when the menu is
+    // double-clicked as soon as it is up, as here, it landed elsewhere in the
+    // confirmation and took the focus off its Cancel. The second click carried
+    // `detail` 2. Counted at the facade, as above; then the confirmation's
+    // Cancel is pressed once, after the half second within which a press is
+    // still the rest of the double-click (h.waitOutRun), as a person's is.
+    const unmatchesBefore = await page.evaluate(function () { return window.__zcUnmatches; });
+    await page.click('#chat-menu');
+    await page.waitForSelector('.modal-backdrop .modal-foot');
+    const unmatchBox = await page.locator('.modal-backdrop .modal-foot button', { hasText: /^Unmatch$/ }).boundingBox();
+    await page.mouse.dblclick(Math.round(unmatchBox.x + unmatchBox.width / 2), Math.round(unmatchBox.y + unmatchBox.height / 2));
+    await page.waitForFunction(function () {
+      const title = document.querySelector('.modal-backdrop .modal-title');
+      return !!title && /^Unmatch /.test(title.textContent);
+    }, null, { timeout: 5000 }).catch(function () {});
+    const doubled = await page.evaluate(function () {
+      const title = document.querySelector('.modal-backdrop .modal-title');
+      const active = document.activeElement;
+      return {
+        open: title ? title.textContent.replace(/[\u2066-\u2069]/g, '').trim() : null,
+        focus: active ? (active.tagName === 'BUTTON' ? active.textContent.trim() : active.tagName) : null,
+        unmatches: window.__zcUnmatches
+      };
+    });
+    await h.waitOutRun(page);
+    if (doubled.open) await page.locator('.modal-backdrop .modal-foot button', { hasText: /^Cancel$/ }).click();
+    await page.waitForSelector('.modal-backdrop', { state: 'detached' });
+    const stayed = await page.evaluate(function () {
+      return {
+        unmatches: window.__zcUnmatches,
+        m: window.ZC.util.qs('m'),
+        rows: document.querySelectorAll('#match-list .match-row').length
+      };
+    });
+    t.check('a double-click on Unmatch in the conversation\'s menu goes no further than the confirmation it opens: that stays up with the focus on its Cancel, and a press on its Cancel keeps the match',
+      /^Unmatch .+\?$/.test(doubled.open || '') && doubled.focus === 'Cancel' && doubled.unmatches === unmatchesBefore &&
+        stayed.unmatches === unmatchesBefore && !!stayed.m && stayed.rows === 2,
+      'after the double-click: ' + JSON.stringify(doubled) + '; after a press on Cancel: ' + JSON.stringify(stayed));
 
     /* ---- the thread nobody has written to ---- */
     // On phones the chat covers the list, so step back to it first.
@@ -984,6 +1329,454 @@ module.exports = {
         });
     }, distanceWas);
 
+    // Premium sorts them with the page's own copy of the account: its filters,
+    // its own age, gender and place, which the engine's filters read because
+    // they are mutual, and its block list. The page took only the plan from
+    // each newer copy it was handed, and drew the panel again with the rest of
+    // the copy it loaded with. With the age range narrowed to 18 in Settings
+    // in another tab and Premium then switched on in a third, the panel drawn
+    // for the switch said all nine likers were "still in your deck", where a
+    // reload put all nine outside the filters; with Sam unmatched here after
+    // the save instead, which tells no other tab, it said the same. Each draw
+    // is compared with a reload of the same tab. In a session of its own,
+    // because it changes the account's filters, birthdate, plan and matches,
+    // and resets the demo data.
+    const panelSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const mt = panelSession.page;
+      // The conversation list's stream, stopped on demand, for the "Try
+      // again" checks. Through the URL, as the list's failures are above, the
+      // last three checks load the page with one of their own: with `e2efail`
+      // the page's first subscription fails before it delivers anything, as
+      // a refused query does, and the next is the store's own; with `e2elate`
+      // the browser says it is offline, so the list's deadline reports a
+      // failure at once, as it does after twelve seconds, and the first
+      // subscription's deliveries wait for `__e2eDeliver()`; with `e2ehold`
+      // they wait the same way with the browser online, so nothing is said
+      // to fail, as with a first delivery still on its way.
+      await mt.addInitScript(function () {
+        const params = new URLSearchParams(window.location.search);
+        const failFirst = params.get('e2efail') === '1';
+        const late = params.get('e2elate') === '1';
+        const hold = late || params.get('e2ehold') === '1';
+        if (late) Object.defineProperty(window.navigator, 'onLine', { get: function () { return false; } });
+        let calls = 0;
+        const wrap = function () {
+          if (!window.ZC || !window.ZC.store || window.ZC.store.__e2eStoppable) return;
+          window.ZC.store.__e2eStoppable = true;
+          const real = window.ZC.store.listenMatchViews;
+          window.ZC.store.listenMatchViews = function (uid, onViews, onError) {
+            calls += 1;
+            if (failFirst && calls === 1) {
+              window.setTimeout(function () { onError(new Error('Missing or insufficient permissions.')); }, 0);
+              return function () { /* already over */ };
+            }
+            let held = hold && calls === 1;
+            let waiting = null;
+            const stop = real.call(window.ZC.store, uid, function (views) {
+              if (held) waiting = views;
+              else onViews(views);
+            }, onError);
+            window.__e2eDeliver = function () {
+              held = false;
+              if (waiting) onViews(waiting);
+            };
+            window.__e2eStopList = function () {
+              stop();
+              onError(new Error('Missing or insufficient permissions.'));
+            };
+            return stop;
+          };
+        };
+        document.addEventListener('DOMContentLoaded', wrap);
+        window.setTimeout(wrap, 0);
+        window.setTimeout(wrap, 50);
+      });
+      await h.signIn(mt, ctx.base);
+      // The top of the range as seeded, which the third-last and the last
+      // checks widen it back to.
+      const ageMaxWas = await mt.evaluate(function () {
+        return window.ZC.store.getUser(window.ZC.auth.current.uid).then(function (me) { return me.preferences.ageMax; });
+      });
+      const tabOn = async function (path, ready) {
+        const tab = panelSession.watch(await panelSession.context.newPage());
+        await tab.goto(ctx.base + path, { waitUntil: 'domcontentloaded' });
+        await tab.waitForFunction(ready);
+        return tab;
+      };
+      const settingsReady = function () { return document.getElementById('input-name').value !== ''; };
+      // Bounded, and whether it got there is part of the answer.
+      const becomes = function (tab, predicate, arg) {
+        return tab.waitForFunction(predicate, arg, { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+      };
+      // Where each face in the panel sends: Discover for the likers the deck
+      // will show, Settings for those the filters keep out, nowhere for the
+      // rest; and how many the panel says are "still in your deck".
+      const panelNow = function () {
+        return mt.evaluate(function () {
+          const body = document.getElementById('likes-body');
+          const text = (body.textContent || '').replace(/\s+/g, ' ').trim();
+          const claim = /(\d+|One) (?:people|person) liked you and (?:are|is) still in your deck/.exec(text);
+          const shown = {
+            locked: !document.getElementById('likes-badge').classList.contains('hidden'),
+            claim: claim ? (claim[1] === 'One' ? 1 : Number(claim[1])) : 0,
+            discover: [], settings: [], unlinked: []
+          };
+          Array.prototype.forEach.call(body.querySelectorAll('.new-match'), function (node) {
+            const name = (node.getAttribute('aria-label') || node.textContent).split(' liked')[0].trim();
+            const href = node.getAttribute('href');
+            shown[href === 'dashboard.html' ? 'discover' : href === 'settings.html' ? 'settings' : 'unlinked'].push(name);
+          });
+          return shown;
+        });
+      };
+      const sameAs = function (a, b) {
+        return a.locked === b.locked && a.claim === b.claim && a.discover.join() === b.discover.join() &&
+          a.settings.join() === b.settings.join() && a.unlinked.join() === b.unlinked.join();
+      };
+      // Short, because the runner prints the first 160 characters of a detail.
+      const said = function (shown) {
+        return (shown.locked ? 'locked, ' : '') + 'Discover ' + shown.discover.length + ', Settings ' +
+          shown.settings.length + ', apart ' + shown.unlinked.length +
+          (shown.claim === shown.discover.length ? '' : ', ' + shown.claim + ' said to be in the deck');
+      };
+      // The faces on screen are marked, so that a wait for the panel's next
+      // draw cannot be met by the one already there.
+      const markPanel = function () {
+        return mt.evaluate(function () {
+          Array.prototype.forEach.call(document.getElementById('likes-body').children, function (node) {
+            node.setAttribute('data-e2e-old', '');
+          });
+        });
+      };
+      const drawnAgain = function () {
+        return becomes(mt, function () {
+          const body = document.getElementById('likes-body');
+          return body.children.length > 0 && !body.querySelector('[data-e2e-old]');
+        });
+      };
+      // Every read of this account the tab makes from here on is held for
+      // 400 ms, the panel's own re-read among them, so that a draw which does
+      // not wait for that read sorts with the copy the page loaded with. In
+      // demo mode the re-read's copy otherwise reaches the page before the
+      // likers do: with the wait taken out of renderLikes, the checks that
+      // use this passed without it. The reload after each check takes the
+      // hold away with the document.
+      const holdReads = function () {
+        return mt.evaluate(function () {
+          const store = window.ZC.store;
+          const real = store.getUser;
+          const uid = window.ZC.auth.current.uid;
+          window.__e2eHeld = 0;
+          store.getUser = function (asked) {
+            const args = arguments;
+            if (asked !== uid) return real.apply(store, args);
+            window.__e2eHeld += 1;
+            return new Promise(function (resolve) { window.setTimeout(resolve, 400); })
+              .then(function () { return real.apply(store, args); });
+          };
+        });
+      };
+      const readsHeld = function () {
+        return mt.evaluate(function () { return window.__e2eHeld || 0; });
+      };
+      const unlocked = function () {
+        return becomes(mt, function () {
+          return document.getElementById('likes-badge').classList.contains('hidden') &&
+            !document.querySelector('#likes-body .blurred');
+        });
+      };
+      // A reload of the tab, or with `plain` a load of the page without the
+      // failure or the hold the last three checks load it with.
+      const reloaded = async function (plain) {
+        if (plain) await mt.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        else await mt.reload({ waitUntil: 'domcontentloaded' });
+        await mt.waitForSelector('#likes-card:not(.hidden) #likes-body > *', { timeout: 5000 });
+        return panelNow();
+      };
+      // The panel's first draw on a page whose list failed, or that was put
+      // away, before it.
+      const firstDrawn = function () {
+        return becomes(mt, function () {
+          return !document.getElementById('likes-card').classList.contains('hidden') &&
+            document.getElementById('likes-body').children.length > 0;
+        });
+      };
+      // The list said to have failed, and the panel not drawn.
+      const failedUndrawn = function () {
+        return becomes(mt, function () {
+          return !document.getElementById('list-error').classList.contains('hidden') &&
+            document.getElementById('likes-card').classList.contains('hidden');
+        });
+      };
+      // The age range moved by a write made here through the store, which
+      // tells no tab, as a save on another device does. True once the store
+      // holds it and this tab's copy of the account still does not.
+      const quietAgeMax = function (max) {
+        return mt.evaluate(async function (to) {
+          const uid = window.ZC.auth.current.uid;
+          await window.ZC.store.updateUser(uid, { preferences: { ageMax: to } });
+          return (await window.ZC.store.getUser(uid)).preferences.ageMax === to &&
+            window.ZC.auth.doc.preferences.ageMax !== to;
+        }, max);
+      };
+      const saveAgeMax = async function (tab, max) {
+        await tab.bringToFront();
+        await tab.evaluate(function () { document.getElementById('discovery-status').textContent = ''; });
+        await tab.locator('#age-max').fill(String(max));
+        await tab.click('#save-discovery');
+        return becomes(tab, function () {
+          return /^Saved/.test(document.getElementById('discovery-status').textContent.trim());
+        });
+      };
+      const switchToPremium = async function () {
+        const plans = await tabOn('/subscription.html', function () {
+          const list = document.getElementById('usage-list');
+          return !!list && list.getAttribute('aria-busy') === 'false';
+        });
+        await plans.click('#premium-cta');
+        await h.clickModalAction(plans, 'Switch it on (no payment)');
+        const done = await plans.locator('.toast', { hasText: 'Premium simulation on' })
+          .waitFor({ timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        await plans.close();
+        await mt.bringToFront();
+        return done;
+      };
+      const errorsSaid = function () {
+        return panelSession.errors.length ? '; ' + panelSession.errors.slice(0, 3).join(' | ') : '';
+      };
+
+      await mt.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await mt.waitForSelector('#likes-card:not(.hidden) #likes-body > *', { timeout: 5000 });
+      const settingsTab = await tabOn('/settings.html', settingsReady);
+      const narrowed = await saveAgeMax(settingsTab, 18);
+      const switched = await switchToPremium();
+      const drawnForSwitch = (await unlocked()) && await panelNow();
+      const afterSwitch = await reloaded();
+      // Nobody in the deck after a reload is what makes this a test: a range
+      // that left them all in it would pass whatever the panel sorted with.
+      t.check('who liked you, drawn for a switch to Premium in another tab, sorts the likers as a reload does once the age range is narrowed in Settings there',
+        narrowed && switched && !!drawnForSwitch && afterSwitch.discover.length === 0 && afterSwitch.settings.length > 0 &&
+          sameAs(drawnForSwitch, afterSwitch),
+        (narrowed ? '' : 'the range did not save; ') + (switched ? '' : 'the switch did not finish; ') +
+          (afterSwitch.discover.length === 0 && afterSwitch.settings.length > 0 ? '' : 'a reload left likers in the deck, so this tested nothing — ') +
+          'drawn: ' + (drawnForSwitch ? said(drawnForSwitch) : 'never unlocked') + '; reload: ' + said(afterSwitch) + errorsSaid());
+
+      // A profile save tells no other tab either, so the draw after an unmatch
+      // here reads the account again first. A birthdate 99 years back puts
+      // this account past every liker's own range, which widening its filters
+      // cannot reach: a reload lists them all apart, unlinked. The year moves
+      // with the calendar, so the age stays that far out.
+      const profileTab = await tabOn('/profile.html', function () {
+        return !document.getElementById('profile-main').classList.contains('hidden');
+      });
+      await profileTab.fill('#input-birthdate', (new Date().getFullYear() - 99) + '-01-15');
+      await profileTab.evaluate(function () { document.getElementById('save-status').textContent = ''; });
+      await profileTab.click('#save-btn');
+      const aged = await becomes(profileTab, function () {
+        return !document.getElementById('save-btn').hasAttribute('aria-busy') &&
+          /^Saved/.test(document.getElementById('save-status').textContent.trim());
+      });
+      await profileTab.close();
+      await mt.bringToFront();
+      await markPanel();
+      await holdReads();
+      if (await mt.locator('#chat-back').isVisible()) await mt.click('#chat-back');
+      await mt.locator('#match-list .match-row', { hasText: 'Sam' }).first().click();
+      await mt.waitForSelector('#chat:not(.hidden)');
+      await mt.click('#chat-menu');
+      await h.clickModalAction(mt, 'Unmatch');
+      await mt.waitForFunction(function () {
+        const body = document.querySelector('.modal-backdrop .modal-body');
+        return !!body && /^Unmatching/.test(body.textContent.trim());
+      });
+      await h.clickModalAction(mt, 'Unmatch');
+      await mt.waitForSelector('.modal-backdrop', { state: 'detached' });
+      const drawnForUnmatch = (await drawnAgain()) && await panelNow();
+      const heldForUnmatch = await readsHeld();
+      const afterUnmatch = await reloaded();
+      t.check('and so does its draw after an unmatch here once a birthdate is saved in another tab, which tells this one nothing',
+        aged && !!drawnForUnmatch && heldForUnmatch > 0 && afterUnmatch.discover.length === 0 && afterUnmatch.settings.length === 0 &&
+          afterUnmatch.unlinked.length > 0 && sameAs(drawnForUnmatch, afterUnmatch),
+        (aged ? '' : 'the birthdate did not save; ') + (heldForUnmatch > 0 ? '' : 'no read of the account was held; ') +
+          (afterUnmatch.unlinked.length > 0 && afterUnmatch.settings.length === 0 ? '' : 'a reload did not list them all apart, so this tested nothing — ') +
+          'drawn: ' + (drawnForUnmatch ? said(drawnForUnmatch) : 'not drawn again') + '; reload: ' + said(afterUnmatch) + errorsSaid());
+
+      // The block list. A demo reset is what empties it, and it puts the plan
+      // back to Free, which locks the panel; the switch to Premium afterwards
+      // draws it with the list the page holds. With Maya on it (what "Block
+      // and unmatch" writes, written here through the store, and read by the
+      // reload that follows), the store hands her back once the reset has
+      // emptied it, and the engine left her out on the list the page loaded
+      // with, where a reload sends her to Discover.
+      const blocked = await mt.evaluate(async function () {
+        const uid = window.ZC.auth.current.uid;
+        await window.ZC.store.updateUser(uid, { blocked: ['maya-okonkwo'] });
+        return (await window.ZC.store.getUser(uid)).blocked.join();
+      });
+      await reloaded();
+      await settingsTab.bringToFront();
+      await settingsTab.click('#reset-demo');
+      const resetAsked = await settingsTab.locator('.modal[role="dialog"] button', { hasText: 'Reset it' })
+        .click({ timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      const resetDone = resetAsked && await becomes(settingsTab, function () {
+        return Array.prototype.some.call(document.querySelectorAll('.toast'), function (node) {
+          return /Demo data reset/.test(node.textContent);
+        });
+      });
+      // That tab reloads itself 700 ms after the reset, and is done with: the
+      // check after this one saves in a Settings tab of its own. The reset's
+      // copy has reached this tab once its panel locks for Free.
+      await settingsTab.close();
+      const lockedByReset = await becomes(mt, function () {
+        return !document.getElementById('likes-badge').classList.contains('hidden');
+      });
+      const switchedAgain = await switchToPremium();
+      const drawnAfterReset = (await unlocked()) && await panelNow();
+      const afterReset = await reloaded();
+      const mayaSent = function (shown) {
+        return shown.discover.some(function (name) { return name.indexOf('Maya') === 0; });
+      };
+      t.check('and so does its draw for a switch to Premium after a demo reset in another tab empties the block list it loaded with',
+        blocked === 'maya-okonkwo' && resetDone && lockedByReset && switchedAgain && !!drawnAfterReset &&
+          mayaSent(afterReset) && sameAs(drawnAfterReset, afterReset),
+        (blocked === 'maya-okonkwo' ? '' : 'blocked ' + JSON.stringify(blocked) + '; ') + (resetDone ? '' : 'the reset did not finish; ') +
+          (lockedByReset ? '' : 'the panel never locked for it; ') + (switchedAgain ? '' : 'the switch did not finish; ') +
+          (mayaSent(afterReset) ? '' : 'a reload did not send Maya to Discover, so this tested nothing — ') +
+          'drawn: ' + (drawnAfterReset ? said(drawnAfterReset) + (mayaSent(drawnAfterReset) ? '' : ', not Maya') : 'never unlocked') +
+          '; reload: ' + said(afterReset) + errorsSaid());
+
+      // "Try again" draws the panel again too, on the list's first delivery,
+      // and reads the account first as an unmatch does. The list's stream is
+      // stopped as a lost connection stops it, after the range is narrowed
+      // again in Settings.
+      const againTab = await tabOn('/settings.html', settingsReady);
+      const narrowedAgain = await saveAgeMax(againTab, 18);
+      await mt.bringToFront();
+      await markPanel();
+      await holdReads();
+      panelSession.expectConsoleError(/conversation list stopped/);
+      await mt.evaluate(function () { window.__e2eStopList(); });
+      const retried = await mt.locator('#list-retry').click({ timeout: 5000 })
+        .then(function () { return true; }, function () { return false; });
+      const drawnForRetry = retried && (await drawnAgain()) && await panelNow();
+      const heldForRetry = await readsHeld();
+      panelSession.expectConsoleError(null);
+      const afterRetry = await reloaded();
+      t.check('and so does its draw after "Try again" once the age range is narrowed in another tab while the list is down',
+        narrowedAgain && retried && !!drawnForRetry && heldForRetry > 0 && afterRetry.discover.length === 0 && afterRetry.settings.length > 0 &&
+          sameAs(drawnForRetry, afterRetry) && panelSession.errors.length === 0,
+        (narrowedAgain ? '' : 'the range did not save; ') + (heldForRetry > 0 ? '' : 'no read of the account was held; ') +
+          (afterRetry.discover.length === 0 && afterRetry.settings.length > 0 ? '' : 'a reload left likers in the deck, so this tested nothing — ') +
+          'drawn: ' + (drawnForRetry ? said(drawnForRetry) : retried ? 'not drawn again' : 'no "Try again" to press') +
+          '; reload: ' + said(afterRetry) + errorsSaid());
+
+      // A list that fails before it delivers anything leaves the panel
+      // undrawn, and its first draw comes with the list, any time after the
+      // page's guard read the account. The first draw sorted with that copy:
+      // with the range moved meanwhile, the panel drawn for "Try again" sent
+      // all nine likers to Settings where a load of the page sent them to
+      // Discover, and the panel drawn for a list that landed after the page
+      // had said it could not load sent them to Discover where a load sent
+      // them to Settings. The range is moved here by a write no tab hears of
+      // (quietAgeMax), and each draw is compared with a load of the page
+      // without the failure. The Settings tab above is done with.
+      await againTab.close();
+      await mt.bringToFront();
+      panelSession.expectConsoleError(/conversation list stopped/);
+      await mt.goto(ctx.base + '/matches.html?e2efail=1', { waitUntil: 'domcontentloaded' });
+      const failedFirst = await failedUndrawn();
+      const widened = await quietAgeMax(ageMaxWas);
+      await holdReads();
+      const retriedFirst = await mt.locator('#list-retry').click({ timeout: 5000 })
+        .then(function () { return true; }, function () { return false; });
+      const drawnFirst = retriedFirst && (await firstDrawn()) && await panelNow();
+      const heldFirst = await readsHeld();
+      panelSession.expectConsoleError(null);
+      const afterFirst = await reloaded(true);
+      t.check('and so does its first draw, after "Try again" for a list that failed before it delivered anything, once the range is widened on another device',
+        failedFirst && widened && retriedFirst && !!drawnFirst && heldFirst > 0 && afterFirst.discover.length > 0 &&
+          afterFirst.settings.length === 0 && sameAs(drawnFirst, afterFirst) && panelSession.errors.length === 0,
+        (failedFirst ? '' : 'the list did not fail before the panel was drawn; ') + (widened ? '' : 'the range did not move quietly; ') +
+          (heldFirst > 0 ? '' : 'no read of the account was held; ') +
+          (afterFirst.discover.length > 0 && afterFirst.settings.length === 0 ? '' : 'a load sent likers to Settings, so this tested nothing — ') +
+          'drawn: ' + (drawnFirst ? said(drawnFirst) : retriedFirst ? 'never drawn' : 'no "Try again" to press') +
+          '; load: ' + said(afterFirst) + errorsSaid());
+
+      panelSession.expectConsoleError(/conversation list stopped/);
+      await mt.goto(ctx.base + '/matches.html?e2elate=1', { waitUntil: 'domcontentloaded' });
+      const failedLate = await failedUndrawn();
+      const narrowedLate = await quietAgeMax(18);
+      await holdReads();
+      const delivered = await mt.evaluate(function () {
+        if (typeof window.__e2eDeliver !== 'function') return false;
+        window.__e2eDeliver();
+        return true;
+      });
+      const drawnLate = delivered && (await firstDrawn()) && await panelNow();
+      const heldLate = await readsHeld();
+      panelSession.expectConsoleError(null);
+      const afterLate = await reloaded(true);
+      t.check('and so does its first draw for a list that lands after the page has said it could not load, once the range is narrowed on another device',
+        failedLate && narrowedLate && delivered && !!drawnLate && heldLate > 0 && afterLate.discover.length === 0 &&
+          afterLate.settings.length > 0 && sameAs(drawnLate, afterLate) && panelSession.errors.length === 0,
+        (failedLate ? '' : 'the list was not said to fail before the panel was drawn; ') + (narrowedLate ? '' : 'the range did not move quietly; ') +
+          (heldLate > 0 ? '' : 'no read of the account was held; ') +
+          (afterLate.discover.length === 0 && afterLate.settings.length > 0 ? '' : 'a load left likers in the deck, so this tested nothing — ') +
+          'drawn: ' + (drawnLate ? said(drawnLate) : delivered ? 'never drawn' : 'nothing held to deliver') +
+          '; load: ' + said(afterLate) + errorsSaid());
+
+      // A page put away before its list's first delivery can be handed back
+      // by the back-forward cache any time later, and nothing is said to
+      // fail: `teardown` stops the deadline. Its first draw sorted with the
+      // copy the guard read. Measured in full Chromium with the cache on and
+      // the first delivery held: the page was left for Settings in the same
+      // tab, the range narrowed there and Back pressed, and the page handed
+      // back sent all nine likers to Discover where a load sent them to
+      // Settings. The restore is dispatched by hand, as the checks of a
+      // restored conversation below dispatch it, in the order Chromium fired
+      // it there: `pagehide`; then `visibilitychange`, the visible one, on
+      // which the page subscribes again (Chromium fired a hidden one first,
+      // and this one is dispatched with the page still visible); then
+      // `pageshow`, each in an evaluation of its own.
+      // The draw is read before `pageshow`, since in demo mode the new
+      // subscription's first delivery draws the panel ahead of it, as it did
+      // in Chromium: a page that took note of the restore only on `pageshow`
+      // drew it with the old copy all the same. Here the first
+      // subscription's deliveries are held (`e2ehold`) with the browser
+      // online, and the range is widened back while the page is away, by a
+      // write no tab hears of.
+      await mt.goto(ctx.base + '/matches.html?e2ehold=1', { waitUntil: 'domcontentloaded' });
+      // Subscribed, and nothing delivered, said to fail or drawn.
+      const waiting = await becomes(mt, function () {
+        return typeof window.__e2eDeliver === 'function' &&
+          document.getElementById('list-error').classList.contains('hidden') &&
+          document.getElementById('likes-card').classList.contains('hidden');
+      });
+      await mt.evaluate(function () {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      });
+      const widenedAway = await quietAgeMax(ageMaxWas);
+      await holdReads();
+      await mt.evaluate(function () { document.dispatchEvent(new Event('visibilitychange')); });
+      const drawnRestored = (await firstDrawn()) && await panelNow();
+      const heldRestored = await readsHeld();
+      await mt.evaluate(function () {
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      });
+      const afterRestore = await reloaded(true);
+      t.check('and so does its first draw on a page the back-forward cache hands back before its list came, once the range is widened on another device while it was away',
+        waiting && widenedAway && !!drawnRestored && heldRestored > 0 && afterRestore.discover.length > 0 &&
+          afterRestore.settings.length === 0 && sameAs(drawnRestored, afterRestore) && panelSession.errors.length === 0,
+        (waiting ? '' : 'the list delivered, failed or drew the panel before the page was put away; ') +
+          (widenedAway ? '' : 'the range did not move quietly; ') + (heldRestored > 0 ? '' : 'no read of the account was held; ') +
+          (afterRestore.discover.length > 0 && afterRestore.settings.length === 0 ? '' : 'a load sent likers to Settings, so this tested nothing — ') +
+          'drawn: ' + (drawnRestored ? said(drawnRestored) : 'never drawn') + '; load: ' + said(afterRestore) + errorsSaid());
+    } finally {
+      await panelSession.context.close();
+    }
+
     // 1f. A match's full card ("View profile") is scored as the deck scores,
     // and the deck's hard filters fail for things only the other person did:
     // pausing Discover, which Settings promises leaves existing matches where
@@ -1012,6 +1805,10 @@ module.exports = {
           }).join(' | ')
         };
       });
+      // After the half second (h.waitOutRun): at 390x844 the card's Close is
+      // 21px from where View profile was pressed, and a press on it 286 to
+      // 316 ms after that one was let go, as the rest of its run.
+      await h.waitOutRun(page);
       await h.clickModalAction(page, 'Close');
       await page.waitForSelector('.modal-backdrop', { state: 'detached' });
       return card;

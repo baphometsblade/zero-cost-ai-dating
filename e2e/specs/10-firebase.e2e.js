@@ -1389,19 +1389,22 @@ module.exports = {
       // box the page says a held report in (#held-notes), each with its kind,
       // the title of any dialog that is open, and what the page's status line
       // says, which is how a screen reader hears a notice in that box: the
-      // notice has no role of its own.
+      // notice has no role of its own. Each is read for its words: the marks
+      // that set a quoted name apart (U+2066 to U+2069, ZC.util.isolate) are
+      // not drawn, and are left out.
       const reportShown = function () {
         return rpage.evaluate(function () {
+          const seen = function (node) { return node ? node.textContent.replace(/[\u2066-\u2069]/g, '').trim() : ''; };
           const title = document.querySelector('.modal-backdrop .modal-title');
           return {
             toasts: Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
-              return node.className.replace('toast toast-', '') + ': ' + node.textContent.trim();
+              return node.className.replace('toast toast-', '') + ': ' + seen(node);
             }),
             notes: Array.prototype.map.call(document.querySelectorAll('#held-notes .notice'), function (node) {
-              return (node.classList.contains('notice-warn') ? 'warn' : node.className) + ': ' + node.textContent.trim();
+              return (node.classList.contains('notice-warn') ? 'warn' : node.className) + ': ' + seen(node);
             }),
-            dialog: title ? title.textContent.trim() : '',
-            status: ((document.getElementById('chat-status') || {}).textContent || '').trim()
+            dialog: seen(title),
+            status: seen(document.getElementById('chat-status'))
           };
         });
       };
@@ -1611,7 +1614,7 @@ module.exports = {
             return {
               shown: !!box && box.parentElement === document.getElementById('list-pane') &&
                 box.querySelectorAll('.notice').length === 1,
-              text: line ? line.textContent.trim() : '',
+              text: line ? line.textContent.replace(/[\u2066-\u2069]/g, '').trim() : '',
               rendered: !!line && line.getClientRects().length > 0
             };
           });
@@ -1727,6 +1730,90 @@ module.exports = {
         'before: ' + scrolled(logBefore) + '; held: ' + scrolled(logHeld));
       t.check('and the reporting session logs nothing else', reporting.errors.length === 0,
         reporting.errors.slice(0, 3).join(' | ') || 'nothing');
+
+      /* ---- a held report about a name written right to left ---- */
+
+      // The notice a held report shows quotes the name of the person it is
+      // about in a sentence of the page's English, and nothing set the name
+      // apart: "נועה ל." was drawn with its period first, at its right, where
+      // its reader starts. The first candidate's public name is made that, and
+      // the reporter, whose report about them is filed above, reports them
+      // again with the browser offline, in a session of its own. The notice
+      // has to read the name as written, in its place
+      // (harness.quotedAsWritten), and so, once the connection is back, do the
+      // toast that says the report is already filed and the offer to block
+      // that follows it. The name is put back after.
+      const RTL_NAME = 'נועה ל.';
+      const NAME_ONLY = '?updateMask.fieldPaths=displayName';
+      const heldRtl = { shown: [] };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + reportedWho.uid + NAME_ONLY,
+        { fields: encodeFields({ displayName: RTL_NAME }) });
+      const rtlHeld = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const hpage = rtlHeld.page;
+      try {
+        await hpage.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + reportPair), { waitUntil: 'domcontentloaded' });
+        await hpage.waitForSelector('#auth-form');
+        await hpage.fill('#input-email', reporterEmail);
+        await hpage.fill('#input-password', password);
+        await hpage.click('#submit-btn');
+        await hpage.waitForURL(h.pageUrl('matches'));
+        await hpage.waitForFunction(function (want) {
+          const name = document.getElementById('chat-peer-name');
+          return !!name && name.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === 0;
+        }, RTL_NAME, { timeout: 15000 });
+        rtlHeld.expectNetworkErrors(true);
+        rtlHeld.expectConsoleError(/Could not reach Cloud Firestore backend/);
+        await rtlHeld.context.setOffline(true);
+        // Until the SDK has heard it too: a read of a document nothing on the
+        // page holds then fails.
+        await hpage.evaluate(function () {
+          return window.ZC.firebase.db.collection('discovery').doc('e2e-held-by-nobody').get()
+            .then(function () {}, function () {});
+        });
+        await hpage.click('#chat-menu');
+        await h.clickModalAction(hpage, 'Report');
+        await hpage.waitForSelector('.modal-backdrop select.select');
+        await hpage.selectOption('.modal-backdrop select.select', 'harassment');
+        await h.clickModalAction(hpage, 'Send report');
+        await hpage.waitForSelector('#held-notes .notice', { timeout: 5000 });
+        heldRtl.shown.push({ label: 'notice', drawn: await h.quotedAsWritten(hpage, '#held-notes .notice', RTL_NAME) });
+        await rtlHeld.context.setOffline(false);
+        const toasted = await hpage.waitForFunction(function () {
+          return Array.prototype.some.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+            if (node.textContent.indexOf('already reported') === -1) return false;
+            node.dataset.zcSaid = 'filed';
+            return true;
+          });
+        }, null, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+        heldRtl.shown.push({ label: 'toast', drawn: toasted ? await h.quotedAsWritten(hpage, '.toast-host .toast[data-zc-said="filed"]', RTL_NAME) : null });
+        await hpage.waitForSelector('.modal-backdrop .modal-title', { timeout: 15000 });
+        heldRtl.shown.push({ label: 'offer', drawn: await h.quotedAsWritten(hpage, '.modal-backdrop .modal-title', RTL_NAME) });
+        await h.clickModalAction(hpage, 'Cancel');
+        await hpage.waitForSelector('.modal-backdrop', { state: 'detached' });
+        rtlHeld.expectConsoleError(null);
+        rtlHeld.expectNetworkErrors(false);
+      } catch (err) {
+        // The check below says so, rather than the spec stopping here.
+        heldRtl.error = String(err && err.message || err).split('\n')[0];
+      } finally {
+        await rtlHeld.context.setOffline(false);
+        // Off this spec's server before it stops: see the end of the spec.
+        await hpage.goto('about:blank').catch(function () {});
+        await rtlHeld.context.close();
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + reportedWho.uid + NAME_ONLY,
+          { fields: encodeFields({ displayName: reportedWho.name }) });
+      }
+      const heldTold = heldRtl.shown.map(function (one) {
+        if (!one.drawn) return one.label + ' not drawn';
+        return one.label + (one.drawn.ok ? ' ' : ' NOT ') + JSON.stringify(one.drawn.read) +
+          (one.drawn.ok ? '' : ' in ' + JSON.stringify(one.drawn.lines.join(' / ')));
+      });
+      t.check('a report held for the connection names a right-to-left name as written in its notice, and so do the toast and the offer once it settles',
+        !heldRtl.error && heldRtl.shown.length === 3 && heldRtl.shown.every(function (one) { return !!one.drawn && one.drawn.ok; }) &&
+          rtlHeld.errors.length === 0,
+        (heldRtl.error ? heldRtl.error + '; ' : '') + (rtlHeld.errors.length ? rtlHeld.errors[0] + '; ' : '') +
+          'read from the right: ' + heldTold.join(', '));
 
       /* ---- the finding ---- */
 
