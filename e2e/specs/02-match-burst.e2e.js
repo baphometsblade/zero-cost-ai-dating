@@ -725,7 +725,7 @@ module.exports = {
       const tagged = function (selector, needle, label) {
         return p.waitForFunction(function (want) {
           return Array.prototype.some.call(document.querySelectorAll(want.selector), function (node) {
-            if (node.dataset.zcSaid || node.textContent.replace(/[⁦-⁩]/g, '').indexOf(want.needle) === -1) return false;
+            if (node.dataset.zcSaid || node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want.needle) === -1) return false;
             node.dataset.zcSaid = want.label;
             return true;
           });

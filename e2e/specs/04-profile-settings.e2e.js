@@ -226,10 +226,10 @@ module.exports = {
       const placed = await page.waitForFunction(function (want) {
         const facts = document.getElementById('hero-meta');
         const pill = Array.prototype.filter.call(document.querySelectorAll('#preview-meta .pill'), function (node) {
-          return node.textContent.replace(/[⁦-⁩]/g, '') === '📍 ' + want;
+          return node.textContent.replace(/[\u2066-\u2069]/g, '') === '📍 ' + want;
         })[0];
         if (pill) pill.dataset.zcPlace = '1';
-        return !!pill && facts.textContent.replace(/[⁦-⁩]/g, '').indexOf(want) !== -1;
+        return !!pill && facts.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) !== -1;
       }, PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
       header.shown.push({ label: 'header facts', drawn: placed ? await h.quotedAsWritten(page, '#hero-meta', PLACE) : null });
       header.shown.push({
@@ -298,7 +298,7 @@ module.exports = {
             return node.textContent === want.text;
           })[0];
           if (pill) pill.dataset.zcPronouns = want.tag;
-          return !!pill && facts.textContent.replace(/[⁦-⁩]/g, '').indexOf(want.text) !== -1;
+          return !!pill && facts.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want.text) !== -1;
         }, { text: PRONOUNS[i], tag: String(i) }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
         const from = i ? ' from the left' : ' from the right';
         pronounsRead.push({ label: 'facts' + from, drawn: shown ? await h.quotedAsWritten(page, '#hero-meta', PRONOUNS[i]) : null });

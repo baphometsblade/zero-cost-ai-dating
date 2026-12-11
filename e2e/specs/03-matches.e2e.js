@@ -634,7 +634,7 @@ module.exports = {
       await open(ids.made);
       const offered = await p.waitForFunction(function (want) {
         return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
-          if (node.textContent.replace(/[⁦-⁩]/g, '').indexOf(want) === -1) return false;
+          if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
           node.dataset.zcPlace = '1';
           return true;
         });
@@ -645,7 +645,7 @@ module.exports = {
         await p.click('#chat-send');
         const sent = await p.waitForFunction(function (want) {
           return Array.prototype.some.call(document.querySelectorAll('#chat-log .msg-me .msg-text'), function (node) {
-            if (node.textContent.replace(/[⁦-⁩]/g, '').indexOf(want) === -1) return false;
+            if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
             node.dataset.zcPlace = '1';
             return true;
           });
