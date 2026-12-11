@@ -952,12 +952,17 @@
    */
   function reportRow(report, name) {
     const meta = reasonLabel(report.reason) + ' · ' + (util.timeAgo(report.createdAt) || 'some time ago');
+    // The name is drawn in its own direction, and the detail the row quotes
+    // is set apart (ZC.util.isolate). With the page's left-to-right, the name
+    // "נועה ל." had its period drawn first, at its right, where its reader
+    // starts, and "אני אוהבת jazz וגם קפה!" as the detail read from its "!"
+    // and its last clause, at 390x844 and at 1280x800.
     const body = util.el('div', { class: 'stack stack-sm' }, [
-      util.el('strong', { text: name }),
+      util.el('strong', { text: name, attrs: { dir: 'auto' } }),
       util.el('p', { class: 'field-hint', text: meta })
     ]);
     if (report.details) {
-      body.appendChild(util.el('p', { class: 'field-hint text-muted', text: '“' + report.details + '”' }));
+      body.appendChild(util.el('p', { class: 'field-hint text-muted', text: '“' + util.isolate(report.details) + '”' }));
     }
     const button = util.el('button', {
       class: 'btn btn-sm btn-ghost',
@@ -1075,9 +1080,12 @@
    * @returns {Promise<void>}
    */
   async function onRetractReport(report, name, button) {
+    // The name is set apart, as the row's detail is (see reportRow): with
+    // nothing around it, "Retract your report about נועה ל.?" drew the name's
+    // period first, at its right, at both sizes.
     const ok = typeof ui.confirm === 'function'
       ? await ui.confirm(
-        'Retract your report about ' + name + '? The project owner will no longer see it.',
+        'Retract your report about ' + util.isolate(name) + '? The project owner will no longer see it.',
         { title: 'Retract this report?', confirmLabel: 'Retract it', variant: 'danger' }
       )
       : true;

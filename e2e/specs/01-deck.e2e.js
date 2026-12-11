@@ -230,6 +230,34 @@ module.exports = {
         lines.full = await h.drawnAsWritten(p, '#details-body [data-zc-lines="1"]', TWO_LINE_BIOS[i]);
         rtlRead.twoLines.push(lines);
       }
+      // A like on a card passed elsewhere is told "You had already said no
+      // to <name> — that decision stands", and the toast quoted the name with
+      // nothing around it: "נועה ל." had its period drawn first, at its
+      // right, where its reader starts, at 390x844 and at 1280x800. The pass
+      // is stored through the store, as in the check of a card decided
+      // somewhere else below, and the toast is read with the name in its
+      // place (harness.quotedAsWritten). Its reads have an error slot of their
+      // own.
+      try {
+        await p.reload({ waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+        await p.evaluate(function () {
+          const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+          return window.ZC.store.recordSwipe(window.ZC.auth.current.uid, card.dataset.uid, 'pass');
+        });
+        await p.keyboard.press('ArrowRight');
+        const told = await p.waitForFunction(function () {
+          return Array.prototype.some.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+            if (node.textContent.indexOf('had already') === -1) return false;
+            node.dataset.zcSaid = 'stands';
+            return true;
+          });
+        }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        rtlRead.stands = told ? await h.quotedAsWritten(p, '.toast-host .toast[data-zc-said="stands"]', RTL_NAME) : null;
+      } catch (err) {
+        // Its own check says so, and the others are left to their own reads.
+        rtlRead.standsError = String(err && err.message || err).split('\n')[0];
+      }
     } catch (err) {
       // The check below says so, rather than the spec stopping here.
       rtlRead.error = String(err && err.message || err).split('\n')[0];
@@ -260,6 +288,12 @@ module.exports = {
       readsAsTyped(rtlRead.ltrName) && readsAsTyped(rtlRead.ltrFullName) && rtlDeck.errors.length === 0,
       'read from the left: card ' + shown(rtlRead.ltrName) + ', in full ' + shown(rtlRead.ltrFullName) +
         (rtlRead.error ? '; ' + rtlRead.error : ''));
+    const stands = rtlRead.stands;
+    t.check('and the toast that says a decision on record stands draws a name written right to left in its own direction',
+      !rtlRead.error && !rtlRead.standsError && readsAsTyped(stands) && rtlDeck.errors.length === 0,
+      (rtlRead.error || rtlRead.standsError ? (rtlRead.error || rtlRead.standsError) + '; ' : '') +
+        (stands ? (stands.ok ? 'read ' : 'NOT ') + JSON.stringify(stands.read) +
+          (stands.ok ? '' : ' in ' + JSON.stringify(stands.lines.join(' / '))) : 'not drawn'));
 
     // "Why this card, in full" ends with a line of facts, and one of them
     // quotes the location label the other person wrote: "Based in …". With
@@ -275,6 +309,14 @@ module.exports = {
     const labelDeck = await h.openSession(page.context().browser(), ctx.viewport);
     const labelRead = [];
     let labelError = null;
+    // The top card's own pill for the label, which holds nothing else, took
+    // the page's left-to-right too, and read "Israel , תל אביב" from the
+    // right, at 390x844 and at 1280x800. It is read on its own
+    // (harness.drawnAsWritten) once each label is on the card, before the
+    // panel opens, the English one from the left, so dir="rtl" in place of
+    // "auto" fails as well. Its reads have an error slot of their own.
+    const pillRead = [];
+    let pillError = null;
     try {
       const p = labelDeck.page;
       await h.signIn(p, ctx.base);
@@ -291,6 +333,19 @@ module.exports = {
         }, label);
         await p.reload({ waitUntil: 'domcontentloaded' });
         await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+        try {
+          const tagged = await p.evaluate(function (want) {
+            const pill = Array.prototype.filter.call(
+              document.querySelectorAll('#deck-stack .swipe-card:not([data-exiting]) .pill'),
+              function (node) { return node.textContent === want; })[0];
+            if (pill) pill.dataset.zcPlace = '1';
+            return !!pill;
+          }, label);
+          pillRead.push(tagged ? await h.drawnAsWritten(p, '#deck-stack [data-zc-place="1"]', label) : null);
+        } catch (err) {
+          // Its own check says so, and the panel's is left to its own reads.
+          pillError = pillError || String(err && err.message || err).split('\n')[0];
+        }
         await p.click('#btn-info');
         await p.waitForSelector('#deck-details:not(.hidden) #details-body strong', { timeout: 5000 });
         await p.evaluate(function () {
@@ -312,6 +367,14 @@ module.exports = {
       (labelError ? labelError + '; ' : '') + (labelDeck.errors.length ? labelDeck.errors[0] + '; ' : '') +
         labelRead.map(function (drawn) {
           return (drawn.ok ? '' : 'NOT ') + JSON.stringify(drawn.read) + ' in ' + JSON.stringify(drawn.lines.join(' / '));
+        }).join(', '));
+    t.check('and the top card\'s pill draws the location label in its own direction: a Hebrew one read from the right, an English one from the left',
+      !labelError && !pillError && pillRead.length === LABELS.length && pillRead.every(readsAsTyped) &&
+        labelDeck.errors.length === 0,
+      (labelError || pillError ? (labelError || pillError) + '; ' : '') +
+        (labelDeck.errors.length ? labelDeck.errors[0] + '; ' : '') +
+        pillRead.map(function (drawn, i) {
+          return (readsAsTyped(drawn) ? '' : 'NOT ') + shown(drawn) + (i ? ' from the left' : ' from the right');
         }).join(', '));
 
     /* ---- the like count drops as the card leaves, not when the write lands ---- */

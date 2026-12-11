@@ -524,6 +524,133 @@ module.exports = {
         (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') +
         'as their readers read them: ' + firstShown.join(', '));
 
+    /* ---- the place somebody wrote, on their full card and in an opener ---- */
+
+    // A match's full card shows the location label they wrote in a pill that
+    // holds nothing else, and the pill took the page's left-to-right:
+    // "תל אביב, Israel" read "Israel , תל אביב" from the right, where its
+    // reader starts, at 390x844 and at 1280x800. Devin is given that label
+    // and Sam "Washington, D.C.", their coordinates kept, and each pill is
+    // read on its own (harness.drawnAsWritten), Sam's from the left, so
+    // dir="rtl" in place of "auto" fails as well.
+    //
+    // A conversation nobody has written in offers openers, and the one that
+    // quotes the place, "What’s the best thing about …?", read it "Israel ,
+    // תל אביב" from the right at 1280x800, and "תל Israel , אביב" at
+    // 390x844, where the line broke inside it. Somebody who liked this
+    // account is liked back and given that label and no interests and no
+    // bio, so the place is what the first opener is built from. The opener
+    // is read with the place in its place (harness.quotedAsWritten), and then
+    // sent, and read again in its bubble: the marks that set the place apart
+    // go into the box with it. In a session of its own, because three
+    // accounts are changed.
+    const PLACE = 'תל אביב, Israel';
+    const LTR_PLACE = 'Washington, D.C.';
+    const placeRead = { pills: [], openers: [] };
+    const placeSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = placeSession.page;
+      await h.signIn(p, ctx.base);
+      const ids = await p.evaluate(async function (want) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const list = await store.getMatches(me);
+        const devin = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        const sam = list.filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        // A label with coordinates behind it, theirs where they have some.
+        const placed = function (doc, label) {
+          const at = (doc && doc.profile && doc.profile.location) || { lat: 47.6062, lng: -122.3321 };
+          return { label: label, lat: at.lat, lng: at.lng };
+        };
+        await store.updateUser(devin.otherUid, { profile: { location: placed(devin.other, want.place) } });
+        await store.updateUser(sam.otherUid, { profile: { location: placed(sam.other, want.ltrPlace) } });
+        const liker = window.ZC.SEED_INBOUND_LIKES[0].from;
+        const made = (await store.recordSwipe(me, liker, 'like')).matchId;
+        await store.updateUser(liker, {
+          profile: { interests: [], bio: '', location: placed(await store.getUser(liker), want.place) }
+        });
+        return { devin: devin.matchId, sam: sam.matchId, made: made };
+      }, { place: PLACE, ltrPlace: LTR_PLACE });
+      const open = async function (id) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        await p.locator('#match-list .match-row[data-match-id="' + id + '"]').click();
+        await p.waitForFunction(function (want) {
+          return !document.getElementById('chat').classList.contains('hidden') && window.ZC.util.qs('m') === want;
+        }, id);
+      };
+      // The pill on their full card that holds `label`, read on its own.
+      const pill = async function (id, label) {
+        await open(id);
+        await p.click('#chat-menu');
+        await h.clickModalAction(p, 'View profile');
+        await p.waitForSelector('.modal-backdrop .swipe-card');
+        const tagged = await p.evaluate(function (want) {
+          const node = Array.prototype.filter.call(document.querySelectorAll('.modal-backdrop .swipe-card .pill'),
+            function (one) { return one.textContent === want; })[0];
+          if (node) node.dataset.zcPlace = '1';
+          return !!node;
+        }, label);
+        placeRead.pills.push(tagged ? await h.drawnAsWritten(p, '.modal-backdrop [data-zc-place="1"]', label) : null);
+        // As in the check of the full card above, the Close is pressed once
+        // the half second has passed (h.waitOutRun).
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Close');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+      };
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#match-list .match-row[data-match-id="' + ids.made + '"]', { timeout: 5000 });
+      try {
+        await pill(ids.devin, PLACE);
+        await pill(ids.sam, LTR_PLACE);
+      } catch (err) {
+        // Its own check says so, and the opener's is left to its own reads.
+        placeRead.pillError = String(err && err.message || err).split('\n')[0];
+      }
+      await open(ids.made);
+      const offered = await p.waitForFunction(function (want) {
+        return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
+          if (node.textContent.replace(/[⁦-⁩]/g, '').indexOf(want) === -1) return false;
+          node.dataset.zcPlace = '1';
+          return true;
+        });
+      }, PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      placeRead.openers.push(offered ? await h.quotedAsWritten(p, '#chat-log .icebreaker[data-zc-place="1"]', PLACE) : null);
+      if (offered) {
+        await p.click('#chat-log .icebreaker[data-zc-place="1"]');
+        await p.click('#chat-send');
+        const sent = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .msg-me .msg-text'), function (node) {
+            if (node.textContent.replace(/[⁦-⁩]/g, '').indexOf(want) === -1) return false;
+            node.dataset.zcPlace = '1';
+            return true;
+          });
+        }, PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        placeRead.openers.push(sent ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-place="1"]', PLACE) : null);
+      }
+    } catch (err) {
+      // The checks below say so, rather than the spec stopping here.
+      placeRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await placeSession.context.close();
+    }
+    t.check('a match\'s full card draws the location label in its own direction: a Hebrew one read from the right, an English one from the left',
+      !placeRead.error && !placeRead.pillError && placeRead.pills.length === 2 && placeRead.pills.every(readsAsTyped) &&
+        placeSession.errors.length === 0,
+      (placeRead.error || placeRead.pillError ? (placeRead.error || placeRead.pillError) + '; ' : '') +
+        (placeSession.errors.length ? placeSession.errors[0] + '; ' : '') +
+        placeRead.pills.map(function (drawn, i) {
+          return (readsAsTyped(drawn) ? '' : 'NOT ') + shown(drawn) + (i ? ' from the left' : ' from the right');
+        }).join(', '));
+    t.check('an opener in a conversation nobody has written in draws the place it quotes in its own direction, in its place, and so does its bubble once it is sent',
+      !placeRead.error && placeRead.openers.length === 2 && placeRead.openers.every(readsAsTyped) &&
+        placeSession.errors.length === 0,
+      (placeRead.error ? placeRead.error + '; ' : '') + (placeSession.errors.length ? placeSession.errors[0] + '; ' : '') +
+        ['the opener', 'its bubble'].map(function (label, i) {
+          const drawn = placeRead.openers[i];
+          if (!drawn) return label + ' not drawn';
+          return label + (drawn.ok ? ' ' : ' NOT ') + JSON.stringify(drawn.read);
+        }).join(', '));
+
     /* ---- a name's own direction controls stay inside its quote ---- */
 
     // A line of ours sets a name it quotes apart: U+2068 in front of it and

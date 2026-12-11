@@ -202,5 +202,115 @@ module.exports = {
     // The half that belongs to somebody who never touched this button.
     t.check('the match survives the refused rewind', survived.match, 'matches/' + matchId);
     t.check('so does the swipe it would have deleted', survived.mine === 1, survived.mine + ' swipe(s)');
+
+    /* ---- 3. a name written right to left, in the rewind's toasts ---- */
+
+    // The toasts that say a rewind put the card back, "<name> is back.", that
+    // one was refused, "<name> liked you back — rewind cannot undo a match.",
+    // and that one went through while the rest of the update did not, "…
+    // <name> is back on top.", quoted the name with nothing around it, and
+    // "נועה ל." had its period drawn first, at its right, where its reader
+    // starts, at 390x844 and at 1280x800. Everybody the deck could show is
+    // given that name, on the plan whose rewinds go through. A pass is
+    // rewound; a like on somebody who has not liked this account is answered
+    // through the store, as above, and rewound; and a second pass is rewound
+    // with the deck's redraw failing once, through ZC.util.photoOf, which
+    // building a card calls. Each toast is read with the name in its place
+    // (harness.quotedAsWritten). In a session of its own, because everybody is
+    // renamed; every card then carries the same name, so the deck is watched
+    // by uid.
+    const RTL_NAME = 'נועה ל.';
+    const rtlSession = await h.openSession(page.context().browser(), ctx.viewport);
+    const rtlRead = { shown: [] };
+    try {
+      const p = rtlSession.page;
+      await h.signIn(p, ctx.base);
+      const me = await p.evaluate(async function (name) {
+        const store = window.ZC.store;
+        const uid = window.ZC.auth.current.uid;
+        await store.updateUser(uid, { plan: 'premium' });
+        const list = await store.listCandidates(uid, { limit: 1000 });
+        await Promise.all(list.map(function (doc) { return store.updateUser(doc.uid, { displayName: name }); }));
+        return uid;
+      }, RTL_NAME);
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+      const likers = await p.evaluate(function (uid) {
+        return window.ZC.store.getLikesReceived(uid).then(function (list) {
+          return list.map(function (doc) { return doc.uid; });
+        });
+      }, me);
+      const topUid = function () {
+        return p.evaluate(function () {
+          const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+          return card ? card.dataset.uid || null : null;
+        });
+      };
+      // One swipe, waited for until it is stored; answers whom it was on.
+      const swipe = async function (key) {
+        const was = await topUid();
+        const known = (await swipeTargets(p, me)).length;
+        await p.keyboard.press(key);
+        await p.waitForFunction(function (uid) {
+          if (document.querySelector('.match-burst')) return true;
+          const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+          return !card || card.dataset.uid !== uid;
+        }, was, { timeout: 5000 });
+        await waitForSwipes(p, me, known + 1);
+        return was;
+      };
+      const rewind = async function (label, needle) {
+        await p.waitForSelector('#btn-rewind:not([disabled])', { timeout: 5000 });
+        await p.click('#btn-rewind');
+        const tagged = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+            if (node.dataset.zcSaid || node.textContent.indexOf(want.needle) === -1) return false;
+            node.dataset.zcSaid = want.label;
+            return true;
+          });
+        }, { needle: needle, label: label }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        rtlRead.shown.push({
+          label: label,
+          drawn: tagged ? await h.quotedAsWritten(p, '.toast-host .toast[data-zc-said="' + label + '"]', RTL_NAME) : null
+        });
+      };
+      await swipe('ArrowLeft');
+      await rewind('put back', 'is back.');
+      for (let i = 0; i < 12 && likers.indexOf(await topUid()) !== -1; i += 1) await swipe('ArrowLeft');
+      const liked = await swipe('ArrowRight');
+      await h.closeBurst(p);
+      await p.evaluate(function (args) {
+        return window.ZC.store.recordSwipe(args.them, args.me, 'like');
+      }, { them: liked, me: me });
+      await rewind('refused', 'liked you back');
+      await swipe('ArrowLeft');
+      await p.evaluate(function () {
+        const util = window.ZC.util;
+        const real = util.photoOf;
+        util.photoOf = function () {
+          util.photoOf = real;
+          throw new Error('Refused once by the e2e suite.');
+        };
+      });
+      await rewind('put back, the rest failed', 'rewind went through');
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      rtlRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await rtlSession.context.close();
+    }
+    const asWritten = function (one) { return !!one.drawn && one.drawn.ok; };
+    // The ones not drawn as written first, each as its reader reads it: the
+    // runner shows 160 characters, which leaves no room for their lines.
+    const rtlShown = rtlRead.shown.slice().sort(function (a, b) {
+      return (asWritten(a) ? 1 : 0) - (asWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      if (!one.drawn) return one.label + ' not drawn';
+      return one.label + (one.drawn.ok ? ' ' : ' NOT ') + JSON.stringify(one.drawn.read);
+    });
+    t.check('a name written right to left is drawn in its own direction in the toasts of a rewind: put back, refused, and put back with the rest of the update failed',
+      !rtlRead.error && rtlRead.shown.length === 3 && rtlRead.shown.every(asWritten) && rtlSession.errors.length === 0,
+      (rtlRead.error ? rtlRead.error + '; ' : '') + (rtlSession.errors.length ? rtlSession.errors[0] + '; ' : '') +
+        'as their readers read them: ' + rtlShown.join(', '));
   }
 };

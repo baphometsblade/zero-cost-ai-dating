@@ -77,7 +77,10 @@
                at your photo or your generated avatar. -->
           <img class="profile-photo" id="hero-photo" src="data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27/%3E" alt="" width="92" height="92">
           <div class="profile-body">
-            <p class="profile-name" id="hero-name">Your profile</p>
+            <!-- The name is drawn in its own direction, as the preview's is
+                 below: with the page's left-to-right, "נועה ל." had its period
+                 drawn first, at its right, where its reader starts. -->
+            <p class="profile-name" id="hero-name" dir="auto">Your profile</p>
             <p class="row">
               <span id="hero-meta">Nothing filled in yet</span>
               <span class="badge hidden" id="hero-badge">Free</span>

@@ -178,6 +178,116 @@ module.exports = {
       boxes.length === BOXES.length && boxes.every(function (read) { return read.hebrew === 'rtl' && read.english === 'ltr'; }),
       'with Hebrew, then English: ' + boxes.map(function (read) { return read.box + ' ' + read.hebrew + ', ' + read.english; }).join('; '));
 
+    // And the header above the editor, which follows what is typed. Its name
+    // took the page's left-to-right: "נועה ל." had its period drawn first, at
+    // its right, where its reader starts, at 390x844 and at 1280x800. Its
+    // line of facts, "31 years old · <pronouns> · <place>", quoted the place
+    // with nothing around it: "תל אביב, Israel" read "Israel , תל אביב" from
+    // the right, and Hebrew pronouns before it, "היא/שלה", ran into it, so the
+    // two were drawn in each other's place. The preview's pill "📍 תל אביב,
+    // Israel" read the place the same way. The name is read on its own
+    // (harness.drawnAsWritten), and "Maya O." from the left, so dir="rtl" in
+    // place of "auto" fails as well. The place is read as quoted, in its
+    // place (harness.quotedAsWritten), with the pronouns typed too, a word
+    // that has to stay in front of it. The account's own coordinates stay
+    // behind the label typed. The boxes get back what they held, and the
+    // reads have an error slot of their own.
+    const PLACE = 'תל אביב, Israel';
+    const header = { shown: [] };
+    const headerWas = {
+      name: await page.inputValue('#input-name'),
+      pronouns: await page.inputValue('#input-pronouns'),
+      location: await page.inputValue('#input-location')
+    };
+    try {
+      const nameShown = async function (label, name) {
+        await page.fill('#input-name', name);
+        const drawn = await page.waitForFunction(function (want) {
+          return document.getElementById('hero-name').textContent === want;
+        }, name, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        header.shown.push({ label: label, drawn: drawn ? await h.drawnAsWritten(page, '#hero-name', name) : null });
+      };
+      await nameShown('header name', RTL_NAME);
+      await nameShown('English header name', LTR_NAME);
+      await page.fill('#input-pronouns', 'היא/שלה');
+      await page.fill('#input-location', PLACE);
+      const placed = await page.waitForFunction(function (want) {
+        const facts = document.getElementById('hero-meta');
+        const pill = Array.prototype.filter.call(document.querySelectorAll('#preview-meta .pill'), function (node) {
+          return node.textContent.replace(/[⁦-⁩]/g, '') === '📍 ' + want;
+        })[0];
+        if (pill) pill.dataset.zcPlace = '1';
+        return !!pill && facts.textContent.replace(/[⁦-⁩]/g, '').indexOf(want) !== -1;
+      }, PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      header.shown.push({ label: 'header facts', drawn: placed ? await h.quotedAsWritten(page, '#hero-meta', PLACE) : null });
+      header.shown.push({
+        label: 'preview pill',
+        drawn: placed ? await h.quotedAsWritten(page, '#preview-meta [data-zc-place="1"]', PLACE) : null
+      });
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      header.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-name', headerWas.name);
+      await page.fill('#input-pronouns', headerWas.pronouns);
+      await page.fill('#input-location', headerWas.location);
+    }
+    const headerAsWritten = function (one) { return !!one.drawn && one.drawn.ok; };
+    // The ones not drawn as written first, each as its reader reads it: the
+    // runner shows 160 characters, which leaves no room for their lines.
+    const headerShown = header.shown.slice().sort(function (a, b) {
+      return (headerAsWritten(a) ? 1 : 0) - (headerAsWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return one.label + (drawn.ok ? ' ' : ' NOT ') + JSON.stringify(typeof drawn.read === 'string' ? drawn.read : drawn.read.join(' / '));
+    });
+    t.check('and the header draws the name typed in its own direction, a Hebrew one read from the right and an English one from the left, and its line of facts and the preview\'s pill the place, in its place',
+      !header.error && header.shown.length === 4 && header.shown.every(headerAsWritten),
+      (header.error ? header.error + '; ' : '') + headerShown.join(', '));
+
+    // The name is typed in two more boxes, the sign-up form's and Settings',
+    // and both kept the page's left-to-right while they held "נועה ל.", at
+    // 390x844 and at 1280x800. Each box's computed direction is read, as the
+    // editor's are above: right to left with Hebrew typed in it, and left to
+    // right with English. In a session of its own, signed out for the sign-up
+    // form and then signed in to the demo for Settings, where nothing is
+    // saved.
+    const nameBoxes = [];
+    let nameBoxError = null;
+    const nameBoxSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = nameBoxSession.page;
+      const nameBox = async function (label) {
+        await p.fill('#input-name', RTL_NAME);
+        const hebrew = await p.$eval('#input-name', function (node) { return getComputedStyle(node).direction; });
+        await p.fill('#input-name', LTR_NAME);
+        nameBoxes.push({
+          box: label,
+          hebrew: hebrew,
+          english: await p.$eval('#input-name', function (node) { return getComputedStyle(node).direction; })
+        });
+      };
+      await p.goto(ctx.base + '/auth.html?mode=signup', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#input-name:not([disabled])', { timeout: 5000 });
+      await nameBox('sign-up');
+      await h.signIn(p, ctx.base);
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(function () { return document.getElementById('input-name').value !== ''; }, null, { timeout: 5000 });
+      await nameBox('Settings');
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      nameBoxError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await nameBoxSession.context.close();
+    }
+    t.check('and the boxes for the name in the sign-up form and in Settings take the direction of what is typed in them: right to left with Hebrew, left to right with English',
+      !nameBoxError && nameBoxes.length === 2 &&
+        nameBoxes.every(function (read) { return read.hebrew === 'rtl' && read.english === 'ltr'; }) &&
+        nameBoxSession.errors.length === 0,
+      (nameBoxError ? nameBoxError + '; ' : '') + (nameBoxSession.errors.length ? nameBoxSession.errors[0] + '; ' : '') +
+        'with Hebrew, then English: ' + nameBoxes.map(function (read) { return read.box + ' ' + read.hebrew + ', ' + read.english; }).join('; '));
+
     await page.fill('#input-bio', loaded.bio + MARKER);
     await page.click('#save-btn');
     // Anchored, because the edited form reads "Unsaved changes." and /saved/i

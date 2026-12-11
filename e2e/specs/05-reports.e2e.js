@@ -2087,6 +2087,87 @@ module.exports = {
         'the box ' + rtlReport.box + ' with Hebrew, ' + rtlReport.englishBox + ' with English; as their readers read them: ' +
         rtlShown.join(', '));
 
+    /* ---- a name and a detail written right to left, in Settings' list ---- */
+
+    // Settings lists each report with the name of who it is about and the
+    // detail written with it, in quotes, and asks before taking one back:
+    // "Retract your report about …?". None of them set the name or the detail
+    // apart, so with Devin named "נועה ל." the list and the question drew
+    // the name's period first, at its right, where its reader starts, and the
+    // detail "אני אוהבת jazz וגם קפה!" read from its "!" and its last clause,
+    // at 390x844 and at 1280x800. Devin and Sam are reported through the
+    // store, Devin with that detail. The names in the list are read on their
+    // own (harness.drawnAsWritten), Sam's from the left, so dir="rtl" in place
+    // of "auto" fails as well; the detail and the question are read with the
+    // quote in its place (harness.quotedAsWritten). In a session of its own,
+    // because Devin is renamed.
+    const settingsRead = { shown: [] };
+    const settingsSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = settingsSession.page;
+      await h.signIn(p, ctx.base);
+      const samName = await p.evaluate(async function (want) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const list = await store.getMatches(me);
+        const devin = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        const sam = list.filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        await store.updateUser(devin.otherUid, { displayName: want.name });
+        await store.reportUser(me, devin.otherUid, 'other', want.text);
+        await store.reportUser(me, sam.otherUid, 'other', 'Rude, twice.');
+        return (sam.other.displayName || '').trim();
+      }, { name: RTL_NAME, text: RTL_TEXT });
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      // Each row by the name it shows.
+      await p.waitForFunction(function (names) {
+        const rows = document.querySelectorAll('#reports-list li');
+        return names.every(function (name, i) {
+          return Array.prototype.some.call(rows, function (row) {
+            const strong = row.querySelector('strong');
+            if (!strong || strong.textContent !== name) return false;
+            row.dataset.zcRow = String(i);
+            return true;
+          });
+        });
+      }, [RTL_NAME, samName], { timeout: 5000 });
+      const read = async function (label, drawn) { settingsRead.shown.push({ label: label, drawn: await drawn }); };
+      await read('name', h.drawnAsWritten(p, '#reports-list [data-zc-row="0"] strong', RTL_NAME));
+      await read('English name', h.drawnAsWritten(p, '#reports-list [data-zc-row="1"] strong', samName));
+      await p.evaluate(function () {
+        const detail = Array.prototype.filter.call(document.querySelectorAll('#reports-list [data-zc-row="0"] p'),
+          function (node) { return node.textContent.indexOf('“') === 0; })[0];
+        if (detail) detail.dataset.zcDetail = '1';
+      });
+      await read('detail', h.quotedAsWritten(p, '#reports-list [data-zc-detail="1"]', RTL_TEXT));
+      await p.locator('#reports-list [data-zc-row="0"] button').click();
+      await p.waitForFunction(function () {
+        const body = document.querySelector('.modal-backdrop .modal-body');
+        return !!body && /^Retract your report about /.test(body.textContent.trim());
+      }, null, { timeout: 5000 });
+      await read('the question', h.quotedAsWritten(p, '.modal-backdrop .modal-body p', RTL_NAME));
+      await h.waitOutRun(p);
+      await h.clickModalAction(p, 'Cancel');
+      await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      settingsRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await settingsSession.context.close();
+    }
+    // The ones not drawn as written first, each as its reader reads it: the
+    // runner shows 160 characters, which leaves no room for their lines.
+    const settingsShown = settingsRead.shown.slice().sort(function (a, b) {
+      return (asWritten(a) ? 1 : 0) - (asWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return one.label + (drawn.ok ? ' ' : ' NOT ') + JSON.stringify(typeof drawn.read === 'string' ? drawn.read : drawn.read.join(' / '));
+    });
+    t.check('Settings\' list of reports draws a name and a detail written right to left in their own direction, and so does the question asked before one is retracted; an English name reads from the left as written',
+      !settingsRead.error && settingsRead.shown.length === 4 && settingsRead.shown.every(asWritten) && settingsSession.errors.length === 0,
+      (settingsRead.error ? settingsRead.error + '; ' : '') + (settingsSession.errors.length ? settingsSession.errors[0] + '; ' : '') +
+        'as their readers read them: ' + settingsShown.join(', '));
+
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');
