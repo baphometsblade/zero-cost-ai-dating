@@ -334,9 +334,11 @@ module.exports = {
     // dir="auto" on the <p> both read as written. "נועה" then U+2066 and
     // " ל." read "נועה . ל", and "Maya" then U+2067 and " O." read
     // "Maya . O" from the left, with either. Each is read against the name
-    // the store keeps (harness.drawnAsWritten), so a control left in the
-    // header fails as well, as a word that is not the one written. The box
-    // gets back what it held, and the reads have an error slot of their own.
+    // the store keeps (harness.drawnAsWritten), so a U+2069, U+2066 or
+    // U+2067 left in the header fails as well, in a word that is not the one
+    // written; the reader takes a U+2029 for a space, which only its order
+    // tells apart. The box gets back what it held, and the reads have an
+    // error slot of their own.
     const CONTROLLED_NAMES = [
       ['U+2069', 'נועה\u2069 ל.', 'נועה ל.'],
       ['U+2029', 'נועה\u2029 ל.', 'נועה  ל.'],
@@ -390,9 +392,10 @@ module.exports = {
     // and " / she" read "היא she /" from the right, and "she" then U+2067 and
     // " / היא" read "she היא /" from the left, at 390x844 and at 1280x800.
     // The names above are typed again, and these pronouns, and each is read
-    // against what the store keeps (harness.drawnAsWritten), so a control
-    // left in the preview fails here too. The boxes get back what they held,
-    // and the reads have an error slot of their own.
+    // against what the store keeps (harness.drawnAsWritten), so a U+2069,
+    // U+2066 or U+2067 left in the preview fails here too, as in the header,
+    // the U+2069 in a name drawn in order included. The boxes get back what
+    // they held, and the reads have an error slot of their own.
     const CONTROLLED_PRONOUNS = [
       ['pill U+2066', 'היא\u2066 / she', 'היא / she'],
       ['pill U+2067', 'she\u2067 / היא', 'she / היא']
