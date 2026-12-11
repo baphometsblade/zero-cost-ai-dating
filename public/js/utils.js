@@ -680,6 +680,11 @@
   // document to hear.
   let lastPress = null;
   let pressBefore = null;
+  // How far on the screen a finger can slide and still tap (see
+  // leftOverPresses), and where each finger or pen on the page went down, by
+  // its pointerId, until it lifts or is cancelled.
+  const TAP_SLOP_PX = 15;
+  const pointersDown = new Map();
   if (typeof document !== 'undefined') {
     document.addEventListener('mousedown', function (event) {
       pressBefore = lastPress;
@@ -696,6 +701,30 @@
       lastPress.at = event.timeStamp;
       lastPress.upX = event.screenX;
       lastPress.upY = event.screenY;
+    }, true);
+    // A finger's drag of the card sends pointer events and no mousedown or
+    // mouseup, so a finger or a pen that lifts more than 15px from where it
+    // went down is a press of its own, timed from when it lifted and placed
+    // where it went down and where it lifted. A tap, inside the 15px, is left
+    // to its own mousedown and mouseup, and the mouse to its own (see
+    // leftOverPresses).
+    document.addEventListener('pointerdown', function (event) {
+      if (event.pointerType === 'mouse') return;
+      pointersDown.set(event.pointerId, { x: event.screenX, y: event.screenY });
+    }, true);
+    document.addEventListener('pointercancel', function (event) {
+      pointersDown.delete(event.pointerId);
+    }, true);
+    document.addEventListener('pointerup', function (event) {
+      const down = pointersDown.get(event.pointerId);
+      pointersDown.delete(event.pointerId);
+      if (!down || event.pointerType === 'mouse') return;
+      if (Math.hypot(event.screenX - down.x, event.screenY - down.y) <= TAP_SLOP_PX) return;
+      pressBefore = lastPress;
+      lastPress = {
+        event: event, at: event.timeStamp,
+        x: down.x, y: down.y, upX: event.screenX, upY: event.screenY
+      };
     }, true);
   }
 
@@ -789,11 +818,29 @@
    * the same. And with a liker on top of the deck, a drag of the card 180px
    * to the right with the mouse raised the match burst 6 to 12 ms after it
    * was let up, and a press counted 1 where it was let up, 100 ms after,
-   * closed the burst at 390x844 and took the focus out of it at 1280x800. A
-   * finger's press does not slide so: its mousedown and mouseup came
-   * together where it lifted, after a slide of up to 12px along a button,
-   * and a slide of 16px or more was cancelled (pointercancel), with no
-   * click; a finger's drag of the card sent no mousedown or mouseup at all.
+   * closed the burst at 390x844 and took the focus out of it at 1280x800.
+   *
+   * A finger's drag is a press as well. On a plain page at 390x844 with
+   * touch on, a finger that slid up to 15px was a tap, whose mousedown,
+   * mouseup and click came together where it lifted, right after its
+   * pointerup; one that slid 16px or more along a button was cancelled
+   * (pointercancel), with no click; and on a box that takes no scroll
+   * (touch-action: none, as the deck's card has), it lifted with a pointerup
+   * and no mouse events at all. So while a press was heard by its mousedown
+   * and mouseup alone, a finger's swipe of the card was no press: with a
+   * liker on top, a swipe 150px to the right raised the burst, and a tap
+   * where the finger lifted, 192 to 341 ms after, opened the conversation
+   * from the opener it landed on, at 390x844 with touch on; lifted on "Open
+   * the conversation", a tap 187 ms after opened it too, and lifted on "Keep
+   * swiping", one 191 ms after closed the burst. Now a finger or a pen that
+   * lifts more than 15px from where it went down is a press of its own,
+   * placed where it went down and where it lifted, and timed from the lift.
+   * A tap is left to its own mousedown and mouseup: with every lift taken
+   * for a press, a tap's own pointerup was the press before its mousedown,
+   * and a tap on "Keep swiping" after the half second was let go too. A pen
+   * sent its mousedown and mouseup as the mouse does, however far it slid,
+   * so for a pen the pointerup says again where and when the same press was
+   * let up.
    *
    * One is made for each dialog as it opens, and every press and every click
    * in it are put to it: press() says whether a press is let go, and click()

@@ -1779,11 +1779,15 @@
     // of the card 180px to the right raised it 6 to 12 ms after the drag was
     // let up, under the pointer, and a press counted 1 where the drag was let
     // up, 100 ms after, closed it at 390x844 and took the focus out of it at
-    // 1280x800. So until a press begins a click in it, the presses of a run
-    // begun before it went up are let go after preventDefault, closing nothing
-    // and moving no focus, and their clicks are stopped before they reach a
-    // button or an opener (ZC.ui.leftOverPresses says which presses those
-    // are).
+    // 1280x800. A finger's swipe of the card 150px to the right raised it
+    // under the finger, and a tap where the finger lifted, 192 to 341 ms
+    // after, opened the conversation from the opener it landed on, at 390x844
+    // with touch on; lifted on "Keep swiping", the tap closed it. So until a
+    // press begins a click in it, the presses of a run begun before it went
+    // up are let go after preventDefault, closing nothing and moving no focus,
+    // and their clicks are stopped before they reach a button or an opener
+    // (ZC.ui.leftOverPresses says which presses those are, a finger's drag
+    // among them).
     const leftOver = ZC.ui.leftOverPresses();
     overlay.addEventListener('mousedown', function (event) {
       if (leftOver.press(event)) event.preventDefault();
