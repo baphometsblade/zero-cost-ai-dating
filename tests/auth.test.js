@@ -1967,10 +1967,13 @@ test('a second read that lands after the account has signed out publishes nothin
 /**
  * Boot auth.js in firebase mode with `user` signed in, on a Firebase stand-in
  * that can say the account is gone the way the SDK does for one deleted on
- * another device: its currentUser.reload() signs the session out and rejects
- * with auth/user-token-expired (measured with SDK 10.12.2 against the Auth
- * emulator). Leaves ZC.firebase in place, for auth.js to ask later; the
- * caller removes it.
+ * another device: its currentUser.reload() rejects with
+ * auth/user-token-expired (measured with SDK 10.12.2 against the Auth
+ * emulator). The stand-in also ends the session before it rejects, which
+ * that SDK does not (measured the same way); in the browser accountState
+ * signs out itself once the reload is refused, so either way the session
+ * ends while Firebase is being asked. Leaves ZC.firebase in place, for
+ * auth.js to ask later; the caller removes it.
  * @param {Object} user uid, email, displayName
  * @param {{now:boolean}} gone whether the account is gone, read at each reload
  * @returns {Promise<{auth:Object, handle:Object}>}
@@ -2155,8 +2158,10 @@ test('an account found gone signs out only itself, not an account another tab si
     uid: 'fb-gone', email: 'gone@example.com', displayName: 'Gone',
     reload: async function () {
       await held;
-      // Like the SDK: it signs out an invalidated user only while that user
-      // is still the current one.
+      // As the SDK's source has it: an invalidated user is signed out only
+      // while it is still the current one. The build the pages load never
+      // runs that sign-out (measured; see accountState), and accountState's
+      // own has the same condition.
       if (handle.currentUser === gone) handle.currentUser = null;
       const err = new Error('Firebase: Error (auth/user-token-expired).');
       err.code = 'auth/user-token-expired';
@@ -2300,9 +2305,11 @@ test('leaveIfGone takes a page whose account has gone to the sign-in page once, 
     assert.equal(booted.auth.current && booted.auth.current.uid, 'fb-xia', 'and the session is left as it is');
     assert.deepEqual(locationShim.replaced, [], 'and the page stays');
 
-    // Disabled, or deleted, on another device: Firebase ends the session as it
-    // answers (the reload signs it out first, as the SDK does), and the guard
-    // would follow that at once, for a sign-in page with nothing to say.
+    // Disabled, or deleted, on another device: the session ends as Firebase
+    // answers (this stand-in's reload ends it before it rejects; in the
+    // browser accountState signs out itself once the reload is refused, since
+    // the SDK the pages load did not, measured), and the guard would follow
+    // that at once, for a sign-in page with nothing to say.
     gone.now = true;
     assert.equal(await quiet(function () { return booted.auth.leaveIfGone('fb-xia', 'deletion-disabled'); }), 'gone');
     await tick();

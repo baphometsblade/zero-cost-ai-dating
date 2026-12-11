@@ -535,8 +535,9 @@
   /* What Firebase answers a reload of the signed-in user with when the account
      itself is gone: deleted, or disabled, from another device. Measured with
      the SDK the pages load (10.12.2) against the Auth emulator, a reload of
-     an account deleted elsewhere rejects with auth/user-token-expired, and the
-     SDK then signs the session out itself. */
+     an account deleted elsewhere rejects with auth/user-token-expired, and of
+     one disabled there with auth/user-disabled, and either way the SDK leaves
+     the session as it was (see accountState). */
   const ACCOUNT_GONE = ['auth/user-token-expired', 'auth/user-not-found', 'auth/user-disabled'];
   const GONE = 'zc/account-gone';
 
@@ -578,11 +579,17 @@
       // reach. A deleted account's stale session is exactly what would be
       // written back on such a failure, so nothing is created on it.
       if (ACCOUNT_GONE.indexOf(err && err.code) === -1) return 'unknown';
-      // The SDK signs the session out itself for an expired token, but only
-      // while that account is still the one signed in, and not for every code.
-      // So sign out here too, and on the same condition: the Auth instance is
-      // shared, and another tab may have signed somebody else in while the
-      // reload was out.
+      // The SDK the pages load does not sign the session out. Measured with
+      // it (10.12.2) against the Auth emulator: after a reload refused
+      // auth/user-token-expired for an account deleted elsewhere, or
+      // auth/user-disabled for one disabled there, currentUser was still set
+      // right after and 300 ms later, and onAuthStateChanged reported
+      // nothing. Its source has that sign-out, for those two codes and only
+      // while that account is still the one signed in, but it returns the
+      // reload's promise from inside its try without awaiting it, so the
+      // rejection never reaches its catch. So the session is signed out
+      // here, on the same condition: the Auth instance is shared, and another
+      // tab may have signed somebody else in while the reload was out.
       if (auth.currentUser && auth.currentUser.uid === uid) {
         try { await auth.signOut(); } catch (signOutErr) { /* the session is ending either way */ }
       }
