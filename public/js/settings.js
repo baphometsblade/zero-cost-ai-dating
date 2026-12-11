@@ -1368,6 +1368,7 @@
         { id: 'confirm', label: 'Continue', variant: 'danger' }
       ]
     });
+    swallowRestOfRun();
     if (choice !== 'confirm' || !password) return 'cancelled';
     try {
       const credential = firebase.auth.EmailAuthProvider.credential(account.email, password);
@@ -1377,6 +1378,104 @@
       console.warn('[zc] Reauthentication failed.', err);
       return refusal(err);
     }
+  }
+
+  /**
+   * Let the presses left of the run that answered the password prompt land on
+   * nothing, now that it has closed, until a press begins a click of its own.
+   * On a phone the prompt is a sheet along the bottom of the window with its
+   * buttons over the tab bar, so the second press of a double-click on one of
+   * them came down on a tab once the first had closed it, and the page left.
+   * Measured against the emulators at 390x844: with the right password, the
+   * second press of a double-click on Continue, counted 2, landed on the
+   * Settings tab under it, and the page went to /settings in the middle of
+   * the deletion, 141 to 160 ms after the first press with the presses 100 ms
+   * apart, none of the account deleted or only its report, and 312 ms after it
+   * with them 250 ms apart, its report, its swipe and the like aimed at it
+   * deleted; the rest of it and its sign-in were kept, and nothing was said.
+   * Two taps 100 ms apart did the same. The same double-click on Cancel went
+   * to the Matches tab, and on Continue with a wrong password it loaded
+   * Settings again, each time without the sentence that said nothing was
+   * deleted. The dialog lets go of the rest of a run that began before it
+   * opened (leftOverPresses in utils.js); this lets go of the rest of the one
+   * that closed it, by the same rule: a press counted on from the press before
+   * it, or one within half a second of that press being let up that lands
+   * within 48px of it or follows a press let go here. A press let go moves no
+   * focus and its click reaches nothing. Closed from the keyboard, the press
+   * before is the last one made in or before the prompt, and the next press is
+   * a click of its own unless it comes within half a second of that one and
+   * within 48px of it.
+   * @returns {void}
+   */
+  function swallowRestOfRun() {
+    if (typeof ui.leftOverPresses !== 'function') return;
+    const leftOver = ui.leftOverPresses();
+    const press = function (event) {
+      if (leftOver.press(event)) {
+        event.preventDefault();
+        return;
+      }
+      document.removeEventListener('mousedown', press, true);
+      document.removeEventListener('click', click, true);
+    };
+    const click = function (event) {
+      if (!leftOver.click(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    document.addEventListener('mousedown', press, true);
+    document.addEventListener('click', click, true);
+  }
+
+  /**
+   * Keep a press on one of the page's own links, or on Sign out, from leaving
+   * it while a deletion runs (see holdThePage).
+   * @param {MouseEvent} event a click anywhere on the page
+   * @returns {void}
+   */
+  function holdLinks(event) {
+    const target = event.target;
+    if (!target || typeof target.closest !== 'function' || !target.closest('a[href], [data-signout]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  /**
+   * Ask before the page is left while a deletion runs (see holdThePage).
+   * Browsers show their own wording; all this can do is ask for the prompt.
+   * @param {BeforeUnloadEvent} event the page is about to be left
+   * @returns {void}
+   */
+  function askBeforeLeaving(event) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+
+  /**
+   * Hold the page while a deletion runs, from the moment the person is
+   * confirmed until it has finished or stopped: its links and Sign out answer
+   * nothing, and leaving it any other way (a reload, Back, closing the tab)
+   * asks first. The purge is a walk of round trips and the sign-in goes after
+   * it, so a page left in between strands the account part-deleted, its
+   * sign-in still working, with nothing said. Measured against the emulators
+   * at 390x844 before the page was held: with the right password given, a tap
+   * on the Matches tab 150 ms after Continue left for it with the account's
+   * swipe and report deleted, and one 300 ms after left with only its sign-in
+   * and its two documents kept. A deletion run again finishes it, but only a
+   * person who knows it stopped runs it again. The question goes when the
+   * deletion does, and when the app leaves by itself (`zc:leaving`, see wire),
+   * as matches.js's does for a message still sending.
+   * @param {boolean} on true while a deletion runs
+   * @returns {void}
+   */
+  function holdThePage(on) {
+    if (on) {
+      document.addEventListener('click', holdLinks, true);
+      window.addEventListener('beforeunload', askBeforeLeaving);
+      return;
+    }
+    document.removeEventListener('click', holdLinks, true);
+    window.removeEventListener('beforeunload', askBeforeLeaving);
   }
 
   /**
@@ -1481,6 +1580,8 @@
         return;
       }
       busy(dom.deleteButton, true, 'Deleting…');
+      // Not left from here until the deletion has finished or stopped.
+      holdThePage(true);
     }
     let dataGone = false;
     try {
@@ -1511,11 +1612,13 @@
       }
       toast('Your account and its data have been deleted.', 'success');
       const home = (ZC.app && typeof ZC.app.url === 'function') ? ZC.app.url('index.html') : 'index.html';
+      holdThePage(false);
       window.location.replace(home);
     } catch (err) {
       console.error('[zc] Account deletion failed:', err);
       // The page stays, so a session change made elsewhere must move it again.
       if (ZC.auth && typeof ZC.auth.endingSession === 'function') ZC.auth.endingSession(false);
+      holdThePage(false);
       busy(dom.deleteButton, false);
       if (dataGone) {
         // The data was removed but the sign-in survives; be precise about it.
@@ -1612,6 +1715,14 @@
       dom.deleteButton.disabled = dom.deleteInput.value.trim().toUpperCase() !== DELETE_PHRASE;
     });
     dom.deleteButton.addEventListener('click', onDeleteAccount);
+    // The question a deletion asks is for the person. auth.js and app.js say
+    // `zc:leaving` just before the app itself leaves, for the sign-in page
+    // when the account signed out or changed in another tab: the deletion
+    // was being made as an account that has gone, and asking would only hold
+    // the way out (see holdThePage).
+    window.addEventListener('zc:leaving', function () {
+      window.removeEventListener('beforeunload', askBeforeLeaving);
+    });
   }
 
   /**

@@ -2206,6 +2206,248 @@ module.exports = {
         refusedPasswords.length + ' refused password(s) set aside; ' +
           (confirming.errors.concat(googled.errors).slice(0, 3).join(' | ') || 'nothing else'));
 
+      /* ---- the rest of a double-click on the prompt, and the page while the deletion runs ---- */
+
+      // On a phone the prompt is a sheet along the bottom of the window with
+      // its buttons over the tab bar, and the deletion it starts runs for a
+      // few round trips after it has closed. Measured against the emulators
+      // at 390x844 before Settings let go of the rest of the run that
+      // answered it: the second press of a double-click on Continue, counted
+      // 2, landed on the Settings tab under it, and with the right password
+      // the page went to /settings 141, 153 and 160 ms after the first press
+      // with the presses 100 ms apart, and 312 ms after it with them 250 ms
+      // apart, in the middle of the deletion: the account's report, its swipe
+      // and the like aimed at it deleted, or some of them or none, and the
+      // rest of it and its sign-in kept, with nothing said. On Cancel the
+      // second press went to the Matches tab, and on Continue with a wrong
+      // password it loaded Settings again, each time without the sentence
+      // that said nothing was deleted. Nor was the page held while the
+      // deletion ran: a tap on the Matches tab 150 ms after one press on
+      // Continue left for it with the swipe and the report deleted, and one
+      // 300 ms after left with only the sign-in and the account's two
+      // documents kept. A session of its own, with an account of its own that
+      // has something in every collection the purge reaches, answers the
+      // prompt with a double-click sent as a browser counts a person's, 1 and
+      // then 2, 100 ms apart: on Cancel, on Continue with a wrong password,
+      // and on Continue with the right one, each from Settings. Then another,
+      // with an account of its own, holds the purge at the store, to tap the
+      // tab bar and to leave while it runs.
+      const runEmail = 'e2e-run-' + Date.now() + '@example.com';
+      const runMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: runEmail, password: password, returnSecureToken: true });
+      const runWho = { uid: runMade.body && runMade.body.localId, name: 'Rae Run', age: 31, gender: 'woman' };
+      const runFootprint = footprintOf(runWho, runEmail, CANDIDATES[0]);
+      await seedFootprint(runFootprint);
+      const runWhole = Object.keys(runFootprint).length + 1;
+      // Where a button of the open prompt is, and what is under it with the
+      // prompt out of the way: the tab bar link's page, or the element.
+      const actionAt = function (tab, label) {
+        return tab.evaluate(function (text) {
+          const button = Array.prototype.filter.call(document.querySelectorAll('.modal-backdrop .modal-foot button'), function (node) {
+            return node.textContent.trim() === text;
+          })[0];
+          if (!button) return null;
+          const box = button.getBoundingClientRect();
+          const at = { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+          const backdrop = button.closest('.modal-backdrop');
+          backdrop.style.visibility = 'hidden';
+          const under = document.elementFromPoint(at.x, at.y);
+          backdrop.style.visibility = '';
+          const link = under && under.closest('[data-zc-tabbar] a[href]');
+          at.under = link ? link.getAttribute('href').replace(/^.*\//, '') : (under ? under.tagName.toLowerCase() : 'nothing');
+          return at;
+        }, label).catch(function () { return null; });
+      };
+      const running = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const rp = running.page;
+      // Every page the session went to once it had signed in.
+      const runPages = [];
+      const runOut = {
+        before: [], afterCancel: [], afterWrong: [], after: [], at: '',
+        cancel: null, wrong: null, right: null, cancelPages: [], wrongPages: [], rightPages: [],
+        cancelSaid: nothingSaid, wrongSaid: nothingSaid
+      };
+      try {
+        await rp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await rp.waitForSelector('#auth-form');
+        await rp.fill('#input-email', runEmail);
+        await rp.fill('#input-password', password);
+        await rp.click('#submit-btn');
+        await rp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(rp);
+        runOut.before = await storedOf(runFootprint, runWho.uid);
+        rp.on('framenavigated', function (frame) {
+          if (frame === rp.mainFrame()) runPages.push(frame.url().replace(base, ''));
+        });
+        // Each answer starts from Settings with the box reading DELETE and the
+        // button given back, a page that went elsewhere being brought back,
+        // so that each is measured on its own. Then the prompt is opened, the
+        // password typed when there is one, and the button pressed twice;
+        // then the half second passes within which the second press is still
+        // the rest of the run, so that it has gone wherever it goes. Says
+        // where the button was, what was under it, and from which of the
+        // pages gone to the presses' own begin, or null when there was no
+        // prompt to answer.
+        const answerTwice = async function (label, secret) {
+          if (!h.pageUrl('settings').test(rp.url())) {
+            await rp.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+          }
+          await settingsReady(rp);
+          if ((await rp.inputValue('#delete-confirm')) !== 'DELETE') await rp.fill('#delete-confirm', 'DELETE');
+          await rp.waitForSelector('#delete-account:not([disabled])', { timeout: 10000 });
+          await rp.click('#delete-account');
+          if (!(await promptOpen(rp))) return null;
+          if (secret) await rp.fill('.modal-backdrop input[type="password"]', secret);
+          await h.waitOutRun(rp);
+          const at = await actionAt(rp, label);
+          if (!at) return null;
+          at.from = runPages.length;
+          await h.pressRun(rp, at, [1, 2]);
+          await h.waitOutRun(rp);
+          return at;
+        };
+        // The pages gone to since an answer's presses.
+        const pagesSince = function (at) { return at ? runPages.slice(at.from) : []; };
+        runOut.cancel = await answerTwice('Cancel', '');
+        runOut.cancelPages = pagesSince(runOut.cancel);
+        runOut.cancelSaid = await deleteSaid(rp);
+        runOut.afterCancel = await storedOf(runFootprint, runWho.uid);
+        runOut.wrong = await answerTwice('Continue', 'not-' + password);
+        runOut.wrongPages = pagesSince(runOut.wrong);
+        runOut.wrongSaid = await deleteSaid(rp);
+        runOut.afterWrong = await storedOf(runFootprint, runWho.uid);
+        runOut.right = await answerTwice('Continue', password);
+        await rp.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        runOut.rightPages = pagesSince(runOut.right);
+        runOut.at = rp.url().replace(base, '');
+        runOut.after = await storedOf(runFootprint, runWho.uid);
+      } finally {
+        await running.context.close();
+      }
+      // A button pressed over a link of the tab bar, as each is on a phone.
+      const overTab = function (at) { return !!at && /\.html$/.test(at.under); };
+      t.check('a double-click on the prompt\'s Cancel, over the tab bar, deletes nothing and stays on Settings, saying so: its second press answers nothing under the prompt',
+        overTab(runOut.cancel) && runOut.cancelPages.length === 0 && runOut.cancelSaid.error === 'Nothing was deleted.' &&
+          runOut.cancelSaid.button === 'Delete my account' && runOut.before.length === runWhole && runOut.afterCancel.length === runWhole,
+        'over ' + (runOut.cancel ? runOut.cancel.under : 'no prompt') + '; went to ' + (runOut.cancelPages.join(' ') || 'no page') +
+          '; said ' + JSON.stringify(runOut.cancelSaid.error.slice(0, 30)) + '; kept ' + runOut.afterCancel.length + ' of ' + runWhole);
+      t.check('and one on its Continue with a wrong password deletes nothing and stays on Settings, saying the password was not right',
+        overTab(runOut.wrong) && runOut.wrongPages.length === 0 &&
+          runOut.wrongSaid.error === 'That password is not right, so nothing was deleted. Try again.' &&
+          runOut.wrongSaid.button === 'Delete my account' && runOut.afterWrong.length === runWhole,
+        'over ' + (runOut.wrong ? runOut.wrong.under : 'no prompt') + '; went to ' + (runOut.wrongPages.join(' ') || 'no page') +
+          '; said ' + JSON.stringify(runOut.wrongSaid.error.slice(0, 30)) + '; kept ' + runOut.afterWrong.length + ' of ' + runWhole);
+      t.check('and one on its Continue with the right password deletes every document of the account and its sign-in, and goes to the home page and nowhere else',
+        overTab(runOut.right) && h.pageUrl('index').test(runOut.at) && runOut.rightPages.length > 0 &&
+          runOut.rightPages.every(function (url) { return h.pageUrl('index').test(url); }) && runOut.after.length === 0,
+        'over ' + (runOut.right ? runOut.right.under : 'no prompt') + '; went to ' + (runOut.rightPages.join(' ') || 'no page') +
+          '; left: ' + (runOut.after.join(' ') || 'nothing'));
+
+      // The purge held at the store, as a slow connection holds it, so that
+      // the page can be pressed and left while it runs: a session of its own,
+      // with an account of its own that has only its account document, since
+      // nothing here is deleted. The session accepts every native dialog (see
+      // harness.openSession), so each leaving goes either way, Settings
+      // loaded again, and this records whether it was asked.
+      const holdEmail = 'e2e-hold-' + Date.now() + '@example.com';
+      const holdMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: holdEmail, password: password, returnSecureToken: true });
+      const holdWho = { uid: holdMade.body && holdMade.body.localId, name: 'Hal Held', age: 33, gender: 'man' };
+      const holdFootprint = { users: ['users/' + holdWho.uid, Object.assign(userDoc(holdWho), { email: holdEmail })] };
+      await seedFootprint(holdFootprint);
+      const holding = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const hp = holding.page;
+      const holdAsked = [];
+      hp.on('dialog', function (dialog) { holdAsked.push(dialog.type()); });
+      const holdOut = {
+        idle: null, started: false, tappedAt: '', whileHeld: null,
+        stopped: false, stoppedSaid: nothingSaid, afterStopped: null, leaving: false, leftByItself: null, kept: []
+      };
+      try {
+        await hp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await hp.waitForSelector('#auth-form');
+        await hp.fill('#input-email', holdEmail);
+        await hp.fill('#input-password', password);
+        await hp.click('#submit-btn');
+        await hp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(hp);
+        // Settings loaded again, and what leaving asked.
+        const leave = async function () {
+          const was = holdAsked.length;
+          await hp.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+          await settingsReady(hp);
+          return holdAsked.slice(was);
+        };
+        // The purge, from now until the page is left, either held or refused
+        // as a purge the connection stops is.
+        const holdPurge = function (refuse) {
+          return hp.evaluate(function (no) {
+            window.__purge = { asked: 0 };
+            window.ZC.store.deleteAccountData = function () {
+              window.__purge.asked += 1;
+              if (!no) return new Promise(function () { /* held until the page goes */ });
+              const stopped = new Error('Refused by the spec.');
+              stopped.code = 'unavailable';
+              return Promise.reject(stopped);
+            };
+          }, !!refuse);
+        };
+        // A deletion started, the password given, until the purge is asked for.
+        const startDeletion = async function () {
+          await hp.fill('#delete-confirm', 'DELETE');
+          await hp.click('#delete-account');
+          if (!(await confirmItsMe(hp, password))) return false;
+          return hp.waitForFunction(function () { return !!window.__purge && window.__purge.asked === 1; }, null, { timeout: 10000 })
+            .then(function () { return true; }, function () { return false; });
+        };
+        holdOut.idle = await leave();
+        await holdPurge(false);
+        holdOut.started = await startDeletion();
+        await h.waitOutRun(hp);
+        await hp.click('[data-zc-tabbar] a[href$="matches.html"]');
+        await hp.waitForTimeout(600);
+        holdOut.tappedAt = hp.url().replace(base, '');
+        holdOut.whileHeld = await leave();
+        // A deletion that stopped, and said so. Settings logs every failed
+        // deletion as an error: tolerated by its words alone, and only while
+        // this one stops.
+        await holdPurge(true);
+        holding.expectConsoleError(/\[zc\] Account deletion failed/);
+        holdOut.stopped = await startDeletion();
+        holdOut.stoppedSaid = await deleteSaid(hp);
+        holding.expectConsoleError(null);
+        holdOut.afterStopped = await leave();
+        // The app leaving by itself, as auth.js does when the account signs
+        // out in another tab: it says `zc:leaving` first.
+        await holdPurge(false);
+        holdOut.leaving = await startDeletion();
+        await hp.evaluate(function () { window.dispatchEvent(new Event('zc:leaving')); });
+        holdOut.leftByItself = await leave();
+        holdOut.kept = await storedOf(holdFootprint, holdWho.uid);
+      } finally {
+        await holding.context.close();
+      }
+      const askedOf = function (said) { return said ? JSON.stringify(said) : 'never left'; };
+      t.check('while a deletion runs, a tap on the tab bar does not leave Settings, and leaving it asks first; leaving while none runs does not',
+        JSON.stringify(holdOut.idle) === '[]' && holdOut.started && h.pageUrl('settings').test(holdOut.tappedAt) &&
+          JSON.stringify(holdOut.whileHeld) === '["beforeunload"]',
+        'idle ' + askedOf(holdOut.idle) + '; ' + (holdOut.started ? 'purge asked for' : 'no purge') + '; tapped, at ' +
+          holdOut.tappedAt + '; held ' + askedOf(holdOut.whileHeld));
+      t.check('and once a deletion has stopped, saying so, or when the app leaves by itself, leaving asks nothing',
+        holdOut.stopped && /^Deletion did not finish/.test(holdOut.stoppedSaid.error) &&
+          holdOut.stoppedSaid.button === 'Delete my account' && JSON.stringify(holdOut.afterStopped) === '[]' &&
+          holdOut.leaving && JSON.stringify(holdOut.leftByItself) === '[]' && holdOut.kept.length === 2,
+        'stopped: said ' + JSON.stringify(holdOut.stoppedSaid.error.slice(0, 24)) + ', then ' + askedOf(holdOut.afterStopped) +
+          '; ' + (holdOut.leaving ? 'zc:leaving' : 'no purge') + ', then ' + askedOf(holdOut.leftByItself) +
+          '; kept ' + holdOut.kept.join(' '));
+      const runRefused = drain(running.errors, 'accounts:signInWithPassword', 400);
+      t.check('and the two sessions log nothing else but the wrong password\'s refusal',
+        runRefused.length === 1 && running.errors.length === 0 && holding.errors.length === 0,
+        runRefused.length + ' refused password(s) set aside; ' +
+          (running.errors.concat(holding.errors).slice(0, 3).join(' | ') || 'nothing else'));
+
       /* ---- a save from another device, after the account was deleted ---- */
 
       // The rebuild above is for an account that is still signed in. Settings
