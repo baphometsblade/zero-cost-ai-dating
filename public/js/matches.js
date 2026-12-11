@@ -705,7 +705,10 @@
         // deckStanding and onAccountDoc), so a draw the page makes by itself,
         // after an unmatch or a block here or for a list that came after a
         // failure or after the page was put away, reads the account again
-        // first: one more read of users/{uid} each, on Premium alone. A
+        // first: one more read of users/{uid} each, on Premium alone.
+        // Counted against the emulators (10-firebase), the draw after "Try
+        // again" read users/{uid} twice on Premium, this re-read and the
+        // list's own, each answered by the server, and once on Free. A
         // discovery or profile save tells no other tab, and another device
         // can tell no tab at all. In demo mode, with the age range narrowed
         // to 18 in Settings in another tab and Sam then unmatched here, the
@@ -716,6 +719,21 @@
         // it (see firstViews), and a plan switch's with the copy that brought
         // it. A copy with another plan has the panel drawn again for that plan
         // (onAccountDoc), and this draw goes no further.
+        //
+        // A re-read that fails tells the person nothing. refresh() keeps the
+        // copy the page had and warns in the console, and the panel is drawn
+        // with that copy, as every draw was before the page read again.
+        // Against the emulators, with the SDK's network off for "Try again",
+        // the list's own read of users/{uid}, which comes straight after this
+        // one (its block list, data-store.js pendingOf), failed as the
+        // re-read did, and the panel was left out, as any panel that cannot
+        // load is (below). Only a re-read refused on its own draws with the
+        // page's copy: with ZC.store.getUser refusing it once and the range
+        // narrowed to 18 on another device, the panel sent all three likers
+        // to Discover where a reload sent them to Settings, with that warning
+        // and nothing else. A notice would be the page's only one for a read
+        // that fails behind it: the panel's own reads leave it out with a
+        // warning, and the nav's counts warn once (app.js warnOnce).
         if (reread && typeof ZC.auth.refresh === 'function') {
           await ZC.auth.refresh();
           if (asked !== likesAsked) return;

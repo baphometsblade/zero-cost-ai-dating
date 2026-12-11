@@ -4773,6 +4773,370 @@ module.exports = {
         await race.context.close();
       }
 
+      /* ---- who liked you, sorted with a change saved on another device ---- */
+
+      // Premium's who-liked-you panel sorts each person waiting on an answer
+      // with the page's copy of the account (matches.js deckStanding): its
+      // filters, its own age, gender and place, and its block list. A change
+      // saved on another device tells the page nothing, so the draws the
+      // page makes by itself read the account again first (renderLikes):
+      // after an unmatch here, after "Try again", and the first draw of a
+      // page the back-forward cache hands back before its list came.
+      // 03-matches holds the three in demo mode, in tabs of one browser, and
+      // nothing held them against Firestore, nor what the re-read costs. Two
+      // sessions of their own stand for two devices signed in to an account
+      // of its own, on Premium, with three people waiting on an answer and
+      // two matches. The other device moves the top of the age range in its
+      // Settings, each time so that a reload sends all three likers the
+      // other way, and each draw here is compared with a reload of the page,
+      // so a draw sorted with the copy the page had cannot pass. Last in the
+      // spec, so the people seeded for it are in no deck above.
+      const likedEmail = 'e2e-liked-' + Date.now() + '@example.com';
+      const likedMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: likedEmail, password: password, returnSecureToken: true });
+      const likedWho = { uid: likedMade.body && likedMade.body.localId, name: 'Liv Premium', age: 30, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + likedWho.uid, { fields: encodeFields(discoveryDoc(likedWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + likedWho.uid, { fields: encodeFields(Object.assign(userDoc(likedWho),
+        { email: likedEmail, plan: 'premium', planSince: '2026-08-01T00:00:00.000Z' })) });
+      // Each liker's own filters take this account in (every gender, 18 to
+      // 100), so the top of this account's own range alone decides whether
+      // its deck will show them.
+      const likers = [
+        { uid: 'e2e-liker-wren', name: 'Wren Liker', age: 28, gender: 'woman' },
+        { uid: 'e2e-liker-jude', name: 'Jude Liker', age: 30, gender: 'man' },
+        { uid: 'e2e-liker-noor', name: 'Noor Liker', age: 34, gender: 'nonbinary' }
+      ];
+      const matched = [
+        { uid: 'e2e-matched-ash', name: 'Ash Matched', age: 31, gender: 'man' },
+        { uid: 'e2e-matched-bo', name: 'Bo Matched', age: 29, gender: 'woman' }
+      ];
+      for (const who of likers.concat(matched)) {
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + who.uid, { fields: encodeFields(discoveryDoc(who)) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + who.uid, { fields: encodeFields(userDoc(who)) });
+      }
+      const likeFrom = function (from, to) {
+        const id = from + '_' + to;
+        return emulator(FIRESTORE, 'PATCH', DOCS + '/swipes/' + id, { fields: encodeFields({
+          id: id, from: from, to: to, action: 'like', createdAt: '2026-08-01T01:00:00.000Z'
+        }) });
+      };
+      for (const who of likers) await likeFrom(who.uid, likedWho.uid);
+      for (const who of matched) {
+        await likeFrom(who.uid, likedWho.uid);
+        await likeFrom(likedWho.uid, who.uid);
+        const pair = [likedWho.uid, who.uid].sort().join('_');
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + pair, { fields: encodeFields({
+          id: pair, users: [likedWho.uid, who.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+          lastMessage: 'Hello from ' + who.name + '.', lastMessageAt: '2026-08-02T00:00:01.000Z',
+          unread: { [likedWho.uid]: 0, [who.uid]: 0 }
+        }) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + pair + '/messages/l1', { fields: encodeFields({
+          id: 'l1', from: who.uid, text: 'Hello from ' + who.name + '.', createdAt: '2026-08-02T00:00:01.000Z'
+        }) });
+      }
+      const likedDevice = function () {
+        return h.openSession(ctx.session.context.browser(), ctx.viewport,
+          { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      };
+      const here = await likedDevice();
+      const there = await likedDevice();
+      try {
+        const hp = here.page;
+        const tp = there.page;
+        // Signed in through the form, which goes on to the Settings it was asked for.
+        for (const device of [here, there]) {
+          await device.page.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+          await device.page.waitForSelector('#auth-form');
+          await device.page.fill('#input-email', likedEmail);
+          await device.page.fill('#input-password', password);
+          await device.page.click('#submit-btn');
+          await device.page.waitForURL(h.pageUrl('settings'));
+          await settingsReady(device.page);
+        }
+        // On this device: the list's stream on a string, as 03-matches has it
+        // (`__e2eStopList()` stops it as a lost connection does, and with
+        // `?e2ehold=1` the first subscription's deliveries wait, as one still
+        // on its way does); every ZC.store.getUser of this account held 400 ms
+        // once `__e2eHoldReads` is set, the panel's re-read among them (it goes
+        // through auth.js refresh), so that a draw which does not wait for it
+        // sorts with the copy the page had; and every get() of a document,
+        // with whether the server answered it, for the cost below. Against the
+        // emulators the re-read is otherwise answered before the list's own
+        // reads are: with the wait taken out of renderLikes and nothing held,
+        // the three draws below matched a reload all the same.
+        await hp.addInitScript(function () {
+          const hold = new URLSearchParams(window.location.search).get('e2ehold') === '1';
+          window.__e2eReads = [];
+          window.__e2eHeld = 0;
+          let calls = 0;
+          const wrap = function () {
+            const fb = window.firebase;
+            if (fb && fb.firestore && fb.firestore.DocumentReference && !fb.firestore.__e2eCounted) {
+              fb.firestore.__e2eCounted = true;
+              const get = fb.firestore.DocumentReference.prototype.get;
+              fb.firestore.DocumentReference.prototype.get = function () {
+                const read = { path: this.path, server: false };
+                window.__e2eReads.push(read);
+                return get.apply(this, arguments).then(function (snap) {
+                  read.server = !snap.metadata.fromCache;
+                  return snap;
+                });
+              };
+            }
+            const store = window.ZC && window.ZC.store;
+            if (!store || store.__e2eStoppable) return;
+            store.__e2eStoppable = true;
+            const getUser = store.getUser;
+            store.getUser = function (asked) {
+              const args = arguments;
+              const me = window.ZC.auth && window.ZC.auth.current;
+              if (!window.__e2eHoldReads || !me || asked !== me.uid) return getUser.apply(store, args);
+              window.__e2eHeld += 1;
+              return new Promise(function (resolve) { window.setTimeout(resolve, 400); })
+                .then(function () { return getUser.apply(store, args); });
+            };
+            const listen = store.listenMatchViews;
+            store.listenMatchViews = function (uid, onViews, onError) {
+              calls += 1;
+              const held = hold && calls === 1;
+              const stop = listen.call(store, uid, function (views) {
+                if (!held) onViews(views);
+              }, onError);
+              window.__e2eWaiting = held;
+              window.__e2eStopList = function () {
+                stop();
+                onError(new Error('Missing or insufficient permissions.'));
+              };
+              return stop;
+            };
+          };
+          document.addEventListener('DOMContentLoaded', wrap);
+          window.setTimeout(wrap, 0);
+          window.setTimeout(wrap, 50);
+        });
+        // Bounded, and whether it got there is part of the answer.
+        const becomes = function (predicate) {
+          return hp.waitForFunction(predicate, null, { timeout: 10000 })
+            .then(function () { return true; }, function () { return false; });
+        };
+        // Where each face in the panel sends: Discover for the likers the deck
+        // will show, Settings for those the filters keep out, nowhere for the
+        // rest; and how many the panel says are "still in your deck".
+        const panelNow = function () {
+          return hp.evaluate(function () {
+            const body = document.getElementById('likes-body');
+            const text = (body.textContent || '').replace(/\s+/g, ' ').trim();
+            const claim = /(\d+|One) (?:people|person) liked you and (?:are|is) still in your deck/.exec(text);
+            const shown = {
+              locked: !document.getElementById('likes-badge').classList.contains('hidden'),
+              claim: claim ? (claim[1] === 'One' ? 1 : Number(claim[1])) : 0,
+              discover: [], settings: [], unlinked: []
+            };
+            Array.prototype.forEach.call(body.querySelectorAll('.new-match'), function (node) {
+              const name = (node.getAttribute('aria-label') || node.textContent).split(' liked')[0].trim();
+              const href = node.getAttribute('href');
+              shown[href === 'dashboard.html' ? 'discover' : href === 'settings.html' ? 'settings' : 'unlinked'].push(name);
+            });
+            return shown;
+          });
+        };
+        const sameAs = function (a, b) {
+          return a.locked === b.locked && a.claim === b.claim && a.discover.join() === b.discover.join() &&
+            a.settings.join() === b.settings.join() && a.unlinked.join() === b.unlinked.join();
+        };
+        // Short, because the runner prints the first 160 characters of a detail.
+        const said = function (shown) {
+          return (shown.locked ? 'locked, ' : '') + 'Discover ' + shown.discover.length + ', Settings ' +
+            shown.settings.length + ', apart ' + shown.unlinked.length +
+            (shown.claim === shown.discover.length ? '' : ', ' + shown.claim + ' said to be in the deck');
+        };
+        const errorsSaid = function () {
+          const both = here.errors.concat(there.errors);
+          return both.length ? '; ' + both.slice(0, 3).join(' | ') : '';
+        };
+        // The faces on screen are marked, so that a wait for the panel's next
+        // draw cannot be met by the one already there.
+        const markPanel = function () {
+          return hp.evaluate(function () {
+            Array.prototype.forEach.call(document.getElementById('likes-body').children, function (node) {
+              node.setAttribute('data-e2e-old', '');
+            });
+          });
+        };
+        const drawnAgain = function () {
+          return becomes(function () {
+            const body = document.getElementById('likes-body');
+            return body.children.length > 0 && !body.querySelector('[data-e2e-old]');
+          });
+        };
+        const holdReads = function () {
+          return hp.evaluate(function () { window.__e2eHeld = 0; window.__e2eHoldReads = true; });
+        };
+        const readsHeld = function () {
+          return hp.evaluate(function () { return window.__e2eHeld; });
+        };
+        // A reload of the page, or with `plain` a load of it without the hold
+        // the last draw's page is loaded with. Either takes the hold on reads
+        // away with the document.
+        const reloaded = async function (plain) {
+          if (plain) await hp.goto(base + '/matches.html', { waitUntil: 'domcontentloaded' });
+          else await hp.reload({ waitUntil: 'domcontentloaded' });
+          await hp.waitForSelector('#likes-card:not(.hidden) #likes-body > *', { timeout: 15000 });
+          return panelNow();
+        };
+        // The top of the age range saved in the other device's Settings. True
+        // once users/{uid} holds it while this device's copy of the account
+        // still does not: nothing told this one.
+        const rangeThere = async function (max) {
+          await tp.evaluate(function () { document.getElementById('discovery-status').textContent = ''; });
+          await tp.locator('#age-max').fill(String(max));
+          await tp.click('#save-discovery');
+          const stored = await awaitDoc('users/' + likedWho.uid, function (doc) {
+            return !!doc.preferences && doc.preferences.ageMax === max;
+          });
+          const kept = await hp.evaluate(function () { return window.ZC.auth.doc.preferences.ageMax; });
+          return !!stored && stored.preferences.ageMax === max && kept !== max;
+        };
+
+        await hp.goto(base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        await hp.waitForSelector('#likes-card:not(.hidden) #likes-body > *', { timeout: 15000 });
+        const firstDrawn = await panelNow();
+
+        // With the top of the range narrowed to 18 there, a reload sends all
+        // three to Settings: widening the filters would bring them back.
+        const narrowed = await rangeThere(18);
+        await markPanel();
+        await holdReads();
+        if (await hp.locator('#chat-back').isVisible()) await hp.click('#chat-back');
+        await hp.locator('#match-list .match-row', { hasText: 'Ash' }).first().click();
+        await hp.waitForSelector('#chat:not(.hidden)');
+        await hp.click('#chat-menu');
+        await h.clickModalAction(hp, 'Unmatch');
+        await hp.waitForFunction(function () {
+          const body = document.querySelector('.modal-backdrop .modal-body');
+          return !!body && /^Unmatching/.test(body.textContent.trim());
+        });
+        await h.clickModalAction(hp, 'Unmatch');
+        await hp.waitForSelector('.modal-backdrop', { state: 'detached' });
+        const drawnForUnmatch = (await drawnAgain()) && await panelNow();
+        const heldForUnmatch = await readsHeld();
+        const afterUnmatch = await reloaded();
+        t.check('on Premium, who liked you drawn again after an unmatch sorts the likers as a reload does once the age range is narrowed on another device',
+          firstDrawn.discover.length === likers.length && narrowed && !!drawnForUnmatch && heldForUnmatch > 0 &&
+            afterUnmatch.discover.length === 0 && afterUnmatch.settings.length === likers.length &&
+            sameAs(drawnForUnmatch, afterUnmatch) && here.errors.length === 0 && there.errors.length === 0,
+          'first ' + said(firstDrawn) + '; ' + (narrowed ? '' : 'the range did not move there alone; ') +
+            (heldForUnmatch > 0 ? '' : 'no read of the account was held; ') +
+            'drawn: ' + (drawnForUnmatch ? said(drawnForUnmatch) : 'not drawn again') + '; reload: ' + said(afterUnmatch) + errorsSaid());
+
+        // Widened back to the seeded 100 there, a reload sends all three to
+        // Discover. The list's stream is stopped as a lost connection stops
+        // it, and "Try again" draws the panel again with the list's first
+        // delivery.
+        const widened = await rangeThere(100);
+        await markPanel();
+        await holdReads();
+        here.expectConsoleError(/conversation list stopped/);
+        await hp.evaluate(function () { window.__e2eStopList(); });
+        const retried = await hp.locator('#list-retry').click({ timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        const drawnForRetry = retried && (await drawnAgain()) && await panelNow();
+        const heldForRetry = await readsHeld();
+        here.expectConsoleError(null);
+        const afterRetry = await reloaded();
+        t.check('and so does its draw after "Try again" once the range is widened there again',
+          widened && retried && !!drawnForRetry && heldForRetry > 0 && afterRetry.settings.length === 0 &&
+            afterRetry.discover.length === likers.length && sameAs(drawnForRetry, afterRetry) &&
+            here.errors.length === 0 && there.errors.length === 0,
+          (widened ? '' : 'the range did not move there alone; ') + (heldForRetry > 0 ? '' : 'no read of the account was held; ') +
+            'drawn: ' + (drawnForRetry ? said(drawnForRetry) : retried ? 'not drawn again' : 'no "Try again" to press') +
+            '; reload: ' + said(afterRetry) + errorsSaid());
+
+        // Put away before its list came, as 03-matches puts it away: the
+        // first subscription's deliveries held with the browser online, so
+        // nothing is said to fail, then `pagehide`; the range narrowed again
+        // there while the page is away; then `visibilitychange`, on which the
+        // page subscribes again, and `pageshow`. The first draw is read
+        // before `pageshow`, and compared with a load of the page without the
+        // hold.
+        await hp.goto(base + '/matches.html?e2ehold=1', { waitUntil: 'domcontentloaded' });
+        // Subscribed, and nothing delivered, said to fail or drawn.
+        const waiting = await becomes(function () {
+          return window.__e2eWaiting === true &&
+            document.getElementById('list-error').classList.contains('hidden') &&
+            document.getElementById('likes-card').classList.contains('hidden');
+        });
+        await hp.evaluate(function () {
+          window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        });
+        const narrowedAway = await rangeThere(18);
+        await holdReads();
+        await hp.evaluate(function () { document.dispatchEvent(new Event('visibilitychange')); });
+        const drawnRestored = (await becomes(function () {
+          return !document.getElementById('likes-card').classList.contains('hidden') &&
+            document.getElementById('likes-body').children.length > 0;
+        })) && await panelNow();
+        const heldRestored = await readsHeld();
+        await hp.evaluate(function () {
+          window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        });
+        const afterRestore = await reloaded(true);
+        t.check('and so does its first draw on a page the back-forward cache hands back before its list came, once the range is narrowed there while it was away',
+          waiting && narrowedAway && !!drawnRestored && heldRestored > 0 && afterRestore.discover.length === 0 &&
+            afterRestore.settings.length === likers.length && sameAs(drawnRestored, afterRestore) &&
+            here.errors.length === 0 && there.errors.length === 0,
+          (waiting ? '' : 'the list delivered, failed or drew the panel before the page was put away; ') +
+            (narrowedAway ? '' : 'the range did not move there alone; ') + (heldRestored > 0 ? '' : 'no read of the account was held; ') +
+            'drawn: ' + (drawnRestored ? said(drawnRestored) : 'never drawn') + '; load: ' + said(afterRestore) + errorsSaid());
+
+        // What the re-read costs. renderLikes says one more read of
+        // users/{uid} for each draw that reads the account again, on Premium
+        // alone. 10-firebase counted no reads before this; this counts them
+        // as the store suite's cost specs do (store-tests/harness.js
+        // noteRead), every get() and what it returned, here at the SDK the
+        // page loaded, so a read the store makes inside itself is counted as
+        // well as the re-read. Nothing on the page listens to users/{uid}, so
+        // the server answers each get() of it: counted instead by the Listen
+        // targets the page asked the server for, the same draws named
+        // users/{uid} as often. The same draw, "Try again" on a page loaded
+        // plainly, is counted on Premium and then on Free, which the panel
+        // draws without reading the account again, written into users/{uid}
+        // as a switch on another device writes it.
+        const accountReads = function (from) {
+          return hp.evaluate(function (args) {
+            const reads = window.__e2eReads.slice(args.from).filter(function (read) {
+              return read.path === 'users/' + args.uid;
+            });
+            return { reads: reads.length, server: reads.filter(function (read) { return read.server; }).length };
+          }, { from: from, uid: likedWho.uid });
+        };
+        const retryCounted = async function () {
+          await markPanel();
+          const from = await hp.evaluate(function () { return window.__e2eReads.length; });
+          here.expectConsoleError(/conversation list stopped/);
+          await hp.evaluate(function () { window.__e2eStopList(); });
+          const pressed = await hp.locator('#list-retry').click({ timeout: 5000 })
+            .then(function () { return true; }, function () { return false; });
+          const drawn = pressed && await drawnAgain();
+          here.expectConsoleError(null);
+          return Object.assign({ drawn: drawn }, await accountReads(from));
+        };
+        const onPremium = await retryCounted();
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + likedWho.uid +
+          '?updateMask.fieldPaths=plan&updateMask.fieldPaths=planSince',
+          { fields: { plan: { stringValue: 'free' }, planSince: { nullValue: null } } });
+        const freeLoaded = (await reloaded()).locked;
+        const onFree = await retryCounted();
+        t.check('and a draw that reads the account again costs one read of users/{uid} more, on Premium alone, each answered by the server',
+          onPremium.drawn && freeLoaded && onFree.drawn && onPremium.server === onPremium.reads &&
+            onFree.server === onFree.reads && onPremium.reads - onFree.reads === 1 &&
+            here.errors.length === 0 && there.errors.length === 0,
+          'Premium ' + JSON.stringify(onPremium) + ', Free ' + (freeLoaded ? '' : '(never locked) ') + JSON.stringify(onFree) + errorsSaid());
+      } finally {
+        await there.context.close();
+        await here.context.close();
+      }
+
       /**
        * Sign in through auth.html as an account made in the Auth emulator.
        * @param {string} address its email; the password is the spec's own
