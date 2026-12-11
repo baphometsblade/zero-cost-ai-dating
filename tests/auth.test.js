@@ -1425,6 +1425,23 @@ test('a provider name comes without direction controls, and one of nothing but t
   assert.deepEqual(sent, [], 'and no page load saved the name again');
 });
 
+// providerName keeps a name as the store keeps it, with a space for each
+// character that ends a paragraph or separates segments of a line, and not
+// only without the controls. Nothing draws the identity's own name, and
+// normalizeUser maps them again on every save, so a providerName that took
+// out only the controls passed every other unit test.
+test('a provider name keeps a character that ends a paragraph or separates segments of a line only as a space, as the store keeps it', async function () {
+  await resetWorld();
+  const paragraph = await bootFirebase({ uid: 'google-ps', email: 'ps@example.com', displayName: 'Eve ‏' });
+  assert.equal(paragraph.current.displayName, 'Eve ‏', 'a paragraph separator becomes a space, the mark after it stays');
+  assert.equal((await store.getUser('google-ps')).displayName, 'Eve ‏');
+  const segments = await bootFirebase({ uid: 'google-ss', email: 'ss@example.com', displayName: 'נועה\u000B ל.' });
+  assert.equal(segments.current.displayName, 'נועה  ל.', 'U+000B becomes a space beside the one written');
+  assert.equal((await store.getUser('google-ss')).displayName, 'נועה  ל.');
+  const tabbed = await bootFirebase({ uid: 'google-ts', email: 'ts@example.com', displayName: 'Eve\t\u001FSmith' });
+  assert.equal(tabbed.current.displayName, 'Eve  Smith', 'a tab and U+001F are a space each');
+});
+
 // loadOrCreateDoc corrects a stored email that differs from the account's on
 // every page load. When that write was refused — and firestore.rules refused
 // every one of them — it handed the page a blank in-memory document in place

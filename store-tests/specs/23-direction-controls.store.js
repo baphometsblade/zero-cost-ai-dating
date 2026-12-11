@@ -14,7 +14,8 @@
    tests/data-store.test.js holds that for the demo adapter. This is the
    Firestore adapter's half: what updateUser writes to both documents, and
    what a page is handed for documents another client wrote, read and then
-   served from the face cache. The bio keeps them, as written.
+   served from the face cache. The bio keeps them, as written. Then the same
+   for U+000B, which separates segments of a line and is kept as a space.
    ========================================================================== */
 'use strict';
 
@@ -114,6 +115,74 @@ module.exports = {
       'and reading them leaves both documents as they were written',
       k.same(lines(storedUser), asWritten) && k.same(lines(storedFace), asWritten),
       'users ' + visible(k.show(lines(storedUser))) + ', discovery ' + visible(k.show(lines(storedFace)))
+    );
+
+    /* ---- a character that separates segments of a line ------------------- */
+
+    // A tab, U+000B and U+001F separate segments of a line, and one split a
+    // name written right to left in two inside the isolate around it:
+    // "נועה" then U+000B and " ל." read "ל . נועה" in the profile's header
+    // and in Settings' list of reports (see withoutDirectionControls in
+    // public/js/utils.js). normalizeUser turns each into a space in the
+    // name, the pronouns and the place, on every save and every read, as it
+    // does each character that ends a paragraph, and
+    // tests/data-store.test.js holds that for the demo adapter. This is the
+    // Firestore adapter's half, with U+000B: saved through updateUser, and
+    // stored with it by another client.
+    const segmentSaver = 'segments-saver';
+    await k.admin.set('users', segmentSaver, k.h.userDoc(segmentSaver));
+    await k.admin.set('discovery', segmentSaver, k.h.discoveryDoc(segmentSaver));
+    await k.store.updateUser(segmentSaver, {
+      displayName: 'נועה\u000B ל.',
+      profile: {
+        pronouns: 'she\u000Bher',
+        bio: 'Hi\u000Bthere',
+        location: { label: 'Oslo\u000BNorway', lat: 59.91, lng: 10.75 }
+      }
+    });
+    k.ctx.drainWarnings();
+    const segmentUser = await k.admin.get('users', segmentSaver);
+    const segmentFace = await k.admin.get('discovery', segmentSaver);
+    const segmentSaved = ['נועה  ל.', 'she her', 'Oslo Norway'];
+    t.check(
+      'a name, pronouns and a place saved with U+000B, which separates segments of a line, are stored with a space in its place, in users/{uid} and in discovery/{uid}, and a bio keeps it',
+      k.same(lines(segmentUser), segmentSaved) && k.same(lines(segmentFace), segmentSaved) &&
+        segmentUser.profile.bio === 'Hi\u000Bthere' && segmentFace.profile.bio === 'Hi\u000Bthere',
+      'users ' + visible(k.show(lines(segmentUser))) + ', discovery ' + visible(k.show(lines(segmentFace))) +
+        ', bios ' + visible(k.show([segmentUser && segmentUser.profile.bio, segmentFace && segmentFace.profile.bio]))
+    );
+
+    const segmentOther = 'segments-other';
+    const segmentWritten = {
+      pronouns: 'he\u000Bhim',
+      location: { label: 'Bergen\u000B', lat: 60.39, lng: 5.32 }
+    };
+    const segmentUserBase = k.h.userDoc(segmentOther);
+    const segmentFaceBase = k.h.discoveryDoc(segmentOther);
+    await k.admin.set('users', segmentOther, k.h.userDoc(segmentOther, {
+      displayName: 'Bob\u000B‏', profile: Object.assign(segmentUserBase.profile, segmentWritten)
+    }));
+    await k.admin.set('discovery', segmentOther, k.h.discoveryDoc(segmentOther, {
+      displayName: 'Bob\u000B‏', profile: Object.assign(segmentFaceBase.profile, segmentWritten)
+    }));
+    const segmentOwn = await k.store.getUser(segmentOther);
+    const segmentShown = (await k.store.getPublicProfiles([segmentOther]))[segmentOther];
+    const segmentFiled = JSON.parse(globalThis.localStorage.getItem(k.store.KEYS.profiles) || '{}');
+    const segmentCached = (await k.store.getPublicProfiles([segmentOther]))[segmentOther];
+    k.ctx.drainWarnings();
+    const segmentRead = ['Bob ‏', 'he him', 'Bergen '];
+    const segmentInCache = !!(segmentFiled && segmentFiled.faces && segmentFiled.faces[segmentOther]);
+    const segmentStoredUser = await k.admin.get('users', segmentOther);
+    const segmentStoredFace = await k.admin.get('discovery', segmentOther);
+    const segmentAsWritten = ['Bob\u000B‏', 'he\u000Bhim', 'Bergen\u000B'];
+    t.check(
+      'and ones another client stored with U+000B are read with a space in its place, by the account itself and in the face another account is shown, read and then served from the face cache, while both documents stay as written',
+      k.same(lines(segmentOwn), segmentRead) && k.same(lines(segmentShown), segmentRead) && segmentInCache &&
+        k.same(lines(segmentCached), segmentRead) &&
+        k.same(lines(segmentStoredUser), segmentAsWritten) && k.same(lines(segmentStoredFace), segmentAsWritten),
+      'own ' + visible(k.show(lines(segmentOwn))) + ', face ' + visible(k.show(lines(segmentShown))) +
+        (segmentInCache ? '' : ', not filed') + ', cached ' + visible(k.show(lines(segmentCached))) +
+        ', stored ' + visible(k.show(lines(segmentStoredUser))) + ' and ' + visible(k.show(lines(segmentStoredFace)))
     );
   }
 };
