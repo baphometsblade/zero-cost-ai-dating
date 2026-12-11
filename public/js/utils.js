@@ -146,6 +146,42 @@
   }
 
   /**
+   * Something somebody wrote, without the controls that set a direction for
+   * what comes after them: the embeddings and overrides, U+202A to U+202E,
+   * and the isolates, U+2066 to U+2069. A line of ours sets a name it quotes
+   * apart with an isolate (see isolate below), and a name holding its own
+   * U+2069 closed that isolate early, so what followed it in the name acted
+   * on the rest of our line. Measured on the matches page with a name stored
+   * as "Eve" then U+2069 and U+202E, as another account's client can store
+   * it: at 1280x800 the notice of a conversation that has ended read "Eve
+   * can more nothing so , you with matched longer no is", the Block dialog's
+   * question ran backwards the same way, and the header drew "Eve, 33" as
+   * "Eve 33 ,", as at 390x844.
+   * U+2069 then U+202B moved the notice's last period to the front of its
+   * line. The marks, U+200E, U+200F and U+061C, stay: right-to-left text
+   * uses them, and inside the isolate they cannot reach the line. "Eve" with
+   * any one of them after it, or with U+200F before it, left the header, the
+   * dialog and the notice as written; U+200F moved the header's age in front
+   * of its comma only after a U+2069 had closed the isolate.
+   *
+   * A name, pronouns and a place are kept without them on every read and
+   * every save (normalizeUser in data-store.js), and isolate() takes them out
+   * of every quote, a document another client wrote included. Messages and
+   * bios keep them, as written. Each is drawn in an element of its own with
+   * dir="auto", and what the controls do ends where that element ends:
+   * measured with a message and a bio holding U+2069 then U+202E, only their
+   * own words after the controls were drawn backwards, in the bubble, the list
+   * row's preview and the card's bio, while the time under the bubble, the
+   * next bubble, the row's stamp, the next row and the card's interests were
+   * drawn as written, at 390x844 and at 1280x800.
+   * @param {*} text what was written
+   * @returns {string}
+   */
+  function withoutDirectionControls(text) {
+    return String(text === null || text === undefined ? '' : text).replace(/[\u202A-\u202E\u2066-\u2069]/g, '');
+  }
+
+  /**
    * Something somebody wrote, set apart from a line of ours that quotes it,
    * for a line that goes in as text: FIRST STRONG ISOLATE (U+2068) in front
    * of it and POP DIRECTIONAL ISOLATE (U+2069) after it, which is what <bdi>
@@ -155,12 +191,15 @@
    * to left gave the marks at its edges the line's direction: in the toast
    * that says a message to "נועה ל." could not be sent, its period was drawn
    * at its right, where its reader starts. The marks take no room: measured
-   * in a toast, the line is as wide with them as without them.
+   * in a toast, the line is as wide with them as without them. What was
+   * written goes in without its own direction controls
+   * (withoutDirectionControls), which could otherwise close the isolate and
+   * turn the rest of the line around.
    * @param {*} text what was written
    * @returns {string}
    */
   function isolate(text) {
-    return '\u2068' + String(text === null || text === undefined ? '' : text) + '\u2069';
+    return '\u2068' + withoutDirectionControls(text) + '\u2069';
   }
 
   /* ------------------------------------------------------------------------
@@ -584,6 +623,7 @@
     el: el,
     append: appendChildren,
     escapeHtml: escapeHtml,
+    withoutDirectionControls: withoutDirectionControls,
     isolate: isolate,
     clamp: clamp,
     debounce: debounce,

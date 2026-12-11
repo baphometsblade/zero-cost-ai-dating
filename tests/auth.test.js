@@ -1395,6 +1395,36 @@ test('a provider name longer than the editors allow is cut before it reaches a d
   assert.equal(spaced.current.displayName, 'y'.repeat(39));
 });
 
+// The Firebase record keeps the name a sign-up typed, and Google's is the
+// account's own, so either can hold the controls that set a direction. The
+// store keeps a name without them (normalizeUser), and loadOrCreateDoc puts
+// the record's name in a stored name that is empty: a record whose name was
+// nothing but those controls had it put back on every page load, a save each
+// time, into a name the store kept empty. providerName takes them out first.
+test('a provider name comes without direction controls, and one of nothing but them is not saved again on every page load', async function () {
+  await resetWorld();
+  const named = await bootFirebase({ uid: 'google-eve', email: 'eve@example.com', displayName: 'Eve\u2069\u202E' });
+  assert.equal(named.current.displayName, 'Eve');
+  assert.equal((await store.getUser('google-eve')).displayName, 'Eve');
+
+  const realUpdate = store.updateUser;
+  const sent = [];
+  store.updateUser = function (uid, patch) {
+    sent.push(patch);
+    return realUpdate.apply(store, arguments);
+  };
+  try {
+    // The first page load creates the document, and three more follow it.
+    for (let load = 0; load < 4; load += 1) {
+      await bootFirebase({ uid: 'google-blank', email: 'blank@example.com', displayName: '\u2069\u202E\u2069' });
+    }
+  } finally {
+    store.updateUser = realUpdate;
+  }
+  assert.equal((await store.getUser('google-blank')).displayName, '', 'stored with no name, for onboarding to ask for one');
+  assert.deepEqual(sent, [], 'and no page load saved the name again');
+});
+
 // loadOrCreateDoc corrects a stored email that differs from the account's on
 // every page load. When that write was refused — and firestore.rules refused
 // every one of them — it handed the page a blank in-memory document in place
