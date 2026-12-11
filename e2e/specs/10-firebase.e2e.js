@@ -5078,8 +5078,9 @@ module.exports = {
         }
         // On this device: the list's stream on a string, as 03-matches has it
         // (`__e2eStopList()` stops it as a lost connection does, and with
-        // `?e2ehold=1` the first subscription's deliveries wait, as one still
-        // on its way does); every ZC.store.getUser of this account held 400 ms
+        // `?e2ehold=1` the first subscription's deliveries are never passed
+        // on, as one still on its way has not been); every ZC.store.getUser of
+        // this account counted once the page has the account, and held 400 ms
         // once `__e2eHoldReads` is set, the panel's re-read among them (it goes
         // through auth.js refresh), so that a draw which does not wait for it
         // sorts with the copy the page had; and every get() of a document,
@@ -5091,6 +5092,7 @@ module.exports = {
           const hold = new URLSearchParams(window.location.search).get('e2ehold') === '1';
           window.__e2eReads = [];
           window.__e2eHeld = 0;
+          window.__e2eAccountGets = 0;
           let calls = 0;
           const wrap = function () {
             const fb = window.firebase;
@@ -5113,6 +5115,7 @@ module.exports = {
             store.getUser = function (asked) {
               const args = arguments;
               const me = window.ZC.auth && window.ZC.auth.current;
+              if (me && asked === me.uid) window.__e2eAccountGets += 1;
               if (!window.__e2eHoldReads || !me || asked !== me.uid) return getUser.apply(store, args);
               window.__e2eHeld += 1;
               return new Promise(function (resolve) { window.setTimeout(resolve, 400); })
@@ -5316,15 +5319,32 @@ module.exports = {
         // users/{uid} for each draw that reads the account again, on Premium
         // alone. 10-firebase counted no reads before this; this counts them
         // as the store suite's cost specs do (store-tests/harness.js
-        // noteRead), every get() and what it returned, here at the SDK the
-        // page loaded, so a read the store makes inside itself is counted as
-        // well as the re-read. Nothing on the page listens to users/{uid}, so
-        // the server answers each get() of it: counted instead by the Listen
-        // targets the page asked the server for, the same draws named
-        // users/{uid} as often. The same draw, "Try again" on a page loaded
+        // noteRead), every get() of a document and whether the server
+        // answered it, here at the SDK the page loaded, so a read the store
+        // makes inside itself is counted as well as the re-read. Nothing on
+        // the page listens to users/{uid}, and this draw's two reads of it
+        // are made one after the other, so the server answers each get(). The
+        // probe this was measured with also counted the Listen targets the
+        // page sent, and they named users/{uid} as often, 2 and 1. This check
+        // counts get()s only: a get() made while another of the same document
+        // is out joins its target, and it would still be counted here as
+        // answered by the server. The same draw, "Try again" on a page loaded
         // plainly, is counted on Premium and then on Free, which the panel
         // draws without reading the account again, written into users/{uid}
         // as a switch on another device writes it.
+        //
+        // And the draws that should not read the account again do not. The
+        // first draw of a page loaded plainly sorts with the copy the guard
+        // has just read, so it reads nothing more. Nothing above told: a
+        // re-read on every Premium draw, the first included, passed every
+        // check above (round 30's review), since a re-read only ever sorts a
+        // draw with a newer copy, and it made one ZC.store.getUser of the
+        // account on that first draw where this tree makes none. Nor would
+        // the Listen targets have told it: against the emulators, that get()
+        // joined a read of users/{uid} the page already had out, and the
+        // targets stayed at 2. So it is counted at the store's facade, as
+        // 11-subscription counts there, from the moment the page has the
+        // account, on Premium, until half a second after the panel is drawn.
         const accountReads = function (from) {
           return hp.evaluate(function (args) {
             const reads = window.__e2eReads.slice(args.from).filter(function (read) {
@@ -5344,6 +5364,13 @@ module.exports = {
           here.expectConsoleError(null);
           return Object.assign({ drawn: drawn }, await accountReads(from));
         };
+        const plainDrawn = await reloaded(true);
+        await hp.waitForTimeout(500);
+        const plainGets = await hp.evaluate(function () { return window.__e2eAccountGets; });
+        t.check('and its first draw on a page loaded plainly, on Premium, reads the account no more: no ZC.store.getUser of it once the page has it',
+          !plainDrawn.locked && plainDrawn.discover.length + plainDrawn.settings.length === likers.length && plainGets === 0 &&
+            here.errors.length === 0 && there.errors.length === 0,
+          'drawn: ' + said(plainDrawn) + '; ' + plainGets + ' ZC.store.getUser of the account' + errorsSaid());
         const onPremium = await retryCounted();
         await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + likedWho.uid +
           '?updateMask.fieldPaths=plan&updateMask.fieldPaths=planSince',

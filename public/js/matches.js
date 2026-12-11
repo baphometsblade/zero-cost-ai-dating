@@ -707,8 +707,9 @@
         // failure or after the page was put away, reads the account again
         // first: one more read of users/{uid} each, on Premium alone.
         // Counted against the emulators (10-firebase), the draw after "Try
-        // again" read users/{uid} twice on Premium, this re-read and the
-        // list's own, each answered by the server, and once on Free. A
+        // again" read users/{uid} twice on Premium, this re-read and then
+        // getLikesReceived's own read for its block list (data-store.js
+        // pendingOf), each answered by the server, and once on Free. A
         // discovery or profile save tells no other tab, and another device
         // can tell no tab at all. In demo mode, with the age range narrowed
         // to 18 in Settings in another tab and Sam then unmatched here, the
@@ -724,16 +725,34 @@
         // copy the page had and warns in the console, and the panel is drawn
         // with that copy, as every draw was before the page read again.
         // Against the emulators, with the SDK's network off for "Try again",
-        // the list's own read of users/{uid}, which comes straight after this
-        // one (its block list, data-store.js pendingOf), failed as the
-        // re-read did, and the panel was left out, as any panel that cannot
-        // load is (below). Only a re-read refused on its own draws with the
-        // page's copy: with ZC.store.getUser refusing it once and the range
-        // narrowed to 18 on another device, the panel sent all three likers
-        // to Discover where a reload sent them to Settings, with that warning
-        // and nothing else. A notice would be the page's only one for a read
-        // that fails behind it: the panel's own reads leave it out with a
-        // warning, and the nav's counts warn once (app.js warnOnce).
+        // getLikesReceived's own read of users/{uid}, which comes straight
+        // after this one (for its block list, data-store.js pendingOf),
+        // failed as the re-read did, and the panel was left out, as any panel
+        // that cannot load is (below). Only a re-read refused on its own
+        // draws with the page's copy: with ZC.store.getUser refusing it once
+        // and the range narrowed to 18 on another device, the panel sent all
+        // three likers to Discover where a reload sent them to Settings, with
+        // that warning and nothing else. A notice would be the page's only
+        // one for a read that fails behind it: the panel's own reads leave it
+        // out with a warning, and the nav's counts warn once (app.js
+        // warnOnce). Nor is the panel left out for it, as the rule for a read
+        // the panel cannot make would have it: refresh() answers a failure
+        // with the copy it kept, as it answers every caller, and the deck's
+        // "Check again" ranks with that copy the same way (dashboard.js
+        // load). A liker sent to Discover whom the deck will not show is what
+        // every draw risked before the page read again, and the next draw the
+        // page makes by itself reads again.
+        //
+        // Nor is a change saved elsewhere after the re-read has answered, and
+        // before getLikesReceived's own reads have, taken up by this draw:
+        // that read of users/{uid} is used for its block list alone. Round
+        // 30's review saved the range on the other device inside that window,
+        // with getLikesReceived held 3 s, and the panel was drawn with the
+        // re-read's copy, Discover 3 where a reload showed Settings 3. It is
+        // the window any read has, and the next draw the page makes by itself
+        // reads again; sorting with that second read would take
+        // getLikesReceived handing back the account it read, for a window
+        // that lasts one round trip.
         if (reread && typeof ZC.auth.refresh === 'function') {
           await ZC.auth.refresh();
           if (asked !== likesAsked) return;
@@ -750,7 +769,13 @@
     } catch (err) {
       if (asked !== likesAsked) return;
       // A panel that cannot load simply does not appear; it is never the point
-      // of the page.
+      // of the page. Nor does it come back by itself once its reads would go
+      // through again: round 30's review left one out with the SDK offline,
+      // and it was still out 4 s after the network came back, and after the
+      // rules were put back following a refusal. The next draw the page makes
+      // (an unmatch or a block here, "Try again", a plan switch) or a reload
+      // brings it back. Nothing tells the page that a read would go through
+      // now, and the panel is not worth a retry of its own.
       console.warn('[zc] Who-liked-you could not load:', err);
       show(dom.likesCard, false);
     }
@@ -2503,7 +2528,16 @@
     // deadline keeps short: past it the page says the list failed, and the
     // first draw reads the account again. The deadline stops here, and the
     // back-forward cache may hand the page back much later, so that draw
-    // reads it again too (see firstViews).
+    // reads it again too (see firstViews). A page put away after its first
+    // delivery comes back with the panel it had: the list's later
+    // deliveries draw no panel (onViews), so a change saved elsewhere while
+    // it was away is taken up by the next draw the page makes by itself (an
+    // unmatch or a block here, "Try again", a plan switch), as round 29 left
+    // it. Measured by round 30's review with the cache on and the range
+    // narrowed elsewhere while the page was away: Discover 3 where a load
+    // showed Settings 3, at 390x844 and at 1280x800. Reading the account
+    // again on every return would cost a read of users/{uid} each Back, on
+    // Premium, for a sort that only a change saved elsewhere makes wrong.
     if (!state.gotFirst) state.putAway = true;
     stopListening();
     stopStampTicker();
