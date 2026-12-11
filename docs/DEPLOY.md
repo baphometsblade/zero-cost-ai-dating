@@ -332,7 +332,7 @@ firebase use --add          # pick your project, alias it "default"
 Then:
 
 ```bash
-npm test                    # 14 suites, 360 checks, no install required
+npm test                    # 15 suites, 373 checks, no install required
 npm run deploy              # firebase deploy --only hosting,firestore
 ```
 
@@ -353,9 +353,10 @@ The first deploy carrying this header still meets copies cached under the old on
 keep their hour — once. The file names carry no version, so a cache lifetime of any length
 on them reopens that window; `e2e/specs/07-offline.e2e.js` deploys a changed script under a returning visitor,
 with Hosting's headers, and fails if a reload runs the old one, with a service worker or
-without. Images and fonts keep their year-long `immutable` lifetime. The only one in
-`public/` is `favicon.svg`, which no code depends on — but a changed icon reaches someone who
-has the old one only under a new file name.
+without. Images and fonts keep their year-long `immutable` lifetime: in `public/` that is
+`favicon.svg`, the portraits in `public/img/people/`, and the share image and install icons
+`scripts/build-og-image.js` draws into `public/img/`. No code depends on how any of them
+looks, but a changed one reaches someone who has the old one only under a new file name.
 
 Useful narrower commands while iterating:
 
@@ -530,7 +531,7 @@ can contact*, in the same file, holds every source in that directive to a list o
 sources the shipped code actually connects to, each with its reason, and names both
 loopback origins as sources nothing in this app connects to. Be clear about what that does
 **not** catch — add them to that list as well, copy the relaxed header into `vercel.json`
-(which the same file holds to `firebase.json`), and the suite goes quiet again, all 360
+(which the same file holds to `firebase.json`), and the suite goes quiet again, all 373
 checks passing, and the weakened policy deploys to everyone: on Vercel, at the next push to
 `main`. Change the meta copy only, and change it back.
 

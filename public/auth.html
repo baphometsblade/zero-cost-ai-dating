@@ -7,16 +7,30 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-hLOYNm57xAg2n/Z01Pi9qiT3MSokGFN3uN7cWS3V/AE=' https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://*.firebaseapp.com https://accounts.google.com; base-uri 'self'; form-action 'self'; object-src 'none'">
   <meta name="description" content="Sign in or create an account for Zero Cost AI Dating — explainable matching that runs entirely on your device.">
   <title>Sign in · Zero Cost AI Dating</title>
+  <!-- A link to sign up is a link people share, so it gets the landing
+       page's preview card too (index.html explains the absolute URLs). -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Zero Cost AI Dating">
+  <meta property="og:title" content="Sign in · Zero Cost AI Dating">
+  <meta property="og:description" content="Sign in or create an account for Zero Cost AI Dating — explainable matching that runs entirely on your device.">
+  <meta property="og:image" content="https://zero-cost-ai-dating.vercel.app/img/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="The headline Dating that actually explains itself, beside a sample match card: an illustrated profile, a 94 compatibility score and the three reasons behind it.">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="apple-touch-icon" href="img/icons/apple-touch-icon.png">
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="theme-color" content="#e8446a">
   <script src="js/theme-boot.js"></script>
+  <script src="js/firebase-config.js"></script>
   <link rel="stylesheet" href="css/style.css">
   <link rel="stylesheet" href="css/components.css">
 </head>
 <body class="app-shell">
   <main class="container" id="main">
-    <!-- auth.js narrows this column via CSSOM; inline styles are CSP-blocked. -->
+    <!-- style.css narrows this column ([data-auth-page]) from the first paint. -->
     <div class="stack-lg" id="auth-page" data-auth-page>
 
       <header class="page-head text-center">
@@ -24,6 +38,9 @@
         <h1 class="page-title" id="auth-title">Welcome back</h1>
         <p class="page-sub" id="auth-sub">Sign in to pick up where you left off.</p>
       </header>
+      <!-- Before the card is parsed: a sign-up URL gets its own heading and form
+           from the first paint, rather than the sign-in ones moved aside. -->
+      <script src="js/auth-boot.js"></script>
 
       <noscript>
         <p class="notice notice-warn">This page needs JavaScript. The whole app — matching included — runs in your browser, so there is no server-rendered version to fall back to.</p>
@@ -39,7 +56,7 @@
           </div>
 
           <!-- Shown only in demo mode, where there is no Firebase project -->
-          <p class="notice notice-info hidden" id="demo-notice">Demo mode: no Firebase project is configured, so accounts, matches and messages live only in this browser. Sign up with any email address, or use the demo account below. You can connect a real project later from Settings.</p>
+          <p class="notice notice-info" id="demo-notice" data-demo-only>Demo mode: no Firebase project is configured, so accounts, matches and messages live only in this browser. Sign up with any email address, or use the demo account below. You can connect a real project later from Settings.</p>
 
           <!-- Firebase mode on a config saved from Settings only: Settings needs
                an account, so this is the way back when no one can sign in. -->
@@ -71,7 +88,7 @@
                 <label class="field-label" for="input-password">Password</label>
                 <input class="input" type="password" id="input-password" name="password" autocomplete="current-password" aria-describedby="hint-password error-password strength-label">
                 <div class="spread">
-                  <span class="field-hint" id="hint-password">At least 8 characters.</span>
+                  <span class="field-hint" id="hint-password">Passwords are case-sensitive.</span>
                   <button class="btn btn-ghost btn-sm" type="button" id="toggle-password" aria-pressed="false" aria-controls="input-password">Show password</button>
                 </div>
                 <div class="stack stack-sm hidden" id="strength-block">
@@ -109,7 +126,7 @@
           </div>
 
           <!-- Demo mode only -->
-          <div class="stack stack-sm hidden" id="demo-block">
+          <div class="stack stack-sm" id="demo-block" data-demo-only>
             <hr class="divider">
             <button class="btn btn-secondary btn-block" type="button" id="demo-btn">Continue with the demo account</button>
             <p class="field-hint">Signs you in as “You”, the bundled profile, with the demo people ready to swipe through. Nothing leaves this browser.</p>
@@ -130,7 +147,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" crossorigin="anonymous"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js" crossorigin="anonymous"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js" crossorigin="anonymous"></script>
-  <script src="js/firebase-config.js"></script>
   <script src="js/utils.js"></script>
   <script src="js/seed-data.js"></script>
   <script src="js/data-store.js"></script>

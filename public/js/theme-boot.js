@@ -1,6 +1,6 @@
 /* ==========================================================================
    Zero Cost AI Dating — the stored theme, before the first paint
-   The one script in a page's <head>. A theme chosen in Settings is kept under
+   The first script in a page's <head>. A theme chosen in Settings is kept under
    'zc.theme', and app.js applies it, but app.js runs at the end of the body
    and the browser paints the parsed body without waiting for it. So every
    load showed the OS theme first: with dark chosen on a light OS, settings

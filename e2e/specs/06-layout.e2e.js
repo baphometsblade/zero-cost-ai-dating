@@ -1,9 +1,18 @@
-/* The deck has to fit the phone it was designed for. It stopped fitting once
-   already, and nothing in the unit suites can see a layout. The signed-in
+/* The deck has to fit the phone it was designed for, and a laptop's window.
+   It stopped fitting once already, and nothing in the unit suites can see a
+   layout. The signed-in
    pages are measured too: none may scroll sideways, jump when the header
    mounts or shift by 0.1 or more as it loads, and the first paint has to be
-   in the theme chosen in Settings. */
+   in the theme chosen in Settings. So is the sign-in page, signed out, in
+   both of its views: under 0.1 while its script draws the view. And every
+   page marked noindex has to send a signed-out visitor to sign in. */
 'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+// components.css's --deck-floor: the deck never sizes its card below this.
+const MIN_CARD = 300;
 
 /**
  * Measure the deck screen: how far the page can scroll, and anything sticking
@@ -26,6 +35,15 @@ function measureDeck(page) {
     });
     const actions = document.querySelector('.deck-actions');
     const row = actions ? actions.getBoundingClientRect() : null;
+    const hint = document.querySelector('.deck-hint');
+    const line = hint ? hint.getBoundingClientRect() : null;
+    // The card on top of the stack, the one a swipe acts on.
+    const top = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+    const face = top ? top.getBoundingClientRect() : null;
+    // The phone's tab bar is fixed to the bottom edge, so what it covers never
+    // adds to the page's height: a hint line under it would read as fitting.
+    const bar = document.querySelector('.tabbar');
+    const barBox = bar && getComputedStyle(bar).display !== 'none' ? bar.getBoundingClientRect() : null;
     return {
       viewportHeight: window.innerHeight,
       scrollHeight: doc.scrollHeight,
@@ -34,17 +52,75 @@ function measureDeck(page) {
       // display:none reports a bottom edge of 0, which is inside any viewport.
       // Measured: the phone check below passed that way, "actions bottom=0".
       actionsBottom: row && row.height > 0 ? Math.round(row.bottom) : null,
+      // The line under the buttons that says how many likes are left today.
+      hintBottom: line && line.height > 0 ? Math.round(line.bottom) : null,
       cards: document.querySelectorAll('#deck-stack .swipe-card').length,
+      cardTop: face && face.height > 0 ? Math.round(face.top) : null,
+      cardBottom: face && face.height > 0 ? Math.round(face.bottom) : null,
+      cardHeight: face ? Math.round(face.height) : 0,
+      actionsTop: row && row.height > 0 ? Math.round(row.top) : null,
+      // Where the visible page ends: the tab bar's top edge where there is one.
+      floor: barBox && barBox.height > 0 ? Math.round(barBox.top) : window.innerHeight,
       overflowing: overflowing.slice(0, 6)
     };
   });
 }
 
 /**
+ * Measure the deck screen at each of a list of window sizes, then put the
+ * window back as it was. The deck is sized off the viewport's height, so a
+ * window of another size is another layout, and the session's two viewports
+ * are one phone and one laptop among many.
+ * @param {Object} page a Playwright Page on the deck
+ * @param {Array<{width:number, height:number}>} sizes the windows to try
+ * @returns {Promise<{misfits:string[], seen:string[]}>} for each size that
+ *   does not fit, what ran past the bottom edge; and for every size, where
+ *   the hint line ended
+ */
+async function deckFitsAt(page, sizes) {
+  const original = page.viewportSize();
+  const misfits = [];
+  const seen = [];
+  try {
+    for (const size of sizes) {
+      await page.setViewportSize(size);
+      // Two frames, so what is read is the layout at the new size.
+      await page.evaluate(function () {
+        return new Promise(function (resolve) {
+          requestAnimationFrame(function () { requestAnimationFrame(resolve); });
+        });
+      });
+      const deck = await measureDeck(page);
+      const label = size.width + 'x' + size.height;
+      seen.push(label + ' card ' + deck.cardHeight + 'px, hint bottom=' + deck.hintBottom + ' of ' + deck.floor);
+      if (deck.actionsBottom === null || deck.hintBottom === null) {
+        misfits.push(label + ': the action row or the hint line is not rendered');
+      } else if (deck.actionsBottom > deck.floor || deck.hintBottom > deck.floor ||
+        deck.verticalOverflow > 1) {
+        misfits.push(label + ': actions bottom=' + deck.actionsBottom + ', hint bottom=' + deck.hintBottom +
+          ', visible to ' + deck.floor + ', scrollHeight=' + deck.scrollHeight);
+      }
+      // The buttons fitting says nothing of the card they act on: a layout
+      // that squeezed it to a sliver, or slid it under the buttons, fit too.
+      // MIN_CARD is the smallest the deck's own sizing allows (components.css).
+      if (deck.cardTop === null || deck.cardHeight < MIN_CARD || deck.cardTop < 0 ||
+        (deck.actionsTop !== null && deck.cardBottom > deck.actionsTop + 1)) {
+        misfits.push(label + ': card ' + (deck.cardTop === null ? 'not rendered'
+          : 'top=' + deck.cardTop + ' height=' + deck.cardHeight + ' bottom=' + deck.cardBottom +
+            ' with the actions from ' + deck.actionsTop));
+      }
+    }
+  } finally {
+    await page.setViewportSize(original);
+  }
+  return { misfits: misfits, seen: seen };
+}
+
+/**
  * Try each swipe action the way a desktop visitor reaches it: scroll the page
- * vertically until the button is in view — this screen may run past the fold
- * on a desktop — and then ask what is under its centre, with the page never
- * scrolled sideways. A button counts as reachable only when it is rendered,
+ * vertically until the button is in view — a window too short for the deck's
+ * smallest card still runs past the fold — and then ask what is under its
+ * centre, with the page never scrolled sideways. A button counts as reachable only when it is rendered,
  * lies within the viewport's width, and is itself what a click there would
  * land on.
  * @param {Object} page a Playwright Page
@@ -203,10 +279,13 @@ module.exports = {
     t.check('the deck renders a stack of cards', deck.cards > 1, 'cards=' + deck.cards);
     t.check('nothing overflows horizontally', deck.overflowing.length === 0, deck.overflowing.join(', '));
 
-    // "The whole deck fits, no scrolling" is a phone contract: the card, the
-    // action row and the hint are sized off the viewport height so a thumb
-    // never has to scroll to reach them. On a desktop the same screen is a
-    // normal document and is allowed to run past the fold.
+    // "The whole deck fits, no scrolling": the card, the action row and the
+    // hint are sized off the viewport height so nobody has to scroll to reach
+    // them. It was a phone contract only, and on a desktop the stack was
+    // sized off the viewport blind to the chrome around it: at 1280x800 the
+    // buttons ran 26px past the bottom edge and the hint line, today's likes
+    // left, 101px. So the laptop windows people actually have are tried as
+    // well as the session's own, and a short phone beside the tall one.
     if (ctx.viewport.key === 'mobile') {
       t.check('the swipe actions are inside the viewport',
         deck.actionsBottom !== null && deck.actionsBottom <= deck.viewportHeight,
@@ -216,7 +295,16 @@ module.exports = {
       t.check('the deck screen does not scroll the page',
         deck.verticalOverflow <= 1,
         'scrollHeight=' + deck.scrollHeight + ' viewport=' + deck.viewportHeight);
+      const short = await deckFitsAt(page, [{ width: 375, height: 667 }]);
+      t.check('and on a short phone, 375x667, the card, the buttons and the hint line still fit, clear of the tab bar, without scrolling',
+        short.misfits.length === 0, short.misfits.join('; ') || short.seen.join('; '));
     } else {
+      const laptops = await deckFitsAt(page, [
+        { width: 1280, height: 800 }, { width: 1366, height: 768 }, { width: 1440, height: 900 }
+      ]);
+      t.check('on a laptop window, 1280x800, 1366x768 or 1440x900, the card, its buttons and the hint line fit without scrolling',
+        laptops.misfits.length === 0, laptops.misfits.join('; ') || laptops.seen.join('; '));
+
       // This used to be `actionsBottom !== null`, which, measured as the row's
       // bottom then was, only said .deck-actions is in dashboard.html — and it
       // always is, so it passed with the row hidden, invisible or pushed off to
@@ -316,6 +404,92 @@ module.exports = {
       t.check('and the pages that showed it log no errors', solo.errors.length === 0, solo.errors.slice(0, 3).join(' | '));
     } finally {
       await solo.context.close();
+    }
+
+    // The sign-in page, signed out, the way the landing page's two buttons
+    // reach it. Its script drew the view after the first paint: the column
+    // narrowed from the container's width, the demo notice appeared above the
+    // form, and a sign-up link drew the sign-in form and then pushed it aside
+    // for the sign-up one. Measured before: 0.25 for sign-in and 0.26 for
+    // sign-up on a phone, 0.18 and 0.21 at 1280x800. auth.js is held until
+    // the first paint here, as app.js is above, so the slow script is certain
+    // rather than likely, then let go and the page left to settle.
+    const guest = await h.openSession(ctx.session.context.browser(), ctx.viewport, { serviceWorkers: 'block' });
+    try {
+      await guest.context.addInitScript(function () {
+        window.__zcGuestShift = { total: 0, last: 0, moved: [] };
+        new PerformanceObserver(function (list) {
+          list.getEntries().forEach(function (entry) {
+            if (entry.hadRecentInput) return;
+            window.__zcGuestShift.total += entry.value;
+            window.__zcGuestShift.last = performance.now();
+            (entry.sources || []).forEach(function (source) {
+              const node = source.node;
+              if (!node || !node.tagName) return;
+              const name = node.id ? '#' + node.id : node.tagName.toLowerCase();
+              if (window.__zcGuestShift.moved.indexOf(name) === -1) window.__zcGuestShift.moved.push(name);
+            });
+          });
+        }).observe({ type: 'layout-shift', buffered: true });
+      });
+      const shifted = [];
+      for (const view of [{ label: 'sign-in', query: '' }, { label: 'sign-up', query: '?mode=signup' }]) {
+        const held = [];
+        const hold = function (route) { held.push(route); };
+        await guest.context.route('**/js/auth.js', hold);
+        let paintedFirst = false;
+        try {
+          await guest.page.goto(ctx.base + '/auth.html' + view.query, { waitUntil: 'commit' });
+          paintedFirst = await guest.page.waitForFunction(function () {
+            return performance.getEntriesByName('first-contentful-paint').length > 0;
+          }, null, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        } finally {
+          await guest.context.unroute('**/js/auth.js', hold);
+          await Promise.all(held.map(function (route) { return route.continue(); }));
+        }
+        await guest.page.waitForSelector('#submit-btn');
+        await guest.page.waitForFunction(function (signup) {
+          const name = document.getElementById('field-name');
+          const drawn = !!name && name.classList.contains('hidden') === !signup &&
+            !document.documentElement.hasAttribute('data-auth-view');
+          return drawn && performance.now() - window.__zcGuestShift.last >= 500;
+        }, view.query !== '', { polling: 100, timeout: 10000 });
+        const loaded = await guest.page.evaluate(function () { return window.__zcGuestShift; });
+        shifted.push({
+          ok: paintedFirst && loaded.total < GOOD_SHIFT,
+          said: view.label + ' ' + loaded.total.toFixed(3) + (loaded.moved.length ? ' (' + loaded.moved.join(' ') + ')' : '') +
+            (paintedFirst ? '' : ', no paint seen before auth.js')
+        });
+      }
+      t.check('the sign-in and sign-up pages, signed out, shift by under ' + GOOD_SHIFT + ' as their script draws the view',
+        shifted.every(function (one) { return one.ok; }),
+        shifted.map(function (one) { return one.said; }).join('; '));
+      t.check('and loading them logs no errors', guest.errors.length === 0, guest.errors.slice(0, 3).join(' | '));
+
+      // Every page that asks search engines to stay out (noindex) does so
+      // because it is behind sign-in. tests/static.test.js pairs the two by
+      // reading each page's script for its guard call, which a call left in a
+      // comment would still pass. So each is visited here, signed out, and has
+      // to end on the sign-in page.
+      const publicDir = path.join(__dirname, '..', '..', 'public');
+      const behind = fs.readdirSync(publicDir).filter(function (name) {
+        return /\.html$/.test(name) &&
+          /<meta name="robots" content="noindex">/.test(fs.readFileSync(path.join(publicDir, name), 'utf8'));
+      }).sort();
+      const stayed = [];
+      for (const name of behind) {
+        await guest.page.goto(ctx.base + '/' + name, { waitUntil: 'domcontentloaded' });
+        // With or without .html: the suite's server answers clean URLs, as
+        // Firebase Hosting does, so the guard's auth.html arrives as /auth.
+        const sent = await guest.page.waitForURL(/\/auth(?:\.html)?(?:\?|$)/, { timeout: 8000 })
+          .then(function () { return true; }, function () { return false; });
+        if (!sent) stayed.push(name + ' stayed at ' + guest.page.url());
+      }
+      t.check('each page marked noindex is behind sign-in: signed out, it sends the visitor to the sign-in page',
+        behind.length >= 5 && stayed.length === 0,
+        stayed.length ? stayed.join('; ') : behind.length + ' pages: ' + behind.join(', '));
+    } finally {
+      await guest.context.close();
     }
   }
 };

@@ -151,6 +151,37 @@
      ------------------------------------------------------------------------ */
 
   /**
+   * A nav item's badge slot, which follows its label: the count drawn as a
+   * number, hidden from a screen reader, and the count in words for one.
+   * setBadge fills both.
+   *
+   * The words used to be an aria-label on the link, "Matches, 1 unread". That
+   * replaced the link's text, so its name no longer held what it shows,
+   * "Matches 1": WCAG 2.5.3, Label in Name, and axe's
+   * label-content-name-mismatch on every signed-in page while anything was
+   * unread. Named from its own content, the link's name starts with the
+   * label it shows. The space keeps the label and the number two words for
+   * anything that reads the visible text off the DOM, which otherwise runs
+   * them together into "Matches1"; a flex container does not draw it. The
+   * words go last: put between the label and the space, they made the space
+   * a flex item of its own, and the header link's gap before its badge
+   * doubled.
+   * @param {Object} item entry from NAV_ITEMS, with a badgeLabel
+   * @returns {Array<Node|string>}
+   */
+  function badgeSlot(item) {
+    return [
+      ' ',
+      el('span', {
+        class: 'nav-badge',
+        dataset: { badge: item.key, badgeLabel: item.badgeLabel },
+        attrs: { 'aria-hidden': 'true' }
+      }),
+      el('span', { class: 'sr-only', dataset: { badgeSaid: item.key } })
+    ];
+  }
+
+  /**
    * One desktop nav link, with an optional badge slot.
    * @param {Object} item entry from NAV_ITEMS
    * @param {string} active key of the current page
@@ -159,17 +190,9 @@
   function navLink(item, active) {
     const link = el('a', {
       class: 'nav-link' + (item.key === active ? ' is-active' : ''),
-      attrs: { href: url(item.href) },
-      dataset: { navLabel: item.label }
-    }, [item.label]);
+      attrs: { href: url(item.href) }
+    }, [item.label, item.badgeLabel ? badgeSlot(item) : null]);
     if (item.key === active) link.setAttribute('aria-current', 'page');
-    if (item.badgeLabel) {
-      link.appendChild(el('span', {
-        class: 'nav-badge',
-        dataset: { badge: item.key, badgeLabel: item.badgeLabel },
-        attrs: { 'aria-hidden': 'true' }
-      }));
-    }
     return link;
   }
 
@@ -182,20 +205,13 @@
   function tabItem(item, active) {
     const tab = el('a', {
       class: 'tabbar-item' + (item.key === active ? ' is-active' : ''),
-      attrs: { href: url(item.href) },
-      dataset: { navLabel: item.label }
+      attrs: { href: url(item.href) }
     }, [
       el('span', { class: 'tabbar-icon', text: item.icon, attrs: { 'aria-hidden': 'true' } }),
-      el('span', { class: 'tabbar-label', text: item.label })
+      el('span', { class: 'tabbar-label', text: item.label }),
+      item.badgeLabel ? badgeSlot(item) : null
     ]);
     if (item.key === active) tab.setAttribute('aria-current', 'page');
-    if (item.badgeLabel) {
-      tab.appendChild(el('span', {
-        class: 'nav-badge',
-        dataset: { badge: item.key, badgeLabel: item.badgeLabel },
-        attrs: { 'aria-hidden': 'true' }
-      }));
-    }
     return tab;
   }
 
@@ -335,9 +351,10 @@
   const lastCounts = { matches: 0, dashboard: 0 };
 
   /**
-   * Write one count onto every badge slot with that key, keeping the owning
-   * link's accessible name in sync (a bare number tells a screen reader
-   * nothing).
+   * Write one count onto every badge slot with that key: the number drawn,
+   * and the same count in words beside it for a screen reader (a bare number
+   * tells one nothing). The words use the number as drawn, "99+" included,
+   * so the link's name keeps holding everything the link shows.
    * @param {string} key nav key, e.g. 'matches'
    * @param {number} count items to announce
    * @returns {void}
@@ -345,15 +362,11 @@
   function setBadge(key, count) {
     const n = Math.max(0, Math.floor(Number(count) || 0));
     lastCounts[key] = n;
+    const shown = n > 0 ? (n > 99 ? '99+' : String(n)) : '';
     $$('[data-badge="' + key + '"]').forEach(function (node) {
-      node.textContent = n > 0 ? (n > 99 ? '99+' : String(n)) : '';
-      const owner = node.parentNode;
-      if (!owner || !owner.dataset || !owner.dataset.navLabel) return;
-      if (n > 0) {
-        owner.setAttribute('aria-label', owner.dataset.navLabel + ', ' + n + ' ' + (node.dataset.badgeLabel || 'new'));
-      } else {
-        owner.removeAttribute('aria-label');
-      }
+      node.textContent = shown;
+      const said = node.parentNode && node.parentNode.querySelector('[data-badge-said="' + key + '"]');
+      if (said) said.textContent = shown ? ', ' + shown + ' ' + (node.dataset.badgeLabel || 'new') : '';
     });
   }
 

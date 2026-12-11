@@ -165,7 +165,13 @@ module.exports = {
     // ". Maya O" from the left, its period first. It is given to everyone
     // the deck could show first, and read from the left.
     const LTR_NAME = 'Maya O.';
-    const rtlDeck = await h.openSession(page.context().browser(), ctx.viewport);
+    // The card has to be tall enough to carry its bio, which it drops under
+    // 460px, and the deck's card is sized to leave the buttons and the hint
+    // line on screen: 387px tall at 1280x800, where it was 512px and ran the
+    // buttons off the bottom edge. So this session's window is at least 900px
+    // tall, which leaves a laptop's card 487px; the phone's is 496px as it is.
+    const rtlDeck = await h.openSession(page.context().browser(),
+      Object.assign({}, ctx.viewport, { height: Math.max(ctx.viewport.height, 900) }));
     const rtlRead = { twoLines: [] };
     try {
       const p = rtlDeck.page;

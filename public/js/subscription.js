@@ -312,8 +312,14 @@
     ]));
 
     // The meter is decoration for a number that is already written out, so it
-    // is hidden from assistive tech rather than repeated.
-    const pct = limit === 0 ? 100 : Math.min(100, Math.round((used / limit) * 100));
+    // is hidden from assistive tech rather than repeated. A feature the plan
+    // does not have gets an empty track and no fill: it was drawn full and
+    // red, which reads as an allowance used up rather than one never given.
+    if (limit === 0) {
+      wrap.appendChild(el('div', { class: 'meter is-off', attrs: { 'aria-hidden': 'true' } }));
+      return wrap;
+    }
+    const pct = Math.min(100, Math.round((used / limit) * 100));
     const fill = el('div', { class: 'meter-fill' + (pct >= 100 ? ' is-weak' : '') });
     fill.style.setProperty('width', pct + '%');
     wrap.appendChild(el('div', { class: 'meter', attrs: { 'aria-hidden': 'true' } }, [fill]));

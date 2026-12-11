@@ -3127,12 +3127,12 @@ module.exports = {
       try {
         const rp = race.page;
         await rp.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html'), { waitUntil: 'domcontentloaded' });
-        // bootAuthPage narrows the card and then calls requireGuest, in one
-        // synchronous run, so a reaction to `ready` added after it runs after
-        // the guard's own.
+        // bootAuthPage draws its first view (data-view on the card) and then
+        // calls requireGuest, in one synchronous run, so a reaction to `ready`
+        // added after it runs after the guard's own.
         await rp.waitForFunction(function () {
           const card = document.querySelector('[data-auth-page]');
-          return !!card && card.style.maxWidth === '460px' && !!window.ZC.auth;
+          return !!card && card.hasAttribute('data-view') && !!window.ZC.auth;
         });
         const before = await rp.evaluate(function () {
           return window.ZC.auth.ready.then(function () {
