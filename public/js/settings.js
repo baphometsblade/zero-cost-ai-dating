@@ -1347,9 +1347,10 @@
    * dialog, for a password account, and the provider's popup otherwise. The
    * popup is asked for before anything here is awaited, so a call made from a
    * click asks for it while the click's activation lasts (see onDeleteAccount).
-   * The page is held from the answer (see holdThePage): it is still held when
-   * this returns '', for the deletion that follows, and let go when Firebase
-   * refuses the answer.
+   * The page is held from the answer, and for a provider's popup from the
+   * call that asks for it (see holdThePage): it is still held when this
+   * returns '', for the deletion that follows, and let go when Firebase
+   * refuses the answer or the popup is closed unanswered.
    * @param {Object} account firebase.auth().currentUser
    * @returns {Promise<string>} '' when it went through; otherwise 'cancelled'
    *   when the person did not answer, 'empty' when they answered Continue
@@ -1365,7 +1366,12 @@
       // by round trips that begin out of the page's sight, so the call is the
       // last moment it can be held from. Holding it awaits nothing, so the
       // popup is still asked for inside the click. A popup closed unanswered
-      // keeps the page held until the SDK reports it closed.
+      // keeps the page held until the SDK reports it closed, which the SDK
+      // the pages load (10.12.2) does 8 to 10 s after the window closes, as
+      // read in its source (the emulator has no popup to close): it looks
+      // at the window every 2 s, then waits 8 s for an answer still on its
+      // way. Its links and Sign out answer nothing meanwhile, and the
+      // button reads "Confirming…".
       holdThePage(true);
       try {
         await account.reauthenticateWithPopup(new firebase.auth.GoogleAuthProvider());
@@ -1504,7 +1510,8 @@
 
   /**
    * Hold the page while a deletion runs, from the moment the person answers
-   * who they are until it has finished or stopped: its links and Sign out
+   * who they are (for a provider's popup, from the moment it is asked for)
+   * until it has finished or stopped: its links and Sign out
    * answer nothing, and leaving it any other way (a reload, Back, closing the
    * tab) asks first. The answer is checked by round trips, the purge is a
    * walk of them, and the sign-in goes after it; a page being left runs on
@@ -1534,9 +1541,9 @@
    * finished whole, at the home page 2,914, 2,832 and 2,810 ms after it, and
    * the reload asked first, 169 ms after it. Answered Leave, the page still
    * runs until the next one comes up, so the purge began meanwhile and had
-   * deleted the report when Settings came up again at 1,485 ms, as a page
-   * left part-way through the purge is cut off: leaving was the person's
-   * answer to the question.
+   * deleted the report when Settings came up again at 1,485 ms, its sign-in
+   * and the rest kept and nothing said, as a page left part-way through the
+   * purge is cut off.
    *
    * A deletion run again finishes it, but only a person who knows it stopped
    * runs it again. The question goes when the deletion does, when Firebase

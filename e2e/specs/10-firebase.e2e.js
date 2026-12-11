@@ -2144,8 +2144,10 @@ module.exports = {
       // see begin: while it is open, a tap on the tab bar must leave nothing,
       // and one closed unanswered must let the page go again, so that leaving
       // then asks nothing. It is closed unanswered first, as the SDK refuses
-      // a popup the person closes (auth/popup-closed-by-user), and answered
-      // on Settings loaded again.
+      // a popup the person closes (auth/popup-closed-by-user), then refused
+      // as blocked on Settings loaded again (auth/popup-blocked), as the SDK
+      // refuses one a browser's popup blocker stops, with the same asked of
+      // it, and answered on Settings loaded a third time.
       // Signed in with a Google credential the emulator takes, in a session
       // of its own, with an account of its own and the third candidate as the
       // other half.
@@ -2168,7 +2170,8 @@ module.exports = {
       gp.on('dialog', function (dialog) { googleAsked.push(dialog.type()); });
       const googleOut = {
         calls: [], before: [], whileAsked: [], after: [], at: '', tappedAt: '',
-        closed: false, closedSaid: nothingSaid, afterClosed: [], closedLeft: null
+        closed: false, closedSaid: nothingSaid, afterClosed: [], closedLeft: null,
+        blocked: false, blockedSaid: nothingSaid, afterBlocked: [], blockedLeft: null
       };
       // The popup call, stubbed on the user object of the page as it is now.
       const stubPopup = function () {
@@ -2195,6 +2198,11 @@ module.exports = {
                 const closed = new Error('Firebase: The popup has been closed by the user before finalizing the operation. (auth/popup-closed-by-user).');
                 closed.code = 'auth/popup-closed-by-user';
                 reject(closed);
+              };
+              window.__asked.block = function () {
+                const blocked = new Error('Firebase: Error (auth/popup-blocked).');
+                blocked.code = 'auth/popup-blocked';
+                reject(blocked);
               };
             });
           };
@@ -2232,6 +2240,23 @@ module.exports = {
           googleOut.closedLeft = googleAsked.slice(askedBefore);
           await stubPopup();
         }
+        // Refused as blocked, then Settings loaded again, and what leaving
+        // asked.
+        if (h.pageUrl('settings').test(gp.url())) {
+          await gp.fill('#delete-confirm', 'DELETE');
+          await gp.click('#delete-account');
+          googleOut.blocked = await popupAsked();
+        }
+        if (googleOut.blocked) {
+          await gp.evaluate(function () { window.__asked.block(); });
+          googleOut.blockedSaid = await deleteSaid(gp);
+          googleOut.afterBlocked = await storedOf(googleFootprint, googleWho.uid);
+          const askedBefore = googleAsked.length;
+          await gp.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+          await settingsReady(gp);
+          googleOut.blockedLeft = googleAsked.slice(askedBefore);
+          await stubPopup();
+        }
         if (h.pageUrl('settings').test(gp.url())) {
           await gp.fill('#delete-confirm', 'DELETE');
           await gp.click('#delete-account');
@@ -2266,12 +2291,19 @@ module.exports = {
       t.check('and while it is open, a tap on the tab bar does not leave Settings',
         googleOut.calls.length === 1 && h.pageUrl('settings').test(googleOut.tappedAt),
         googleOut.calls.length + ' popup(s) asked for; tapped, at ' + googleOut.tappedAt);
-      t.check('and one closed unanswered deletes nothing, says so, and lets the page go: leaving Settings then asks nothing',
+      t.check('and one closed unanswered, or refused as blocked, deletes nothing, says so, and lets the page go: leaving Settings then asks nothing',
         googleOut.closed && googleOut.closedSaid.error === 'Nothing was deleted.' && googleOut.closedSaid.button === 'Delete my account' &&
-          googleOut.afterClosed.length === googleWhole && JSON.stringify(googleOut.closedLeft) === '[]',
-        (googleOut.closed ? 'closed' : 'never asked for') + '; said ' + JSON.stringify(googleOut.closedSaid.error.slice(0, 30)) +
+          googleOut.afterClosed.length === googleWhole && JSON.stringify(googleOut.closedLeft) === '[]' &&
+          googleOut.blocked && googleOut.blockedSaid.error ===
+            'Your browser blocked the Google window, so nothing was deleted. Allow pop-ups for this site and try again.' &&
+          googleOut.blockedSaid.button === 'Delete my account' && googleOut.afterBlocked.length === googleWhole &&
+          JSON.stringify(googleOut.blockedLeft) === '[]',
+        (googleOut.closed ? 'closed' : 'never asked for') + '; said ' + JSON.stringify(googleOut.closedSaid.error.slice(0, 20)) +
           '; kept ' + googleOut.afterClosed.length + ' of ' + googleWhole + '; ' +
-          (googleOut.closedLeft ? 'leaving asked ' + JSON.stringify(googleOut.closedLeft) : 'never left'));
+          (googleOut.closedLeft ? 'leaving asked ' + JSON.stringify(googleOut.closedLeft) : 'never left') + '; ' +
+          (googleOut.blocked ? 'blocked' : 'never asked for again') + ', said ' + JSON.stringify(googleOut.blockedSaid.error.slice(0, 20)) +
+          '; kept ' + googleOut.afterBlocked.length + '; ' +
+          (googleOut.blockedLeft ? 'leaving asked ' + JSON.stringify(googleOut.blockedLeft) : 'never left'));
       // The wrong password is refused by Auth with a 400, which the browser
       // logs as a failed resource; nothing else may be logged.
       const refusedPasswords = drain(confirming.errors, 'accounts:signInWithPassword', 400);
@@ -2570,17 +2602,19 @@ module.exports = {
       // asked for, so no check saw it. Here the password check is held at the
       // network instead, until let through, in a session of its own with an
       // account of its own that has something in every collection the purge
-      // reaches. Cancel and then a wrong password are answered first, each
-      // followed by leaving Settings, which must ask nothing: neither leaves
-      // the page held. Then, with the right password held,
-      // leaving must ask first; the session accepts the question (see
-      // harness.openSession), and Settings comes up again with nothing
-      // deleted, the check its page made never having answered. Then, held
-      // again, a tap on the tab bar and Sign out must leave nothing and sign
-      // nothing out, and once the check is let through the deletion must
-      // finish whole and go to the home page and nowhere else, asking nothing
-      // on the way: a question asked there would be accepted too, so it is
-      // counted.
+      // reaches. Cancel, then the box left empty, then a wrong password are
+      // answered first, each followed by leaving Settings, which must ask
+      // nothing: none of them leaves the page held. The empty box is refused
+      // by Settings itself, before the page is held, so it is the answer that
+      // would stay held if the hold began a line earlier. Then, with the
+      // right password held, leaving must ask first; the session accepts the
+      // question (see harness.openSession), and Settings comes up again with
+      // nothing deleted, the check its page made never having answered.
+      // Then, held again, a tap on the tab bar and Sign out must leave
+      // nothing and sign nothing out, and once the check is let through the
+      // deletion must finish whole and go to the home page and nowhere else,
+      // asking nothing on the way: a question asked there would be accepted
+      // too, so it is counted.
       const checkEmail = 'e2e-check-' + Date.now() + '@example.com';
       const checkMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
         { email: checkEmail, password: password, returnSecureToken: true });
@@ -2608,7 +2642,8 @@ module.exports = {
         return checksHeld.length > 0;
       };
       const checkOut = {
-        before: [], cancelSaid: nothingSaid, cancelLeft: null, wrongSaid: nothingSaid, wrongLeft: null,
+        before: [], cancelSaid: nothingSaid, cancelLeft: null, emptySaid: nothingSaid, emptyLeft: null,
+        wrongSaid: nothingSaid, wrongLeft: null,
         reloadHeld: false, reloadLeft: null, afterReload: [],
         tapHeld: false, tappedAt: '', signOutAt: '', signedIn: null, pages: [], asked: null, at: '', after: []
       };
@@ -2642,6 +2677,9 @@ module.exports = {
           checkOut.cancelSaid = await deleteSaid(cp);
         }
         checkOut.cancelLeft = await leaveChecked();
+        await pressDelete();
+        if (await confirmItsMe(cp, '')) checkOut.emptySaid = await deleteSaid(cp);
+        checkOut.emptyLeft = await leaveChecked();
         await pressDelete();
         if (await confirmItsMe(cp, 'not-' + password)) checkOut.wrongSaid = await deleteSaid(cp);
         checkOut.wrongLeft = await leaveChecked();
@@ -2682,12 +2720,15 @@ module.exports = {
       } finally {
         await checking.context.close();
       }
-      t.check('after Cancel on the deletion prompt, or a password Firebase refuses, leaving Settings asks nothing',
+      t.check('after Cancel on the deletion prompt, its box left empty, or a password Firebase refuses, leaving Settings asks nothing',
         checkOut.before.length === checkWhole &&
           checkOut.cancelSaid.error === 'Nothing was deleted.' && JSON.stringify(checkOut.cancelLeft) === '[]' &&
+          checkOut.emptySaid.error === 'No password was entered, so nothing was deleted. Enter it and try again.' &&
+          JSON.stringify(checkOut.emptyLeft) === '[]' &&
           checkOut.wrongSaid.error === 'That password is not right, so nothing was deleted. Try again.' &&
           JSON.stringify(checkOut.wrongLeft) === '[]',
         'Cancel: said ' + JSON.stringify(checkOut.cancelSaid.error.slice(0, 30)) + ', then ' + askedOf(checkOut.cancelLeft) +
+          '; empty: said ' + JSON.stringify(checkOut.emptySaid.error.slice(0, 20)) + ', then ' + askedOf(checkOut.emptyLeft) +
           '; wrong: said ' + JSON.stringify(checkOut.wrongSaid.error.slice(0, 30)) + ', then ' + askedOf(checkOut.wrongLeft));
       t.check('while the right password is being checked, leaving Settings asks first',
         checkOut.reloadHeld && JSON.stringify(checkOut.reloadLeft) === '["beforeunload"]' &&
