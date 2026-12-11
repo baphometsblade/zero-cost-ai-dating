@@ -2139,6 +2139,13 @@ module.exports = {
       // it; a round trip does not. Measured with an ID-token refresh put
       // before the popup: it was asked for 13 ms after the click, the
       // activation still on, outside the click, and this check failed.
+      // The page is held from that call (see holdThePage in settings.js),
+      // since the popup's answer comes back by round trips the page does not
+      // see begin: while it is open, a tap on the tab bar must leave nothing,
+      // and one closed unanswered must let the page go again, so that leaving
+      // then asks nothing. It is closed unanswered first, as the SDK refuses
+      // a popup the person closes (auth/popup-closed-by-user), and answered
+      // on Settings loaded again.
       // Signed in with a Google credential the emulator takes, in a session
       // of its own, with an account of its own and the third candidate as the
       // other half.
@@ -2156,18 +2163,16 @@ module.exports = {
       const googled = await h.openSession(ctx.session.context.browser(), ctx.viewport,
         { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
       const gp = googled.page;
-      const googleOut = { calls: [], before: [], whileAsked: [], after: [], at: '' };
-      try {
-        await gp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await gp.waitForSelector('#auth-form');
-        googleOut.signedIn = await gp.evaluate(function (idToken) {
-          return window.ZC.auth.ready.then(function () {
-            return window.ZC.firebase.auth.signInWithCredential(window.firebase.auth.GoogleAuthProvider.credential(idToken));
-          }).then(function (made) { return made.user.uid; }, function (err) { return 'refused: ' + (err && (err.code || err.message)); });
-        }, googleToken);
-        await gp.waitForURL(h.pageUrl('settings'));
-        await settingsReady(gp);
-        await gp.evaluate(function () {
+      // Every native dialog the session is asked.
+      const googleAsked = [];
+      gp.on('dialog', function (dialog) { googleAsked.push(dialog.type()); });
+      const googleOut = {
+        calls: [], before: [], whileAsked: [], after: [], at: '', tappedAt: '',
+        closed: false, closedSaid: nothingSaid, afterClosed: [], closedLeft: null
+      };
+      // The popup call, stubbed on the user object of the page as it is now.
+      const stubPopup = function () {
+        return gp.evaluate(function () {
           const user = window.ZC.firebase.auth.currentUser;
           const button = document.getElementById('delete-account');
           window.__asked = { calls: [], inClick: false, clickAt: 0 };
@@ -2184,19 +2189,65 @@ module.exports = {
               inClick: window.__asked.inClick,
               ms: Math.round(performance.now() - window.__asked.clickAt)
             });
-            return new Promise(function (resolve) { window.__asked.answer = resolve; });
+            return new Promise(function (resolve, reject) {
+              window.__asked.answer = resolve;
+              window.__asked.close = function () {
+                const closed = new Error('Firebase: The popup has been closed by the user before finalizing the operation. (auth/popup-closed-by-user).');
+                closed.code = 'auth/popup-closed-by-user';
+                reject(closed);
+              };
+            });
           };
         });
+      };
+      // Whether the popup has been asked for, waiting for it a while.
+      const popupAsked = function () {
+        return gp.waitForFunction(function () { return !!window.__asked && window.__asked.calls.length > 0; }, null, { timeout: 10000 })
+          .then(function () { return true; }, function () { return false; });
+      };
+      try {
+        await gp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await gp.waitForSelector('#auth-form');
+        googleOut.signedIn = await gp.evaluate(function (idToken) {
+          return window.ZC.auth.ready.then(function () {
+            return window.ZC.firebase.auth.signInWithCredential(window.firebase.auth.GoogleAuthProvider.credential(idToken));
+          }).then(function (made) { return made.user.uid; }, function (err) { return 'refused: ' + (err && (err.code || err.message)); });
+        }, googleToken);
+        await gp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(gp);
+        await stubPopup();
         googleOut.before = await storedOf(googleFootprint, googleWho.uid);
+        // Closed unanswered, then Settings loaded again, and what leaving
+        // asked.
         await gp.fill('#delete-confirm', 'DELETE');
         await gp.click('#delete-account');
+        googleOut.closed = await popupAsked();
+        if (googleOut.closed) {
+          await gp.evaluate(function () { window.__asked.close(); });
+          googleOut.closedSaid = await deleteSaid(gp);
+          googleOut.afterClosed = await storedOf(googleFootprint, googleWho.uid);
+          const askedBefore = googleAsked.length;
+          await gp.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+          await settingsReady(gp);
+          googleOut.closedLeft = googleAsked.slice(askedBefore);
+          await stubPopup();
+        }
+        if (h.pageUrl('settings').test(gp.url())) {
+          await gp.fill('#delete-confirm', 'DELETE');
+          await gp.click('#delete-account');
+        }
         // A page that never asks has gone on to the home page, where none of
         // this is: each read below answers nothing there.
-        await gp.waitForFunction(function () { return !!window.__asked && window.__asked.calls.length > 0; }, null, { timeout: 10000 })
-          .catch(function () { /* reported below */ });
+        await popupAsked();
         googleOut.calls = await gp.evaluate(function () { return window.__asked ? window.__asked.calls : []; })
           .catch(function () { return []; });
         googleOut.whileAsked = await storedOf(googleFootprint, googleWho.uid);
+        // A tap on the tab bar while the popup is open, once the half second
+        // within which a press is still the rest of the click has passed.
+        await h.waitOutRun(gp);
+        await gp.click('[data-zc-tabbar] a[href$="matches.html"]');
+        await gp.waitForTimeout(600);
+        googleOut.tappedAt = gp.url().replace(base, '');
         await gp.evaluate(function () { if (window.__asked && window.__asked.answer) window.__asked.answer(); })
           .catch(function () { /* reported below */ });
         await gp.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
@@ -2212,6 +2263,15 @@ module.exports = {
           googleOut.whileAsked.length === googleWhole && h.pageUrl('index').test(googleOut.at) && googleOut.after.length === 0,
         JSON.stringify(googleOut.calls) + '; while asked, kept ' + googleOut.whileAsked.length + ' of ' + googleWhole +
           '; at ' + googleOut.at + '; left: ' + (googleOut.after.join(' ') || 'nothing'));
+      t.check('and while it is open, a tap on the tab bar does not leave Settings',
+        googleOut.calls.length === 1 && h.pageUrl('settings').test(googleOut.tappedAt),
+        googleOut.calls.length + ' popup(s) asked for; tapped, at ' + googleOut.tappedAt);
+      t.check('and one closed unanswered deletes nothing, says so, and lets the page go: leaving Settings then asks nothing',
+        googleOut.closed && googleOut.closedSaid.error === 'Nothing was deleted.' && googleOut.closedSaid.button === 'Delete my account' &&
+          googleOut.afterClosed.length === googleWhole && JSON.stringify(googleOut.closedLeft) === '[]',
+        (googleOut.closed ? 'closed' : 'never asked for') + '; said ' + JSON.stringify(googleOut.closedSaid.error.slice(0, 30)) +
+          '; kept ' + googleOut.afterClosed.length + ' of ' + googleWhole + '; ' +
+          (googleOut.closedLeft ? 'leaving asked ' + JSON.stringify(googleOut.closedLeft) : 'never left'));
       // The wrong password is refused by Auth with a 400, which the browser
       // logs as a failed resource; nothing else may be logged.
       const refusedPasswords = drain(confirming.errors, 'accounts:signInWithPassword', 400);
@@ -2490,6 +2550,166 @@ module.exports = {
         runRefused.length + ' refused password(s) set aside; ' +
           (running.errors.concat(holding.errors).slice(0, 3).join(' | ') || 'nothing else'));
 
+      /* ---- the page held while the password is being checked ---- */
+
+      // The page is held from the moment the person answers, not from the
+      // moment Firebase does. Firebase checks a password with two round
+      // trips, accounts:signInWithPassword and then accounts:lookup, and the
+      // page used to be held only once both had answered, so leaving it while
+      // they ran asked nothing, and the purge began while the next page
+      // loaded. Measured against the emulators at 390x844, with each Auth
+      // request 400 ms slower, each Firestore post 150 ms slower and the load
+      // of Matches or Settings 1,300 ms slower, as on a slow phone
+      // connection: a tap on the Matches tab 183 ms after Continue began the
+      // load of Matches at 185 ms; the purge began at 1,047 ms, and Matches
+      // came up at 1,504 ms with the account's report deleted and its sign-in
+      // and the rest kept, nothing said and nothing asked. A reload 168 ms
+      // after Continue asked nothing and came up with the report deleted. At
+      // the emulators' own speed the purge began 86 to 103 ms after Continue,
+      // and the held-purge session above taps only once the purge has been
+      // asked for, so no check saw it. Here the password check is held at the
+      // network instead, until let through, in a session of its own with an
+      // account of its own that has something in every collection the purge
+      // reaches. Cancel and then a wrong password are answered first, each
+      // followed by leaving Settings, which must ask nothing: neither leaves
+      // the page held. Then, with the right password held,
+      // leaving must ask first; the session accepts the question (see
+      // harness.openSession), and Settings comes up again with nothing
+      // deleted, the check its page made never having answered. Then, held
+      // again, a tap on the tab bar and Sign out must leave nothing and sign
+      // nothing out, and once the check is let through the deletion must
+      // finish whole and go to the home page and nowhere else, asking nothing
+      // on the way: a question asked there would be accepted too, so it is
+      // counted.
+      const checkEmail = 'e2e-check-' + Date.now() + '@example.com';
+      const checkMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: checkEmail, password: password, returnSecureToken: true });
+      const checkWho = { uid: checkMade.body && checkMade.body.localId, name: 'Cy Checked', age: 34, gender: 'man' };
+      const checkFootprint = footprintOf(checkWho, checkEmail, CANDIDATES[1]);
+      await seedFootprint(checkFootprint);
+      const checkWhole = Object.keys(checkFootprint).length + 1;
+      const checking = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const cp = checking.page;
+      // Every native dialog the session is asked, and every page it goes to
+      // once it has signed in.
+      const checkAsked = [];
+      const checkPages = [];
+      cp.on('dialog', function (dialog) { checkAsked.push(dialog.type()); });
+      // The password checks held at the network, each until let through; one
+      // whose page has gone is let through to nothing.
+      const checksHeld = [];
+      const letChecksThrough = function () {
+        checksHeld.splice(0).forEach(function (go) { go(); });
+      };
+      // Whether a password check is held, waiting for one a while.
+      const checkHeld = async function () {
+        for (let i = 0; i < 100 && !checksHeld.length; i += 1) await cp.waitForTimeout(50);
+        return checksHeld.length > 0;
+      };
+      const checkOut = {
+        before: [], cancelSaid: nothingSaid, cancelLeft: null, wrongSaid: nothingSaid, wrongLeft: null,
+        reloadHeld: false, reloadLeft: null, afterReload: [],
+        tapHeld: false, tappedAt: '', signOutAt: '', signedIn: null, pages: [], asked: null, at: '', after: []
+      };
+      try {
+        await cp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await cp.waitForSelector('#auth-form');
+        await cp.fill('#input-email', checkEmail);
+        await cp.fill('#input-password', password);
+        await cp.click('#submit-btn');
+        await cp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(cp);
+        checkOut.before = await storedOf(checkFootprint, checkWho.uid);
+        cp.on('framenavigated', function (frame) {
+          if (frame === cp.mainFrame()) checkPages.push(frame.url().replace(base, ''));
+        });
+        // Settings loaded again, and what leaving asked.
+        const leaveChecked = async function () {
+          const was = checkAsked.length;
+          await cp.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+          await settingsReady(cp);
+          return checkAsked.slice(was);
+        };
+        // Delete my account pressed, with the box reading DELETE.
+        const pressDelete = async function () {
+          await cp.fill('#delete-confirm', 'DELETE');
+          await cp.click('#delete-account');
+        };
+        await pressDelete();
+        if (await promptOpen(cp)) {
+          await h.clickModalAction(cp, 'Cancel');
+          checkOut.cancelSaid = await deleteSaid(cp);
+        }
+        checkOut.cancelLeft = await leaveChecked();
+        await pressDelete();
+        if (await confirmItsMe(cp, 'not-' + password)) checkOut.wrongSaid = await deleteSaid(cp);
+        checkOut.wrongLeft = await leaveChecked();
+        // From here on, every password check is held until let through.
+        await cp.route('**/accounts:signInWithPassword*', function (route) {
+          return new Promise(function (resolve) { checksHeld.push(resolve); }).then(function () {
+            return route.continue();
+          }).catch(function () { /* its page had gone */ });
+        });
+        await pressDelete();
+        checkOut.reloadHeld = await confirmItsMe(cp, password) && await checkHeld();
+        await h.waitOutRun(cp);
+        checkOut.reloadLeft = await leaveChecked();
+        letChecksThrough();
+        checkOut.afterReload = await storedOf(checkFootprint, checkWho.uid);
+        await pressDelete();
+        checkOut.tapHeld = await confirmItsMe(cp, password) && await checkHeld();
+        await h.waitOutRun(cp);
+        const pagesBefore = checkPages.length;
+        const askedBefore = checkAsked.length;
+        await cp.click('[data-zc-tabbar] a[href$="matches.html"]');
+        await cp.waitForTimeout(600);
+        checkOut.tappedAt = cp.url().replace(base, '');
+        if (h.pageUrl('settings').test(cp.url())) {
+          await cp.click('button.btn-secondary[data-signout]');
+          await cp.waitForTimeout(600);
+        }
+        checkOut.signOutAt = cp.url().replace(base, '');
+        checkOut.signedIn = await cp.evaluate(function () {
+          return !!(window.ZC.firebase && window.ZC.firebase.auth && window.ZC.firebase.auth.currentUser);
+        }).catch(function () { return null; });
+        letChecksThrough();
+        await cp.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        checkOut.at = cp.url().replace(base, '');
+        checkOut.pages = checkPages.slice(pagesBefore);
+        checkOut.asked = checkAsked.slice(askedBefore);
+        checkOut.after = await storedOf(checkFootprint, checkWho.uid);
+      } finally {
+        await checking.context.close();
+      }
+      t.check('after Cancel on the deletion prompt, or a password Firebase refuses, leaving Settings asks nothing',
+        checkOut.before.length === checkWhole &&
+          checkOut.cancelSaid.error === 'Nothing was deleted.' && JSON.stringify(checkOut.cancelLeft) === '[]' &&
+          checkOut.wrongSaid.error === 'That password is not right, so nothing was deleted. Try again.' &&
+          JSON.stringify(checkOut.wrongLeft) === '[]',
+        'Cancel: said ' + JSON.stringify(checkOut.cancelSaid.error.slice(0, 30)) + ', then ' + askedOf(checkOut.cancelLeft) +
+          '; wrong: said ' + JSON.stringify(checkOut.wrongSaid.error.slice(0, 30)) + ', then ' + askedOf(checkOut.wrongLeft));
+      t.check('while the right password is being checked, leaving Settings asks first',
+        checkOut.reloadHeld && JSON.stringify(checkOut.reloadLeft) === '["beforeunload"]' &&
+          checkOut.afterReload.length === checkWhole,
+        (checkOut.reloadHeld ? 'check held' : 'no check held') + '; leaving ' + askedOf(checkOut.reloadLeft) +
+          '; kept ' + checkOut.afterReload.length + ' of ' + checkWhole);
+      t.check('and a tap on the tab bar, or Sign out, meanwhile leaves nothing and signs nothing out',
+        checkOut.tapHeld && h.pageUrl('settings').test(checkOut.tappedAt) && h.pageUrl('settings').test(checkOut.signOutAt) &&
+          checkOut.signedIn === true,
+        (checkOut.tapHeld ? 'check held' : 'no check held') + '; tapped, at ' + checkOut.tappedAt + '; Sign out, at ' +
+          checkOut.signOutAt + ', signed in ' + checkOut.signedIn);
+      t.check('and once Firebase answers, the deletion finishes whole and goes to the home page and nowhere else, asking nothing on the way',
+        checkOut.tapHeld && h.pageUrl('index').test(checkOut.at) && checkOut.pages.length > 0 &&
+          checkOut.pages.every(function (url) { return h.pageUrl('index').test(url); }) &&
+          JSON.stringify(checkOut.asked) === '[]' && checkOut.after.length === 0,
+        'at ' + checkOut.at + '; went to ' + (checkOut.pages.join(' ') || 'no page') + '; asked ' + askedOf(checkOut.asked) +
+          '; left: ' + (checkOut.after.join(' ') || 'nothing'));
+      const checkRefused = drain(checking.errors, 'accounts:signInWithPassword', 400);
+      t.check('and the session logs nothing else but the wrong password\'s refusal',
+        checkRefused.length === 1 && checking.errors.length === 0,
+        checkRefused.length + ' refused password(s) set aside; ' + (checking.errors.slice(0, 3).join(' | ') || 'nothing else'));
+
       /* ---- a purge that outlasts Firebase's recent-login window ---- */
 
       // The prompt comes before the purge, so the purge and the sign-in's
@@ -2730,6 +2950,7 @@ module.exports = {
         'said ' + JSON.stringify(vanishOut.said.map(function (line) { return line.slice(0, 30); })) + '; at ' +
           vanishOut.at.replace(base, '') + '; ' + JSON.stringify(vanishOut.as) + '; ' + vanishRefused.length + ' refusal(s), ' +
           vanishing.errors.length + ' other');
+
 
       /* ---- a save from another device, after the account was deleted ---- */
 

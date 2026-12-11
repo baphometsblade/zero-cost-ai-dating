@@ -1345,6 +1345,9 @@
    * dialog, for a password account, and the provider's popup otherwise. The
    * popup is asked for before anything here is awaited, so a call made from a
    * click asks for it while the click's activation lasts (see onDeleteAccount).
+   * The page is held from the answer (see holdThePage): it is still held when
+   * this returns '', for the deletion that follows, and let go when Firebase
+   * refuses the answer.
    * @param {Object} account firebase.auth().currentUser
    * @returns {Promise<string>} '' when it went through; otherwise 'cancelled'
    *   when the person did not answer, 'empty' when they answered Continue
@@ -1355,11 +1358,18 @@
     const usesPassword = providers.some(function (p) { return p && p.providerId === 'password'; });
 
     if (!usesPassword) {
-      // Google (or any popup provider): re-run the provider flow.
+      // Google (or any popup provider): re-run the provider flow. The page is
+      // held from this call (see holdThePage): the popup's answer is checked
+      // by round trips that begin out of the page's sight, so the call is the
+      // last moment it can be held from. Holding it awaits nothing, so the
+      // popup is still asked for inside the click. A popup closed unanswered
+      // keeps the page held until the SDK reports it closed.
+      holdThePage(true);
       try {
         await account.reauthenticateWithPopup(new firebase.auth.GoogleAuthProvider());
         return '';
       } catch (err) {
+        holdThePage(false);
         console.warn('[zc] Reauthentication popup failed.', err);
         return refusal(err);
       }
@@ -1405,11 +1415,15 @@
     swallowRestOfRun();
     if (choice !== 'confirm') return 'cancelled';
     if (!password) return 'empty';
+    // Held from the answer, not from Firebase's (see holdThePage), and let go
+    // again if Firebase refuses it.
+    holdThePage(true);
     try {
       const credential = firebase.auth.EmailAuthProvider.credential(account.email, password);
       await account.reauthenticateWithCredential(credential);
       return '';
     } catch (err) {
+      holdThePage(false);
       console.warn('[zc] Reauthentication failed.', err);
       return refusal(err);
     }
@@ -1487,19 +1501,45 @@
   }
 
   /**
-   * Hold the page while a deletion runs, from the moment the person is
-   * confirmed until it has finished or stopped: its links and Sign out answer
-   * nothing, and leaving it any other way (a reload, Back, closing the tab)
-   * asks first. The purge is a walk of round trips and the sign-in goes after
-   * it, so a page left in between strands the account part-deleted, its
-   * sign-in still working, with nothing said. Measured against the emulators
-   * at 390x844 before the page was held: with the right password given, a tap
-   * on the Matches tab 150 ms after Continue left for it with the account's
-   * swipe and report deleted, and one 300 ms after left with only its sign-in
-   * and its two documents kept. A deletion run again finishes it, but only a
-   * person who knows it stopped runs it again. The question goes when the
-   * deletion does, and when the app leaves by itself (`zc:leaving`, see wire),
-   * as matches.js's does for a message still sending.
+   * Hold the page while a deletion runs, from the moment the person answers
+   * who they are until it has finished or stopped: its links and Sign out
+   * answer nothing, and leaving it any other way (a reload, Back, closing the
+   * tab) asks first. The answer is checked by round trips, the purge is a
+   * walk of them, and the sign-in goes after it; a page being left runs on
+   * until the next one comes up, so one left before the end is cut off
+   * part-way, the account part-deleted and its sign-in still working, with
+   * nothing said. Measured against the emulators at 390x844 before the page
+   * was held:
+   * with the right password given, a tap on the Matches tab 150 ms after
+   * Continue left for it with the account's swipe and report deleted, and one
+   * 300 ms after left with only its sign-in and its two documents kept.
+   *
+   * It was held at first only once Firebase had confirmed the password, which
+   * takes two round trips (accounts:signInWithPassword, then accounts:lookup),
+   * and a page left while they ran was not asked about. Measured the same way
+   * with each Auth request 400 ms slower, each Firestore post 150 ms slower
+   * and the load of Matches or Settings 1,300 ms slower, as on a slow phone
+   * connection: a tap on the Matches tab 183 ms after Continue began the load
+   * of Matches at 185 ms, while the password was still being checked; the
+   * purge began at 1,047 ms, and Matches came up at 1,504 ms with the
+   * account's report deleted and its sign-in and the rest kept, nothing said
+   * and nothing asked. A tap 423 ms after left the same way with its swipe
+   * deleted too, and a reload 168 ms after asked nothing and reloaded with the
+   * report deleted. So it is held from the answer: from Continue with a
+   * password in the box, and from the call that asks for a provider's popup,
+   * whose answer comes back by round trips the page does not see begin. Held
+   * so, taps 184, 438 and 637 ms after Continue were held and the deletion
+   * finished whole, at the home page 2,914, 2,832 and 2,810 ms after it, and
+   * the reload asked first, 169 ms after it. Answered Leave, the page still
+   * runs until the next one comes up, so the purge began meanwhile and had
+   * deleted the report when Settings came up again at 1,485 ms, as a page
+   * left part-way through the purge is cut off: leaving was the person's
+   * answer to the question.
+   *
+   * A deletion run again finishes it, but only a person who knows it stopped
+   * runs it again. The question goes when the deletion does, when Firebase
+   * refuses the answer, and when the app leaves by itself (`zc:leaving`, see
+   * wire), as matches.js's does for a message still sending.
    * @param {boolean} on true while a deletion runs
    * @returns {void}
    */
@@ -1629,7 +1669,8 @@
         return;
       }
       busy(dom.deleteButton, true, 'Deleting…');
-      // Not left from here until the deletion has finished or stopped.
+      // Held since the person answered (see reauthenticateForDeletion), and
+      // not let go from here until the deletion has finished or stopped.
       holdThePage(true);
     }
     let dataGone = false;
