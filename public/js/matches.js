@@ -912,10 +912,15 @@
    */
   function buildNoMessages(match) {
     const name = nameOf(match.other);
+    // An opener quoting the place they wrote sets it apart, as the match
+    // burst's do (see showMatchBurst in dashboard.js): with nothing around
+    // it, "תל אביב, Israel" read "Israel , תל אביב" from the right here too
+    // at 1280x800, and "תל Israel , אביב" at 390x844, where the line broke
+    // inside it.
     let lines = [];
     try {
       lines = ZC.matching && typeof ZC.matching.icebreakers === 'function'
-        ? (ZC.matching.icebreakers(state.me, match.other, { count: 3 }) || [])
+        ? (ZC.matching.icebreakers(state.me, match.other, { count: 3, quote: ZC.util.isolate }) || [])
         : [];
     } catch (err) {
       console.warn('[zc] Icebreakers unavailable:', err);
@@ -1835,9 +1840,16 @@
       ])
     ]);
 
+    // The pills of the location label and the pronouns hold nothing but what
+    // they wrote, so each is drawn in its own direction too, as on the deck's
+    // card (see buildCard in dashboard.js): with the page's left-to-right,
+    // "תל אביב, Israel" read "Israel , תל אביב" from the right, and "היא /
+    // she" read "she / היא", at 390x844 and at 1280x800.
     const meta = el('div', { class: 'swipe-meta' });
-    if (p.location && p.location.label) meta.appendChild(el('span', { class: 'pill', text: String(p.location.label) }));
-    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns) }));
+    if (p.location && p.location.label) {
+      meta.appendChild(el('span', { class: 'pill', text: String(p.location.label), attrs: { dir: 'auto' } }));
+    }
+    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
     const active = activeText(other);
     if (active) meta.appendChild(el('span', { class: 'pill', text: '⚡ ' + active }));
     if (meta.childNodes.length) info.appendChild(meta);

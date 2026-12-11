@@ -2087,6 +2087,201 @@ module.exports = {
         'the box ' + rtlReport.box + ' with Hebrew, ' + rtlReport.englishBox + ' with English; as their readers read them: ' +
         rtlShown.join(', '));
 
+    /* ---- a name and a detail written right to left, in Settings' list ---- */
+
+    // Settings lists each report with the name of who it is about and the
+    // detail written with it, in quotes, and asks before taking one back:
+    // "Retract your report about …?". None of them set the name or the detail
+    // apart, so with Devin named "נועה ל." the list and the question drew
+    // the name's period first, at its right, where its reader starts, and the
+    // detail "אני אוהבת jazz וגם קפה!" read from its "!" and its last clause,
+    // at 390x844 and at 1280x800. Devin and Sam are reported through the
+    // store, Devin with that detail. The names in the list are read on their
+    // own (harness.drawnAsWritten), Sam's from the left, so dir="rtl" in place
+    // of "auto" fails as well; the detail and the question are read with the
+    // quote in its place (harness.quotedAsWritten). In a session of its own,
+    // because Devin is renamed.
+    const settingsRead = { shown: [] };
+    // Devin's name as it is written into the store for the check after these
+    // (a name stored with U+000B in it), and as the store keeps it.
+    const SEGMENTED_NAME = 'נועה\u000B ל.';
+    const SEGMENTED_KEPT = 'נועה  ל.';
+    const segmentedRead = { shown: [] };
+    const settingsSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = settingsSession.page;
+      await h.signIn(p, ctx.base);
+      const named = await p.evaluate(async function (want) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const list = await store.getMatches(me);
+        const devin = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        const sam = list.filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        await store.updateUser(devin.otherUid, { displayName: want.name });
+        await store.reportUser(me, devin.otherUid, 'other', want.text);
+        await store.reportUser(me, sam.otherUid, 'other', 'Rude, twice.');
+        return { sam: (sam.other.displayName || '').trim(), devin: devin.otherUid };
+      }, { name: RTL_NAME, text: RTL_TEXT });
+      const samName = named.sam;
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      // Each row by the name it shows.
+      await p.waitForFunction(function (names) {
+        const rows = document.querySelectorAll('#reports-list li');
+        return names.every(function (name, i) {
+          return Array.prototype.some.call(rows, function (row) {
+            const strong = row.querySelector('strong');
+            if (!strong || strong.textContent !== name) return false;
+            row.dataset.zcRow = String(i);
+            return true;
+          });
+        });
+      }, [RTL_NAME, samName], { timeout: 5000 });
+      const read = async function (label, drawn) { settingsRead.shown.push({ label: label, drawn: await drawn }); };
+      await read('name', h.drawnAsWritten(p, '#reports-list [data-zc-row="0"] strong', RTL_NAME));
+      await read('English name', h.drawnAsWritten(p, '#reports-list [data-zc-row="1"] strong', samName));
+      // Where Devin's name is drawn, beside where the line under it starts,
+      // for the check of its place below.
+      settingsRead.placed = await p.evaluate(function () {
+        const row = document.querySelector('#reports-list [data-zc-row="0"]');
+        const name = row && row.querySelector('strong');
+        const meta = row && row.querySelector('p.field-hint');
+        if (!name || !meta) return null;
+        const extent = function (node) {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const box = range.getBoundingClientRect();
+          return [box.left, box.right];
+        };
+        return { name: extent(name), meta: extent(meta)[0] };
+      });
+      await p.evaluate(function () {
+        const detail = Array.prototype.filter.call(document.querySelectorAll('#reports-list [data-zc-row="0"] p'),
+          function (node) { return node.textContent.indexOf('“') === 0; })[0];
+        if (detail) detail.dataset.zcDetail = '1';
+      });
+      await read('detail', h.quotedAsWritten(p, '#reports-list [data-zc-detail="1"]', RTL_TEXT));
+      await p.locator('#reports-list [data-zc-row="0"] button').click();
+      await p.waitForFunction(function () {
+        const body = document.querySelector('.modal-backdrop .modal-body');
+        return !!body && /^Retract your report about /.test(body.textContent.trim());
+      }, null, { timeout: 5000 });
+      await read('the question', h.quotedAsWritten(p, '.modal-backdrop .modal-body p', RTL_NAME));
+      await h.waitOutRun(p);
+      await h.clickModalAction(p, 'Cancel');
+      await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+      // Then Devin's name is written straight into the demo store with a
+      // U+000B in it, past the app's own saves, and the page is loaded again
+      // (see the check of it below). Its reads have an error slot of their own.
+      try {
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+          users[want.uid].displayName = want.name;
+          localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+        }, { uid: named.devin, name: SEGMENTED_NAME });
+        await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+        // Devin's row, by the name it shows: as the store keeps it, or as it
+        // is stored.
+        segmentedRead.held = await p.waitForFunction(function (want) {
+          const row = Array.prototype.filter.call(document.querySelectorAll('#reports-list li'), function (node) {
+            const strong = node.querySelector('strong');
+            return !!strong && (strong.textContent === want.kept || strong.textContent === want.stored);
+          })[0];
+          if (!row) return null;
+          row.dataset.zcRow = 'segmented';
+          return row.querySelector('strong').textContent;
+        }, { kept: SEGMENTED_KEPT, stored: SEGMENTED_NAME }, { timeout: 5000 }).then(function (handle) { return handle.jsonValue(); });
+        segmentedRead.shown.push({
+          label: 'name',
+          drawn: await h.drawnAsWritten(p, '#reports-list [data-zc-row="segmented"] strong', SEGMENTED_KEPT)
+        });
+        await p.locator('#reports-list [data-zc-row="segmented"] button').click();
+        await p.waitForFunction(function () {
+          const body = document.querySelector('.modal-backdrop .modal-body');
+          return !!body && /^Retract your report about /.test(body.textContent.trim());
+        }, null, { timeout: 5000 });
+        // The name as the row drew it, so that the quote is found either way.
+        segmentedRead.shown.push({
+          label: 'the question',
+          drawn: await h.quotedAsWritten(p, '.modal-backdrop .modal-body p', segmentedRead.held)
+        });
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Cancel');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+        segmentedRead.stored = await p.evaluate(function (uid) {
+          return JSON.parse(localStorage.getItem(window.ZC.store.KEYS.users))[uid].displayName;
+        }, named.devin);
+      } catch (err) {
+        // The check below says so, rather than the spec stopping here.
+        segmentedRead.error = String(err && err.message || err).split('\n')[0];
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      settingsRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await settingsSession.context.close();
+    }
+    // The ones not drawn as written first, each as its reader reads it: the
+    // runner shows 160 characters, which leaves no room for their lines.
+    const settingsShown = settingsRead.shown.slice().sort(function (a, b) {
+      return (asWritten(a) ? 1 : 0) - (asWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return one.label + (drawn.ok ? ' ' : ' NOT ') + JSON.stringify(typeof drawn.read === 'string' ? drawn.read : drawn.read.join(' / '));
+    });
+    t.check('Settings\' list of reports draws a name and a detail written right to left in their own direction, and so does the question asked before one is retracted; an English name reads from the left as written',
+      !settingsRead.error && settingsRead.shown.length === 4 && settingsRead.shown.every(asWritten) && settingsSession.errors.length === 0,
+      (settingsRead.error ? settingsRead.error + '; ' : '') + (settingsSession.errors.length ? settingsSession.errors[0] + '; ' : '') +
+        'as their readers read them: ' + settingsShown.join(', '));
+    // And where the name is drawn in its row. With dir="auto" on the
+    // <strong>, which the row's column (.stack, a flex column) makes a block,
+    // "נועה ל." was lined up on the side its direction starts on: drawn at
+    // x=223-274 at 1280x800 with the line under it, the reason and the time,
+    // starting at 129, and at 135-186 against 41 at 390x844, out of line with
+    // Sam's name in the next row. The order of its words was right, so the
+    // check above passed. Each left edge is measured with a DOM Range, in the
+    // session above once the rows are drawn, and they have to be the same to
+    // the pixel. A failure after that is the check above's to report.
+    const rowPlaced = settingsRead.placed;
+    t.check('and the list keeps a name written right to left at the left of its row, where the line under it starts',
+      !!rowPlaced && Math.abs(rowPlaced.name[0] - rowPlaced.meta) < 1,
+      rowPlaced
+        ? 'the name drawn at x=' + Math.round(rowPlaced.name[0]) + '-' + Math.round(rowPlaced.name[1]) +
+          ', the line under it from x=' + Math.round(rowPlaced.meta)
+        : (settingsRead.error || 'the row was not found'));
+
+    // And a name stored with a character that separates segments of a line
+    // in it. Unicode puts U+000B, one of the three, back at the level of its
+    // paragraph, inside an isolate or not, so in the row's span it took the
+    // <strong>'s left-to-right where it stood and split the name in two:
+    // stored as "נועה" then U+000B and " ל.", Devin's name read "ל . נועה"
+    // from the right in the row and in the question, at 390x844 and at
+    // 1280x800, where with dir="auto" on the <strong> the row read it as
+    // written. The store reads a name with a space in its place
+    // (ZC.util.withoutDirectionControls). The name is written past the app's
+    // own saves, as another account's client can store it, in the session
+    // above once its reads are done. The row is read against the name the
+    // store keeps (harness.drawnAsWritten), which takes a U+000B for a space,
+    // so only the order of its words tells the two apart; the question is
+    // read with the name as the row drew it, in its place
+    // (harness.quotedAsWritten). The name is still stored that way once they
+    // are read, so what keeps the U+000B off these lines is the store's read,
+    // not a write that took it out.
+    const segmentedShown = segmentedRead.shown.slice().sort(function (a, b) {
+      return (asWritten(a) ? 1 : 0) - (asWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return one.label + (drawn.ok ? ' ' : ' NOT ') + JSON.stringify(typeof drawn.read === 'string' ? drawn.read : drawn.read.join(' / '));
+    });
+    const segmentedWhy = settingsRead.error || segmentedRead.error;
+    t.check('and a name stored with U+000B in it, which separates segments of a line, is drawn as written in its row and in the question, with the name still stored that way',
+      !segmentedWhy && segmentedRead.shown.length === 2 && segmentedRead.shown.every(asWritten) &&
+        segmentedRead.stored === SEGMENTED_NAME && settingsSession.errors.length === 0,
+      (segmentedWhy ? segmentedWhy + '; ' : '') + (settingsSession.errors.length ? settingsSession.errors[0] + '; ' : '') +
+        'stored ' + JSON.stringify(segmentedRead.stored) + '; as its reader reads it: ' + segmentedShown.join(', '));
+
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');

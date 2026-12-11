@@ -77,7 +77,27 @@
                at your photo or your generated avatar. -->
           <img class="profile-photo" id="hero-photo" src="data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27/%3E" alt="" width="92" height="92">
           <div class="profile-body">
-            <p class="profile-name" id="hero-name">Your profile</p>
+            <!-- The name is drawn in its own direction, as the preview's is
+                 below: with the page's left-to-right, "נועה ל." had its period
+                 drawn first, at its right, where its reader starts. The
+                 direction is on an inline <span>, and not on the <p>: a block
+                 given dir="auto" lines its text up on the side its own
+                 direction starts on, and the name left the column's left edge,
+                 where its line of facts starts. "נועה ל." was drawn at
+                 x=1084-1151 at 1280x800 with the facts at 237, and at 282-349
+                 at 390x844 with the facts at 41, and a name of 40 Hebrew
+                 letters with no space ran 131px off the phone's left edge,
+                 where the page cannot scroll. Inside the span it is at 237 and
+                 at 41, as before. The span's direction ends at the first
+                 U+2069 in its text and at a paragraph's end, and the <p>'s
+                 left-to-right took the rest of the name, where with dir="auto"
+                 on the <p> it read as written. U+000B and U+001F, which
+                 separate segments of a line, took the <p>'s left-to-right
+                 where they stood, and split the name in two there. So the
+                 name goes in as the store keeps it, without the controls that
+                 set a direction and with a space for each of those characters
+                 (see renderHero in js/profile.js). -->
+            <p class="profile-name"><span id="hero-name" dir="auto">Your profile</span></p>
             <p class="row">
               <span id="hero-meta">Nothing filled in yet</span>
               <span class="badge hidden" id="hero-badge">Free</span>

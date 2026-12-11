@@ -349,6 +349,19 @@
     return out;
   }
 
+  /**
+   * A line somebody wrote about themselves, without the controls that set a
+   * direction and with a space for each character that ends a paragraph or
+   * separates segments of a line (ZC.util.withoutDirectionControls, which
+   * says what they did to the lines of ours that quote it). Anything but a
+   * string is left as it is.
+   * @param {*} value text
+   * @returns {*}
+   */
+  function plainLine(value) {
+    return typeof value === 'string' && util.withoutDirectionControls ? util.withoutDirectionControls(value) : value;
+  }
+
   function toIso(value) {
     const d = util.toDate ? util.toDate(value) : (value ? new Date(value) : null);
     return d ? d.toISOString() : null;
@@ -403,7 +416,31 @@
   function normalizeUser(doc) {
     const user = deepMerge(DEFAULT_USER, isPlainObject(doc) ? doc : {});
     user.uid = String(user.uid || '');
-    user.displayName = clampText(user.displayName, DISPLAY_NAME_MAX);
+    // The name, the pronouns and the place are the one-line fields somebody
+    // writes about themselves, and lines of ours quote them: the name in
+    // toasts, dialogs and notices, the place in "Based in …" and in an opener,
+    // the pronouns and the place in the profile's line of facts. Each is kept
+    // without the controls that set a direction, and with a space for each
+    // character that ends a paragraph or separates segments of a line
+    // (plainLine), on every read and every save, in both adapters: a name
+    // holding U+2069 then U+202E turned the rest of a line that quoted it
+    // backwards, one holding U+2029 then U+200F drew the header's "Eve, 33"
+    // as "Eve 33 ,", and "נועה" then U+000B and " ל." read "ל . נועה" in the
+    // profile's header and in Settings' list of reports (see
+    // ZC.util.withoutDirectionControls). Taken out on a read as well, they are
+    // gone from a document another client wrote before any page has it, which
+    // a line that quotes a name with nothing around it needs: for a name
+    // stored as "Eve" then U+202E alone, Settings' retract dialog read "Retract
+    // your report about Eve longer no will owner project The ?", and now reads
+    // as written. What is stored stays as it is until its owner saves. They go
+    // before the cut to 60, so a name of 60 letters with controls among them
+    // keeps every letter. A name that was nothing but controls is left empty,
+    // and each page shows an empty name as it always has ("Someone" in a
+    // conversation). The bio keeps them, and its line breaks, as written.
+    user.displayName = clampText(plainLine(user.displayName), DISPLAY_NAME_MAX);
+    user.profile.pronouns = plainLine(user.profile.pronouns);
+    const place = user.profile.location;
+    if (isPlainObject(place) && typeof place.label === 'string') place.label = plainLine(place.label);
     user.plan = user.plan === 'premium' ? 'premium' : 'free';
     user.profileComplete = !!user.profileComplete;
     if (!Array.isArray(user.profile.photos)) user.profile.photos = [];

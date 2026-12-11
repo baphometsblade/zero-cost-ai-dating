@@ -273,6 +273,122 @@ test('a display name longer than firestore.rules allows is cut to fit by every w
   assert.equal(fits.displayName, 'x'.repeat(60));
 });
 
+// A name holding U+2069 then U+202E turned the rest of every line of ours that
+// quoted it backwards (see withoutDirectionControls in utils.js).
+// normalizeUser keeps the name, the pronouns and the place without the
+// controls that set a direction, and both adapters save through it. The bio
+// and messages keep them, as written: each is drawn in an element of its own.
+test('a name, pronouns and a place are saved without direction controls, and a bio with them', async function () {
+  await resetWorld();
+  const BREAK_OUT = '\u2069\u202E';
+
+  const created = await store.createUser('alice', { email: 'alice@example.com', displayName: 'Alice' + BREAK_OUT });
+  assert.equal(created.displayName, 'Alice');
+  assert.equal(raw(KEYS.users).alice.displayName, 'Alice', 'and it is stored without them');
+
+  const saved = await store.updateUser('alice', {
+    displayName: '\u202BAli\u2066ce\u2069',
+    profile: {
+      pronouns: 'she' + BREAK_OUT + '/her',
+      bio: 'Hi' + BREAK_OUT + ' there',
+      location: { label: 'Berlin' + BREAK_OUT, lat: 52.52, lng: 13.405 }
+    }
+  });
+  assert.equal(saved.displayName, 'Alice');
+  assert.equal(saved.profile.pronouns, 'she/her');
+  assert.deepEqual(saved.profile.location, { label: 'Berlin', lat: 52.52, lng: 13.405 }, 'the rest of the place is left alone');
+  assert.equal(saved.profile.bio, 'Hi' + BREAK_OUT + ' there', 'the bio keeps them, as written');
+  const stored = raw(KEYS.users).alice;
+  assert.deepEqual([stored.displayName, stored.profile.pronouns, stored.profile.location.label, stored.profile.bio],
+    ['Alice', 'she/her', 'Berlin', 'Hi' + BREAK_OUT + ' there'], 'and they are stored so');
+
+  // A place with no label is not given one.
+  const unlabelled = await store.createUser('carol', { profile: { location: { lat: 1, lng: 2 } } });
+  assert.deepEqual(Object.keys(unlabelled.profile.location), ['lat', 'lng']);
+
+  // The marks stay, wherever they are in the name.
+  assert.equal((await store.updateUser('alice', { displayName: '\u200FAlice\u200E\u061C' })).displayName, '\u200FAlice\u200E\u061C');
+
+  // Taken out before the cut to the rules' 60: sixty letters with controls
+  // among them keep every letter. A name of nothing but controls is empty,
+  // and the pages show an empty name as they always have.
+  const sixty = 'x'.repeat(30) + BREAK_OUT + 'y'.repeat(30);
+  assert.equal((await store.updateUser('alice', { displayName: sixty })).displayName, 'x'.repeat(30) + 'y'.repeat(30));
+  assert.equal((await store.updateUser('alice', { displayName: BREAK_OUT + BREAK_OUT })).displayName, '');
+});
+
+// firestore.rules holds a name only to a string of 60, so another account's
+// client can store one with those controls in it, and so could this app
+// before it took them out. Read through normalizeUser, it comes without them
+// wherever the app shows it, a line of ours that quotes it without isolate()
+// included, while what is stored stays as it is until its owner saves.
+test('a name, pronouns and a place another client stored with direction controls are read without them', async function () {
+  await resetWorld();
+  const BREAK_OUT = '\u2069\u202E';
+  await store.createUser('alice', { email: 'alice@example.com', displayName: 'Alice' });
+  const users = raw(KEYS.users);
+  users.bob = {
+    uid: 'bob', email: 'bob@example.com', displayName: 'Bob' + BREAK_OUT,
+    profile: { pronouns: 'he' + BREAK_OUT, location: { label: 'Oslo' + BREAK_OUT, lat: 59.91, lng: 10.75 } }
+  };
+  writeRaw(KEYS.users, users);
+
+  const own = await store.getUser('bob');
+  assert.deepEqual([own.displayName, own.profile.pronouns, own.profile.location.label], ['Bob', 'he', 'Oslo'], 'its own read');
+  const face = (await store.getPublicProfiles(['bob'])).bob;
+  assert.deepEqual([face.displayName, face.profile.pronouns, face.profile.location.label], ['Bob', 'he', 'Oslo'],
+    'the face another account is shown');
+  await store.recordSwipe('alice', 'bob', 'like');
+  const matchId = (await store.recordSwipe('bob', 'alice', 'like')).matchId;
+  assert.equal((await store.getMatch(matchId, 'alice')).other.displayName, 'Bob', 'and a conversation with it');
+  assert.equal(raw(KEYS.users).bob.displayName, 'Bob' + BREAK_OUT, 'reading it wrote nothing back');
+
+  // A message keeps them, as written.
+  const sent = await store.sendMessage(matchId, 'bob', 'Hi' + BREAK_OUT + ' Alice');
+  assert.equal(sent.text, 'Hi' + BREAK_OUT + ' Alice');
+  assert.equal((await store.getMatch(matchId, 'alice')).lastMessage, 'Hi' + BREAK_OUT + ' Alice');
+});
+
+// A character that ends a paragraph ended the isolate around a quoted name as
+// U+2069 did (see withoutDirectionControls in utils.js): "Eve" then U+2029
+// and U+200F drew the conversation's header "Eve, 33" as "Eve 33 ,", saved
+// through the store or written by another client. In a name, pronouns and a
+// place, normalizeUser turns each such character into a space, on a save and
+// on a read. A bio keeps its line breaks: it is drawn in an element of its
+// own, each line in its own direction.
+test('a name, pronouns and a place keep a character that ends a paragraph only as a space, saved or read, and a bio keeps its line breaks', async function () {
+  await resetWorld();
+  const created = await store.createUser('alice', { email: 'alice@example.com', displayName: 'Eve\u2029\u200F' });
+  assert.equal(created.displayName, 'Eve \u200F');
+  assert.equal(raw(KEYS.users).alice.displayName, 'Eve \u200F', 'and it is stored so');
+
+  const bio = 'Hi\nthere\u2029friend';
+  const saved = await store.updateUser('alice', {
+    displayName: 'Eve\n\u200F',
+    profile: { pronouns: 'she\u2029her', bio: bio, location: { label: 'Oslo\u0085Norway', lat: 59.91, lng: 10.75 } }
+  });
+  assert.deepEqual([saved.displayName, saved.profile.pronouns, saved.profile.location.label, saved.profile.bio],
+    ['Eve \u200F', 'she her', 'Oslo Norway', bio]);
+  const stored = raw(KEYS.users).alice;
+  assert.deepEqual([stored.displayName, stored.profile.pronouns, stored.profile.location.label, stored.profile.bio],
+    ['Eve \u200F', 'she her', 'Oslo Norway', bio], 'and they are stored so');
+
+  // Written with them by another client, they are read with a space in their
+  // place, and the document stays as it was written.
+  const users = raw(KEYS.users);
+  users.bob = {
+    uid: 'bob', email: 'bob@example.com', displayName: 'Bob\u001C\u200F',
+    profile: { pronouns: 'he\rhim', location: { label: 'Bergen\u001E', lat: 60.39, lng: 5.32 } }
+  };
+  writeRaw(KEYS.users, users);
+  const own = await store.getUser('bob');
+  assert.deepEqual([own.displayName, own.profile.pronouns, own.profile.location.label], ['Bob \u200F', 'he him', 'Bergen '], 'its own read');
+  const face = (await store.getPublicProfiles(['bob'])).bob;
+  assert.deepEqual([face.displayName, face.profile.pronouns, face.profile.location.label], ['Bob \u200F', 'he him', 'Bergen '],
+    'the face another account is shown');
+  assert.equal(raw(KEYS.users).bob.displayName, 'Bob\u001C\u200F', 'reading it wrote nothing back');
+});
+
 // updateUser writes a document that is not there yet: Settings and Plans only
 // need a signed-in account, so they save through it while auth.js is holding
 // an in-memory stand-in for a document whose create failed. It used to start

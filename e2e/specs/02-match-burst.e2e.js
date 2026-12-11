@@ -695,5 +695,99 @@ module.exports = {
           JSON.stringify({ liker: swipe.liker || null, tap: swipe.tap || null, afterTheTap: swipe.after || null, afterATap: swipe.tapped || null }) +
           (afterSwipe.errors.length ? ' | ' + afterSwipe.errors[0] : ''));
     }
+
+    /* ---- a name and a place written right to left ---- */
+
+    // The overlay's "You and <name> both said yes", and the toast that says a
+    // second match is waiting, "It is also a match with <name>", quoted the
+    // name with nothing around it, and "נועה ל." had its period drawn first,
+    // at its right, where its reader starts, at 390x844 and at 1280x800. An
+    // opener that quotes the place they wrote, "What’s the best thing about
+    // …?", read "תל אביב, Israel" as "Israel , תל אביב" from the right at
+    // 1280x800, and as ", תל אביב Israel" at 390x844, where the line broke
+    // inside it. Everybody the deck could show is given that name and that
+    // place, their coordinates kept, and no interests and no bio, so the
+    // place is what the first opener is built from, and has liked this
+    // account, so every like is a match. Two likes are made with their writes
+    // held (holdSwipeWrites) and let go together: the first raises the
+    // overlay, and the second says so in the toast. Each line is read with
+    // the name or the place in its place (harness.quotedAsWritten), the toast
+    // first, as it goes after three seconds. In a session of its own, because
+    // everybody is renamed.
+    const RTL_NAME = 'נועה ל.';
+    const RTL_PLACE = 'תל אביב, Israel';
+    const rtlBurst = await (async function () {
+      const s = await h.openSession(page.context().browser(), ctx.viewport);
+      const p = s.page;
+      const seen = { shown: [] };
+      const read = async function (label, drawn) { seen.shown.push({ label: label, drawn: await drawn }); };
+      // The line under `selector` that says `needle`, once it is up, tagged.
+      const tagged = function (selector, needle, label) {
+        return p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll(want.selector), function (node) {
+            if (node.dataset.zcSaid || node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want.needle) === -1) return false;
+            node.dataset.zcSaid = want.label;
+            return true;
+          });
+        }, { selector: selector, needle: needle, label: label }, { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+      };
+      try {
+        await h.signIn(p, ctx.base);
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          const me = window.ZC.auth.current.uid;
+          return store.listCandidates(me, { limit: 1000 }).then(function (list) {
+            return Promise.all(list.map(function (doc) {
+              const at = doc.profile && doc.profile.location;
+              const profile = { interests: [], bio: '' };
+              if (at && typeof at.lat === 'number') profile.location = { label: want.place, lat: at.lat, lng: at.lng };
+              return store.updateUser(doc.uid, { displayName: want.name, profile: profile }).then(function () {
+                return store.recordSwipe(doc.uid, me, 'like');
+              });
+            }));
+          });
+        }, { name: RTL_NAME, place: RTL_PLACE });
+        await p.reload({ waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+        await holdSwipeWrites(p);
+        // Every card carries the same name, so the deck is watched by uid.
+        for (let i = 0; i < 2; i += 1) {
+          const was = await topUid(p);
+          await p.keyboard.press('ArrowRight');
+          await p.waitForFunction(function (uid) {
+            const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+            return !card || card.dataset.uid !== uid;
+          }, was, { timeout: 5000 });
+        }
+        await releaseSwipeWrites(p);
+        await read('toast', (await tagged('.toast-host .toast', 'also a match', 'toast'))
+          ? h.quotedAsWritten(p, '.toast-host .toast[data-zc-said="toast"]', RTL_NAME) : null);
+        await read('overlay', (await tagged('.match-burst .match-copy p', 'both said yes', 'overlay'))
+          ? h.quotedAsWritten(p, '.match-burst [data-zc-said="overlay"]', RTL_NAME) : null);
+        await read('opener', (await tagged('.match-burst .icebreaker', RTL_PLACE, 'opener'))
+          ? h.quotedAsWritten(p, '.match-burst [data-zc-said="opener"]', RTL_PLACE) : null);
+      } catch (err) {
+        // Said by the check below.
+        seen.error = String((err && err.message) || err).split('\n')[0];
+      } finally {
+        await s.context.close();
+      }
+      return { seen: seen, errors: s.errors.slice() };
+    })();
+    const rtl = rtlBurst.seen;
+    const asWritten = function (one) { return !!one.drawn && one.drawn.ok; };
+    // The ones not drawn as written first, each as its reader reads it: the
+    // runner shows 160 characters, which leaves no room for their lines.
+    const rtlShown = rtl.shown.slice().sort(function (a, b) {
+      return (asWritten(a) ? 1 : 0) - (asWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      if (!one.drawn) return one.label + ' not drawn';
+      return one.label + (one.drawn.ok ? ' ' : ' NOT ') + JSON.stringify(one.drawn.read);
+    });
+    t.check('the match overlay and the toast that says a second match is waiting draw a name written right to left in its own direction, and so does an opener the place it quotes',
+      !rtl.error && rtl.shown.length === 3 && rtl.shown.every(asWritten) && rtlBurst.errors.length === 0,
+      (rtl.error ? rtl.error + '; ' : '') + (rtlBurst.errors.length ? rtlBurst.errors[0] + '; ' : '') +
+        'as their readers read them: ' + rtlShown.join(', '));
   }
 };

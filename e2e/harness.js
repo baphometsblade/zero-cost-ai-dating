@@ -849,18 +849,22 @@ async function drawnAsWritten(page, selector, written) {
  * preview with hidden words in front of it.
  *
  * The line is all the text under the first match but what is in .sr-only,
- * which is not drawn, and the marks that set a quote apart, U+2066 to
- * U+2069 (ZC.util.isolate), are not words. `quote` is found in it as
- * written. Each word's place is measured with a DOM Range, as in
- * drawnAsWritten, a word being a run of letters or one punctuation mark,
- * and each drawn line is read from the left, as the page's English is: its
- * words have to be met in the order they were written, and the quote's
- * words together, in the quote's place in the line. A quote whose first
- * letter with a direction is Hebrew is read from the right, so there its
- * words are met in the reverse of that order. A quote that is the whole
- * line is read the same way. As in drawnAsWritten, an English word inside a
- * Hebrew quote is read with it, from the right, so the specs keep such a
- * run to one word.
+ * which is not drawn, and the marks that set a quote apart, U+2066 to U+2069
+ * (ZC.util.isolate), are not words. Nor are the three marks right-to-left
+ * text uses, U+200E, U+200F and U+061C, which a name can keep: they are
+ * drawn with no width, so one on its own has no place to measure (a U+200F
+ * after a space measured 0 wide in the conversation's header at 1280x800),
+ * and one at the end of a name made its last word fail to match the quote's.
+ * `quote` is found in it as written. Each word's place is measured with a
+ * DOM Range, as in drawnAsWritten, a word being a run of letters or one
+ * punctuation mark, and each drawn line is read from the left, as the page's
+ * English is: its words have to be met in the order they were written, and
+ * the quote's words together, in the quote's place in the line. A quote
+ * whose first letter with a direction is Hebrew is read from the right, so
+ * there its words are met in the reverse of that order. A quote that is the
+ * whole line is read the same way. As in drawnAsWritten, an English word
+ * inside a Hebrew quote is read with it, from the right, so the specs keep
+ * such a run to one word.
  * @param {Object} page a Playwright Page
  * @param {string} selector the element holding the line
  * @param {string} quote what was written, as it was typed
@@ -869,7 +873,7 @@ async function drawnAsWritten(page, selector, written) {
  *   each drawn line read from the left, the quote's words in brackets
  */
 async function quotedAsWritten(page, selector, quote) {
-  const WORD = /[^\s!?.,\u2066-\u2069]+|[!?.,]/g;
+  const WORD = /[^\s!?.,\u2066-\u2069\u200E\u200F\u061C]+|[!?.,]/g;
   const found = await page.$$eval(selector, function (nodes, source) {
     const out = { text: '', words: [] };
     if (!nodes.length) return out;

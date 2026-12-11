@@ -178,6 +178,387 @@ module.exports = {
       boxes.length === BOXES.length && boxes.every(function (read) { return read.hebrew === 'rtl' && read.english === 'ltr'; }),
       'with Hebrew, then English: ' + boxes.map(function (read) { return read.box + ' ' + read.hebrew + ', ' + read.english; }).join('; '));
 
+    // And the header above the editor, which follows what is typed. Its name
+    // took the page's left-to-right: "נועה ל." had its period drawn first, at
+    // its right, where its reader starts, at 390x844 and at 1280x800. Its
+    // line of facts, "31 years old · <pronouns> · <place>", quoted the place
+    // with nothing around it: "תל אביב, Israel" read "Israel , תל אביב" from
+    // the right, and Hebrew pronouns before it, "היא/שלה", ran into it, so the
+    // two were drawn in each other's place. The preview's pill "📍 תל אביב,
+    // Israel" read the place the same way. The name is read on its own
+    // (harness.drawnAsWritten), and "Maya O." from the left, so dir="rtl" in
+    // place of "auto" fails as well. The place is read as quoted, in its
+    // place (harness.quotedAsWritten), with the pronouns typed too, a word
+    // that has to stay in front of it. The account's own coordinates stay
+    // behind the label typed. The boxes get back what they held, and the
+    // reads have an error slot of their own.
+    const PLACE = 'תל אביב, Israel';
+    const header = { shown: [] };
+    const headerWas = {
+      name: await page.inputValue('#input-name'),
+      pronouns: await page.inputValue('#input-pronouns'),
+      location: await page.inputValue('#input-location')
+    };
+    try {
+      const nameShown = async function (label, name) {
+        await page.fill('#input-name', name);
+        const drawn = await page.waitForFunction(function (want) {
+          return document.getElementById('hero-name').textContent === want;
+        }, name, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        header.shown.push({ label: label, drawn: drawn ? await h.drawnAsWritten(page, '#hero-name', name) : null });
+      };
+      await nameShown('header name', RTL_NAME);
+      // Where the Hebrew name is drawn, for the check of its place below.
+      header.placed = await page.evaluate(function (want) {
+        const name = document.getElementById('hero-name');
+        if (!name || name.textContent !== want) return null;
+        const extent = function (node) {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const box = range.getBoundingClientRect();
+          return [box.left, box.right];
+        };
+        return { name: extent(name), facts: extent(document.getElementById('hero-meta'))[0] };
+      }, RTL_NAME);
+      await nameShown('English header name', LTR_NAME);
+      await page.fill('#input-pronouns', 'היא/שלה');
+      await page.fill('#input-location', PLACE);
+      const placed = await page.waitForFunction(function (want) {
+        const facts = document.getElementById('hero-meta');
+        const pill = Array.prototype.filter.call(document.querySelectorAll('#preview-meta .pill'), function (node) {
+          return node.textContent.replace(/[\u2066-\u2069]/g, '') === '📍 ' + want;
+        })[0];
+        if (pill) pill.dataset.zcPlace = '1';
+        return !!pill && facts.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) !== -1;
+      }, PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      header.shown.push({ label: 'header facts', drawn: placed ? await h.quotedAsWritten(page, '#hero-meta', PLACE) : null });
+      header.shown.push({
+        label: 'preview pill',
+        drawn: placed ? await h.quotedAsWritten(page, '#preview-meta [data-zc-place="1"]', PLACE) : null
+      });
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      header.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-name', headerWas.name);
+      await page.fill('#input-pronouns', headerWas.pronouns);
+      await page.fill('#input-location', headerWas.location);
+    }
+    const headerAsWritten = function (one) { return !!one.drawn && one.drawn.ok; };
+    // The ones not drawn as written first, each as its reader reads it: the
+    // runner shows 160 characters, which leaves no room for their lines.
+    const headerShown = header.shown.slice().sort(function (a, b) {
+      return (headerAsWritten(a) ? 1 : 0) - (headerAsWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return one.label + (drawn.ok ? ' ' : ' NOT ') + JSON.stringify(typeof drawn.read === 'string' ? drawn.read : drawn.read.join(' / '));
+    });
+    t.check('and the header draws the name typed in its own direction, a Hebrew one read from the right and an English one from the left, and its line of facts and the preview\'s pill the place, in its place',
+      !header.error && header.shown.length === 4 && header.shown.every(headerAsWritten),
+      (header.error ? header.error + '; ' : '') + headerShown.join(', '));
+
+    // And where that name is drawn. With dir="auto" on the <p> that holds
+    // it, a block, the Hebrew name was lined up on the side its direction
+    // starts on and left the column's left edge, where the line of facts
+    // under it starts: "נועה ל." was drawn at x=1084-1151 at 1280x800, with
+    // the facts at 237, and at 282-349 at 390x844, with the facts at 41. The
+    // order of its words was right, so the check above passed. Each left
+    // edge is measured with a DOM Range, while the name is shown in the steps
+    // above, and they have to be the same to the pixel. A failure after that
+    // is the check above's to report.
+    const placed = header.placed;
+    t.check('and the header keeps a name written right to left at the left of its column, where its line of facts starts',
+      !!placed && Math.abs(placed.name[0] - placed.facts) < 1,
+      placed
+        ? 'the name drawn at x=' + Math.round(placed.name[0]) + '-' + Math.round(placed.name[1]) +
+          ', its line of facts from x=' + Math.round(placed.facts)
+        : (header.error || 'the name typed was not shown'));
+
+    // And the pronouns, in the header's line of facts and in the preview's
+    // pill, which holds nothing else. Written right to left first and then
+    // in English, "היא / she" took the page's left-to-right in both and read
+    // "she / היא" from the right, at 390x844 and at 1280x800; "היא/שלה" above
+    // is one word, which reads the same from either side. The line of facts
+    // is read with the pronouns in their place (harness.quotedAsWritten),
+    // between the age and the account's own place, and the pill on its own
+    // (harness.drawnAsWritten). "she / היא" is read from the left in both,
+    // so dir="rtl" in place of "auto" on the pill fails as well. The box gets
+    // back what it held, and the reads have an error slot of their own.
+    const PRONOUNS = ['היא / she', 'she / היא'];
+    const pronounsRead = [];
+    let pronounsError = null;
+    const pronounsWas = await page.inputValue('#input-pronouns');
+    try {
+      for (let i = 0; i < PRONOUNS.length; i += 1) {
+        await page.fill('#input-pronouns', PRONOUNS[i]);
+        const shown = await page.waitForFunction(function (want) {
+          const facts = document.getElementById('hero-meta');
+          const pill = Array.prototype.filter.call(document.querySelectorAll('#preview-meta .pill'), function (node) {
+            return node.textContent === want.text;
+          })[0];
+          if (pill) pill.dataset.zcPronouns = want.tag;
+          return !!pill && facts.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want.text) !== -1;
+        }, { text: PRONOUNS[i], tag: String(i) }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        const from = i ? ' from the left' : ' from the right';
+        pronounsRead.push({ label: 'facts' + from, drawn: shown ? await h.quotedAsWritten(page, '#hero-meta', PRONOUNS[i]) : null });
+        pronounsRead.push({
+          label: 'pill' + from,
+          drawn: shown ? await h.drawnAsWritten(page, '#preview-meta [data-zc-pronouns="' + i + '"]', PRONOUNS[i]) : null
+        });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      pronounsError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-pronouns', pronounsWas);
+    }
+    // The ones not drawn as written first, as above.
+    const pronounsShown = pronounsRead.slice().sort(function (a, b) {
+      return (headerAsWritten(a) ? 1 : 0) - (headerAsWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return (drawn.ok ? '' : 'NOT ') + one.label + ' ' + JSON.stringify(typeof drawn.read === 'string' ? drawn.read : drawn.read.join(' / '));
+    });
+    t.check('and the header\'s line of facts and the preview\'s pill draw the pronouns typed in their own direction: written right to left first, read from the right, and left to right first, from the left',
+      !pronounsError && pronounsRead.length === 2 * PRONOUNS.length && pronounsRead.every(headerAsWritten),
+      (pronounsError ? pronounsError + '; ' : '') + pronounsShown.join(', '));
+
+    // And a name typed with controls in it that set a direction, which the
+    // store takes out when it saves the name, or with a U+2029, U+000B or
+    // U+001F, which it saves as a space (ZC.util.withoutDirectionControls).
+    // The header's direction is on an inline <span>, and an inline isolate
+    // ends at the first U+2069 in its text and at a paragraph's end: "נועה"
+    // then U+2069 and " ל." read ". ל נועה" from the right, and so did "נועה"
+    // then U+2029 and " ל.", at 390x844 and at 1280x800, where with
+    // dir="auto" on the <p> both read as written. U+000B and U+001F separate
+    // segments of a line, and each took the <p>'s left-to-right where it
+    // stood: "נועה" then either and " ל." read "ל . נועה", typed, saved and
+    // after a reload, at both sizes, where with dir="auto" on the <p> both
+    // read as written. "נועה" then U+2066 and " ל." read "נועה . ל", and
+    // "Maya" then U+2067 and " O." read "Maya . O" from the left, with
+    // either. An embedding or an override does the same where the header
+    // keeps it: on a copy whose header took out only the isolates, "נועה"
+    // then U+202D or U+202A and " ל." read "נועה . ל", and "Maya" then U+202E
+    // or U+202B and " O." read "Maya . O", at both sizes, so "נועה" with
+    // U+202D and "Maya" with U+202E are typed as well. Each is read against
+    // the name the store keeps (harness.drawnAsWritten), so a U+2069, U+2066,
+    // U+2067, U+202D, U+202E or U+001F left in the header fails as well, in
+    // a word that is not the one written; the reader takes a U+2029 or a
+    // U+000B for a space, which only its order tells apart. The box gets back
+    // what it held, and the reads have an error slot of their own.
+    const CONTROLLED_NAMES = [
+      ['U+2069', 'נועה\u2069 ל.', 'נועה ל.'],
+      ['U+2029', 'נועה\u2029 ל.', 'נועה  ל.'],
+      ['U+2066', 'נועה\u2066 ל.', 'נועה ל.'],
+      ['U+2067', 'Maya\u2067 O.', 'Maya O.'],
+      ['U+000B', 'נועה\u000B ל.', 'נועה  ל.'],
+      ['U+001F', 'נועה\u001F ל.', 'נועה  ל.'],
+      ['U+202D', 'נועה\u202D ל.', 'נועה ל.'],
+      ['U+202E', 'Maya\u202E O.', 'Maya O.']
+    ];
+    // A control left in what is read, by its code point, which the runner's
+    // line would draw as nothing, or as a space.
+    const visible = function (text) {
+      return String(text).replace(/[\u000B\u001F\u2029\u202A-\u202E\u2066-\u2069]/g, function (c) {
+        return '<' + c.charCodeAt(0).toString(16).toUpperCase() + '>';
+      });
+    };
+    const controlledRead = [];
+    let controlledError = null;
+    const controlledWas = await page.inputValue('#input-name');
+    try {
+      for (const name of CONTROLLED_NAMES) {
+        await page.fill('#input-name', name[1]);
+        const shown = await page.waitForFunction(function (want) {
+          const text = document.getElementById('hero-name').textContent;
+          return text === want.typed || text === want.kept;
+        }, { typed: name[1], kept: name[2] }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        controlledRead.push({ label: name[0], drawn: shown ? await h.drawnAsWritten(page, '#hero-name', name[2]) : null });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      controlledError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-name', controlledWas);
+    }
+    // The ones not drawn as written first, as above.
+    const controlledShown = controlledRead.slice().sort(function (a, b) {
+      return (headerAsWritten(a) ? 1 : 0) - (headerAsWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return (drawn.ok ? '' : 'NOT ') + one.label + ' ' + JSON.stringify(visible(drawn.read.join(' / ')));
+    });
+    t.check('and the header draws a name typed with controls in it that set a direction, or with a character that ends a paragraph or a segment of a line, as the store keeps it, a Hebrew one read from the right and an English one from the left',
+      !controlledError && controlledRead.length === CONTROLLED_NAMES.length && controlledRead.every(headerAsWritten),
+      (controlledError ? controlledError + '; ' : '') + controlledShown.join(', '));
+
+    // And the preview beside it, which drew the name and the pronouns as the
+    // boxes hold them as well. Its name's <span> is a flex item of
+    // .swipe-name, and so a block of its own, and the pronouns' pill holds
+    // nothing else, so a U+2069, a U+2029, a U+000B or a U+001F moved nothing
+    // there. A control that opens a direction of its own ran to the end of
+    // what was typed: "נועה" then U+2066 and " ל." read "נועה . ל" from the
+    // right, "Maya" then U+2067 and " O." read "Maya . O" from the left,
+    // "היא" then U+2066 and " / she" read "היא she /" from the right, and
+    // "she" then U+2067 and " / היא" read "she היא /" from the left, at
+    // 390x844 and at 1280x800.
+    // The names above are typed again, and these pronouns, and each is read
+    // against what the store keeps (harness.drawnAsWritten), so a U+2069,
+    // U+2066, U+2067, U+202D, U+202E or U+001F left in the preview fails here
+    // too, as in the header, the U+2069 and the U+001F in a name drawn in
+    // order included. The boxes get back what they held, and the reads have
+    // an error slot of their own.
+    const CONTROLLED_PRONOUNS = [
+      ['pill U+2066', 'היא\u2066 / she', 'היא / she'],
+      ['pill U+2067', 'she\u2067 / היא', 'she / היא']
+    ];
+    const previewRead = [];
+    let previewError = null;
+    const previewWas = { name: await page.inputValue('#input-name'), pronouns: await page.inputValue('#input-pronouns') };
+    try {
+      for (const name of CONTROLLED_NAMES) {
+        await page.fill('#input-name', name[1]);
+        const shown = await page.waitForFunction(function (want) {
+          const text = document.getElementById('preview-name').textContent;
+          return text === want.typed || text === want.kept;
+        }, { typed: name[1], kept: name[2] }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        previewRead.push({ label: name[0], drawn: shown ? await h.drawnAsWritten(page, '#preview-name', name[2]) : null });
+      }
+      for (let i = 0; i < CONTROLLED_PRONOUNS.length; i += 1) {
+        const pronouns = CONTROLLED_PRONOUNS[i];
+        await page.fill('#input-pronouns', pronouns[1]);
+        const shown = await page.waitForFunction(function (want) {
+          const pill = Array.prototype.filter.call(document.querySelectorAll('#preview-meta .pill'), function (node) {
+            return node.textContent === want.typed || node.textContent === want.kept;
+          })[0];
+          if (pill) pill.dataset.zcControlled = want.tag;
+          return !!pill;
+        }, { typed: pronouns[1], kept: pronouns[2], tag: String(i) }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        previewRead.push({
+          label: pronouns[0],
+          drawn: shown ? await h.drawnAsWritten(page, '#preview-meta [data-zc-controlled="' + i + '"]', pronouns[2]) : null
+        });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      previewError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-name', previewWas.name);
+      await page.fill('#input-pronouns', previewWas.pronouns);
+    }
+    // The ones not drawn as written first, as above.
+    const previewShown = previewRead.slice().sort(function (a, b) {
+      return (headerAsWritten(a) ? 1 : 0) - (headerAsWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return (drawn.ok ? '' : 'NOT ') + one.label + ' ' + JSON.stringify(visible(drawn.read.join(' / ')));
+    });
+    t.check('and the preview draws a name and pronouns typed with controls in them that set a direction, or with a character that ends a paragraph or a segment of a line, as the store keeps them, each read from the side its first letter starts it on',
+      !previewError && previewRead.length === CONTROLLED_NAMES.length + CONTROLLED_PRONOUNS.length && previewRead.every(headerAsWritten),
+      (previewError ? previewError + '; ' : '') + previewShown.join(', '));
+
+    // And pronouns, or a place, that are nothing but controls, which the
+    // store keeps empty, or as a space. Tested as the box held them, pronouns
+    // typed as U+2069 alone left an empty quote between two dots in the
+    // header's line of facts, "31 years old ·  · Portland, OR", and U+001F
+    // alone a quote holding a space, typed and after Save, until a reload, at
+    // 390x844 and at 1280x800. A place typed as U+2069 alone left the same at
+    // the end of the line, and a pill in the preview holding "📍" and an empty
+    // quote; the pronouns' pill was already left out. Each is typed in turn,
+    // and the line is read once the box's old value has left it: no part of
+    // it between the dots, nor any pill in the preview, may hold nothing but
+    // controls, white space and the pin. The boxes get back what they held,
+    // and the reads have an error slot of their own.
+    const NOTHING_BUT_CONTROLS = [
+      ['pronouns U+2069', '#input-pronouns', '\u2069'],
+      ['pronouns U+001F', '#input-pronouns', '\u001F'],
+      ['place U+2069', '#input-location', '\u2069']
+    ];
+    const emptyRead = [];
+    let emptyError = null;
+    const emptyWas = { pronouns: await page.inputValue('#input-pronouns'), location: await page.inputValue('#input-location') };
+    try {
+      for (const one of NOTHING_BUT_CONTROLS) {
+        const was = await page.inputValue(one[1]);
+        await page.fill(one[1], one[2]);
+        const drawn = await page.waitForFunction(function (old) {
+          return document.getElementById('hero-meta').textContent.replace(/[\u2066-\u2069]/g, '').indexOf(old) === -1;
+        }, was.trim(), { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        emptyRead.push(Object.assign({ label: one[0], drawn: drawn }, await page.evaluate(function () {
+          const blank = function (text) { return !text.replace(/[\u0000-\u001F\u202A-\u202E\u2066-\u2069]/g, '').replace('📍', '').trim(); };
+          const facts = document.getElementById('hero-meta').textContent;
+          return {
+            facts: facts.replace(/[\u0000-\u001F\u202A-\u202E\u2066-\u2069]/g, ''),
+            emptyFacts: facts.split(' · ').filter(blank).length,
+            emptyPills: Array.prototype.filter.call(document.querySelectorAll('#preview-meta .pill'), function (pill) {
+              return blank(pill.textContent);
+            }).length
+          };
+        })));
+        await page.fill(one[1], was);
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      emptyError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-pronouns', emptyWas.pronouns);
+      await page.fill('#input-location', emptyWas.location);
+    }
+    const emptyLeftOut = function (one) { return one.drawn && one.emptyFacts === 0 && one.emptyPills === 0; };
+    t.check('and the header\'s line of facts and the preview leave out pronouns and a place typed as nothing but controls: no empty place between the dots, and no pill',
+      !emptyError && emptyRead.length === NOTHING_BUT_CONTROLS.length && emptyRead.every(emptyLeftOut),
+      (emptyError ? emptyError + '; ' : '') + emptyRead.map(function (one) {
+        if (!one.drawn) return one.label + ' not drawn';
+        return (emptyLeftOut(one) ? '' : 'NOT ') + one.label + ' ' + JSON.stringify(one.facts) +
+          (one.emptyPills ? ', ' + one.emptyPills + ' empty pill' : '');
+      }).join(', '));
+
+    // The name is typed in two more boxes, the sign-up form's and Settings',
+    // and both kept the page's left-to-right while they held "נועה ל.", at
+    // 390x844 and at 1280x800. Each box's computed direction is read, as the
+    // editor's are above: right to left with Hebrew typed in it, and left to
+    // right with English. In a session of its own, signed out for the sign-up
+    // form and then signed in to the demo for Settings, where nothing is
+    // saved.
+    const nameBoxes = [];
+    let nameBoxError = null;
+    const nameBoxSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = nameBoxSession.page;
+      const nameBox = async function (label) {
+        await p.fill('#input-name', RTL_NAME);
+        const hebrew = await p.$eval('#input-name', function (node) { return getComputedStyle(node).direction; });
+        await p.fill('#input-name', LTR_NAME);
+        nameBoxes.push({
+          box: label,
+          hebrew: hebrew,
+          english: await p.$eval('#input-name', function (node) { return getComputedStyle(node).direction; })
+        });
+      };
+      await p.goto(ctx.base + '/auth.html?mode=signup', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#input-name:not([disabled])', { timeout: 5000 });
+      await nameBox('sign-up');
+      await h.signIn(p, ctx.base);
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(function () { return document.getElementById('input-name').value !== ''; }, null, { timeout: 5000 });
+      await nameBox('Settings');
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      nameBoxError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await nameBoxSession.context.close();
+    }
+    t.check('and the boxes for the name in the sign-up form and in Settings take the direction of what is typed in them: right to left with Hebrew, left to right with English',
+      !nameBoxError && nameBoxes.length === 2 &&
+        nameBoxes.every(function (read) { return read.hebrew === 'rtl' && read.english === 'ltr'; }) &&
+        nameBoxSession.errors.length === 0,
+      (nameBoxError ? nameBoxError + '; ' : '') + (nameBoxSession.errors.length ? nameBoxSession.errors[0] + '; ' : '') +
+        'with Hebrew, then English: ' + nameBoxes.map(function (read) { return read.box + ' ' + read.hebrew + ', ' + read.english; }).join('; '));
+
     await page.fill('#input-bio', loaded.bio + MARKER);
     await page.click('#save-btn');
     // Anchored, because the edited form reads "Unsaved changes." and /saved/i

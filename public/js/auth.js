@@ -883,12 +883,25 @@
    * document and onboarding could not start. A name typed here never needs
    * this, because the forms stop at NAME_MAX. Cut in UTF-16 units, which is
    * how the forms count, at a character boundary rather than through one.
+   *
+   * Without the controls that set a direction, and with a space for each
+   * character that ends a paragraph or separates segments of a line, as the
+   * store keeps a name (normalizeUser in data-store.js). The Firebase record
+   * also keeps the name
+   * a sign-up typed, and loadOrCreateDoc puts this name into a stored name
+   * that is empty. A name that was nothing but those controls is stored
+   * empty, so taken as it was, it went in again on every page load: over
+   * four page loads, the three after the first each saved it
+   * (tests/auth.test.js).
    * @param {*} name firebase.User#displayName
    * @returns {string}
    */
   function providerName(name) {
     let out = '';
-    for (const ch of String(name || '').trim()) {
+    const plain = typeof util.withoutDirectionControls === 'function'
+      ? util.withoutDirectionControls(name || '')
+      : String(name || '');
+    for (const ch of plain.trim()) {
       if (out.length + ch.length > NAME_MAX) break;
       out += ch;
     }

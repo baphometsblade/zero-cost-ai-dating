@@ -955,12 +955,29 @@
    */
   function reportRow(report, name) {
     const meta = reasonLabel(report.reason) + ' · ' + (util.timeAgo(report.createdAt) || 'some time ago');
+    // The name is drawn in its own direction, and the detail the row quotes
+    // is set apart (ZC.util.isolate). With the page's left-to-right, the name
+    // "נועה ל." had its period drawn first, at its right, where its reader
+    // starts, and "אני אוהבת jazz וגם קפה!" as the detail read from its "!"
+    // and its last clause, at 390x844 and at 1280x800. The direction is on an
+    // inline <span> in the <strong>, which this column (.stack, a flex
+    // column) makes a block: on the <strong>, the name was lined up on the
+    // side its direction starts on, x=223-274 at 1280x800 with its meta line
+    // at 129, and 135-186 against 41 at 390x844, out of line with the English
+    // name in the next row. In the span it starts where its meta line does.
+    // In the span, U+000B and U+001F, which separate segments of a line, took
+    // the <strong>'s left-to-right where they stood, and split the name in
+    // two there: stored with either, "נועה ל." read "ל . נועה" from the
+    // right, at both sizes, where on the <strong> it read as written. The
+    // store reads a name with a space for each, as it does for each character
+    // that ends a paragraph (normalizeUser in data-store.js), so neither
+    // reaches this row.
     const body = util.el('div', { class: 'stack stack-sm' }, [
-      util.el('strong', { text: name }),
+      util.el('strong', {}, [util.el('span', { text: name, attrs: { dir: 'auto' } })]),
       util.el('p', { class: 'field-hint', text: meta })
     ]);
     if (report.details) {
-      body.appendChild(util.el('p', { class: 'field-hint text-muted', text: '“' + report.details + '”' }));
+      body.appendChild(util.el('p', { class: 'field-hint text-muted', text: '“' + util.isolate(report.details) + '”' }));
     }
     const button = util.el('button', {
       class: 'btn btn-sm btn-ghost',
@@ -1078,9 +1095,12 @@
    * @returns {Promise<void>}
    */
   async function onRetractReport(report, name, button) {
+    // The name is set apart, as the row's detail is (see reportRow): with
+    // nothing around it, "Retract your report about נועה ל.?" drew the name's
+    // period first, at its right, at both sizes.
     const ok = typeof ui.confirm === 'function'
       ? await ui.confirm(
-        'Retract your report about ' + name + '? The project owner will no longer see it.',
+        'Retract your report about ' + util.isolate(name) + '? The project owner will no longer see it.',
         { title: 'Retract this report?', confirmLabel: 'Retract it', variant: 'danger' }
       )
       : true;

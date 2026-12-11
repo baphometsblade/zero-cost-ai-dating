@@ -1089,13 +1089,50 @@
   function renderHero() {
     // The photo sits right beside the name, so it stays decorative (alt="").
     setImage(refs.heroPhoto, state.photos[0] || '');
-    refs.heroName.textContent = state.displayName.trim() || 'Your profile';
+    // The name as the store will keep it, without the controls that set a
+    // direction and with a space for each character that ends a paragraph or
+    // separates segments of a line (ZC.util.withoutDirectionControls), and
+    // not as the box holds it. Its direction is on an inline <span> (see
+    // profile.html), and an inline isolate ends at the first U+2069 in its
+    // text and at a paragraph's end, so what came after took the <p>'s
+    // left-to-right: typed, "נועה" then U+2069 and " ל." read ". ל נועה" from
+    // the right, U+2069 then "נועה ל." read ". נועה ל", and "נועה" then
+    // U+2029 and " ל." read ". ל נועה", at 390x844 and at 1280x800. U+000B
+    // and U+001F, which separate segments of a line, each took the <p>'s
+    // left-to-right where it stood, and split the name in two there: "נועה"
+    // then either and " ל." read "ל . נועה". A tab, the third of them, is
+    // drawn here as a space, and moved nothing. With dir="auto" on the <p>,
+    // these five read as written. "נועה" then U+2066 and " ל." read
+    // "נועה . ל" either way, as did "Maya" then U+2067 and " O." from the
+    // left, "Maya . O". Each still read so after Save, which leaves the box
+    // as typed, until a reload drew the name the store kept; the U+000B and
+    // the U+001F after a reload too, while the store kept them. Without the
+    // controls, and with a space for each separator, each reads as written.
+    refs.heroName.textContent = util.withoutDirectionControls(state.displayName).trim() || 'Your profile';
 
+    // The pronouns and the place are set apart in this line of ours
+    // (ZC.util.isolate). With nothing around it, "תל אביב, Israel" read
+    // "Israel , תל אביב" from the right, and Hebrew pronouns before it,
+    // "היא/שלה", ran into it: the two were drawn in each other's place, at
+    // 390x844 and at 1280x800. Set apart, the place leaves the pronouns as
+    // written. Pronouns written right to left first and then in English,
+    // "היא / she", read "she / היא" from the right with nothing around them,
+    // at both sizes, as on the deck's card (see buildCard in dashboard.js).
+    //
+    // Each goes in as the store will keep it, as the name does, and only
+    // when that is not empty. Tested as the box holds them, pronouns typed as
+    // U+2069 alone, or U+2066 and U+2069, left an empty quote between two
+    // dots, "31 years old ·  · Portland, OR", and U+001F alone a quote
+    // holding a space, typed and after Save, until a reload drew what the
+    // store kept, at 390x844 and at 1280x800. A place typed so left the same
+    // at the end of the line.
     const bits = [];
     const age = util.ageFromBirthdate(state.birthdate);
     if (age !== null) bits.push(age + ' years old');
-    if (state.pronouns.trim()) bits.push(state.pronouns.trim());
-    if (state.coords && state.locationLabel.trim()) bits.push(state.locationLabel.trim());
+    const pronouns = util.withoutDirectionControls(state.pronouns).trim();
+    if (pronouns) bits.push(util.isolate(pronouns));
+    const place = util.withoutDirectionControls(state.locationLabel).trim();
+    if (state.coords && place) bits.push(util.isolate(place));
     refs.heroMeta.textContent = bits.length ? bits.join(' · ') : 'Nothing filled in yet';
     renderPlanBadge();
   }
@@ -1131,18 +1168,42 @@
    */
   function renderPreview() {
     setImage(refs.previewPhoto, state.photos[0] || '');
-    refs.previewName.textContent = state.displayName.trim() || 'Your name';
+    // The name as the store will keep it, as in the header (see renderHero).
+    // Its <span> here is a flex item of .swipe-name, and so a block of its
+    // own, where a U+2069 or a U+2029 in the name moved nothing. A control
+    // that opens a direction of its own still ran to the end of the name:
+    // typed, "נועה" then U+2066 and " ל." read "נועה . ל" from the right,
+    // and "Maya" then U+2067 and " O." read "Maya . O" from the left, at
+    // 390x844 and at 1280x800, while the name the store kept read as written
+    // after a reload.
+    refs.previewName.textContent = util.withoutDirectionControls(state.displayName).trim() || 'Your name';
 
     const age = util.ageFromBirthdate(state.birthdate);
     refs.previewAge.textContent = state.showAge && age !== null ? String(age) : '';
 
     // Meta pills: pronouns, gender, place, plus honest notes about what you
-    // have chosen to hide.
+    // have chosen to hide. The place is set apart from the pin in front of
+    // it, as in the header (see renderHero): "📍 תל אביב, Israel" read the
+    // place "Israel , תל אביב" from the right, at both sizes. The pronouns'
+    // pill holds nothing but what you wrote, so it is drawn in its own
+    // direction, as on the deck's card: "היא / she" read "she / היא" from
+    // the right there, at both sizes. It holds them as the store will keep
+    // them, as the name is: "היא" then U+2066 and " / she" read "היא she /"
+    // from the right, and "she" then U+2067 and " / היא" read "she היא /"
+    // from the left, at both sizes. Pronouns that are nothing but controls
+    // are stored empty, and get no pill. Nor does a place that is nothing but
+    // controls: typed as U+2069 alone, it drew "📍" and an empty quote, and as
+    // U+001F alone "📍" and a quote holding a space, typed and after Save,
+    // until a reload, at both sizes.
     clearNode(refs.previewMeta);
+    const pronouns = util.withoutDirectionControls(state.pronouns).trim();
+    if (pronouns) {
+      refs.previewMeta.appendChild(el('span', { class: 'pill', text: pronouns, attrs: { dir: 'auto' } }));
+    }
     const pills = [];
-    if (state.pronouns.trim()) pills.push(state.pronouns.trim());
     pills.push(GENDERS[state.gender] || GENDERS.other);
-    if (state.coords && state.locationLabel.trim()) pills.push('📍 ' + state.locationLabel.trim());
+    const place = util.withoutDirectionControls(state.locationLabel).trim();
+    if (state.coords && place) pills.push('📍 ' + util.isolate(place));
     if (!state.showAge) pills.push('Age hidden');
     if (!state.showDistance) pills.push('Distance hidden');
     pills.forEach(function (text) {

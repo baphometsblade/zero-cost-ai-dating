@@ -135,7 +135,17 @@
     return (doc && doc.profile && typeof doc.profile === 'object') ? doc.profile : {};
   }
 
-  /** Display name, never empty. */
+  /**
+   * Display name, never empty. A line of ours that is drawn and quotes it
+   * sets it apart (ZC.util.isolate), as the lines on the matches page do; the
+   * deck's live region (announce) is not drawn, and quotes it as it is. With
+   * nothing around it, "נועה ל." had its period drawn first, at its right,
+   * where its reader starts, in the toasts that say a rewind put the card
+   * back, that a rewind was refused, that a rewind went through while the
+   * rest of the update did not and that a decision on record stands, in the
+   * one that says a second match is waiting, and in the match burst's "You
+   * and … both said yes", at 390x844 and at 1280x800.
+   */
   function nameOf(doc) {
     const name = doc && typeof doc.displayName === 'string' ? doc.displayName.trim() : '';
     return name || 'Someone';
@@ -272,13 +282,22 @@
       age === null ? null : el('span', { class: 'swipe-age', text: String(age) })
     ]));
 
+    // The location label and the pronouns are what they wrote, and the pill
+    // of each holds nothing else, so they are drawn in their own direction as
+    // well. With the page's left-to-right, "תל אביב, Israel" read "Israel ,
+    // תל אביב" from the right, where its reader starts, and pronouns written
+    // right to left first, "היא / she", read "she / היא", at 390x844 and at
+    // 1280x800. Pronouns in one script, "היא/שלה", read as written either
+    // way: it takes both directions in them to show it.
     const meta = el('div', { class: 'swipe-meta' });
     const where = distanceText(result);
     if (where) meta.appendChild(el('span', { class: 'pill', text: '📍 ' + where }));
-    if (p.location && p.location.label) meta.appendChild(el('span', { class: 'pill', text: String(p.location.label) }));
+    if (p.location && p.location.label) {
+      meta.appendChild(el('span', { class: 'pill', text: String(p.location.label), attrs: { dir: 'auto' } }));
+    }
     const active = activeText(doc);
     if (active) meta.appendChild(el('span', { class: 'pill', text: '⚡ ' + active }));
-    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns) }));
+    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
     if (meta.childNodes.length) info.appendChild(meta);
 
     if (typeof p.bio === 'string' && p.bio.trim()) {
@@ -1270,7 +1289,7 @@
       // tell them apart (swipeOk allows no field that would). "Passed on" was
       // false of somebody who had liked, matched and then ended it.
       const did = earlier === 'pass' ? 'said no to' : ACTION_VERB[earlier].toLowerCase();
-      const said = 'You had already ' + did + ' ' + nameOf(entry.result.profile) +
+      const said = 'You had already ' + did + ' ' + ZC.util.isolate(nameOf(entry.result.profile)) +
         ' — that decision stands' + (entry.field ? ', and this one was not counted.' : '.');
       entry.action = earlier;
       const at = state.history.indexOf(entry);
@@ -1445,7 +1464,7 @@
       // not counted, because none was spent.
       if (!outcome || outcome.ok === false) {
         entry.matched = true;
-        toast(nameOf(entry.result.profile) + ' liked you back — rewind cannot undo a match.', 'warn');
+        toast(ZC.util.isolate(nameOf(entry.result.profile)) + ' liked you back — rewind cannot undo a match.', 'warn');
         announce('Rewind refused: that swipe has become a match.');
         if (ZC.app && typeof ZC.app.refreshBadges === 'function') ZC.app.refreshBadges(true);
         return;
@@ -1455,7 +1474,7 @@
       state.queue.unshift(entry.result);
       renderStack();
       announce('Rewound. ' + nameOf(entry.result.profile) + ' is back on top of your deck.');
-      toast(nameOf(entry.result.profile) + ' is back.', 'success');
+      toast(ZC.util.isolate(nameOf(entry.result.profile)) + ' is back.', 'success');
 
       // The counter is the cheap half: a rewind that goes uncounted costs
       // nobody anything, so its failure is reported and nothing is rolled back.
@@ -1473,7 +1492,7 @@
         // whatever else went wrong, and the message must not deny it.
         renderStack();
         toast('The rewind went through, but the rest of the update did not. ' +
-          nameOf(entry.result.profile) + ' is back on top.', 'warn');
+          ZC.util.isolate(nameOf(entry.result.profile)) + ' is back on top.', 'warn');
       } else {
         toast('Could not rewind that swipe. Nothing has changed.', 'error');
       }
@@ -1684,7 +1703,7 @@
     // A second match while the first overlay is still up, or still waiting to
     // go up: say it rather than stacking two dialogs on top of each other.
     if (state.burst || heldBurst) {
-      toast('It is also a match with ' + nameOf(other) + '. Both are waiting in Matches.', 'success');
+      toast('It is also a match with ' + ZC.util.isolate(nameOf(other)) + '. Both are waiting in Matches.', 'success');
       return;
     }
     // Opened over one of this page's dialogs, the overlay covered the dialog
@@ -1699,9 +1718,18 @@
     const titleId = 'zc-match-' + ZC.util.uid();
     const opener = document.activeElement;
 
+    // An opener that quotes the place they wrote sets it apart, as the name
+    // is set apart (see nameOf): in "What’s the best thing about תל אביב,
+    // Israel?" the place read "Israel , תל אביב" from the right at 1280x800,
+    // and ", תל אביב Israel" at 390x844, where the line broke inside it. The
+    // marks go into the box with the opener, so the message it becomes draws
+    // the place the same way. The marks are text in the box: a Backspace past
+    // the "?" removes the closing one, which shows nothing, and what is typed
+    // after it goes inside the place's isolate, where a "!" typed there was
+    // drawn in front of the place, at its left, at 1280x800.
     let lines = [];
     try {
-      lines = ZC.matching.icebreakers(state.me, other, { count: 3 }) || [];
+      lines = ZC.matching.icebreakers(state.me, other, { count: 3, quote: ZC.util.isolate }) || [];
     } catch (err) {
       console.warn('[zc] Icebreakers unavailable:', err);
     }
@@ -1715,7 +1743,7 @@
       ]),
       el('div', { class: 'match-copy' }, [
         el('h2', { text: 'It\'s a match!', attrs: { id: titleId } }),
-        el('p', { text: 'You and ' + otherName + ' both said yes. Here are openers built from what the two of you actually have in common.' })
+        el('p', { text: 'You and ' + ZC.util.isolate(otherName) + ' both said yes. Here are openers built from what the two of you actually have in common.' })
       ]),
       lines.length ? el('ul', { class: 'icebreakers' }, lines.map(function (line) {
         return el('li', {}, [
