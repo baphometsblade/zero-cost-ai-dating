@@ -3283,7 +3283,9 @@
           //
           // Settings deletes an account's data and then its sign-in, and
           // Firebase answers that the account is live until the second, which
-          // waits on a password prompt when the session is old. A save from
+          // follows at once, and waits on a second password prompt only when
+          // the purge outlasted Firebase's recent-login window (Settings asks
+          // for the password before the purge). A save from
           // another device still signed in to the account, landing in between,
           // finds users/{uid} gone, is told the account is live, and builds
           // both documents again, which nobody can delete once the sign-in has
@@ -4399,9 +4401,10 @@
       // neither, so a save lands before it, and the batch deletes what the
       // save wrote, or after it, and finds users/{uid} gone. Firebase
       // answers that the account is live until Settings deletes the sign-in,
-      // which it does next, after a password prompt when the session is old, so
-      // a save in that gap builds both documents again, which nothing can
-      // delete once the sign-in has gone, and updateUser builds them
+      // which it does next, at once, or after a second password prompt when
+      // the purge outlasted Firebase's recent-login window, so a save in
+      // that gap builds both documents again, which nothing can delete once
+      // the sign-in has gone, and updateUser builds them
       // incomplete, whatever the save sent and on every attempt, which no deck
       // deals; a save that finishes a profile, landing in the same gap after
       // one of those, still finishes it, and decks deal that (see there). Run

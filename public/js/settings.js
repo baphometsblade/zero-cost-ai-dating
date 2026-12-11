@@ -1404,10 +1404,12 @@
       // popup is still asked for inside the click. A popup closed unanswered
       // keeps the page held until the SDK reports it closed, which the SDK
       // the pages load (10.12.2) does 8 to 10 s after the window closes, as
-      // read in its source (the emulator has no popup to close): it looks
-      // at the window every 2 s, then waits 8 s for an answer still on its
-      // way. Its links and Sign out answer nothing meanwhile, and the
-      // button reads "Confirming…".
+      // read in its source: it looks at the window every 2 s, then waits 8 s
+      // for an answer still on its way. Not measured: against the emulator
+      // too, the SDK loads Google's api.js from apis.google.com, for the
+      // channel the answer comes back on, before it opens the popup, and no
+      // spec stands in for that. Its links and Sign out answer nothing
+      // meanwhile, and the button reads "Confirming…".
       holdThePage(true);
       try {
         await account.reauthenticateWithPopup(new firebase.auth.GoogleAuthProvider());
@@ -1712,10 +1714,12 @@
         ? await ZC.auth.leaveIfGone(uid, refused === 'auth/user-disabled' ? 'deletion-disabled' : 'deletion-gone')
         : '';
       if (asked === 'gone') return;
-      // Nor is a refusal said on a page the app has begun to leave: for the
-      // sign-in page, when another tab signed out while Firebase was asked,
-      // or for the landing page, when this page's own Sign out was pressed
-      // meanwhile (`zc:leaving`, see wire). Measured against the emulators at
+      // Nor is a refusal said on a page the app has begun to leave
+      // (`zc:leaving`, see wire): for the sign-in page, when another tab
+      // signed out while Firebase was asked, or for the landing page, once
+      // this page's own Sign out, pressed meanwhile, has gone through. An
+      // answer that comes while that Sign out is still out, 3 to 14 ms
+      // measured, is still said. Measured against the emulators at
       // 390x844, with a Google account's popup refused auth/user-mismatch and
       // accounts:lookup held at the network until let through: with a
       // sign-out made in another tab, "That is not the account signed in
@@ -1810,7 +1814,7 @@
         // exactly where the first stopped.
         setFieldError(dom.deleteField, dom.deleteError,
           'Deletion did not finish, and it is not all-or-nothing — some of your data may already be gone. ' +
-          'Your sign-in is untouched, so run “Delete account” again to remove the rest.', dom.deleteInput);
+          'Your sign-in is untouched, so press “Delete my account” again to remove the rest.', dom.deleteInput);
         toast('Deletion did not finish. Run it again to remove the rest.', 'error', 8000);
       }
     }

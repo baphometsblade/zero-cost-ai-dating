@@ -929,6 +929,17 @@ These are real, and worth knowing before you show this to anyone:
   another tab, or another account signed in in another tab. The edit belonged to the account
   that left and could no longer be saved as it, so the page goes without asking and the edit
   is lost.
+- **Deleting an account is not all-or-nothing, and a page left while it runs stops it
+  part-way.** In firebase mode Settings asks who you are first, then deletes the account's
+  documents and its sign-in in a walk of round trips that no transaction can cover from a
+  browser on the free tier. From your answer until the deletion has finished the page is held:
+  its links and Sign out answer nothing, and a reload, Back or closing the tab asks first. A
+  page that is left all the same runs only until the next one comes up. Measured against the
+  emulators: a reload 150 ms after Continue, answered Leave, was back on Settings 1,481 ms
+  after Continue at 390x844 (1,503 ms at 1280x800) with part of the account deleted, its
+  sign-in still working and nothing said. iOS Safari does not show that question at all, so
+  there a reload or Back during the deletion stops it without asking. Pressing "Delete my
+  account" again finishes it: deleting a document that has already gone succeeds.
 - **Discovery scans candidate pages and ranks them in the browser.** `listCandidates` walks
   the public `discovery` collection with a cursor (newest-active first, with cheap mutual
   gender/age pre-filters and the engine's own distance filter) until the deck is full or a

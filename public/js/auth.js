@@ -583,13 +583,14 @@
       // it (10.12.2) against the Auth emulator: after a reload refused
       // auth/user-token-expired for an account deleted elsewhere, or
       // auth/user-disabled for one disabled there, currentUser was still set
-      // right after and 300 ms later, and onAuthStateChanged reported
-      // nothing. Its source has that sign-out, for those two codes and only
-      // while that account is still the one signed in, but it returns the
-      // reload's promise from inside its try without awaiting it, so the
-      // rejection never reaches its catch. So the session is signed out
-      // here, on the same condition: the Auth instance is shared, and another
-      // tab may have signed somebody else in while the reload was out.
+      // right after and 300 ms later, and onAuthStateChanged reported no
+      // change, only the account it started with. Its source has that
+      // sign-out, for those two codes and only while that account is still
+      // the one signed in, but it returns the reload's promise from inside
+      // its try without awaiting it, so the rejection never reaches its
+      // catch. So the session is signed out here, on the same condition: the
+      // Auth instance is shared, and another tab may have signed somebody
+      // else in while the reload was out.
       if (auth.currentUser && auth.currentUser.uid === uid) {
         try { await auth.signOut(); } catch (signOutErr) { /* the session is ending either way */ }
       }
