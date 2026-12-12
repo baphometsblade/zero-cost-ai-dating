@@ -669,7 +669,12 @@ asserted and the other remembered.
   still has both likes under it. A consequence: once the ender pauses, the other person can
   no longer read their face, so Settings names a report the other person filed about them
   "an account you can no longer see", as it names any account it cannot read.
-- `getUsage` auto-resets when `usage.date` is not today, so daily limits need no scheduler.
+- `getUsage` auto-resets when `usage.date` is before today, so daily limits need no scheduler.
+  A record dated up to a day after the device's own day is another device's later day on the
+  same account (a laptop on UTC while a phone in New York is still on the evening before), and
+  the device behind spends against it as it stands, reads and bumps alike, rather than zeroing
+  it (`USAGE_DAYS_AHEAD`, `usageCurrent`). Further ahead than that, or not a calendar day, the
+  record resets as it did.
 - `canSpend(uid, field)` returns `{ allowed, remaining, limit, plan }` by reading the plan
   limits out of `ZC.config`, and is called *before* every spend. `canSpendAll(uid)` returns
   one of those per counter from a **single** read of `users/{uid}`, which is what the deck

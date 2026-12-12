@@ -504,7 +504,9 @@
    * further ahead is not another time zone's day but a clock that ran days
    * fast, and spending against it would hold every device of the account to
    * it until real time caught up, so it rolls over as before; so does one
-   * dated before today, or not a calendar day at all.
+   * dated before today, or not a calendar day at all. Nothing on the server
+   * stops a fast clock writing one: firestore.rules holds the date to its
+   * shape, and the note above usageOk there says why.
    */
   const USAGE_DAYS_AHEAD = 1;
 
