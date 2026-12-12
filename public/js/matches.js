@@ -149,15 +149,26 @@
     return (doc && doc.profile && typeof doc.profile === 'object') ? doc.profile : {};
   }
 
-  /** Display name, never empty. */
+  /**
+   * Display name, never one that shows nothing. A name of nothing but the
+   * marks the store keeps, or of other characters drawn as nothing, is
+   * "Someone", as an empty one is (ZC.util.visibleText): written past the
+   * store as two U+200F, the conversation's header read ", 33", at 390x844
+   * and at 1280x800, and so did two U+200B or two U+3164.
+   */
   function nameOf(doc) {
     const name = doc && typeof doc.displayName === 'string' ? doc.displayName.trim() : '';
-    return name || 'Someone';
+    return ZC.util.visibleText(name) ? name : 'Someone';
   }
 
-  /** First word of a name, trimmed to fit the new-matches strip. */
+  /**
+   * First word of a name, trimmed to fit the new-matches strip: the first
+   * that shows something (ZC.util.visibleText). For a name of two U+200F, a
+   * space and "Kai", the strip showed the two marks, which draw nothing, at
+   * 390x844 and at 1280x800.
+   */
   function shortNameOf(doc) {
-    const first = nameOf(doc).split(/\s+/)[0] || 'Someone';
+    const first = nameOf(doc).split(/\s+/).filter(function (word) { return ZC.util.visibleText(word); })[0] || 'Someone';
     return first.length > NEW_MATCH_NAME_MAX ? first.slice(0, NEW_MATCH_NAME_MAX - 1) + '…' : first;
   }
 
@@ -705,7 +716,11 @@
         // deckStanding and onAccountDoc), so a draw the page makes by itself,
         // after an unmatch or a block here or for a list that came after a
         // failure or after the page was put away, reads the account again
-        // first: one more read of users/{uid} each, on Premium alone. A
+        // first: one more read of users/{uid} each, on Premium alone.
+        // Counted against the emulators (10-firebase), the draw after "Try
+        // again" read users/{uid} twice on Premium, this re-read and then
+        // getLikesReceived's own read for its block list (data-store.js
+        // pendingOf), each answered by the server, and once on Free. A
         // discovery or profile save tells no other tab, and another device
         // can tell no tab at all. In demo mode, with the age range narrowed
         // to 18 in Settings in another tab and Sam then unmatched here, the
@@ -716,6 +731,40 @@
         // it (see firstViews), and a plan switch's with the copy that brought
         // it. A copy with another plan has the panel drawn again for that plan
         // (onAccountDoc), and this draw goes no further.
+        //
+        // A re-read that fails tells the person nothing. refresh() keeps the
+        // copy the page had and warns in the console, and the panel is drawn
+        // with that copy, as every draw was before the page read again.
+        // Against the emulators, with the SDK's network off for "Try again",
+        // getLikesReceived's own read of users/{uid}, which comes straight
+        // after this one (for its block list, data-store.js pendingOf),
+        // failed as the re-read did, and the panel was left out, as any panel
+        // that cannot load is (below). Only a re-read refused on its own
+        // draws with the page's copy: with ZC.store.getUser refusing it once
+        // and the range narrowed to 18 on another device, the panel sent all
+        // three likers to Discover where a reload sent them to Settings, with
+        // that warning and nothing else. A notice would be the page's only
+        // one for a read that fails behind it: the panel's own reads leave it
+        // out with a warning, and the nav's counts warn once (app.js
+        // warnOnce). Nor is the panel left out for it, as the rule for a read
+        // the panel cannot make would have it: refresh() answers a failure
+        // with the copy it kept, as it answers every caller, and the deck's
+        // "Check again" ranks with that copy the same way (dashboard.js
+        // load). A liker sent to Discover whom the deck will not show is what
+        // every draw risked before the page read again, and the next draw the
+        // page makes by itself reads again.
+        //
+        // Nor is a change saved elsewhere after the re-read has answered, and
+        // before getLikesReceived's own reads have, taken up by this draw:
+        // that read of users/{uid} is used for its block list alone. Round
+        // 30's review saved the range on the other device inside that window,
+        // with getLikesReceived held 3 s, and the panel was drawn with the
+        // re-read's copy, Discover 3 where a reload showed Settings 3. It is
+        // the window any read has, and the next draw the page makes by itself
+        // reads again; sorting with that second read would take
+        // getLikesReceived handing back the account it read, to close the gap
+        // between the two reads: two round trips, its query of the likers
+        // (data-store.js likeSenders) and then that read.
         if (reread && typeof ZC.auth.refresh === 'function') {
           await ZC.auth.refresh();
           if (asked !== likesAsked) return;
@@ -732,7 +781,13 @@
     } catch (err) {
       if (asked !== likesAsked) return;
       // A panel that cannot load simply does not appear; it is never the point
-      // of the page.
+      // of the page. Nor does it come back by itself once its reads would go
+      // through again: round 30's review left one out with the SDK offline,
+      // and it was still out 4 s after the network came back, and after the
+      // rules were put back following a refusal. The next draw the page makes
+      // (an unmatch or a block here, "Try again", a plan switch) or a reload
+      // brings it back. Nothing tells the page that a read would go through
+      // now, and the panel is not worth a retry of its own.
       console.warn('[zc] Who-liked-you could not load:', err);
       show(dom.likesCard, false);
     }
@@ -912,10 +967,15 @@
    */
   function buildNoMessages(match) {
     const name = nameOf(match.other);
+    // An opener quoting the place they wrote sets it apart, as the match
+    // burst's do (see showMatchBurst in dashboard.js): with nothing around
+    // it, "תל אביב, Israel" read "Israel , תל אביב" from the right here too
+    // at 1280x800, and "תל Israel , אביב" at 390x844, where the line broke
+    // inside it.
     let lines = [];
     try {
       lines = ZC.matching && typeof ZC.matching.icebreakers === 'function'
-        ? (ZC.matching.icebreakers(state.me, match.other, { count: 3 }) || [])
+        ? (ZC.matching.icebreakers(state.me, match.other, { count: 3, quote: ZC.util.isolate }) || [])
         : [];
     } catch (err) {
       console.warn('[zc] Icebreakers unavailable:', err);
@@ -1835,9 +1895,19 @@
       ])
     ]);
 
+    // The pills of the location label and the pronouns hold nothing but what
+    // they wrote, so each is drawn in its own direction too, as on the deck's
+    // card (see buildCard in dashboard.js): with the page's left-to-right,
+    // "תל אביב, Israel" read "Israel , תל אביב" from the right, and "היא /
+    // she" read "she / היא", at 390x844 and at 1280x800. Each gets a pill only
+    // when it shows something (ZC.util.visibleText): stored as U+001F alone,
+    // which the store reads as a space, each drew a pill 25px wide holding the
+    // space, at both sizes, and so did U+200F alone, which the store keeps.
     const meta = el('div', { class: 'swipe-meta' });
-    if (p.location && p.location.label) meta.appendChild(el('span', { class: 'pill', text: String(p.location.label) }));
-    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns) }));
+    if (p.location && ZC.util.visibleText(p.location.label)) {
+      meta.appendChild(el('span', { class: 'pill', text: String(p.location.label), attrs: { dir: 'auto' } }));
+    }
+    if (ZC.util.visibleText(p.pronouns)) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
     const active = activeText(other);
     if (active) meta.appendChild(el('span', { class: 'pill', text: '⚡ ' + active }));
     if (meta.childNodes.length) info.appendChild(meta);
@@ -1881,7 +1951,15 @@
   }
 
   /**
-   * Show their full card in a dialog.
+   * Show their full card in a dialog. It takes only a fresh Enter (see
+   * ZC.ui.modal), as the menu that opens it does (see openMenu): it opens
+   * during the press of an Enter on the menu's "View profile", where the
+   * menu puts the focus, with the focus on its own Close, so the first repeat
+   * of that Enter held a moment too long pressed Close. Measured in demo mode
+   * on the matches page, at 390x844 and at 1280x800, with an offer to block
+   * waiting behind the menu: the repeat 500 ms after the press clicked Close
+   * (a click counted 0), the card shut before anybody had read it, and the
+   * offer opened in its place and took the repeats after that.
    * @param {Object} match the open MatchView
    * @returns {Promise<void>}
    */
@@ -1890,7 +1968,8 @@
     await ZC.ui.modal({
       title: ZC.util.isolate(nameOf(match.other)),
       body: buildProfileCard(match),
-      actions: [{ id: 'close', label: 'Close', variant: 'primary' }]
+      actions: [{ id: 'close', label: 'Close', variant: 'primary' }],
+      freshEnter: true
     });
   }
 
@@ -2158,7 +2237,15 @@
 
   /**
    * The ⋯ menu. It is a dialog rather than a dropdown so it inherits the
-   * shared focus trap, Escape handling and mobile sizing for free.
+   * shared focus trap, Escape handling and mobile sizing for free. It takes
+   * only a fresh Enter (see ZC.ui.modal): it opens during the press of an
+   * Enter on ⋯ with the focus on its "View profile", so the repeats of that
+   * Enter held a moment too long went on through the card it opens, and
+   * back to ⋯ once the card had shut (see viewProfile). Measured in round
+   * 29, with the focus handed back to ⋯ by an offer that an Enter held on
+   * it turned down: the 60 repeats after that press pressed ⋯, View profile
+   * and the card's Close in turn, 20 times over. The repeats now stop at
+   * the menu, as they stop at the card.
    * @returns {Promise<void>}
    */
   async function openMenu() {
@@ -2175,7 +2262,8 @@
         { id: 'block', label: 'Block and unmatch', variant: 'danger' },
         { id: 'unmatch', label: 'Unmatch', variant: 'danger' },
         { id: 'profile', label: 'View profile', variant: 'primary' }
-      ]
+      ],
+      freshEnter: true
     });
 
     if (choice === 'profile') await viewProfile(match);
@@ -2455,7 +2543,16 @@
     // deadline keeps short: past it the page says the list failed, and the
     // first draw reads the account again. The deadline stops here, and the
     // back-forward cache may hand the page back much later, so that draw
-    // reads it again too (see firstViews).
+    // reads it again too (see firstViews). A page put away after its first
+    // delivery comes back with the panel it had: the list's later
+    // deliveries draw no panel (onViews), so a change saved elsewhere while
+    // it was away is taken up by the next draw the page makes by itself (an
+    // unmatch or a block here, "Try again", a plan switch), as round 29 left
+    // it. Measured by round 30's review with the cache on and the range
+    // narrowed elsewhere while the page was away: Discover 3 where a load
+    // showed Settings 3, at 390x844 and at 1280x800. Reading the account
+    // again on every return would cost a read of users/{uid} each Back, on
+    // Premium, for a sort that only a change saved elsewhere makes wrong.
     if (!state.gotFirst) state.putAway = true;
     stopListening();
     stopStampTicker();

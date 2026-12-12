@@ -172,6 +172,29 @@
 
   const GENERIC_ERROR = 'Something went wrong. Please try again.';
 
+  /* What the sign-in page says, once, in its status line, of why the page
+     that sent the person there found the account gone, by the word that page
+     put in ?ended= (leaveIfGone). A page whose session has ended is on its
+     way to the sign-in page, and a sentence it writes as it goes is on screen
+     only until that page comes up: 13 to 19 ms, measured, for the two below
+     when Settings wrote them itself (see leaveIfGone). Words travel in the
+     address, not sentences, so a link can bring up only one of these. */
+  const ENDED_TEXT = {
+    'deletion-disabled': 'This account has been disabled, so nothing was deleted.',
+    'deletion-gone': 'This account no longer exists.'
+  };
+
+  /**
+   * The sentence for an ?ended= word, or '' for any other value: a word not
+   * listed, or one every object answers for itself, such as "constructor".
+   * @param {*} word the ?ended= value
+   * @returns {string}
+   */
+  function endedText(word) {
+    const key = String(word || '');
+    return Object.prototype.hasOwnProperty.call(ENDED_TEXT, key) ? ENDED_TEXT[key] : '';
+  }
+
   /**
    * Turn any thrown value into a sentence a person can act on.
    * @param {*} err an Error, a Firebase error or a string
@@ -292,6 +315,21 @@
     return String(email === null || email === undefined ? '' : email).trim().toLowerCase();
   }
 
+  /**
+   * How long a display name is where NAME_MIN counts it: what of it can be
+   * seen (ZC.util.visibleText), as Settings and the profile editor count it.
+   * Counted as typed, a name of U+2069 and U+202E made an account in the
+   * sign-up form, at 390x844 and at 1280x800, and was stored empty, as the
+   * store keeps a name without its direction controls; two U+200F made one
+   * with a name drawn as nothing. NAME_MAX counts what is typed, as the
+   * box's maxlength does.
+   * @param {string} name the name, trimmed
+   * @returns {number}
+   */
+  function shownLength(name) {
+    return (typeof util.visibleText === 'function' ? util.visibleText(name) : String(name || '').trim()).length;
+  }
+
   /* ------------------------------------------------------------------------
      5. Shared state
      ------------------------------------------------------------------------ */
@@ -348,9 +386,14 @@
      going next. The mark lasts until the sign-out or deletion that set it
      fails, or until the back-forward cache hands the page back, if it ever
      does (see the `pageshow` listener in section 11): by then that code has
-     gone where it was going. */
+     gone where it was going.
+
+     The guard also waits while leaveIfGone asks Firebase about the account,
+     and that wait is kept apart from the mark, so that a sign-out this page
+     makes meanwhile keeps its own (see leaveIfGone). */
   let guardedUid = null;
   let endingHere = false;
+  let askingHere = false;
 
   /* A guest page (the sign-in page), and where it sends a visitor who is
      signed in. requireGuest decides that once, as the page loads. Somebody
@@ -399,7 +442,7 @@
       leaveTo(target);
       return;
     }
-    if (!guardedUid || endingHere) return;
+    if (!guardedUid || endingHere || askingHere) return;
     const uid = nextUid !== undefined ? nextUid : (api.current ? api.current.uid : null);
     if (uid === guardedUid) return;
     guardedUid = null;
@@ -507,8 +550,9 @@
   /* What Firebase answers a reload of the signed-in user with when the account
      itself is gone: deleted, or disabled, from another device. Measured with
      the SDK the pages load (10.12.2) against the Auth emulator, a reload of
-     an account deleted elsewhere rejects with auth/user-token-expired, and the
-     SDK then signs the session out itself. */
+     an account deleted elsewhere rejects with auth/user-token-expired, and of
+     one disabled there with auth/user-disabled, and either way the SDK leaves
+     the session as it was (see accountState). */
   const ACCOUNT_GONE = ['auth/user-token-expired', 'auth/user-not-found', 'auth/user-disabled'];
   const GONE = 'zc/account-gone';
 
@@ -550,16 +594,79 @@
       // reach. A deleted account's stale session is exactly what would be
       // written back on such a failure, so nothing is created on it.
       if (ACCOUNT_GONE.indexOf(err && err.code) === -1) return 'unknown';
-      // The SDK signs the session out itself for an expired token, but only
-      // while that account is still the one signed in, and not for every code.
-      // So sign out here too, and on the same condition: the Auth instance is
-      // shared, and another tab may have signed somebody else in while the
-      // reload was out.
+      // The SDK the pages load does not sign the session out. Measured with
+      // it (10.12.2) against the Auth emulator: after a reload refused
+      // auth/user-token-expired for an account deleted elsewhere, or
+      // auth/user-disabled for one disabled there, currentUser was still set
+      // right after and 300 ms later, and onAuthStateChanged reported no
+      // change, only the account it started with. Its source has that
+      // sign-out, for those two codes and only while that account is still
+      // the one signed in, but it returns the reload's promise from inside
+      // its try without awaiting it, so the rejection never reaches its
+      // catch. So the session is signed out here, on the same condition: the
+      // Auth instance is shared, and another tab may have signed somebody
+      // else in while the reload was out.
       if (auth.currentUser && auth.currentUser.uid === uid) {
         try { await auth.signOut(); } catch (signOutErr) { /* the session is ending either way */ }
       }
       return 'gone';
     }
+  }
+
+  /**
+   * Ask what Firebase says of the signed-in account `uid` (accountState), and
+   * when it has gone, take the page to the sign-in page, which says why by
+   * `word` (ENDED_TEXT), where the person can read it.
+   *
+   * A "gone" answer ends the session, and the session's end is what sends a
+   * guarded page to the sign-in page (followSessionChange), so a sentence the
+   * page wrote on hearing the answer was written on a page already leaving.
+   * Measured against the emulators at 390x844, with a deletion prompt in
+   * Settings answered with the right password for an account disabled while
+   * it was open: the page began to leave 284 ms after Continue, the sentence
+   * came 2 ms later, and it was on screen for 13 ms, one frame, before the
+   * page went; at 1280x800 for 19 ms, and for 18 ms with no frame drawn for an
+   * account deleted elsewhere. With the sign-in page's load 1,300 ms slower it
+   * stayed 1,310 ms: exactly as long as that page took to come up, and that
+   * page said nothing. So the guard is held back while Firebase is asked
+   * (`askingHere`), and the page leaves once it knows what the sign-in page
+   * is to say. An account that is still there, or that Firebase could not
+   * answer for, lets the guard go again, and a change made in another tab
+   * while it was held is followed then: nothing else looks at the session
+   * again.
+   *
+   * The hold is not the mark a sign-out made here sets. It used to be: the
+   * mark was set as the question went out and put back as it had been found
+   * once Firebase answered, which wiped out the mark of the page's own Sign
+   * out pressed meanwhile. Measured against the emulators at 390x844, with a
+   * Google account's popup refused auth/user-mismatch (another account
+   * chosen in it), accounts:lookup held at the network, the landing page's
+   * load 1,500 ms slower and Sign out pressed while the lookup was held, let
+   * through 400 ms later: Sign out began to leave at 2,643 ms, and at
+   * 3,044 ms the guard took the page's own sign-out for one made in another
+   * tab and left again, for the sign-in page instead of the landing page.
+   * A sign-out made here while Firebase is asked keeps its way out whatever
+   * the answer, an account found gone included: the code that made it
+   * already knows where it is going.
+   * @param {string} uid the signed-in account
+   * @param {string} word a key of ENDED_TEXT; any other leaves saying nothing
+   * @returns {Promise<'live'|'gone'|'unknown'>} what accountState answered
+   */
+  async function leaveIfGone(uid, word) {
+    askingHere = true;
+    let answer;
+    try {
+      answer = await accountState(uid);
+    } finally {
+      askingHere = false;
+    }
+    if (answer !== 'gone' || endingHere) {
+      followSessionChange();
+      return answer;
+    }
+    guardedUid = null;
+    leaveTo(withNext(endedText(word) ? 'auth.html?ended=' + encodeURIComponent(word) : 'auth.html'));
+    return answer;
   }
 
   /**
@@ -792,12 +899,24 @@
    * document and onboarding could not start. A name typed here never needs
    * this, because the forms stop at NAME_MAX. Cut in UTF-16 units, which is
    * how the forms count, at a character boundary rather than through one.
+   *
+   * Without the controls that set a direction, and with a space for each
+   * character that ends a paragraph or separates segments of a line, as the
+   * store keeps a name (normalizeUser in data-store.js). The Firebase record
+   * also keeps the name a sign-up typed, and loadOrCreateDoc puts this name
+   * into a stored name that is empty. A name that was nothing but those
+   * controls is stored empty, so taken as it was, it went in again on every
+   * page load: over four page loads, the three after the first each saved it
+   * (tests/auth.test.js).
    * @param {*} name firebase.User#displayName
    * @returns {string}
    */
   function providerName(name) {
     let out = '';
-    for (const ch of String(name || '').trim()) {
+    const plain = typeof util.withoutDirectionControls === 'function'
+      ? util.withoutDirectionControls(name || '')
+      : String(name || '');
+    for (const ch of plain.trim()) {
       if (out.length + ch.length > NAME_MAX) break;
       out += ch;
     }
@@ -1197,7 +1316,7 @@
 
       if (!EMAIL_RE.test(address)) return { ok: false, error: ERROR_TEXT['auth/invalid-email'] };
       if (secret.length < PASSWORD_MIN) return { ok: false, error: ERROR_TEXT['auth/weak-password'] };
-      if (name.length < NAME_MIN || name.length > NAME_MAX) {
+      if (shownLength(name) < NAME_MIN || name.length > NAME_MAX) {
         return { ok: false, error: 'Please use a display name between ' + NAME_MIN + ' and ' + NAME_MAX + ' characters.' };
       }
 
@@ -1438,6 +1557,20 @@
      */
     accountState: function (uid) {
       return accountState(uid);
+    },
+
+    /**
+     * accountState, and when the account has gone, the sign-in page, which
+     * says why by `word` once it is there, unless this page's own sign-out
+     * was made while Firebase was asked; see leaveIfGone. Settings asks it
+     * when a deletion prompt is refused in a way that can mean the account
+     * has gone, or been disabled.
+     * @param {string} uid the signed-in account
+     * @param {string} word what the sign-in page is to say (ENDED_TEXT)
+     * @returns {Promise<'live'|'gone'|'unknown'>}
+     */
+    leaveIfGone: function (uid, word) {
+      return leaveIfGone(uid, word);
     },
 
     /**
@@ -1888,7 +2021,7 @@
 
       if (view === 'signup') {
         const name = dom.nameInput.value.trim();
-        if (name.length < NAME_MIN || name.length > NAME_MAX) {
+        if (shownLength(name) < NAME_MIN || name.length > NAME_MAX) {
           setFieldError(dom.nameField, dom.nameInput, dom.nameError,
             'Use between ' + NAME_MIN + ' and ' + NAME_MAX + ' characters.');
           firstInvalid = firstInvalid || dom.nameInput;
@@ -1963,6 +2096,9 @@
         } else {
           params.delete('mode');
         }
+        // Said once, as the page is first drawn (see the first paint below),
+        // and not again on a reload or from a link copied off the address.
+        params.delete('ended');
         const query = params.toString();
         window.history.replaceState(null, '', window.location.pathname + (query ? '?' + query : ''));
       } catch (err) {
@@ -2093,7 +2229,7 @@
     });
     dom.nameInput.addEventListener('blur', function () {
       const value = dom.nameInput.value.trim();
-      if (view === 'signup' && value && value.length < NAME_MIN) {
+      if (view === 'signup' && value && shownLength(value) < NAME_MIN) {
         setFieldError(dom.nameField, dom.nameInput, dom.nameError, 'Use at least ' + NAME_MIN + ' characters.');
       }
     });
@@ -2244,11 +2380,22 @@
     }
     toggle(dom.configBlock, savedConfig);
 
+    // Why the page that sent the person here found the account gone, when it
+    // says (leaveIfGone). Read before the view is drawn, which takes the word
+    // out of the address (syncUrl), and said after, since drawing the view
+    // empties the status line. Firebase mode only: no page sends anyone here
+    // with one in demo mode. Said after the first paint, it moves the form
+    // down. Measured against the emulators, whose sessions also show the
+    // saved-config notice above after the first paint: the page's one layout
+    // shift, 0.189 without a sentence, was 0.227 and 0.241 with the two at
+    // 390x844, and 0.044 against 0.054 and 0.057 at 1280x800.
+    const ended = MODE === 'firebase' ? endedText(readQuery('ended')) : '';
     const requested = String(readQuery('mode') || '').toLowerCase();
     setView(requested === 'signup' || requested === 'register' ? 'signup' : 'signin', false);
     // auth-boot.js laid the sign-up form out before the first paint; the view
     // is this script's from here, and a stale mark would overrule the tabs.
     document.documentElement.removeAttribute('data-auth-view');
+    if (ended) showAlert(ended, 'warn');
 
     // Signed-in visitors have no business on this page.
     ZC.auth.requireGuest().catch(function (err) {

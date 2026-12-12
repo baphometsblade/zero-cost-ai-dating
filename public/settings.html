@@ -52,9 +52,13 @@
             <p class="field-hint" id="hint-email">Your sign-in address. Changing it is not supported yet.</p>
           </div>
 
+          <!-- The name is written in your own words, so its box carries
+               dir="auto" and takes the direction of what is typed in it, as
+               the profile editor's does (profile.html). It kept the page's
+               left-to-right while it held "נועה ל.", at 390x844 and at 1280x800. -->
           <div class="field" id="field-name">
             <label class="field-label" for="input-name">Display name</label>
-            <input class="input" type="text" id="input-name" name="displayName" maxlength="40" autocomplete="name" aria-describedby="hint-name error-name">
+            <input class="input" type="text" id="input-name" name="displayName" maxlength="40" autocomplete="name" dir="auto" aria-describedby="hint-name error-name">
             <p class="field-hint" id="hint-name">2–40 characters. This is the name on your cards and in your chats.</p>
             <p class="field-error" id="error-name"></p>
           </div>
@@ -271,7 +275,9 @@
             <strong>Delete my account</strong>
             <p class="field-hint">
               Removes your profile document, every swipe you have made and every match you are part
-              of, along with those conversations. This is permanent and there is no undo.
+              of, along with those conversations. This is permanent and there is no undo. With a
+              Firebase account it first asks for your password, or opens Google’s window, to confirm
+              it is you.
             </p>
             <div class="field" id="field-delete">
               <label class="field-label" for="delete-confirm">Type DELETE to confirm</label>

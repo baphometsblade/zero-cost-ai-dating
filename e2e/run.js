@@ -83,9 +83,14 @@ function createRecorder(sink, label) {
     check: function (name, ok, detail) {
       const passed = !!ok;
       sink.push({ label: label, name: name, ok: passed });
-      const suffix = detail === undefined || detail === null || detail === ''
+      // A passing line's detail is cut at 160 characters, so a run stays
+      // readable. A failing one is printed whole: cut, a failure in
+      // 10-firebase showed only what its pass would have shown, and the
+      // condition that failed was in the part cut off.
+      const shown = detail === undefined || detail === null || detail === ''
         ? ''
-        : '  [' + String(detail).replace(/\s+/g, ' ').slice(0, 160) + ']';
+        : String(detail).replace(/\s+/g, ' ');
+      const suffix = shown === '' ? '' : '  [' + (passed ? shown.slice(0, 160) : shown) + ']';
       process.stdout.write('  ' + (passed ? 'PASS' : 'FAIL') + '  ' + name + suffix + '\n');
       return passed;
     }

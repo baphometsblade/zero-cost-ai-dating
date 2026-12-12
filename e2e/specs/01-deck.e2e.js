@@ -230,6 +230,34 @@ module.exports = {
         lines.full = await h.drawnAsWritten(p, '#details-body [data-zc-lines="1"]', TWO_LINE_BIOS[i]);
         rtlRead.twoLines.push(lines);
       }
+      // A like on a card passed elsewhere is told "You had already said no
+      // to <name> — that decision stands", and the toast quoted the name with
+      // nothing around it: "נועה ל." had its period drawn first, at its
+      // right, where its reader starts, at 390x844 and at 1280x800. The pass
+      // is stored through the store, as in the check of a card decided
+      // somewhere else below, and the toast is read with the name in its
+      // place (harness.quotedAsWritten). Its reads have an error slot of their
+      // own.
+      try {
+        await p.reload({ waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+        await p.evaluate(function () {
+          const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+          return window.ZC.store.recordSwipe(window.ZC.auth.current.uid, card.dataset.uid, 'pass');
+        });
+        await p.keyboard.press('ArrowRight');
+        const told = await p.waitForFunction(function () {
+          return Array.prototype.some.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+            if (node.textContent.indexOf('had already') === -1) return false;
+            node.dataset.zcSaid = 'stands';
+            return true;
+          });
+        }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        rtlRead.stands = told ? await h.quotedAsWritten(p, '.toast-host .toast[data-zc-said="stands"]', RTL_NAME) : null;
+      } catch (err) {
+        // Its own check says so, and the others are left to their own reads.
+        rtlRead.standsError = String(err && err.message || err).split('\n')[0];
+      }
     } catch (err) {
       // The check below says so, rather than the spec stopping here.
       rtlRead.error = String(err && err.message || err).split('\n')[0];
@@ -260,6 +288,12 @@ module.exports = {
       readsAsTyped(rtlRead.ltrName) && readsAsTyped(rtlRead.ltrFullName) && rtlDeck.errors.length === 0,
       'read from the left: card ' + shown(rtlRead.ltrName) + ', in full ' + shown(rtlRead.ltrFullName) +
         (rtlRead.error ? '; ' + rtlRead.error : ''));
+    const stands = rtlRead.stands;
+    t.check('and the toast that says a decision on record stands draws a name written right to left in its own direction',
+      !rtlRead.error && !rtlRead.standsError && readsAsTyped(stands) && rtlDeck.errors.length === 0,
+      (rtlRead.error || rtlRead.standsError ? (rtlRead.error || rtlRead.standsError) + '; ' : '') +
+        (stands ? (stands.ok ? 'read ' : 'NOT ') + JSON.stringify(stands.read) +
+          (stands.ok ? '' : ' in ' + JSON.stringify(stands.lines.join(' / '))) : 'not drawn'));
 
     // "Why this card, in full" ends with a line of facts, and one of them
     // quotes the location label the other person wrote: "Based in …". With
@@ -275,10 +309,31 @@ module.exports = {
     const labelDeck = await h.openSession(page.context().browser(), ctx.viewport);
     const labelRead = [];
     let labelError = null;
+    // The top card's own pill for the label, which holds nothing else, took
+    // the page's left-to-right too, and read "Israel , תל אביב" from the
+    // right, at 390x844 and at 1280x800. It is read on its own
+    // (harness.drawnAsWritten) once each label is on the card, before the
+    // panel opens, the English one from the left, so dir="rtl" in place of
+    // "auto" fails as well. Its reads have an error slot of their own.
+    const pillRead = [];
+    let pillError = null;
+    // And the pill for their pronouns, which holds nothing else either.
+    // Written right to left first and then in English, "היא / she" took the
+    // page's left-to-right and read "she / היא" from the right, at 390x844
+    // and at 1280x800; pronouns in one script, "היא/שלה", read the same from
+    // either side. Everybody the deck could show is given "היא / she" with
+    // the Hebrew label and "she / היא" with the English one, and the top
+    // card's pill is read on its own (harness.drawnAsWritten), the second
+    // from the left, so dir="rtl" in place of "auto" fails as well. Its reads
+    // have an error slot of their own.
+    const PRONOUNS = ['היא / she', 'she / היא'];
+    const pronounsRead = [];
+    let pronounsError = null;
     try {
       const p = labelDeck.page;
       await h.signIn(p, ctx.base);
-      for (const label of LABELS) {
+      for (let i = 0; i < LABELS.length; i += 1) {
+        const label = LABELS[i];
         await p.evaluate(function (want) {
           const store = window.ZC.store;
           return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
@@ -289,8 +344,40 @@ module.exports = {
             }));
           });
         }, label);
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
+            return Promise.all(list.map(function (doc) { return store.updateUser(doc.uid, { profile: { pronouns: want } }); }));
+          });
+        }, PRONOUNS[i]);
         await p.reload({ waitUntil: 'domcontentloaded' });
         await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+        try {
+          const tagged = await p.evaluate(function (want) {
+            const pill = Array.prototype.filter.call(
+              document.querySelectorAll('#deck-stack .swipe-card:not([data-exiting]) .pill'),
+              function (node) { return node.textContent === want.text; })[0];
+            if (pill) pill.dataset.zcPronouns = want.tag;
+            return !!pill;
+          }, { text: PRONOUNS[i], tag: String(i) });
+          pronounsRead.push(tagged ? await h.drawnAsWritten(p, '#deck-stack [data-zc-pronouns="' + i + '"]', PRONOUNS[i]) : null);
+        } catch (err) {
+          // Its own check says so, and the others are left to their own reads.
+          pronounsError = pronounsError || String(err && err.message || err).split('\n')[0];
+        }
+        try {
+          const tagged = await p.evaluate(function (want) {
+            const pill = Array.prototype.filter.call(
+              document.querySelectorAll('#deck-stack .swipe-card:not([data-exiting]) .pill'),
+              function (node) { return node.textContent === want; })[0];
+            if (pill) pill.dataset.zcPlace = '1';
+            return !!pill;
+          }, label);
+          pillRead.push(tagged ? await h.drawnAsWritten(p, '#deck-stack [data-zc-place="1"]', label) : null);
+        } catch (err) {
+          // Its own check says so, and the panel's is left to its own reads.
+          pillError = pillError || String(err && err.message || err).split('\n')[0];
+        }
         await p.click('#btn-info');
         await p.waitForSelector('#deck-details:not(.hidden) #details-body strong', { timeout: 5000 });
         await p.evaluate(function () {
@@ -313,6 +400,145 @@ module.exports = {
         labelRead.map(function (drawn) {
           return (drawn.ok ? '' : 'NOT ') + JSON.stringify(drawn.read) + ' in ' + JSON.stringify(drawn.lines.join(' / '));
         }).join(', '));
+    t.check('and the top card\'s pill draws the location label in its own direction: a Hebrew one read from the right, an English one from the left',
+      !labelError && !pillError && pillRead.length === LABELS.length && pillRead.every(readsAsTyped) &&
+        labelDeck.errors.length === 0,
+      (labelError || pillError ? (labelError || pillError) + '; ' : '') +
+        (labelDeck.errors.length ? labelDeck.errors[0] + '; ' : '') +
+        pillRead.map(function (drawn, i) {
+          return (readsAsTyped(drawn) ? '' : 'NOT ') + shown(drawn) + (i ? ' from the left' : ' from the right');
+        }).join(', '));
+    t.check('and the top card\'s pill draws the pronouns in their own direction: written right to left first, read from the right, and left to right first, from the left',
+      !labelError && !pronounsError && pronounsRead.length === PRONOUNS.length && pronounsRead.every(readsAsTyped) &&
+        labelDeck.errors.length === 0,
+      (labelError || pronounsError ? (labelError || pronounsError) + '; ' : '') +
+        (labelDeck.errors.length ? labelDeck.errors[0] + '; ' : '') +
+        pronounsRead.map(function (drawn, i) {
+          return (readsAsTyped(drawn) ? '' : 'NOT ') + shown(drawn) + (i ? ' from the left' : ' from the right');
+        }).join(', '));
+
+    // Pronouns and a place that show nothing (ZC.util.visibleText) get no
+    // pill on the card and no "Based in" in "Why this card, in full". With
+    // everybody the deck could show given U+001F alone as both, which the
+    // store reads as a space, the top card drew two pills 26px wide holding
+    // the space, and the panel's line of facts read "4 km away · Based in  ·
+    // Active 3h ago", at 390x844 and at 1280x800; U+200F alone, which the
+    // store keeps, drew the same with the mark in them. Each is written
+    // straight into the demo store, past the app's own saves, as another
+    // account's client can store it, in a session of its own, and the top
+    // card's pills and the panel's lines are read.
+    const BLANK_FACTS = [['U+001F', '\u001F'], ['U+200F', '\u200F']];
+    const blankFacts = [];
+    let blankFactsError = null;
+    const factsDeck = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = factsDeck.page;
+      await h.signIn(p, ctx.base);
+      for (const blank of BLANK_FACTS) {
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
+            const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+            list.forEach(function (doc) {
+              const profile = users[doc.uid].profile;
+              profile.pronouns = want;
+              if (profile.location) profile.location.label = want;
+            });
+            localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+          });
+        }, blank[1]);
+        await p.reload({ waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+        const pills = await p.evaluate(function () {
+          const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+          return Array.prototype.map.call(card.querySelectorAll('.swipe-meta .pill'), function (pill) { return pill.textContent; });
+        });
+        await p.click('#btn-info');
+        await p.waitForSelector('#deck-details:not(.hidden) #details-body strong', { timeout: 5000 });
+        const facts = await p.evaluate(function () {
+          return Array.prototype.map.call(document.querySelectorAll('#details-body p'), function (node) { return node.textContent; })
+            .filter(function (text) { return / · |Based in /.test(text); });
+        });
+        await p.click('#btn-info');
+        blankFacts.push({ label: blank[0], pills: pills, facts: facts });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      blankFactsError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await factsDeck.context.close();
+    }
+    // Nothing to see: what is left without separators, marks and white space.
+    const showsNothing = function (text) { return !String(text).replace(/[\u0000-\u001F\u200E\u200F]/g, '').trim(); };
+    const leftOut = function (one) {
+      return one.pills.filter(showsNothing).length === 0 &&
+        one.facts.every(function (line) { return line.indexOf('Based in ') === -1; });
+    };
+    t.check('and pronouns and a place that show nothing, U+001F alone or U+200F alone, get no pill on the top card and no "Based in" in "Why this card, in full"',
+      !blankFactsError && blankFacts.length === BLANK_FACTS.length && blankFacts.every(leftOut) && factsDeck.errors.length === 0,
+      (blankFactsError ? blankFactsError + '; ' : '') + (factsDeck.errors.length ? factsDeck.errors[0] + '; ' : '') +
+        blankFacts.map(function (one) {
+          const shownLine = function (text) {
+            return JSON.stringify(String(text).replace(/[\u0000-\u001F\u200E\u200F\u2066-\u2069]/g, function (ch) {
+              return '<U+' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '>';
+            }));
+          };
+          const basedIn = one.facts.filter(function (line) { return line.indexOf('Based in ') !== -1; }).map(shownLine);
+          return (leftOut(one) ? '' : 'NOT ') + one.label + ': ' + one.pills.filter(showsNothing).length + ' empty pill(s)' +
+            (basedIn.length ? ', ' + basedIn.join(' ') : '');
+        }).join('; '));
+
+    // A name that shows nothing is named "Someone" on the card, as an empty
+    // one is (nameOf in js/dashboard.js). With everybody the deck could show
+    // given two U+200F, which the store keeps, the top card's name was drawn
+    // 0px wide, at 390x844 and at 1280x800, and its label read ", 29. 60%
+    // match", and two U+200B did the same. Each name is written straight
+    // into the demo store, past the app's own saves, as another account's
+    // client can store it, in a session of its own, and the top card's name
+    // and the start of its label are read.
+    const BLANK_CARD_NAMES = [['two U+200F', '\u200F\u200F'], ['two U+200B', '\u200B\u200B']];
+    const blankCards = [];
+    let blankCardError = null;
+    const blankDeck = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = blankDeck.page;
+      await h.signIn(p, ctx.base);
+      for (const blank of BLANK_CARD_NAMES) {
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
+            const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+            list.forEach(function (doc) { users[doc.uid].displayName = want; });
+            localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+          });
+        }, blank[1]);
+        await p.reload({ waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+        blankCards.push(Object.assign({ label: blank[0] }, await p.evaluate(function () {
+          const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+          return { name: card.querySelector('.swipe-name span').textContent, ariaLabel: card.getAttribute('aria-label') };
+        })));
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      blankCardError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await blankDeck.context.close();
+    }
+    const namedSomeone = function (one) { return one.name === 'Someone' && /^Someone, \d+\. /.test(one.ariaLabel || ''); };
+    t.check('a name that shows nothing, two marks or two zero-width spaces, is named "Someone" on the top card and in its label',
+      !blankCardError && blankCards.length === BLANK_CARD_NAMES.length && blankCards.every(namedSomeone) &&
+        blankDeck.errors.length === 0,
+      (blankCardError ? blankCardError + '; ' : '') + (blankDeck.errors.length ? blankDeck.errors[0] + '; ' : '') +
+        blankCards.map(function (one) {
+          const shownName = function (text) {
+            return JSON.stringify(String(text).replace(/[\u200B-\u200F]/g, function (ch) {
+              return '<U+' + ch.charCodeAt(0).toString(16).toUpperCase() + '>';
+            }));
+          };
+          return (namedSomeone(one) ? '' : 'NOT ') + one.label + ': ' + shownName(one.name) + ', label ' +
+            shownName(String(one.ariaLabel).split('.')[0]);
+        }).join('; '));
 
     /* ---- the like count drops as the card leaves, not when the write lands ---- */
 

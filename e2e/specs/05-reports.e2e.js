@@ -1002,6 +1002,156 @@ module.exports = {
         ', after a fresh Enter ' + JSON.stringify(afterFreshEnter.open) + ', ' + enterErrors + ' error(s); after the press ' +
         JSON.stringify(afterEnter) + '; before it ' + JSON.stringify(beforeEnter));
 
+    // An Enter held on the conversation's menu while an offer waits behind
+    // it. The press answers the menu, and what opens next opens during that
+    // press: the offer, when the press is on the menu's Close, and the card
+    // that View profile opens, which the offer then waits behind. The offer
+    // takes only a fresh Enter, and so do the menu and the card. Without
+    // that, the first repeat answered whatever had opened: the offer's
+    // Cancel, turning the block down before anybody had read it (round 29,
+    // on its pages track), or the card's Close, shutting the card, after
+    // which the offer opened and took the repeats after that (measured on
+    // round 30's merged tree at 390x844 and at 1280x800: the repeat 500 ms
+    // after the press clicked Close). And an Enter held on ⋯ went on through
+    // the menu it opened: round 29 counted 20 turns of ⋯, View profile and
+    // the card's Close in 60 repeats. Held as above, each repeat counted
+    // where it lands, by dialog, with the menu and the card told apart,
+    // since both are titled with the name. Then a fresh Enter has to answer
+    // what is on top, and what was waiting has to open with the focus on its
+    // Cancel. Nobody is blocked by any of it.
+    await page.evaluate(function () {
+      window.__zcMenuRepeats = [];
+      if (window.__zcMenuRepeatsHeard) return;
+      window.__zcMenuRepeatsHeard = true;
+      window.__zcDialogNamed = function (dialog) {
+        const title = dialog.querySelector('.modal-title').textContent.replace(/[⁦-⁩]/g, '').trim();
+        if (dialog.querySelector('.modal-body .swipe-card')) return title + ' card';
+        if (/^Read their full card/.test(dialog.querySelector('.modal-body').textContent.trim())) return title + ' menu';
+        return title;
+      };
+      window.addEventListener('keydown', function (event) {
+        if (!event.repeat || event.key !== 'Enter') return;
+        const dialog = event.target && event.target.closest ? event.target.closest('.modal') : null;
+        window.__zcMenuRepeats.push(dialog ? window.__zcDialogNamed(dialog) : 'the page');
+      }, true);
+    });
+    // The dialogs open, top last, and where the focus is, as layers() reads
+    // them, with each dialog named as the repeats are.
+    const dialogsNamed = function () {
+      return page.evaluate(function () {
+        const active = document.activeElement;
+        const dialog = active && active.closest('.modal');
+        const what = !active ? 'nothing' : active.tagName === 'BUTTON'
+          ? '"' + (active.getAttribute('aria-label') || active.textContent.trim()) + '"'
+          : active.tagName;
+        return {
+          open: Array.prototype.map.call(document.querySelectorAll('.modal-backdrop .modal'), window.__zcDialogNamed),
+          focus: what + ' in ' + (dialog ? window.__zcDialogNamed(dialog) : 'the page')
+        };
+      });
+    };
+    const blockedNow = function () {
+      return page.evaluate(function () {
+        return window.ZC.store.getUser(window.ZC.auth.current.uid).then(function (doc) {
+          return (doc && doc.blocked) || [];
+        });
+      });
+    };
+    // Holds Enter on what has the focus: the press, then four repeats, then
+    // the key let up. Says what was open after the press, after the repeats,
+    // and where each repeat landed.
+    const holdEnter = async function (opened) {
+      await page.evaluate(function () { window.__zcMenuRepeats = []; });
+      await page.keyboard.down('Enter');
+      await page.waitForFunction(function (want) {
+        const open = document.querySelectorAll('.modal-backdrop .modal');
+        return open.length > 0 && window.__zcDialogNamed(open[open.length - 1]) === want;
+      }, opened, { timeout: 5000 }).catch(function () {});
+      const pressed = await dialogsNamed();
+      for (let i = 0; i < 4; i += 1) await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+      return {
+        pressed: pressed,
+        held: await dialogsNamed(),
+        repeats: await page.evaluate(function () { return window.__zcMenuRepeats.slice(); })
+      };
+    };
+    // Sends a report about the first person, held, opens the second person's
+    // conversation and its menu, and lets the report go: the offer to block
+    // waits behind the menu. Says what was open then.
+    const offerBehindMenu = async function () {
+      await sendHeld(first);
+      if (await page.locator('#chat-back').isVisible()) await page.click('#chat-back');
+      await page.locator('#match-list .match-row', { hasText: second }).first().click();
+      await page.waitForSelector('#chat:not(.hidden)');
+      await page.click('#chat-menu');
+      await page.waitForSelector('.modal-backdrop .modal-foot');
+      await letGo();
+      // The offer is asked for once the report has settled.
+      await page.waitForTimeout(300);
+      return dialogsNamed();
+    };
+    const waitingTitle = 'Block ' + first + '?';
+    const menuOf = second + ' menu';
+    const cardOf = second + ' card';
+    const blockedBefore = await blockedNow();
+
+    errorsBefore = ctx.session.errors.length;
+    const closeBehind = await offerBehindMenu();
+    await page.locator('.modal-backdrop .modal-foot button', { hasText: /^Close$/ }).focus();
+    const closeFocus = (await dialogsNamed()).focus;
+    const onClose = await holdEnter(waitingTitle);
+    const closeBlocked = await blockedNow();
+    await page.keyboard.press('Enter');
+    const closeFresh = await dialogsNamed();
+    for (let i = 0; i < 3 && await page.locator('.modal-backdrop').count(); i += 1) await page.keyboard.press('Escape');
+    const closeErrors = ctx.session.errors.length - errorsBefore;
+    t.check('an Enter held on the Close of the conversation\'s menu while an offer to block waits behind it closes the menu, and its repeats leave the offer up, unanswered, with the focus on its Cancel and nobody blocked, where a fresh Enter turns it down',
+      closeBehind.open.length === 1 && closeBehind.open[0] === menuOf && closeFocus === '"Close" in ' + menuOf &&
+        onClose.pressed.open.length === 1 && onClose.pressed.open[0] === waitingTitle &&
+        onClose.held.open.length === 1 && onClose.held.open[0] === waitingTitle && onClose.held.focus === '"Cancel" in ' + waitingTitle &&
+        onClose.repeats.length === 4 && onClose.repeats.every(function (where) { return where === waitingTitle; }) &&
+        closeBlocked.length === blockedBefore.length && closeFresh.open.length === 0 && closeErrors === 0,
+      'after the repeats ' + JSON.stringify(onClose.held) + ', repeats in ' + JSON.stringify(onClose.repeats) +
+        ', blocked ' + closeBlocked.length + ' (' + blockedBefore.length + ' before), after a fresh Enter ' +
+        JSON.stringify(closeFresh.open) + ', ' + closeErrors + ' error(s); after the press ' + JSON.stringify(onClose.pressed.open) +
+        '; behind ' + JSON.stringify(closeBehind) + ', pressed on ' + closeFocus);
+
+    errorsBefore = ctx.session.errors.length;
+    const profileBehind = await offerBehindMenu();
+    const onProfile = await holdEnter(cardOf);
+    await page.keyboard.press('Enter');
+    const profileShut = await dialogsNamed();
+    await page.keyboard.press('Enter');
+    const profileFresh = await dialogsNamed();
+    const profileBlocked = await blockedNow();
+    for (let i = 0; i < 3 && await page.locator('.modal-backdrop').count(); i += 1) await page.keyboard.press('Escape');
+    const profileErrors = ctx.session.errors.length - errorsBefore;
+    t.check('and one held on the menu\'s View profile, where the menu puts the focus, opens the card and leaves it up, its repeats answering nothing, with the offer waiting behind it; a fresh Enter shuts the card, and the offer opens with the focus on its Cancel',
+      profileBehind.open.length === 1 && profileBehind.open[0] === menuOf && profileBehind.focus === '"View profile" in ' + menuOf &&
+        onProfile.pressed.open.length === 1 && onProfile.pressed.open[0] === cardOf &&
+        onProfile.held.open.length === 1 && onProfile.held.open[0] === cardOf && onProfile.held.focus === '"Close" in ' + cardOf &&
+        onProfile.repeats.length === 4 && onProfile.repeats.every(function (where) { return where === cardOf; }) &&
+        profileShut.open.length === 1 && profileShut.open[0] === waitingTitle && profileShut.focus === '"Cancel" in ' + waitingTitle &&
+        profileFresh.open.length === 0 && profileBlocked.length === blockedBefore.length && profileErrors === 0,
+      'after the repeats ' + JSON.stringify(onProfile.held) + ', repeats in ' + JSON.stringify(onProfile.repeats) +
+        ', after a fresh Enter ' + JSON.stringify(profileShut) + ', after another ' + JSON.stringify(profileFresh.open) +
+        ', blocked ' + profileBlocked.length + ', ' + profileErrors + ' error(s); behind ' + JSON.stringify(profileBehind));
+
+    errorsBefore = ctx.session.errors.length;
+    await page.focus('#chat-menu');
+    const onMenu = await holdEnter(menuOf);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.modal-backdrop', { state: 'detached', timeout: 5000 }).catch(function () {});
+    for (let i = 0; i < 3 && await page.locator('.modal-backdrop').count(); i += 1) await page.keyboard.press('Escape');
+    const menuErrors = ctx.session.errors.length - errorsBefore;
+    t.check('and an Enter held on the conversation\'s ⋯ opens its menu and goes no further: the menu stays up with the focus on its View profile, all four repeats landing there',
+      onMenu.pressed.open.length === 1 && onMenu.pressed.open[0] === menuOf &&
+        onMenu.held.open.length === 1 && onMenu.held.open[0] === menuOf && onMenu.held.focus === '"View profile" in ' + menuOf &&
+        onMenu.repeats.length === 4 && onMenu.repeats.every(function (where) { return where === menuOf; }) && menuErrors === 0,
+      'after the repeats ' + JSON.stringify(onMenu.held) + ', repeats in ' + JSON.stringify(onMenu.repeats) + ', ' + menuErrors +
+        ' error(s); after the press ' + JSON.stringify(onMenu.pressed.open));
+
     /* ---- a block accepted with somebody else's conversation open ---- */
 
     // A report held for the connection offers the block when it comes back,
@@ -2086,6 +2236,290 @@ module.exports = {
       (rtlReport.error ? rtlReport.error + '; ' : '') + (rtlSession.errors.length ? rtlSession.errors[0] + '; ' : '') +
         'the box ' + rtlReport.box + ' with Hebrew, ' + rtlReport.englishBox + ' with English; as their readers read them: ' +
         rtlShown.join(', '));
+
+    /* ---- a name and a detail written right to left, in Settings' list ---- */
+
+    // Settings lists each report with the name of who it is about and the
+    // detail written with it, in quotes, and asks before taking one back:
+    // "Retract your report about …?". None of them set the name or the detail
+    // apart, so with Devin named "נועה ל." the list and the question drew
+    // the name's period first, at its right, where its reader starts, and the
+    // detail "אני אוהבת jazz וגם קפה!" read from its "!" and its last clause,
+    // at 390x844 and at 1280x800. Devin and Sam are reported through the
+    // store, Devin with that detail. The names in the list are read on their
+    // own (harness.drawnAsWritten), Sam's from the left, so dir="rtl" in place
+    // of "auto" fails as well; the detail and the question are read with the
+    // quote in its place (harness.quotedAsWritten). In a session of its own,
+    // because Devin is renamed.
+    const settingsRead = { shown: [] };
+    // Devin's name as it is written into the store for the check after these
+    // (a name stored with U+000B in it), and as the store keeps it.
+    const SEGMENTED_NAME = 'נועה\u000B ל.';
+    const SEGMENTED_KEPT = 'נועה  ל.';
+    const segmentedRead = { shown: [] };
+    const settingsSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = settingsSession.page;
+      await h.signIn(p, ctx.base);
+      const named = await p.evaluate(async function (want) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const list = await store.getMatches(me);
+        const devin = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        const sam = list.filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        await store.updateUser(devin.otherUid, { displayName: want.name });
+        await store.reportUser(me, devin.otherUid, 'other', want.text);
+        await store.reportUser(me, sam.otherUid, 'other', 'Rude, twice.');
+        return { sam: (sam.other.displayName || '').trim(), devin: devin.otherUid };
+      }, { name: RTL_NAME, text: RTL_TEXT });
+      const samName = named.sam;
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      // Each row by the name it shows.
+      await p.waitForFunction(function (names) {
+        const rows = document.querySelectorAll('#reports-list li');
+        return names.every(function (name, i) {
+          return Array.prototype.some.call(rows, function (row) {
+            const strong = row.querySelector('strong');
+            if (!strong || strong.textContent !== name) return false;
+            row.dataset.zcRow = String(i);
+            return true;
+          });
+        });
+      }, [RTL_NAME, samName], { timeout: 5000 });
+      const read = async function (label, drawn) { settingsRead.shown.push({ label: label, drawn: await drawn }); };
+      await read('name', h.drawnAsWritten(p, '#reports-list [data-zc-row="0"] strong', RTL_NAME));
+      await read('English name', h.drawnAsWritten(p, '#reports-list [data-zc-row="1"] strong', samName));
+      // Where Devin's name is drawn, beside where the line under it starts,
+      // for the check of its place below.
+      settingsRead.placed = await p.evaluate(function () {
+        const row = document.querySelector('#reports-list [data-zc-row="0"]');
+        const name = row && row.querySelector('strong');
+        const meta = row && row.querySelector('p.field-hint');
+        if (!name || !meta) return null;
+        const extent = function (node) {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const box = range.getBoundingClientRect();
+          return [box.left, box.right];
+        };
+        return { name: extent(name), meta: extent(meta)[0] };
+      });
+      await p.evaluate(function () {
+        const detail = Array.prototype.filter.call(document.querySelectorAll('#reports-list [data-zc-row="0"] p'),
+          function (node) { return node.textContent.indexOf('“') === 0; })[0];
+        if (detail) detail.dataset.zcDetail = '1';
+      });
+      await read('detail', h.quotedAsWritten(p, '#reports-list [data-zc-detail="1"]', RTL_TEXT));
+      await p.locator('#reports-list [data-zc-row="0"] button').click();
+      await p.waitForFunction(function () {
+        const body = document.querySelector('.modal-backdrop .modal-body');
+        return !!body && /^Retract your report about /.test(body.textContent.trim());
+      }, null, { timeout: 5000 });
+      await read('the question', h.quotedAsWritten(p, '.modal-backdrop .modal-body p', RTL_NAME));
+      await h.waitOutRun(p);
+      await h.clickModalAction(p, 'Cancel');
+      await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+      // Then Devin's name is written straight into the demo store with a
+      // U+000B in it, past the app's own saves, and the page is loaded again
+      // (see the check of it below). Its reads have an error slot of their own.
+      try {
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+          users[want.uid].displayName = want.name;
+          localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+        }, { uid: named.devin, name: SEGMENTED_NAME });
+        await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+        // Devin's row, by the name it shows: as the store keeps it, or as it
+        // is stored.
+        segmentedRead.held = await p.waitForFunction(function (want) {
+          const row = Array.prototype.filter.call(document.querySelectorAll('#reports-list li'), function (node) {
+            const strong = node.querySelector('strong');
+            return !!strong && (strong.textContent === want.kept || strong.textContent === want.stored);
+          })[0];
+          if (!row) return null;
+          row.dataset.zcRow = 'segmented';
+          return row.querySelector('strong').textContent;
+        }, { kept: SEGMENTED_KEPT, stored: SEGMENTED_NAME }, { timeout: 5000 }).then(function (handle) { return handle.jsonValue(); });
+        segmentedRead.shown.push({
+          label: 'name',
+          drawn: await h.drawnAsWritten(p, '#reports-list [data-zc-row="segmented"] strong', SEGMENTED_KEPT)
+        });
+        await p.locator('#reports-list [data-zc-row="segmented"] button').click();
+        await p.waitForFunction(function () {
+          const body = document.querySelector('.modal-backdrop .modal-body');
+          return !!body && /^Retract your report about /.test(body.textContent.trim());
+        }, null, { timeout: 5000 });
+        // The name as the row drew it, so that the quote is found either way.
+        segmentedRead.shown.push({
+          label: 'the question',
+          drawn: await h.quotedAsWritten(p, '.modal-backdrop .modal-body p', segmentedRead.held)
+        });
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Cancel');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+        segmentedRead.stored = await p.evaluate(function (uid) {
+          return JSON.parse(localStorage.getItem(window.ZC.store.KEYS.users))[uid].displayName;
+        }, named.devin);
+      } catch (err) {
+        // The check below says so, rather than the spec stopping here.
+        segmentedRead.error = String(err && err.message || err).split('\n')[0];
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      settingsRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await settingsSession.context.close();
+    }
+    // The ones not drawn as written first, each as its reader reads it: the
+    // runner shows 160 characters, which leaves no room for their lines.
+    const settingsShown = settingsRead.shown.slice().sort(function (a, b) {
+      return (asWritten(a) ? 1 : 0) - (asWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return one.label + (drawn.ok ? ' ' : ' NOT ') + JSON.stringify(typeof drawn.read === 'string' ? drawn.read : drawn.read.join(' / '));
+    });
+    t.check('Settings\' list of reports draws a name and a detail written right to left in their own direction, and so does the question asked before one is retracted; an English name reads from the left as written',
+      !settingsRead.error && settingsRead.shown.length === 4 && settingsRead.shown.every(asWritten) && settingsSession.errors.length === 0,
+      (settingsRead.error ? settingsRead.error + '; ' : '') + (settingsSession.errors.length ? settingsSession.errors[0] + '; ' : '') +
+        'as their readers read them: ' + settingsShown.join(', '));
+    // And where the name is drawn in its row. With dir="auto" on the
+    // <strong>, which the row's column (.stack, a flex column) makes a block,
+    // "נועה ל." was lined up on the side its direction starts on: drawn at
+    // x=223-274 at 1280x800 with the line under it, the reason and the time,
+    // starting at 129, and at 135-186 against 41 at 390x844, out of line with
+    // Sam's name in the next row. The order of its words was right, so the
+    // check above passed. Each left edge is measured with a DOM Range, in the
+    // session above once the rows are drawn, and they have to be the same to
+    // the pixel. A failure after that is the check above's to report.
+    const rowPlaced = settingsRead.placed;
+    t.check('and the list keeps a name written right to left at the left of its row, where the line under it starts',
+      !!rowPlaced && Math.abs(rowPlaced.name[0] - rowPlaced.meta) < 1,
+      rowPlaced
+        ? 'the name drawn at x=' + Math.round(rowPlaced.name[0]) + '-' + Math.round(rowPlaced.name[1]) +
+          ', the line under it from x=' + Math.round(rowPlaced.meta)
+        : (settingsRead.error || 'the row was not found'));
+
+    // And a name stored with a character that separates segments of a line
+    // in it. Unicode puts U+000B, one of the three, back at the level of its
+    // paragraph, inside an isolate or not, so in the row's span it took the
+    // <strong>'s left-to-right where it stood and split the name in two:
+    // stored as "נועה" then U+000B and " ל.", Devin's name read "ל . נועה"
+    // from the right in the row and in the question, at 390x844 and at
+    // 1280x800, where with dir="auto" on the <strong> the row read it as
+    // written. The store reads a name with a space in its place
+    // (ZC.util.withoutDirectionControls). The name is written past the app's
+    // own saves, as another account's client can store it, in the session
+    // above once its reads are done. The row is read against the name the
+    // store keeps (harness.drawnAsWritten), which takes a U+000B for a space,
+    // so only the order of its words tells the two apart; the question is
+    // read with the name as the row drew it, in its place
+    // (harness.quotedAsWritten). The name is still stored that way once they
+    // are read, so what keeps the U+000B off these lines is the store's read,
+    // not a write that took it out.
+    const segmentedShown = segmentedRead.shown.slice().sort(function (a, b) {
+      return (asWritten(a) ? 1 : 0) - (asWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      const drawn = one.drawn;
+      if (!drawn || !drawn.read.length) return one.label + ' not drawn';
+      return one.label + (drawn.ok ? ' ' : ' NOT ') + JSON.stringify(typeof drawn.read === 'string' ? drawn.read : drawn.read.join(' / '));
+    });
+    const segmentedWhy = settingsRead.error || segmentedRead.error;
+    t.check('and a name stored with U+000B in it, which separates segments of a line, is drawn as written in its row and in the question, with the name still stored that way',
+      !segmentedWhy && segmentedRead.shown.length === 2 && segmentedRead.shown.every(asWritten) &&
+        segmentedRead.stored === SEGMENTED_NAME && settingsSession.errors.length === 0,
+      (segmentedWhy ? segmentedWhy + '; ' : '') + (settingsSession.errors.length ? settingsSession.errors[0] + '; ' : '') +
+        'stored ' + JSON.stringify(segmentedRead.stored) + '; as its reader reads it: ' + segmentedShown.join(', '));
+
+    /* ---- a name that shows nothing, in Settings' list ---- */
+
+    // A report about an account the page cannot see is named "an account you
+    // can no longer see" (above). One about an account it can see, whose
+    // name shows nothing, was named so as well: with Devin reported, and his
+    // name written straight into the demo store as U+2069 and U+202E, which
+    // the store reads as empty, his row read "an account you can no longer
+    // see", and the question asked before a retraction "Retract your report
+    // about an account you can no longer see?", at 390x844 and at 1280x800,
+    // while his conversation's header named him "Someone". As U+001C and
+    // U+0085, which the store reads as two spaces, as two U+200F, which it
+    // keeps, and as two U+200B, the row was blank, and the question read
+    // "Retract your report about ?". So, in a session of its own, Devin is
+    // reported through the store, and his name is written past the app's own
+    // saves, as another account's client can store it, as each of those four
+    // in turn. With Settings loaded again each time, his row and the question
+    // have to name him "Someone", as the matches page does. The question is
+    // read without the marks that set the name apart, as its reader sees it.
+    const BLANK_NAMES = [
+      ['U+2069 U+202E', '\u2069\u202E'],
+      ['U+001C U+0085', '\u001C\u0085'],
+      ['two U+200F', '\u200F\u200F'],
+      ['two U+200B', '\u200B\u200B']
+    ];
+    const blankRead = [];
+    let blankError = null;
+    const blankSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = blankSession.page;
+      await h.signIn(p, ctx.base);
+      const devin = await p.evaluate(async function () {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const list = await store.getMatches(me);
+        const match = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        await store.reportUser(me, match.otherUid, 'other', '');
+        return match.otherUid;
+      });
+      for (const blank of BLANK_NAMES) {
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+          users[want.uid].displayName = want.name;
+          localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+        }, { uid: devin, name: blank[1] });
+        await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+        // Attached, not shown: a name drawn as nothing leaves the row's name
+        // 0px wide, and the check has to read it to say so.
+        await p.waitForSelector('#reports-list li strong', { state: 'attached', timeout: 5000 });
+        const row = await p.evaluate(function () { return document.querySelector('#reports-list li strong').textContent; });
+        await p.locator('#reports-list li button').first().click();
+        const question = await p.waitForFunction(function () {
+          const body = document.querySelector('.modal-backdrop .modal-body p');
+          const seen = body ? body.textContent.replace(/[\u2066-\u2069]/g, '') : '';
+          return /^Retract your report about /.test(seen) ? seen : null;
+        }, null, { timeout: 5000 }).then(function (handle) { return handle.jsonValue(); });
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Cancel');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+        blankRead.push({ label: blank[0], row: row, question: question });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      blankError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await blankSession.context.close();
+    }
+    const namedSomeone = function (one) {
+      return one.row === 'Someone' &&
+        one.question === 'Retract your report about Someone? The project owner will no longer see it.';
+    };
+    // A character the runner's line would draw as nothing, by its code point.
+    const codePoints = function (text) {
+      return String(text).replace(/[\u0000-\u001F\u0085\u200B-\u200F\u2066-\u2069\u202A-\u202E]/g, function (c) {
+        return '<' + c.charCodeAt(0).toString(16).toUpperCase() + '>';
+      });
+    };
+    // The ones not named "Someone" first, as their readers read them: the
+    // runner shows 160 characters.
+    t.check('a report about an account the page can see, whose name shows nothing, names it "Someone" in Settings\' list and in the question asked before it is retracted, not "an account you can no longer see": two controls, two characters that end a paragraph, two marks or two zero-width spaces',
+      !blankError && blankRead.length === BLANK_NAMES.length && blankRead.every(namedSomeone) && blankSession.errors.length === 0,
+      (blankError ? blankError + '; ' : '') + (blankSession.errors.length ? blankSession.errors[0] + '; ' : '') +
+        blankRead.slice().sort(function (a, b) { return (namedSomeone(a) ? 1 : 0) - (namedSomeone(b) ? 1 : 0); }).map(function (one) {
+          if (namedSomeone(one)) return one.label + ' Someone';
+          const about = /^Retract your report about (.*)\? The project/.exec(one.question || '');
+          return 'NOT ' + one.label + ': row ' + JSON.stringify(codePoints(one.row)) +
+            ', question ' + JSON.stringify(codePoints(about ? about[1] : one.question));
+        }).join(', '));
 
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });

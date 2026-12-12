@@ -524,6 +524,525 @@ module.exports = {
         (helloSession.errors.length ? helloSession.errors[0] + '; ' : '') +
         'as their readers read them: ' + firstShown.join(', '));
 
+    /* ---- the place somebody wrote, on their full card and in an opener ---- */
+
+    // A match's full card shows the location label they wrote in a pill that
+    // holds nothing else, and the pill took the page's left-to-right:
+    // "תל אביב, Israel" read "Israel , תל אביב" from the right, where its
+    // reader starts, at 390x844 and at 1280x800. Devin is given that label
+    // and Sam "Washington, D.C.", their coordinates kept, and each pill is
+    // read on its own (harness.drawnAsWritten), Sam's from the left, so
+    // dir="rtl" in place of "auto" fails as well.
+    //
+    // A conversation nobody has written in offers openers, and the one that
+    // quotes the place, "What’s the best thing about …?", read it "Israel ,
+    // תל אביב" from the right at 1280x800, and "תל Israel , אביב" at
+    // 390x844, where the line broke inside it. Somebody who liked this
+    // account is liked back and given that label and no interests and no
+    // bio, so the place is what the first opener is built from. The opener
+    // is read with the place in its place (harness.quotedAsWritten), and then
+    // sent, and read again in its bubble: the marks that set the place apart
+    // go into the box with it. In a session of its own, because four
+    // accounts are changed (the fourth for the check of a place written with
+    // a tab in it, below).
+    //
+    // The full card's pill for their pronouns holds nothing else either.
+    // Written right to left first and then in English, "היא / she" took the
+    // page's left-to-right and read "she / היא" from the right, at 390x844
+    // and at 1280x800. Devin is given "היא / she" and Sam "she / היא", and
+    // each pill is read on its own, Sam's from the left, so dir="rtl" in
+    // place of "auto" fails as well. Its reads have an error slot of their
+    // own.
+    const PLACE = 'תל אביב, Israel';
+    const LTR_PLACE = 'Washington, D.C.';
+    const PRONOUNS = ['היא / she', 'she / היא'];
+    // The place written with a tab in it, and as the store keeps it.
+    const TABBED_PLACE = 'תל אביב\t, Israel';
+    const TABBED_KEPT = 'תל אביב , Israel';
+    const placeRead = { pills: [], openers: [], pronouns: [] };
+    const tabbedRead = {};
+    const placeSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = placeSession.page;
+      await h.signIn(p, ctx.base);
+      const ids = await p.evaluate(async function (want) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const list = await store.getMatches(me);
+        const devin = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        const sam = list.filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        // A label with coordinates behind it, theirs where they have some.
+        const placed = function (doc, label) {
+          const at = (doc && doc.profile && doc.profile.location) || { lat: 47.6062, lng: -122.3321 };
+          return { label: label, lat: at.lat, lng: at.lng };
+        };
+        await store.updateUser(devin.otherUid, { profile: { location: placed(devin.other, want.place) } });
+        await store.updateUser(sam.otherUid, { profile: { location: placed(sam.other, want.ltrPlace) } });
+        await store.updateUser(devin.otherUid, { profile: { pronouns: want.pronouns[0] } });
+        await store.updateUser(sam.otherUid, { profile: { pronouns: want.pronouns[1] } });
+        const liker = window.ZC.SEED_INBOUND_LIKES[0].from;
+        const made = (await store.recordSwipe(me, liker, 'like')).matchId;
+        await store.updateUser(liker, {
+          profile: { interests: [], bio: '', location: placed(await store.getUser(liker), want.place) }
+        });
+        const tabbed = window.ZC.SEED_INBOUND_LIKES[1].from;
+        const madeTabbed = (await store.recordSwipe(me, tabbed, 'like')).matchId;
+        await store.updateUser(tabbed, {
+          profile: { interests: [], bio: '', location: placed(await store.getUser(tabbed), want.tabbedPlace) }
+        });
+        return { devin: devin.matchId, sam: sam.matchId, made: made, tabbed: madeTabbed };
+      }, { place: PLACE, ltrPlace: LTR_PLACE, pronouns: PRONOUNS, tabbedPlace: TABBED_PLACE });
+      const open = async function (id) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        await p.locator('#match-list .match-row[data-match-id="' + id + '"]').click();
+        await p.waitForFunction(function (want) {
+          return !document.getElementById('chat').classList.contains('hidden') && window.ZC.util.qs('m') === want;
+        }, id);
+      };
+      // The pills on their full card that hold `label` and `pronouns`, each
+      // read on its own.
+      const pill = async function (id, label, pronouns) {
+        await open(id);
+        await p.click('#chat-menu');
+        await h.clickModalAction(p, 'View profile');
+        await p.waitForSelector('.modal-backdrop .swipe-card');
+        try {
+          const taggedPronouns = await p.evaluate(function (want) {
+            const node = Array.prototype.filter.call(document.querySelectorAll('.modal-backdrop .swipe-card .pill'),
+              function (one) { return one.textContent === want; })[0];
+            if (node) node.dataset.zcPronouns = '1';
+            return !!node;
+          }, pronouns);
+          placeRead.pronouns.push(taggedPronouns
+            ? await h.drawnAsWritten(p, '.modal-backdrop [data-zc-pronouns="1"]', pronouns) : null);
+        } catch (err) {
+          // Its own check says so, and the others are left to their own reads.
+          placeRead.pronounsError = placeRead.pronounsError || String(err && err.message || err).split('\n')[0];
+        }
+        const tagged = await p.evaluate(function (want) {
+          const node = Array.prototype.filter.call(document.querySelectorAll('.modal-backdrop .swipe-card .pill'),
+            function (one) { return one.textContent === want; })[0];
+          if (node) node.dataset.zcPlace = '1';
+          return !!node;
+        }, label);
+        placeRead.pills.push(tagged ? await h.drawnAsWritten(p, '.modal-backdrop [data-zc-place="1"]', label) : null);
+        // As in the check of the full card above, the Close is pressed once
+        // the half second has passed (h.waitOutRun).
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Close');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+      };
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#match-list .match-row[data-match-id="' + ids.made + '"]', { timeout: 5000 });
+      try {
+        await pill(ids.devin, PLACE, PRONOUNS[0]);
+        await pill(ids.sam, LTR_PLACE, PRONOUNS[1]);
+      } catch (err) {
+        // Its own check says so, and the opener's is left to its own reads.
+        placeRead.pillError = String(err && err.message || err).split('\n')[0];
+      }
+      await open(ids.made);
+      const offered = await p.waitForFunction(function (want) {
+        return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
+          if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
+          node.dataset.zcPlace = '1';
+          return true;
+        });
+      }, PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      placeRead.openers.push(offered ? await h.quotedAsWritten(p, '#chat-log .icebreaker[data-zc-place="1"]', PLACE) : null);
+      if (offered) {
+        await p.click('#chat-log .icebreaker[data-zc-place="1"]');
+        await p.click('#chat-send');
+        const sent = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .msg-me .msg-text'), function (node) {
+            if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
+            node.dataset.zcPlace = '1';
+            return true;
+          });
+        }, PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        placeRead.openers.push(sent ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-place="1"]', PLACE) : null);
+      }
+      // The place written with a tab in it: the opener that quotes it, as
+      // the store keeps it or as it was written, is sent, and its bubble
+      // read (see the check of it below).
+      try {
+        await open(ids.tabbed);
+        const want = { kept: TABBED_KEPT, typed: TABBED_PLACE };
+        tabbedRead.offered = await p.waitForFunction(function (place) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
+            const text = node.textContent.replace(/[\u2066-\u2069]/g, '');
+            if (text.indexOf(place.kept) === -1 && text.indexOf(place.typed) === -1) return false;
+            node.dataset.zcTabbed = '1';
+            return true;
+          });
+        }, want, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        if (tabbedRead.offered) {
+          await p.click('#chat-log .icebreaker[data-zc-tabbed="1"]');
+          await p.click('#chat-send');
+          tabbedRead.held = await p.waitForFunction(function (place) {
+            const node = Array.prototype.filter.call(document.querySelectorAll('#chat-log .msg-me .msg-text'), function (one) {
+              const text = one.textContent.replace(/[\u2066-\u2069]/g, '');
+              return text.indexOf(place.kept) !== -1 || text.indexOf(place.typed) !== -1;
+            })[0];
+            if (!node) return null;
+            node.dataset.zcTabbed = '1';
+            return node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(place.kept) !== -1 ? place.kept : place.typed;
+          }, want, { timeout: 5000 }).then(function (handle) { return handle.jsonValue(); }, function () { return null; });
+          tabbedRead.drawn = tabbedRead.held
+            ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-tabbed="1"]', tabbedRead.held) : null;
+        }
+      } catch (err) {
+        // Its own check says so, and the others are left to their own reads.
+        tabbedRead.error = String(err && err.message || err).split('\n')[0];
+      }
+    } catch (err) {
+      // The checks below say so, rather than the spec stopping here.
+      placeRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await placeSession.context.close();
+    }
+    t.check('a match\'s full card draws the location label in its own direction: a Hebrew one read from the right, an English one from the left',
+      !placeRead.error && !placeRead.pillError && placeRead.pills.length === 2 && placeRead.pills.every(readsAsTyped) &&
+        placeSession.errors.length === 0,
+      (placeRead.error || placeRead.pillError ? (placeRead.error || placeRead.pillError) + '; ' : '') +
+        (placeSession.errors.length ? placeSession.errors[0] + '; ' : '') +
+        placeRead.pills.map(function (drawn, i) {
+          return (readsAsTyped(drawn) ? '' : 'NOT ') + shown(drawn) + (i ? ' from the left' : ' from the right');
+        }).join(', '));
+    // A full card that did not open leaves its pronouns unread too, and the
+    // reason is the place pills' error.
+    const pronounsWhy = placeRead.error || placeRead.pronounsError ||
+      (placeRead.pronouns.length < 2 ? placeRead.pillError : null);
+    t.check('and a match\'s full card draws the pronouns in their own direction: written right to left first, read from the right, and left to right first, from the left',
+      !placeRead.error && !placeRead.pronounsError && placeRead.pronouns.length === 2 &&
+        placeRead.pronouns.every(readsAsTyped) && placeSession.errors.length === 0,
+      (pronounsWhy ? pronounsWhy + '; ' : '') + (placeSession.errors.length ? placeSession.errors[0] + '; ' : '') +
+        placeRead.pronouns.map(function (drawn, i) {
+          return (readsAsTyped(drawn) ? '' : 'NOT ') + shown(drawn) + (i ? ' from the left' : ' from the right');
+        }).join(', '));
+    t.check('an opener in a conversation nobody has written in draws the place it quotes in its own direction, in its place, and so does its bubble once it is sent',
+      !placeRead.error && placeRead.openers.length === 2 && placeRead.openers.every(readsAsTyped) &&
+        placeSession.errors.length === 0,
+      (placeRead.error ? placeRead.error + '; ' : '') + (placeSession.errors.length ? placeSession.errors[0] + '; ' : '') +
+        ['the opener', 'its bubble'].map(function (label, i) {
+          const drawn = placeRead.openers[i];
+          if (!drawn) return label + ' not drawn';
+          return label + (drawn.ok ? ' ' : ' NOT ') + JSON.stringify(drawn.read);
+        }).join(', '));
+    // And a place written with a tab in it. A tab separates segments of a
+    // line, and Unicode puts it back at the level of its paragraph, inside an
+    // isolate or not. Where white space is collapsed, as in the opener
+    // offered, it is drawn as a space and moved nothing, but a bubble keeps
+    // white space as written (.msg-text), and there the place the opener
+    // quoted, once sent, was split in two at the tab: "תל אביב" then a tab
+    // and ", Israel" read ", Israel תל אביב" from the right at 1280x800, and
+    // "תל , Israel אביב" at 390x844, where the line broke inside it. The store
+    // keeps a space for a tab (ZC.util.withoutDirectionControls). A second
+    // person who liked this account is liked back in the session above and
+    // given that place, and the opener that quotes it is sent. Its bubble is
+    // read with the place as it holds it, in its place
+    // (harness.quotedAsWritten), which takes a tab for a space, so only the
+    // order of its words tells the two apart.
+    const tabbedWhy = placeRead.error || tabbedRead.error ||
+      (tabbedRead.offered === false ? 'no opener quoted the place' : (tabbedRead.offered && !tabbedRead.held ? 'the opener was not sent' : null));
+    t.check('and the bubble of an opener that quotes a place written with a tab in it draws the place in its own direction once it is sent, where white space is kept as written',
+      !tabbedWhy && !!tabbedRead.drawn && tabbedRead.drawn.ok && placeSession.errors.length === 0,
+      (tabbedWhy ? tabbedWhy + '; ' : '') + (placeSession.errors.length ? placeSession.errors[0] + '; ' : '') +
+        (tabbedRead.drawn
+          ? 'its bubble' + (tabbedRead.drawn.ok ? ' ' : ' NOT ') + JSON.stringify(tabbedRead.drawn.read) +
+            ', the place ' + (tabbedRead.held === TABBED_KEPT ? 'as the store keeps it' : 'with its tab')
+          : 'its bubble not drawn'));
+
+    /* ---- a name's own direction controls stay inside its quote ---- */
+
+    // A line of ours sets a name it quotes apart: U+2068 in front of it and
+    // U+2069 after it (ZC.util.isolate). A name holding its own U+2069 closed
+    // that early, and what came after it in the name acted on the rest of the
+    // line. firestore.rules holds a name only to a string of 60, so another
+    // account's client can store one like that. Stored as "Eve" then U+2069
+    // and U+202E, the conversation's header drew "Eve, 33" as "Eve 33 ,", and
+    // the Block dialog's question and the notice of a conversation that has
+    // ended ran backwards from the name on: the notice read "Eve can more
+    // nothing so , you with matched longer no is" at 1280x800, and the same
+    // words, broken into other lines, at 390x844. Here somebody who liked
+    // this account is liked back, and that name is written straight into the
+    // demo store, past the app's own saves, as such a client writes it. The
+    // header is read once the conversation is open, the Block dialog is read
+    // and turned down, and the match is then ended elsewhere, as another tab
+    // ends it.
+    //
+    // A character that ends a paragraph ends every isolate open before it as
+    // well. Two more people liked back are given "Eve" then U+2029 and
+    // U+200F, and "Eve" then a line feed and U+200F, the same way, and for
+    // each the header and the Block dialog are read. After the U+2029, the
+    // mark set the direction of the rest of the header, which drew "Eve, 29"
+    // as "Eve 29 ," at 390x844 and at 1280x800. The line feed split the Block
+    // dialog's question into two paragraphs at the name, as the dialog makes
+    // a paragraph of each line it is given, and the first of them, "Blocking
+    // Eve", still read as written, so each question also has to be one
+    // paragraph.
+    //
+    // Each line is read with "Eve" in its place (harness.quotedAsWritten),
+    // and the rest of it from the left, as written. Each name is still stored
+    // as it was written once its lines have been read, so what keeps the
+    // controls off these lines is how the page reads and quotes the name, not
+    // a write that took them out. Two things do that now, the store's read
+    // (normalizeUser) and the quote (ZC.util.isolate), and either alone keeps
+    // these lines as written, so tests/data-store.test.js and
+    // tests/utils.test.js hold each of them. In a session of its own, because
+    // the match ends.
+    const CONTROLLED_NAME = 'Eve\u2069\u202E';
+    const SEPARATED = [
+      { label: 'U+2029', name: 'Eve\u2029\u200F' },
+      { label: 'line feed', name: 'Eve\n\u200F' }
+    ];
+    // The controls, separators and marks a failure shows, as code points:
+    // drawn into the runner's line, an override would turn the rest of that
+    // line around too, and a separator would end it.
+    const visible = function (text) {
+      return String(text).replace(/[\u202A-\u202E\u2066-\u2069\n\r\u001C-\u001E\u0085\u2029\u200E\u200F\u061C]/g, function (ch) {
+        return '<U+' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '>';
+      });
+    };
+    const controlRead = { shown: [], separatedStored: [] };
+    const controlSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = controlSession.page;
+      await h.signIn(p, ctx.base);
+      const storedName = function (uid) {
+        return p.evaluate(function (want) {
+          return JSON.parse(localStorage.getItem(window.ZC.store.KEYS.users))[want].displayName;
+        }, uid);
+      };
+      // One of the people who liked this account, liked back and then given
+      // the name past the store.
+      const likedBack = function (index, name) {
+        return p.evaluate(async function (want) {
+          const store = window.ZC.store;
+          const liker = window.ZC.SEED_INBOUND_LIKES[want.index].from;
+          const id = (await store.recordSwipe(window.ZC.auth.current.uid, liker, 'like')).matchId;
+          const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+          users[liker].displayName = want.name;
+          localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+          return { id: id, liker: liker };
+        }, { index: index, name: name });
+      };
+      // The header, once the conversation is open, and the Block dialog's
+      // question and how many paragraphs it is drawn in. The dialog is turned
+      // down once the half second has passed within which a press is still
+      // the rest of the run before it (h.waitOutRun).
+      const readHeaderAndBlock = async function (id, label) {
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(id), { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#chat-log .empty h3', { timeout: 5000 });
+        controlRead.shown.push({ label: label + 'header', drawn: await h.quotedAsWritten(p, '#chat-peer-name', 'Eve') });
+        await p.click('#chat-menu');
+        await h.clickModalAction(p, 'Block and unmatch');
+        await p.waitForFunction(function () {
+          const title = document.querySelector('.modal-backdrop .modal-title');
+          return !!title && title.textContent.indexOf('Block ') === 0;
+        }, null, { timeout: 5000 });
+        controlRead.shown.push({
+          label: label + 'Block question',
+          drawn: await h.quotedAsWritten(p, '.modal-backdrop .modal-body p', 'Eve'),
+          paragraphs: await p.$$eval('.modal-backdrop .modal-body p', function (found) { return found.length; })
+        });
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Cancel');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached', timeout: 5000 });
+      };
+      const made = await likedBack(0, CONTROLLED_NAME);
+      controlRead.storedBefore = await storedName(made.liker);
+      await readHeaderAndBlock(made.id, '');
+      await p.evaluate(function (id) { return window.ZC.store.unmatch(id, window.ZC.auth.current.uid); }, made.id);
+      await p.waitForSelector('#chat-ended p', { timeout: 5000 });
+      controlRead.shown.push({ label: 'notice', drawn: await h.quotedAsWritten(p, '#chat-ended p', 'Eve') });
+      controlRead.storedAfter = await storedName(made.liker);
+      for (let i = 0; i < SEPARATED.length; i += 1) {
+        const other = await likedBack(i + 1, SEPARATED[i].name);
+        await readHeaderAndBlock(other.id, SEPARATED[i].label + ' ');
+        controlRead.separatedStored.push(await storedName(other.liker));
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      controlRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await controlSession.context.close();
+    }
+    // A line is as written when it reads so, and a Block question when it is
+    // also one paragraph.
+    const asWritten = function (one) {
+      return readsAsTyped(one.drawn) && (one.paragraphs === undefined || one.paragraphs === 1);
+    };
+    // The lines not drawn as written first: the runner shows 160 characters.
+    const controlShown = controlRead.shown.slice().sort(function (a, b) {
+      return (asWritten(a) ? 1 : 0) - (asWritten(b) ? 1 : 0);
+    }).map(function (one) {
+      if (!one.drawn) return one.label + ' not drawn';
+      return one.label + (asWritten(one) ? ' ' : ' NOT ') + (one.paragraphs > 1 ? 'in ' + one.paragraphs + ' paragraphs ' : '') +
+        visible(JSON.stringify(one.drawn.lines.join(' / ')));
+    });
+    const separatedNames = SEPARATED.map(function (one) { return one.name; });
+    t.check('a name stored with its own direction controls, or with a character that ends a paragraph and a mark after it, leaves the rest of each line that quotes it as written: the header\'s age, the Block dialog\'s question, in one paragraph, and the notice of a conversation that has ended',
+      !controlRead.error && controlRead.shown.length === 3 + 2 * SEPARATED.length && controlRead.shown.every(asWritten) &&
+        controlRead.storedBefore === CONTROLLED_NAME && controlRead.storedAfter === CONTROLLED_NAME &&
+        JSON.stringify(controlRead.separatedStored) === JSON.stringify(separatedNames) &&
+        controlSession.errors.length === 0,
+      (controlRead.error ? controlRead.error + '; ' : '') + (controlSession.errors.length ? controlSession.errors[0] + '; ' : '') +
+        'read from the left: ' + controlShown.join(', ') + '; still stored as ' +
+        visible(JSON.stringify([controlRead.storedAfter].concat(controlRead.separatedStored))));
+
+    /* ---- a name that shows nothing ---- */
+
+    // The page names an empty name "Someone" (nameOf in js/matches.js), and
+    // a name the store reads as empty, as one of nothing but controls is.
+    // A name of nothing but the marks the store keeps, or of other characters
+    // drawn as nothing, was drawn as nothing: with Sam's name written into
+    // the demo store as two U+200F, his conversation's header read ", 32" and
+    // his row's name was blank, at 390x844 and at 1280x800, and somebody
+    // liked back under two U+200B had a blank name in the strip of new
+    // matches, and a header that read ", 33". The strip shows a name's first
+    // word, and a name of two U+200F, a space and "Kai" had the marks for
+    // its first word there, drawn as nothing. So, in a session of its own,
+    // Sam's name is written so, past the app's own saves, as another
+    // account's client can store it, and two people who liked this account
+    // are liked back and given the other two. Sam's row and header, and the
+    // first new match's name in the strip and its header, have to name each
+    // "Someone", the header read without the marks that set the name apart,
+    // and the second new match's name in the strip has to be "Kai".
+    const blankNames = {};
+    const blankSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = blankSession.page;
+      await h.signIn(p, ctx.base);
+      const ids = await p.evaluate(async function () {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const sam = (await store.getMatches(me)).filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        const liker = window.ZC.SEED_INBOUND_LIKES[0].from;
+        const made = (await store.recordSwipe(me, liker, 'like')).matchId;
+        const kai = window.ZC.SEED_INBOUND_LIKES[1].from;
+        const madeKai = (await store.recordSwipe(me, kai, 'like')).matchId;
+        const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+        users[sam.otherUid].displayName = '\u200F\u200F';
+        users[liker].displayName = '\u200B\u200B';
+        users[kai].displayName = '\u200F\u200F Kai';
+        localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+        return { sam: sam.matchId, made: made, kai: madeKai };
+      });
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#match-list .match-row[data-match-id="' + ids.sam + '"]', { timeout: 5000 });
+      await p.waitForSelector('.new-match[data-match-id="' + ids.made + '"]', { timeout: 5000 });
+      await p.waitForSelector('.new-match[data-match-id="' + ids.kai + '"]', { timeout: 5000 });
+      blankNames.row = await p.evaluate(function (id) {
+        return document.querySelector('#match-list .match-row[data-match-id="' + id + '"] .match-row-name').textContent;
+      }, ids.sam);
+      const stripName = function (id) {
+        return p.evaluate(function (want) {
+          return document.querySelector('.new-match[data-match-id="' + want + '"] span').textContent;
+        }, id);
+      };
+      blankNames.strip = await stripName(ids.made);
+      blankNames.kaiStrip = await stripName(ids.kai);
+      const header = async function (id) {
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(id), { waitUntil: 'domcontentloaded' });
+        return p.waitForFunction(function (want) {
+          const peer = document.getElementById('chat-peer-name');
+          return window.ZC.util.qs('m') === want && !!peer && peer.textContent.trim() ? peer.textContent.replace(/[\u2066-\u2069]/g, '') : null;
+        }, id, { timeout: 5000 }).then(function (handle) { return handle.jsonValue(); });
+      };
+      blankNames.samHeader = await header(ids.sam);
+      blankNames.madeHeader = await header(ids.made);
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      blankNames.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await blankSession.context.close();
+    }
+    // The marks and the zero-width spaces a failure shows, by their code points.
+    const blankShown = function (text) {
+      return JSON.stringify(String(text).replace(/[\u200B-\u200F]/g, function (ch) {
+        return '<U+' + ch.charCodeAt(0).toString(16).toUpperCase() + '>';
+      }));
+    };
+    t.check('a name that shows nothing, two marks or two zero-width spaces, is named "Someone" in a conversation\'s row and header and in the strip of new matches, and the strip shows the first word of a name that shows something',
+      !blankNames.error && blankNames.row === 'Someone' && blankNames.strip === 'Someone' &&
+        /^Someone, \d+$/.test(blankNames.samHeader || '') && /^Someone, \d+$/.test(blankNames.madeHeader || '') &&
+        blankNames.kaiStrip === 'Kai' && blankSession.errors.length === 0,
+      (blankNames.error ? blankNames.error + '; ' : '') + (blankSession.errors.length ? blankSession.errors[0] + '; ' : '') +
+        'two U+200F: row ' + blankShown(blankNames.row) + ', header ' + blankShown(blankNames.samHeader) +
+        '; two U+200B: strip ' + blankShown(blankNames.strip) + ', header ' + blankShown(blankNames.madeHeader) +
+        '; two U+200F and " Kai": strip ' + blankShown(blankNames.kaiStrip));
+
+    // And pronouns and a place that show nothing (ZC.util.visibleText) get
+    // no pill on a match's full card. Stored as U+001F alone, which the store
+    // reads as a space, each drew a pill 25px wide holding the space, at
+    // 390x844 and at 1280x800, and U+200F alone, which the store keeps, drew
+    // one holding the mark. In a session of its own, Devin is given both as
+    // U+001F alone and Sam both as U+200F alone, written straight into the
+    // demo store, past the app's own saves, as another account's client can
+    // store them, and the pills on each full card are read.
+    const blankPills = [];
+    let blankPillsError = null;
+    const pillsSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = pillsSession.page;
+      await h.signIn(p, ctx.base);
+      const ids = await p.evaluate(async function () {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const list = await store.getMatches(me);
+        const devin = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        const sam = list.filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+        [[devin.otherUid, '\u001F'], [sam.otherUid, '\u200F']].forEach(function (one) {
+          const profile = users[one[0]].profile;
+          profile.pronouns = one[1];
+          profile.location = Object.assign({ lat: 47.6062, lng: -122.3321 }, profile.location || {}, { label: one[1] });
+        });
+        localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+        return { devin: devin.matchId, sam: sam.matchId };
+      });
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      for (const one of [['U+001F', ids.devin], ['U+200F', ids.sam]]) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        await p.locator('#match-list .match-row[data-match-id="' + one[1] + '"]').click();
+        await p.waitForFunction(function (want) {
+          return !document.getElementById('chat').classList.contains('hidden') && window.ZC.util.qs('m') === want;
+        }, one[1], { timeout: 5000 });
+        await p.click('#chat-menu');
+        await h.clickModalAction(p, 'View profile');
+        await p.waitForSelector('.modal-backdrop .swipe-card');
+        blankPills.push({
+          label: one[0],
+          pills: await p.evaluate(function () {
+            return Array.prototype.map.call(document.querySelectorAll('.modal-backdrop .swipe-card .swipe-meta .pill'),
+              function (pill) { return pill.textContent; });
+          })
+        });
+        // As in the checks of the full card above, the Close is pressed once
+        // the half second has passed (h.waitOutRun).
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Close');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      blankPillsError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await pillsSession.context.close();
+    }
+    // Nothing to see: what is left without separators, marks and white space.
+    const emptyPills = function (one) {
+      return one.pills.filter(function (text) { return !String(text).replace(/[\u0000-\u001F\u200E\u200F]/g, '').trim(); }).length;
+    };
+    t.check('and a match\'s full card gives pronouns and a place that show nothing, U+001F alone or U+200F alone, no pill',
+      !blankPillsError && blankPills.length === 2 && blankPills.every(function (one) { return emptyPills(one) === 0; }) &&
+        pillsSession.errors.length === 0,
+      (blankPillsError ? blankPillsError + '; ' : '') + (pillsSession.errors.length ? pillsSession.errors[0] + '; ' : '') +
+        blankPills.map(function (one) {
+          return (emptyPills(one) ? 'NOT ' : '') + one.label + ': ' + emptyPills(one) + ' empty pill(s) of ' + one.pills.length;
+        }).join(', '));
+
     /* ---- Escape on a dialog belongs to the dialog ---- */
 
     // Below the two-pane width, Escape also backs out of an open conversation,

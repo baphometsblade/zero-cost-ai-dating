@@ -731,13 +731,15 @@ module.exports = {
     // complete: onboarding, or an editor opened before the profile was
     // finished elsewhere. Settings deletes an account whatever its profile
     // says, so one part-way through onboarding on another device can be
-    // deleted under it, and Settings deletes the sign-in after a password
-    // prompt when the session is old, so the window after the batch lasts as
-    // long as the person takes. Landing there, that save built both documents
-    // again complete, and the deck dealt them, the account that had never
-    // finished its profile among them. What a save builds again keeps all it
-    // sent but the flag now. Each is held just after the batch, with Firebase
-    // answering live, as the account under the real rules.
+    // deleted under it. Settings asks for the password before the purge and
+    // deletes the sign-in straight after the batch, so the window after the
+    // batch is that deletion's round trip; it lasts as long as the person
+    // takes only when the purge outlasted Firebase's recent-login window and
+    // the password is asked for again. Landing there, that save built both
+    // documents again complete, and the deck dealt them, the account that
+    // had never finished its profile among them. What a save builds again
+    // keeps all it sent but the flag now. Each is held just after the batch,
+    // with Firebase answering live, as the account under the real rules.
     const finishingBio = 'Finished on the other device.';
     const finishing = {
       displayName: 'Finished Elsewhere',

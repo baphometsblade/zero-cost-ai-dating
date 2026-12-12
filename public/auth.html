@@ -71,9 +71,14 @@
           <div id="auth-panel" role="tabpanel" aria-labelledby="tab-signin">
             <form class="stack" id="auth-form" novalidate>
 
+              <!-- The name is written in your own words, so its box carries
+                   dir="auto" and takes the direction of what is typed in it, as
+                   the profile editor's does (profile.html). It kept the page's
+                   left-to-right while it held "נועה ל.", at 390x844 and at
+                   1280x800. -->
               <div class="field hidden" id="field-name">
                 <label class="field-label" for="input-name">Display name</label>
-                <input class="input" type="text" id="input-name" name="displayName" autocomplete="name" maxlength="40" aria-describedby="hint-name error-name" disabled>
+                <input class="input" type="text" id="input-name" name="displayName" autocomplete="name" maxlength="40" dir="auto" aria-describedby="hint-name error-name" disabled>
                 <p class="field-hint" id="hint-name">2–40 characters. This is the name other people see.</p>
                 <p class="field-error" id="error-name"></p>
               </div>

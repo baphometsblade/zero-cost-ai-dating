@@ -130,6 +130,9 @@
   let themeClicks = 0;
   let themeFailed = false;
 
+  /** Set once the app has said it is leaving this page (`zc:leaving`). */
+  let leaving = false;
+
   // The discovery preferences as the form last showed them stored, field by
   // field, as discoveryFields() writes them: painted from the document on
   // load and after Back or Forward, and taken up again after every discovery
@@ -288,8 +291,14 @@
     clearFieldError(dom.nameField, dom.nameError, dom.nameInput);
     setStatus(dom.accountStatus, '');
 
+    // The least is counted on what of the name can be seen
+    // (ZC.util.visibleText), the most on what is typed, as the box's
+    // maxlength counts. Typed as U+2069 and U+202E, a name was answered
+    // "Saved." and "Display name updated.", and stored empty, as the store
+    // keeps a name without its direction controls; two U+200F were saved as
+    // typed, and drawn as nothing wherever the name is shown.
     const name = dom.nameInput.value.trim();
-    if (name.length < NAME_MIN || name.length > NAME_MAX) {
+    if (util.visibleText(name).length < NAME_MIN || name.length > NAME_MAX) {
       setFieldError(dom.nameField, dom.nameError,
         'Use between ' + NAME_MIN + ' and ' + NAME_MAX + ' characters.', dom.nameInput);
       dom.nameInput.focus();
@@ -952,12 +961,31 @@
    */
   function reportRow(report, name) {
     const meta = reasonLabel(report.reason) + ' · ' + (util.timeAgo(report.createdAt) || 'some time ago');
+    // The name is drawn in its own direction, and the detail the row quotes
+    // is set apart (ZC.util.isolate). With the page's left-to-right, the name
+    // "נועה ל." had its period drawn first, at its right, where its reader
+    // starts, and "אני אוהבת jazz וגם קפה!" as the detail read from its "!"
+    // and its last clause, at 390x844 and at 1280x800. The direction is on an
+    // inline <span> in the <strong>, which this column (.stack, a flex
+    // column) makes a block: on the <strong>, the name was lined up on the
+    // side its direction starts on, x=223-274 at 1280x800 with its meta line
+    // at 129, and 135-186 against 41 at 390x844, out of line with the English
+    // name in the next row. In the span it starts where its meta line does.
+    // In the span, U+000B and U+001F, which separate segments of a line, took
+    // the <strong>'s left-to-right where they stood, and split the name in
+    // two there: stored with either, "נועה ל." read "ל . נועה" from the
+    // right, at both sizes, where on the <strong> it read as written. The
+    // store reads a name with a space for each, as it does for each character
+    // that ends a paragraph (normalizeUser in data-store.js), so neither
+    // reaches this row. A name with no space to break at is broken at the
+    // list's edge (.wrap-anywhere in style.css): 40 "W" ran to x=719 at
+    // 390x844, and the page with it.
     const body = util.el('div', { class: 'stack stack-sm' }, [
-      util.el('strong', { text: name }),
+      util.el('strong', { class: 'wrap-anywhere' }, [util.el('span', { text: name, attrs: { dir: 'auto' } })]),
       util.el('p', { class: 'field-hint', text: meta })
     ]);
     if (report.details) {
-      body.appendChild(util.el('p', { class: 'field-hint text-muted', text: '“' + report.details + '”' }));
+      body.appendChild(util.el('p', { class: 'field-hint text-muted', text: '“' + util.isolate(report.details) + '”' }));
     }
     const button = util.el('button', {
       class: 'btn btn-sm btn-ghost',
@@ -1032,7 +1060,19 @@
       // a like with, which an account that ended the conversation no longer
       // has. The page gets no face either way and cannot tell which, so the
       // name says only what is true of both.
-      const name = (subject && subject.displayName) || 'an account you can no longer see';
+      //
+      // A face it does get is one it can see, whatever its name. A name that
+      // shows nothing (ZC.util.visibleText) is "Someone", as the matches page
+      // names it (nameOf in js/matches.js), and not that sentence: Devin's
+      // name written past the store as U+2069 and U+202E, which the store
+      // reads as empty, had his row read "an account you can no longer see",
+      // and the question "Retract your report about an account you can no
+      // longer see?", at 390x844 and at 1280x800, while his conversation's
+      // header named him "Someone". As two U+200F, or U+001C and U+0085, which
+      // the store reads as two spaces, the row was blank and the question read
+      // "Retract your report about ?".
+      const shown = subject && typeof subject.displayName === 'string' ? subject.displayName.trim() : '';
+      const name = !subject ? 'an account you can no longer see' : (util.visibleText(shown) ? shown : 'Someone');
       dom.reportsList.appendChild(reportRow(report, name));
     });
     if (focusedRow === -1) return;
@@ -1075,9 +1115,12 @@
    * @returns {Promise<void>}
    */
   async function onRetractReport(report, name, button) {
+    // The name is set apart, as the row's detail is (see reportRow): with
+    // nothing around it, "Retract your report about נועה ל.?" drew the name's
+    // period first, at its right, at both sizes.
     const ok = typeof ui.confirm === 'function'
       ? await ui.confirm(
-        'Retract your report about ' + name + '? The project owner will no longer see it.',
+        'Retract your report about ' + util.isolate(name) + '? The project owner will no longer see it.',
         { title: 'Retract this report?', confirmLabel: 'Retract it', variant: 'danger' }
       )
       : true;
@@ -1309,25 +1352,92 @@
     }
   }
 
+  // What the page says when the person was not confirmed before a deletion,
+  // by the reason reauthenticateForDeletion gives. Nothing has been deleted
+  // then, and each one says so. An account Firebase says has gone, or been
+  // disabled, is told so on the sign-in page it is taken to instead (see
+  // ACCOUNT_GONE_ANSWERS); a disabled one Firebase could not answer for is
+  // told here. A reason with no sentence of its own is given the last one,
+  // and so is another account's, when Firebase could not be asked whether
+  // the account had gone instead (see onDeleteAccount).
+  const NOT_CONFIRMED = {
+    cancelled: 'Nothing was deleted.',
+    empty: 'No password was entered, so nothing was deleted. Enter it and try again.',
+    'auth/wrong-password': 'That password is not right, so nothing was deleted. Try again.',
+    'auth/invalid-credential': 'That password is not right, so nothing was deleted. Try again.',
+    'auth/too-many-requests': 'Too many attempts from this device, so nothing was deleted. Wait a minute, then try again.',
+    'auth/network-request-failed': 'The network did not answer, so nothing was deleted. Check your connection and try again.',
+    'auth/popup-blocked': 'Your browser blocked the Google window, so nothing was deleted. Allow pop-ups for this site and try again.',
+    'auth/user-mismatch': 'That is not the account signed in here, so nothing was deleted.',
+    'auth/user-disabled': 'This account has been disabled, so nothing was deleted.',
+    unknown: 'It could not be confirmed that this is you, so nothing was deleted. Try again.'
+  };
+
+  // The refusals that can mean the account itself has gone, which Firebase
+  // is asked about before the page says anything (see onDeleteAccount).
+  // Measured against the emulators, with the account's sign-in deleted while
+  // this prompt was open, as another device deletes it. With email
+  // enumeration protection off, as the Auth emulator runs and as projects
+  // made before 15 September 2023 run unless it was turned on: the right
+  // password was refused auth/user-mismatch, since Firebase answers a
+  // password checked for a deleted account EMAIL_NOT_FOUND, which the SDK
+  // reports as auth/user-not-found and its reauthentication turns into the
+  // answer to another account's password, and the page said "That is not the
+  // account signed in here, so nothing was deleted." and stayed on Settings,
+  // signed in. With protection on, as projects made since then run and as
+  // docs/DEPLOY.md recommends, Firebase answers that password
+  // INVALID_LOGIN_CREDENTIALS, as it answers a wrong one, which SDK 10.12.2
+  // reports as auth/invalid-credential, and the page said "That password is
+  // not right, so nothing was deleted. Try again." and stayed on Settings,
+  // signed in, saying it again at every press of Delete with the right
+  // password. Asked about, a wrong password costs one round trip more
+  // (accounts:lookup) before it is said. The other three are the answers
+  // auth.js reads as an account that has gone. Gone, or disabled, the
+  // account is taken to the sign-in page, which says which (leaveIfGone in
+  // auth.js).
+  const ACCOUNT_GONE_ANSWERS = ['auth/user-mismatch', 'auth/invalid-credential', 'auth/user-not-found', 'auth/user-disabled', 'auth/user-token-expired'];
+
   /**
-   * Ask for the account password and reauthenticate a stale Firebase session
-   * so it becomes fresh enough to delete itself. Google sign-ins reauth via
-   * the provider popup instead.
+   * Ask who is there, and reauthenticate the Firebase session with the
+   * answer, so that it is fresh enough to delete itself: the password, in a
+   * dialog, for a password account, and the provider's popup otherwise. The
+   * popup is asked for before anything here is awaited, so a call made from a
+   * click asks for it while the click's activation lasts (see onDeleteAccount).
+   * The page is held from the answer, and for a provider's popup from the
+   * call that asks for it (see holdThePage): it is still held when this
+   * returns '', for the deletion that follows, and let go when Firebase
+   * refuses the answer or the popup is closed unanswered.
    * @param {Object} account firebase.auth().currentUser
-   * @returns {Promise<boolean>} true when reauthentication succeeded
+   * @returns {Promise<string>} '' when it went through; otherwise 'cancelled'
+   *   when the person did not answer, 'empty' when they answered Continue
+   *   with the box empty, or the code Firebase refused it with
    */
   async function reauthenticateForDeletion(account) {
     const providers = Array.isArray(account.providerData) ? account.providerData : [];
     const usesPassword = providers.some(function (p) { return p && p.providerId === 'password'; });
 
     if (!usesPassword) {
-      // Google (or any popup provider): re-run the provider flow.
+      // Google (or any popup provider): re-run the provider flow. The page is
+      // held from this call (see holdThePage): the popup's answer is checked
+      // by round trips that begin out of the page's sight, so the call is the
+      // last moment it can be held from. Holding it awaits nothing, so the
+      // popup is still asked for inside the click. A popup closed unanswered
+      // keeps the page held until the SDK reports it closed, which the SDK
+      // the pages load (10.12.2) does 8 to 10 s after the window closes, as
+      // read in its source: it looks at the window every 2 s, then waits 8 s
+      // for an answer still on its way. Not measured: against the emulator
+      // too, the SDK loads Google's api.js from apis.google.com, for the
+      // channel the answer comes back on, before it opens the popup, and no
+      // spec stands in for that. Its links and Sign out answer nothing
+      // meanwhile, and the button reads "Confirming…".
+      holdThePage(true);
       try {
         await account.reauthenticateWithPopup(new firebase.auth.GoogleAuthProvider());
-        return true;
+        return '';
       } catch (err) {
+        holdThePage(false);
         console.warn('[zc] Reauthentication popup failed.', err);
-        return false;
+        return refusal(err);
       }
     }
 
@@ -1336,10 +1446,28 @@
     const input = ZC.util.el('input', {
       class: 'input',
       attrs: { type: 'password', autocomplete: 'current-password', 'aria-label': 'Current password' },
-      on: { input: function (event) { password = event.target.value; } }
+      on: {
+        input: function (event) { password = event.target.value; },
+        // Enter in the box answers as Continue does. It did nothing: with
+        // the right password typed, Enter left the prompt open and sent no
+        // request in 1,200 ms. Only a fresh press of it, though. The prompt
+        // opens in the keydown of an Enter that presses "Delete my account",
+        // with the focus put in this box, so the repeats of that Enter held
+        // down land here, measured all ten of ten, and each would answer the
+        // box empty. This listener hears them before the dialog's own does,
+        // so it is the one that has to let them go.
+        keydown: function (event) {
+          if (event.key !== 'Enter' || event.repeat) return;
+          const dialog = input.closest('.modal');
+          const go = dialog && dialog.querySelector('.modal-foot .btn-danger');
+          if (!go) return;
+          event.preventDefault();
+          go.click();
+        }
+      }
     });
     const body = ZC.util.el('div', { class: 'stack stack-sm' }, [
-      ZC.util.el('p', { text: 'Deleting an account needs a recent sign-in. Enter your password to continue.' }),
+      ZC.util.el('p', { text: 'Deleting your account needs your password. Enter it to continue.' }),
       input
     ]);
     const choice = await ZC.ui.modal({
@@ -1350,21 +1478,169 @@
         { id: 'confirm', label: 'Continue', variant: 'danger' }
       ]
     });
-    if (choice !== 'confirm' || !password) return false;
+    swallowRestOfRun();
+    if (choice !== 'confirm') return 'cancelled';
+    if (!password) return 'empty';
+    // Held from the answer, not from Firebase's (see holdThePage), and let go
+    // again if Firebase refuses it.
+    holdThePage(true);
     try {
       const credential = firebase.auth.EmailAuthProvider.credential(account.email, password);
       await account.reauthenticateWithCredential(credential);
-      return true;
+      return '';
     } catch (err) {
+      holdThePage(false);
       console.warn('[zc] Reauthentication failed.', err);
-      return false;
+      return refusal(err);
     }
   }
 
   /**
-   * Delete the Firebase sign-in itself, reauthenticating first if the session
-   * is too old. Throws when the login could not be removed, so the caller
-   * never reports a deletion that did not fully happen.
+   * Let the presses left of the run that answered the password prompt land on
+   * nothing, now that it has closed, until a press begins a click of its own.
+   * On a phone the prompt is a sheet along the bottom of the window with its
+   * buttons over the tab bar, so the second press of a double-click on one of
+   * them came down on a tab once the first had closed it, and the page left.
+   * Measured against the emulators at 390x844: with the right password, the
+   * second press of a double-click on Continue, counted 2, landed on the
+   * Settings tab under it, and the page went to /settings in the middle of
+   * the deletion, 141 to 160 ms after the first press with the presses 100 ms
+   * apart, none of the account deleted or only its report, and 312 ms after it
+   * with them 250 ms apart, its report, its swipe and the like aimed at it
+   * deleted; the rest of it and its sign-in were kept, and nothing was said.
+   * Two taps 100 ms apart did the same. The same double-click on Cancel went
+   * to the Matches tab, and on Continue with a wrong password it loaded
+   * Settings again, each time without the sentence that said nothing was
+   * deleted. The dialog lets go of the rest of a run that began before it
+   * opened (leftOverPresses in utils.js); this lets go of the rest of the one
+   * that closed it, by the same rule: a press counted on from the press before
+   * it, or one within half a second of that press being let up that lands
+   * within 48px of it or follows a press let go here. A press let go moves no
+   * focus and its click reaches nothing. Closed from the keyboard, the press
+   * before is the last one made in or before the prompt, and the next press is
+   * a click of its own unless it comes within half a second of that one and
+   * within 48px of it.
+   * @returns {void}
+   */
+  function swallowRestOfRun() {
+    if (typeof ui.leftOverPresses !== 'function') return;
+    const leftOver = ui.leftOverPresses();
+    const press = function (event) {
+      if (leftOver.press(event)) {
+        event.preventDefault();
+        return;
+      }
+      document.removeEventListener('mousedown', press, true);
+      document.removeEventListener('click', click, true);
+    };
+    const click = function (event) {
+      if (!leftOver.click(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    document.addEventListener('mousedown', press, true);
+    document.addEventListener('click', click, true);
+  }
+
+  /**
+   * Keep a press on one of the page's own links, or on Sign out, from leaving
+   * it while a deletion runs (see holdThePage).
+   * @param {MouseEvent} event a click anywhere on the page
+   * @returns {void}
+   */
+  function holdLinks(event) {
+    const target = event.target;
+    if (!target || typeof target.closest !== 'function' || !target.closest('a[href], [data-signout]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  /**
+   * Ask before the page is left while a deletion runs (see holdThePage).
+   * Browsers show their own wording; all this can do is ask for the prompt.
+   * @param {BeforeUnloadEvent} event the page is about to be left
+   * @returns {void}
+   */
+  function askBeforeLeaving(event) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+
+  /**
+   * Hold the page while a deletion runs, from the moment the person answers
+   * who they are (for a provider's popup, from the moment it is asked for)
+   * until it has finished or stopped: its links and Sign out
+   * answer nothing, and leaving it any other way (a reload, Back, closing the
+   * tab) asks first. The answer is checked by round trips, the purge is a
+   * walk of them, and the sign-in goes after it; a page being left runs on
+   * until the next one comes up, so one left before the end is cut off
+   * part-way, the account part-deleted and its sign-in still working, with
+   * nothing said. Measured against the emulators at 390x844 before the page
+   * was held:
+   * with the right password given, a tap on the Matches tab 150 ms after
+   * Continue left for it with the account's swipe and report deleted, and one
+   * 300 ms after left with only its sign-in and its two documents kept.
+   *
+   * It was held at first only once Firebase had confirmed the password, which
+   * takes two round trips (accounts:signInWithPassword, then accounts:lookup),
+   * and a page left while they ran was not asked about. Measured the same way
+   * with each Auth request 400 ms slower, each Firestore post 150 ms slower
+   * and the load of Matches or Settings 1,300 ms slower, as on a slow phone
+   * connection: a tap on the Matches tab 183 ms after Continue began the load
+   * of Matches at 185 ms, while the password was still being checked; the
+   * purge began at 1,047 ms, and Matches came up at 1,504 ms with the
+   * account's report deleted and its sign-in and the rest kept, nothing said
+   * and nothing asked. A tap 423 ms after left the same way with its swipe
+   * deleted too, and a reload 168 ms after asked nothing and reloaded with the
+   * report deleted. So it is held from the answer: from Continue with a
+   * password in the box, and from the call that asks for a provider's popup,
+   * whose answer comes back by round trips the page does not see begin. Held
+   * so, taps 184, 438 and 637 ms after Continue were held and the deletion
+   * finished whole, at the home page 2,914, 2,832 and 2,810 ms after it, and
+   * the reload asked first, 169 ms after it. Answered Leave, the page still
+   * runs until the next one comes up, so the purge began meanwhile and had
+   * deleted the report when Settings came up again at 1,485 ms, its sign-in
+   * and the rest kept and nothing said, as a page left part-way through the
+   * purge is cut off.
+   *
+   * A deletion run again finishes it, but only a person who knows it stopped
+   * runs it again. The question goes when the deletion does, when Firebase
+   * refuses the answer, and when the app leaves by itself (`zc:leaving`, see
+   * wire), as matches.js's does for a message still sending.
+   * @param {boolean} on true while a deletion runs
+   * @returns {void}
+   */
+  function holdThePage(on) {
+    if (on) {
+      document.addEventListener('click', holdLinks, true);
+      window.addEventListener('beforeunload', askBeforeLeaving);
+      return;
+    }
+    document.removeEventListener('click', holdLinks, true);
+    window.removeEventListener('beforeunload', askBeforeLeaving);
+  }
+
+  /**
+   * Why a reauthentication did not go through, as reauthenticateForDeletion
+   * reports it: a popup closed before it answered is a cancel, like the
+   * dialog's Cancel.
+   * @param {*} err what Firebase rejected with
+   * @returns {string} 'cancelled', the error's code, or 'unknown'
+   */
+  function refusal(err) {
+    const code = err && typeof err.code === 'string' ? err.code : '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return 'cancelled';
+    return code || 'unknown';
+  }
+
+  /**
+   * Delete the Firebase sign-in itself. The person was asked who they are
+   * just before the purge (see onDeleteAccount), so this normally goes
+   * through at once; a purge that outlasted Firebase's recent-login window is
+   * answered auth/requires-recent-login, and they are asked again here,
+   * outside the click, where a browser may block a provider's popup.
+   * Throws when the login could not be removed, so the caller never reports a
+   * deletion that did not fully happen.
    * @returns {Promise<void>}
    */
   async function deleteFirebaseSignIn() {
@@ -1375,8 +1651,7 @@
       await account.delete();
     } catch (err) {
       if (!err || err.code !== 'auth/requires-recent-login') throw err;
-      const fresh = await reauthenticateForDeletion(account);
-      if (!fresh) {
+      if (await reauthenticateForDeletion(account)) {
         const abort = new Error('Reauthentication was cancelled or failed.');
         abort.code = 'auth/requires-recent-login';
         throw abort;
@@ -1399,26 +1674,133 @@
 
     const uid = me.uid;
     const email = me.email;
-    busy(dom.deleteButton, true, 'Deleting…');
+    // 1. Who is asking, before anything is deleted (firebase mode). Firebase
+    //    deletes a sign-in only when the session signed in recently, and does
+    //    not say how recently; this used to find that out by trying: the purge
+    //    ran, account.delete() answered auth/requires-recent-login, and only
+    //    then was the password asked for. While that prompt was open, for as
+    //    long as the person took, the data was gone and the sign-in still
+    //    worked. Measured against the emulators, with account.delete() made to
+    //    answer that once, as Firebase does for an older sign-in: the prompt
+    //    opened 274 ms after the click with every document of the account
+    //    already deleted; meanwhile a Settings save on a second device signed
+    //    in to it built users/{uid} and discovery/{uid} again, and a Like on a
+    //    deck on a third was stored from it; then Cancel, and a wrong password
+    //    the same, left "Your data was deleted, but the sign-in itself was
+    //    not." A Google account's popup was asked for after the purge's round
+    //    trips as well: 352 ms after the click at the emulator's own speed,
+    //    4,581 ms with 500 ms added to every request, and 10,423 ms with
+    //    800 ms, by when the click's activation had run out
+    //    (navigator.userActivation.isActive was false), so a popup blocker
+    //    could refuse it.
+    //
+    //    So it asks every time, not only when the session signed in longer
+    //    ago than some margin. Firebase does not publish its window and the
+    //    emulator enforces none, so a margin would be a guess no suite could
+    //    check; asking for the password again before something that cannot
+    //    be undone is what people expect; and asking first closes the gap
+    //    whatever the window is. The popup is asked for in the click itself,
+    //    before anything is awaited, so it keeps the click's activation.
+    //    Once the person is confirmed the session has just signed in, so the
+    //    purge and the sign-in's deletion run inside the window; a purge that
+    //    outlasts it is asked again (deleteFirebaseSignIn). Cancel, or a
+    //    password Firebase refuses, deletes nothing, says so, and gives the
+    //    button back to try again. Measured the same way since: the prompt
+    //    opened 8 ms after the click with every document in place, and the
+    //    popup was asked for within 1 ms of it, the activation still on, with
+    //    nothing and with 300, 500, 800 or 1,200 ms added to every request.
+    const handles = ZC.store.mode === 'firebase' ? ZC.firebase : null;
+    const account = handles && handles.auth && handles.auth.currentUser;
+    busy(dom.deleteButton, true, account ? 'Confirming…' : 'Deleting…');
+    if (account) {
+      clearFieldError(dom.deleteField, dom.deleteError, dom.deleteInput);
+      const refused = await reauthenticateForDeletion(account);
+      // Asked of Firebase itself, as a save on a deleted account asks it:
+      // when the account has gone, its session is ended, and the page is
+      // taken to the sign-in page, which says what happened to it there
+      // (leaveIfGone in auth.js): "This account no longer exists." Another
+      // Google account chosen in the popup is refused auth/user-mismatch too,
+      // and is still there to be told so here. A disabled account is ended
+      // the same way, but it has not gone, and it is told it was disabled:
+      // "This account has been disabled, so nothing was deleted." Measured
+      // with the account disabled through the emulator while the prompt was
+      // open, before it was told apart: the right password was answered "This
+      // account no longer exists.", and the page went to the sign-in page with
+      // the account's sign-in and its seven documents still stored. Both used
+      // to be said here, on a page already on its way to the sign-in page, and
+      // were on screen for 13 to 19 ms (see leaveIfGone). The button is given
+      // back only once Firebase has answered, on a page that is staying.
+      const asked = ACCOUNT_GONE_ANSWERS.indexOf(refused) !== -1 && ZC.auth && typeof ZC.auth.leaveIfGone === 'function'
+        ? await ZC.auth.leaveIfGone(uid, refused === 'auth/user-disabled' ? 'deletion-disabled' : 'deletion-gone')
+        : '';
+      if (asked === 'gone') return;
+      // Nor is a refusal said on a page the app has begun to leave
+      // (`zc:leaving`, see wire): for the sign-in page, when another tab
+      // signed out while Firebase was asked, or for the landing page, once
+      // this page's own Sign out, pressed meanwhile, has gone through. An
+      // answer that comes while that Sign out is still out, 3 to 14 ms
+      // measured, is still said. Measured against the emulators at
+      // 390x844, with a Google account's popup refused auth/user-mismatch and
+      // accounts:lookup held at the network until let through: with a
+      // sign-out made in another tab, "That is not the account signed in
+      // here, so nothing was deleted." was written 2 ms after the page began
+      // to leave for the sign-in page, and drawn for one frame or none; with
+      // Sign out pressed and the landing page's load 1,500 ms slower, it was
+      // written 400 ms after the page began to leave for the landing page,
+      // and stayed on screen 1,111 ms, 66 frames, until that page came up.
+      if (refused && leaving) return;
+      busy(dom.deleteButton, false);
+      if (refused) {
+        // auth/user-mismatch answers another Google account chosen in the
+        // popup, and auth/invalid-credential a wrong password; each also
+        // answers a password checked for an account deleted elsewhere, the
+        // first with email enumeration protection off and the second with it
+        // on (see ACCOUNT_GONE_ANSWERS). Only the question above tells them
+        // apart, and when it did not reach Firebase ('unknown') neither is
+        // known. Measured against the emulators at 390x844, with the
+        // account's sign-in deleted through the emulator while the prompt
+        // was open and accounts:lookup failing as a dropped connection
+        // fails, before each was told apart here: the right password was
+        // answered "That is not the account signed in here, so nothing was
+        // deleted." with protection off, and "That password is not right, so
+        // nothing was deleted. Try again." with it on, false both times for
+        // the account the person had signed in as.
+        const said = (refused === 'auth/user-mismatch' || refused === 'auth/invalid-credential') && asked === 'unknown'
+          ? NOT_CONFIRMED.unknown
+          : (NOT_CONFIRMED[refused] || NOT_CONFIRMED.unknown);
+        // Said in the box's error line, with the box itself left unmarked:
+        // it holds the phrase it asks for, and what was not given is the
+        // password. Marked, it read aria-invalid="true" and was drawn in the
+        // error colour after a Cancel or a wrong password.
+        setFieldError(null, dom.deleteError, said);
+        toast(said, refused === 'cancelled' ? 'info' : 'warn');
+        return;
+      }
+      busy(dom.deleteButton, true, 'Deleting…');
+      // Held since the person answered (see reauthenticateForDeletion), and
+      // not let go from here until the deletion has finished or stopped.
+      holdThePage(true);
+    }
     let dataGone = false;
     try {
-      // 1. Every stored trace of the account: its own swipes, the likes aimed
+      // 2. Every stored trace of the account: its own swipes, the likes aimed
       //    at it, matches with their messages, the discovery projection and the
       //    account document. A pass aimed at it is the passer's decision, which
       //    this account may not read, and it stays with them.
       await ZC.store.deleteAccountData(uid);
       dataGone = true;
 
-      // 2. The sign-in itself. In firebase mode this reauthenticates a stale
-      //    session first and throws if the login could not be removed — the
-      //    flow never claims success while the identity is still usable.
-      //    Deleting it ends the Firebase session, which a guarded page reads
-      //    as a sign-out in another tab unless told this one is on purpose.
+      // 3. The sign-in itself. In firebase mode this asks again when the
+      //    purge outlasted Firebase's window, and throws if the login could
+      //    not be removed — the flow never claims success while the identity
+      //    is still usable. Deleting it ends the Firebase session, which a
+      //    guarded page reads as a sign-out in another tab unless told this
+      //    one is on purpose.
       if (ZC.auth && typeof ZC.auth.endingSession === 'function') ZC.auth.endingSession();
       if (ZC.store.mode === 'firebase') await deleteFirebaseSignIn();
       else removeDemoCredentials(email);
 
-      // 3. End the session and leave.
+      // 4. End the session and leave.
       if (ZC.auth && typeof ZC.auth.signOut === 'function') {
         try {
           await ZC.auth.signOut();
@@ -1428,29 +1810,35 @@
       }
       toast('Your account and its data have been deleted.', 'success');
       const home = (ZC.app && typeof ZC.app.url === 'function') ? ZC.app.url('index.html') : 'index.html';
+      holdThePage(false);
       window.location.replace(home);
     } catch (err) {
       console.error('[zc] Account deletion failed:', err);
       // The page stays, so a session change made elsewhere must move it again.
       if (ZC.auth && typeof ZC.auth.endingSession === 'function') ZC.auth.endingSession(false);
+      holdThePage(false);
       busy(dom.deleteButton, false);
       if (dataGone) {
         // The data was removed but the sign-in survives; be precise about it.
         setFieldError(dom.deleteField, dom.deleteError,
-          'Your data was deleted, but the sign-in itself was not. Sign in again and repeat “Delete account” to finish.',
+          'Your data was deleted, but the sign-in itself was not. Press “Delete my account” again to finish.',
           dom.deleteInput);
-        toast('Data deleted, but the sign-in remains. Sign in again to finish.', 'warn', 8000);
+        toast('Data deleted, but the sign-in remains. Press Delete my account again to finish.', 'warn', 8000);
       } else {
         // Deliberately not "nothing was changed". The purge is a traversal of
         // several collections with no transaction around it — there cannot be
         // one, on the free tier, from a browser — so a failure part-way leaves
         // the account part-way removed. Saying otherwise would be comforting
-        // and wrong. Retrying is safe and is the way to finish: deleting a
-        // document that has already gone succeeds, so a second run picks up
-        // exactly where the first stopped.
+        // and wrong. Retrying is safe and is the way to finish: a second run
+        // looks up what is left and deletes it, so it picks up exactly where
+        // the first stopped. Deleting what had already gone would not do:
+        // measured against the emulators, the rules refused that for a
+        // report, a match and a like aimed at the account. Only the account's
+        // two documents are deleted by name, and deleting those once gone
+        // goes through.
         setFieldError(dom.deleteField, dom.deleteError,
           'Deletion did not finish, and it is not all-or-nothing — some of your data may already be gone. ' +
-          'Your sign-in is untouched, so run “Delete account” again to remove the rest.', dom.deleteInput);
+          'Your sign-in is untouched, so press “Delete my account” again to remove the rest.', dom.deleteInput);
         toast('Deletion did not finish. Run it again to remove the rest.', 'error', 8000);
       }
     }
@@ -1529,6 +1917,22 @@
       dom.deleteButton.disabled = dom.deleteInput.value.trim().toUpperCase() !== DELETE_PHRASE;
     });
     dom.deleteButton.addEventListener('click', onDeleteAccount);
+    // The question a deletion asks is for the person. auth.js and app.js say
+    // `zc:leaving` just before the app itself leaves, for the sign-in page
+    // when the account signed out or changed in another tab, and for the
+    // landing page after this page's own Sign out: the deletion was being
+    // made as an account that has gone, and asking would only hold the way
+    // out (see holdThePage). Nor does a refused prompt say anything on a page
+    // the app is leaving (see onDeleteAccount).
+    window.addEventListener('zc:leaving', function () {
+      leaving = true;
+      window.removeEventListener('beforeunload', askBeforeLeaving);
+    });
+    // A page the back-forward cache hands back is in use again, as profile.js
+    // has it: left set, `leaving` would keep a later refusal from being said.
+    window.addEventListener('pageshow', function (event) {
+      if (event.persisted) leaving = false;
+    });
   }
 
   /**

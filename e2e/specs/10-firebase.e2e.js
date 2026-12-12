@@ -1946,6 +1946,2015 @@ module.exports = {
       // 403, 409 and 400 — and their own checks require there to be none: nothing
       // in this spec may lose a transaction to a write the same page made.
 
+      /* ---- asked who it is before anything is deleted ---- */
+
+      // Settings used to delete an account's data first, and ask who it was
+      // only once Firebase refused to delete the sign-in of a session signed
+      // in too long ago (auth/requires-recent-login). So its "Confirm it’s
+      // you" prompt opened over an account whose data was already gone, the
+      // sign-in still working for as long as it stayed open, and Cancel or a
+      // wrong password left "Your data was deleted, but the sign-in itself
+      // was not." The Auth emulator never answers requires-recent-login, so
+      // no run here had ever opened that prompt. Measured against the
+      // emulators before Settings asked first, with account.delete() made to
+      // answer it once: the prompt opened 274 ms after the click with every
+      // document of the account deleted and only its sign-in left. Settings
+      // now asks every time, before the purge, and the emulator is read while
+      // the prompt is open. A session of its own, with an account of its own
+      // that has something in every collection the purge reaches, and the
+      // second candidate as the other half of them.
+      const askedEmail = 'e2e-asked-' + Date.now() + '@example.com';
+      const askedMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: askedEmail, password: password, returnSecureToken: true });
+      const askedWho = { uid: askedMade.body && askedMade.body.localId, name: 'Ada Asked', age: 32, gender: 'woman' };
+      // Every document of an account of its own, keyed by what it is, with
+      // `other` as the other half of each.
+      const footprintOf = function (who, accountEmail, other) {
+        const at = new Date().toISOString();
+        const pair = [who.uid, other.uid].sort().join('_');
+        const unread = {};
+        unread[who.uid] = 1;
+        unread[other.uid] = 0;
+        return {
+          users: ['users/' + who.uid, Object.assign(userDoc(who), { email: accountEmail })],
+          discovery: ['discovery/' + who.uid, discoveryDoc(who)],
+          swipe: ['swipes/' + who.uid + '_' + other.uid,
+            { id: who.uid + '_' + other.uid, from: who.uid, to: other.uid, action: 'like', createdAt: at }],
+          likeAtIt: ['swipes/' + other.uid + '_' + who.uid,
+            { id: other.uid + '_' + who.uid, from: other.uid, to: who.uid, action: 'like', createdAt: at }],
+          report: ['reports/' + who.uid + '_' + other.uid,
+            { id: who.uid + '_' + other.uid, from: who.uid, about: other.uid, reason: 'spam', details: '', createdAt: at }],
+          match: ['matches/' + pair,
+            { id: pair, users: [who.uid, other.uid].sort(), createdAt: at, lastMessage: 'Coffee on Sunday?', lastMessageAt: at, unread: unread }],
+          message: ['matches/' + pair + '/messages/m1',
+            { id: 'm1', from: other.uid, text: 'Coffee on Sunday?', createdAt: at }]
+        };
+      };
+      const seedFootprint = async function (footprint) {
+        for (const what of Object.keys(footprint)) {
+          await emulator(FIRESTORE, 'PATCH', DOCS + '/' + footprint[what][0], { fields: encodeFields(footprint[what][1]) });
+        }
+      };
+      // What of an account is stored, its sign-in included, by name.
+      const storedOf = async function (footprint, accountUid) {
+        const listed = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:query', {});
+        const out = ((listed.body && listed.body.userInfo) || []).some(function (account) { return account.localId === accountUid; })
+          ? ['signIn'] : [];
+        for (const what of Object.keys(footprint)) if (await readDoc(footprint[what][0])) out.push(what);
+        return out;
+      };
+      const askedFootprint = footprintOf(askedWho, askedEmail, CANDIDATES[1]);
+      await seedFootprint(askedFootprint);
+      const askedWhole = Object.keys(askedFootprint).length + 1;
+      // Whether the "Confirm it’s you" prompt is open, waiting for it a while.
+      const promptOpen = function (tab) {
+        return tab.waitForFunction(function () {
+          return Array.prototype.some.call(document.querySelectorAll('.modal-backdrop .modal-title'), function (node) {
+            return node.textContent === 'Confirm it’s you';
+          }) && !!document.querySelector('.modal-backdrop input[type="password"]');
+        }, null, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+      };
+      // Settings asks for the password before it deletes anything: this
+      // answers it, in the dialog it opens, and says whether there was one to
+      // answer. Every deletion below goes through it.
+      const confirmItsMe = async function (tab, secret) {
+        if (!(await promptOpen(tab))) return false;
+        await tab.fill('.modal-backdrop input[type="password"]', secret);
+        await h.clickModalAction(tab, 'Continue');
+        return true;
+      };
+      // What the delete section says once a press has settled, waiting for
+      // it a while: its message, its button, the toasts on screen, and
+      // whether the box is marked as wrong, to a screen reader and to the eye.
+      const nothingSaid = { error: '', button: '', toasts: [], invalid: null, marked: null };
+      const deleteSaid = async function (tab) {
+        await tab.waitForFunction(function () {
+          const error = document.getElementById('error-delete');
+          const button = document.getElementById('delete-account');
+          return !!error && error.textContent.trim() !== '' && !!button && !button.disabled;
+        }, null, { timeout: 10000 }).catch(function () { /* reported by the check */ });
+        return tab.evaluate(function () {
+          const error = document.getElementById('error-delete');
+          const button = document.getElementById('delete-account');
+          const box = document.getElementById('delete-confirm');
+          const field = document.getElementById('field-delete');
+          return {
+            error: error ? error.textContent.trim() : '',
+            button: button ? button.textContent.trim() + (button.disabled ? ' (disabled)' : '') : '',
+            toasts: Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+              return node.textContent.trim();
+            }),
+            invalid: box ? box.getAttribute('aria-invalid') : null,
+            marked: field ? field.classList.contains('has-error') : null
+          };
+        }).catch(function () { return nothingSaid; });
+      };
+      const confirming = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const ap = confirming.page;
+      // Delete pressed again, as the box still reads DELETE, once the page
+      // has given the button back; says whether it had.
+      const pressAgain = async function () {
+        const back = await ap.evaluate(function () {
+          const button = document.getElementById('delete-account');
+          return !!button && !button.disabled;
+        }).catch(function () { return false; });
+        if (back) await ap.click('#delete-account');
+        return back;
+      };
+      const askedOut = {
+        before: [], whileOpen: [], stillOpen: [], afterCancel: [], afterWrong: [], after: [], at: '',
+        cancelSaid: nothingSaid, wrongSaid: nothingSaid
+      };
+      try {
+        await ap.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await ap.waitForSelector('#auth-form');
+        await ap.fill('#input-email', askedEmail);
+        await ap.fill('#input-password', password);
+        await ap.click('#submit-btn');
+        await ap.waitForURL(h.pageUrl('settings'));
+        await settingsReady(ap);
+        askedOut.before = await storedOf(askedFootprint, askedWho.uid);
+        await ap.fill('#delete-confirm', 'DELETE');
+        await ap.click('#delete-account');
+        askedOut.opened = await promptOpen(ap);
+        askedOut.whileOpen = await storedOf(askedFootprint, askedWho.uid);
+        // And again with the prompt held open a while. Read only as it opened,
+        // the check below passed with the purge started alongside the prompt
+        // rather than after it: its first read came before the purge's first
+        // delete. 1,500 ms is three to four times as long as a whole deletion
+        // of an account like this one takes against the emulators, from
+        // Continue to the home page (355 to 514 ms, measured).
+        await ap.waitForTimeout(1500);
+        askedOut.stillOpen = await storedOf(askedFootprint, askedWho.uid);
+        // Each answer waits for what the one before it left: a page that
+        // asked nothing has gone on without it, and the checks say so.
+        if (askedOut.opened) {
+          await h.clickModalAction(ap, 'Cancel');
+          askedOut.cancelSaid = await deleteSaid(ap);
+          askedOut.afterCancel = await storedOf(askedFootprint, askedWho.uid);
+          askedOut.reopened = await pressAgain() && await confirmItsMe(ap, 'not-' + password);
+          askedOut.wrongSaid = await deleteSaid(ap);
+          askedOut.afterWrong = await storedOf(askedFootprint, askedWho.uid);
+          askedOut.thirdOpened = await pressAgain() && await confirmItsMe(ap, password);
+        }
+        await ap.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        askedOut.at = ap.url().replace(base, '');
+        askedOut.after = await storedOf(askedFootprint, askedWho.uid);
+      } finally {
+        await confirming.context.close();
+      }
+      t.check('deleting an account asks for its password before anything is deleted: the prompt is open with every document and the sign-in still there',
+        askedOut.before.length === askedWhole && askedOut.opened && askedOut.whileOpen.length === askedWhole &&
+          askedOut.stillOpen.length === askedWhole,
+        'before ' + askedOut.before.length + ' of ' + askedWhole + '; prompt ' + (askedOut.opened ? 'open' : 'never opened') +
+          '; while open: ' + (askedOut.whileOpen.join(' ') || 'nothing') + '; 1.5 s on: ' + askedOut.stillOpen.length + ' of ' + askedWhole);
+      t.check('and Cancel deletes nothing, says so, and gives the button back',
+        askedOut.cancelSaid.error === 'Nothing was deleted.' && askedOut.cancelSaid.button === 'Delete my account' &&
+          askedOut.cancelSaid.toasts.indexOf('Nothing was deleted.') !== -1 && askedOut.afterCancel.length === askedWhole,
+        'said ' + JSON.stringify(askedOut.cancelSaid.error.slice(0, 40)) + '; button ' + JSON.stringify(askedOut.cancelSaid.button) +
+          '; kept ' + askedOut.afterCancel.length + ' of ' + askedWhole);
+      t.check('and a wrong password deletes nothing, says it was not right, and gives the button back to try again',
+        askedOut.reopened && askedOut.wrongSaid.error === 'That password is not right, so nothing was deleted. Try again.' &&
+          askedOut.wrongSaid.button === 'Delete my account' && askedOut.wrongSaid.toasts.indexOf(askedOut.wrongSaid.error) !== -1 &&
+          askedOut.afterWrong.length === askedWhole,
+        'said ' + JSON.stringify(askedOut.wrongSaid.error.slice(0, 40)) + '; button ' + JSON.stringify(askedOut.wrongSaid.button) +
+          '; kept ' + askedOut.afterWrong.length + ' of ' + askedWhole);
+      t.check('and the right password deletes every document of the account and its sign-in, and lands on the home page',
+        askedOut.thirdOpened && h.pageUrl('index').test(askedOut.at) && askedOut.after.length === 0,
+        'at ' + askedOut.at + '; left: ' + (askedOut.after.join(' ') || 'nothing'));
+
+      // A Google account is asked through the provider's popup, which a
+      // browser lets a page open only while a click's activation lasts:
+      // about five seconds in Chromium. Before Settings asked first, the
+      // popup was asked for after the purge's round trips, 352 ms after the
+      // click at the emulator's own speed and 10,423 ms after it with 800 ms
+      // added to every request, by when navigator.userActivation.isActive
+      // was false and a popup blocker could refuse it. The Auth emulator has
+      // no Google to open, so the call is stubbed on the user object: it
+      // records whether the activation was on when it was made, and whether
+      // it was made while the click was still being handled, and it answers
+      // when told to. A promise settled in between keeps the call inside the
+      // click, since the browser runs those before the next listener hears
+      // it; a round trip does not. Measured with an ID-token refresh put
+      // before the popup: it was asked for 13 ms after the click, the
+      // activation still on, outside the click, and this check failed.
+      // The page is held from that call (see holdThePage in settings.js),
+      // since the popup's answer comes back by round trips the page does not
+      // see begin: while it is open, a tap on the tab bar must leave nothing,
+      // and one closed unanswered must let the page go again, so that leaving
+      // then asks nothing. It is closed unanswered first, as the SDK refuses
+      // a popup the person closes (auth/popup-closed-by-user), then refused
+      // as blocked on Settings loaded again (auth/popup-blocked), as the SDK
+      // refuses one a browser's popup blocker stops, with the same asked of
+      // it, and answered on Settings loaded a third time.
+      // Signed in with a Google credential the emulator takes, in a session
+      // of its own, with an account of its own and the third candidate as the
+      // other half.
+      const googleSub = 'e2e-asked-google-' + Date.now();
+      const googleEmail = googleSub + '@example.com';
+      const googleToken = JSON.stringify({ sub: googleSub, email: googleEmail, email_verified: true, name: 'Gwen Google' });
+      const googleMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=emulator-api-key', {
+        postBody: 'id_token=' + encodeURIComponent(googleToken) + '&providerId=google.com',
+        requestUri: 'http://localhost', returnIdpCredential: true, returnSecureToken: true
+      });
+      const googleWho = { uid: googleMade.body && googleMade.body.localId, name: 'Gwen Google', age: 29, gender: 'woman' };
+      const googleFootprint = footprintOf(googleWho, googleEmail, CANDIDATES[2]);
+      await seedFootprint(googleFootprint);
+      const googleWhole = Object.keys(googleFootprint).length + 1;
+      const googled = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const gp = googled.page;
+      // Every native dialog the session is asked.
+      const googleAsked = [];
+      gp.on('dialog', function (dialog) { googleAsked.push(dialog.type()); });
+      const googleOut = {
+        calls: [], before: [], whileAsked: [], after: [], at: '', tappedAt: '',
+        closed: false, closedSaid: nothingSaid, afterClosed: [], closedLeft: null,
+        blocked: false, blockedSaid: nothingSaid, afterBlocked: [], blockedLeft: null
+      };
+      // The popup call, stubbed on the user object of the page as it is now.
+      const stubPopup = function () {
+        return gp.evaluate(function () {
+          const user = window.ZC.firebase.auth.currentUser;
+          const button = document.getElementById('delete-account');
+          window.__asked = { calls: [], inClick: false, clickAt: 0 };
+          document.addEventListener('click', function (event) {
+            if (!button.contains(event.target)) return;
+            window.__asked.inClick = true;
+            window.__asked.clickAt = performance.now();
+          }, true);
+          document.addEventListener('click', function () { window.__asked.inClick = false; });
+          user.reauthenticateWithPopup = function (provider) {
+            window.__asked.calls.push({
+              provider: provider && provider.providerId,
+              active: navigator.userActivation.isActive,
+              inClick: window.__asked.inClick,
+              ms: Math.round(performance.now() - window.__asked.clickAt)
+            });
+            return new Promise(function (resolve, reject) {
+              window.__asked.answer = resolve;
+              window.__asked.close = function () {
+                const closed = new Error('Firebase: The popup has been closed by the user before finalizing the operation. (auth/popup-closed-by-user).');
+                closed.code = 'auth/popup-closed-by-user';
+                reject(closed);
+              };
+              window.__asked.block = function () {
+                const blocked = new Error('Firebase: Error (auth/popup-blocked).');
+                blocked.code = 'auth/popup-blocked';
+                reject(blocked);
+              };
+            });
+          };
+        });
+      };
+      // Whether the popup has been asked for, waiting for it a while.
+      const popupAsked = function () {
+        return gp.waitForFunction(function () { return !!window.__asked && window.__asked.calls.length > 0; }, null, { timeout: 10000 })
+          .then(function () { return true; }, function () { return false; });
+      };
+      try {
+        await gp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await gp.waitForSelector('#auth-form');
+        googleOut.signedIn = await gp.evaluate(function (idToken) {
+          return window.ZC.auth.ready.then(function () {
+            return window.ZC.firebase.auth.signInWithCredential(window.firebase.auth.GoogleAuthProvider.credential(idToken));
+          }).then(function (made) { return made.user.uid; }, function (err) { return 'refused: ' + (err && (err.code || err.message)); });
+        }, googleToken);
+        await gp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(gp);
+        await stubPopup();
+        googleOut.before = await storedOf(googleFootprint, googleWho.uid);
+        // Closed unanswered, then Settings loaded again, and what leaving
+        // asked.
+        await gp.fill('#delete-confirm', 'DELETE');
+        await gp.click('#delete-account');
+        googleOut.closed = await popupAsked();
+        if (googleOut.closed) {
+          await gp.evaluate(function () { window.__asked.close(); });
+          googleOut.closedSaid = await deleteSaid(gp);
+          googleOut.afterClosed = await storedOf(googleFootprint, googleWho.uid);
+          const askedBefore = googleAsked.length;
+          await gp.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+          await settingsReady(gp);
+          googleOut.closedLeft = googleAsked.slice(askedBefore);
+          await stubPopup();
+        }
+        // Refused as blocked, then Settings loaded again, and what leaving
+        // asked.
+        if (h.pageUrl('settings').test(gp.url())) {
+          await gp.fill('#delete-confirm', 'DELETE');
+          await gp.click('#delete-account');
+          googleOut.blocked = await popupAsked();
+        }
+        if (googleOut.blocked) {
+          await gp.evaluate(function () { window.__asked.block(); });
+          googleOut.blockedSaid = await deleteSaid(gp);
+          googleOut.afterBlocked = await storedOf(googleFootprint, googleWho.uid);
+          const askedBefore = googleAsked.length;
+          await gp.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+          await settingsReady(gp);
+          googleOut.blockedLeft = googleAsked.slice(askedBefore);
+          await stubPopup();
+        }
+        if (h.pageUrl('settings').test(gp.url())) {
+          await gp.fill('#delete-confirm', 'DELETE');
+          await gp.click('#delete-account');
+        }
+        // A page that never asks has gone on to the home page, where none of
+        // this is: each read below answers nothing there.
+        await popupAsked();
+        googleOut.calls = await gp.evaluate(function () { return window.__asked ? window.__asked.calls : []; })
+          .catch(function () { return []; });
+        googleOut.whileAsked = await storedOf(googleFootprint, googleWho.uid);
+        // A tap on the tab bar while the popup is open, once the half second
+        // within which a press is still the rest of the click has passed.
+        await h.waitOutRun(gp);
+        await gp.click('[data-zc-tabbar] a[href$="matches.html"]');
+        await gp.waitForTimeout(600);
+        googleOut.tappedAt = gp.url().replace(base, '');
+        await gp.evaluate(function () { if (window.__asked && window.__asked.answer) window.__asked.answer(); })
+          .catch(function () { /* reported below */ });
+        await gp.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        googleOut.at = gp.url().replace(base, '');
+        googleOut.after = await storedOf(googleFootprint, googleWho.uid);
+      } finally {
+        await googled.context.close();
+      }
+      const popup = googleOut.calls[0] || {};
+      t.check('a Google account\'s popup is asked for in the click itself, its activation still on, before anything is deleted, and its answer lets the deletion finish',
+        googleOut.signedIn === googleWho.uid && googleOut.before.length === googleWhole &&
+          googleOut.calls.length === 1 && popup.provider === 'google.com' && popup.active === true && popup.inClick === true &&
+          googleOut.whileAsked.length === googleWhole && h.pageUrl('index').test(googleOut.at) && googleOut.after.length === 0,
+        JSON.stringify(googleOut.calls) + '; while asked, kept ' + googleOut.whileAsked.length + ' of ' + googleWhole +
+          '; at ' + googleOut.at + '; left: ' + (googleOut.after.join(' ') || 'nothing'));
+      t.check('and while it is open, a tap on the tab bar does not leave Settings',
+        googleOut.calls.length === 1 && h.pageUrl('settings').test(googleOut.tappedAt),
+        googleOut.calls.length + ' popup(s) asked for; tapped, at ' + googleOut.tappedAt);
+      t.check('and one closed unanswered, or refused as blocked, deletes nothing, says so, and lets the page go: leaving Settings then asks nothing',
+        googleOut.closed && googleOut.closedSaid.error === 'Nothing was deleted.' && googleOut.closedSaid.button === 'Delete my account' &&
+          googleOut.afterClosed.length === googleWhole && JSON.stringify(googleOut.closedLeft) === '[]' &&
+          googleOut.blocked && googleOut.blockedSaid.error ===
+            'Your browser blocked the Google window, so nothing was deleted. Allow pop-ups for this site and try again.' &&
+          googleOut.blockedSaid.button === 'Delete my account' && googleOut.afterBlocked.length === googleWhole &&
+          JSON.stringify(googleOut.blockedLeft) === '[]',
+        (googleOut.closed ? 'closed' : 'never asked for') + '; said ' + JSON.stringify(googleOut.closedSaid.error.slice(0, 20)) +
+          '; kept ' + googleOut.afterClosed.length + ' of ' + googleWhole + '; ' +
+          (googleOut.closedLeft ? 'leaving asked ' + JSON.stringify(googleOut.closedLeft) : 'never left') + '; ' +
+          (googleOut.blocked ? 'blocked' : 'never asked for again') + ', said ' + JSON.stringify(googleOut.blockedSaid.error.slice(0, 20)) +
+          '; kept ' + googleOut.afterBlocked.length + '; ' +
+          (googleOut.blockedLeft ? 'leaving asked ' + JSON.stringify(googleOut.blockedLeft) : 'never left'));
+      // The wrong password is refused by Auth with a 400, which the browser
+      // logs as a failed resource; nothing else may be logged.
+      const refusedPasswords = drain(confirming.errors, 'accounts:signInWithPassword', 400);
+      t.check('and the two sessions log nothing else but the wrong password\'s refusal',
+        refusedPasswords.length === 1 && confirming.errors.length === 0 && googled.errors.length === 0,
+        refusedPasswords.length + ' refused password(s) set aside; ' +
+          (confirming.errors.concat(googled.errors).slice(0, 3).join(' | ') || 'nothing else'));
+
+      /* ---- the rest of a double-click on the prompt, and the page while the deletion runs ---- */
+
+      // On a phone the prompt is a sheet along the bottom of the window with
+      // its buttons over the tab bar, and the deletion it starts runs for a
+      // few round trips after it has closed. Measured against the emulators
+      // at 390x844 before Settings let go of the rest of the run that
+      // answered it: the second press of a double-click on Continue, counted
+      // 2, landed on the Settings tab under it, and with the right password
+      // the page went to /settings 141, 153 and 160 ms after the first press
+      // with the presses 100 ms apart, and 312 ms after it with them 250 ms
+      // apart, in the middle of the deletion: the account's report, its swipe
+      // and the like aimed at it deleted, or some of them or none, and the
+      // rest of it and its sign-in kept, with nothing said. On Cancel the
+      // second press went to the Matches tab, and on Continue with a wrong
+      // password it loaded Settings again, each time without the sentence
+      // that said nothing was deleted. Nor was the page held while the
+      // deletion ran: a tap on the Matches tab 150 ms after one press on
+      // Continue left for it with the swipe and the report deleted, and one
+      // 300 ms after left with only the sign-in and the account's two
+      // documents kept. A session of its own, with an account of its own that
+      // has something in every collection the purge reaches, answers the
+      // prompt with a double-click sent as a browser counts a person's, 1 and
+      // then 2, 100 ms apart: on Cancel, on Continue with a wrong password,
+      // and on Continue with the right one, each from Settings. Then another,
+      // with an account of its own, holds the purge at the store, to tap the
+      // tab bar and to leave while it runs.
+      const runEmail = 'e2e-run-' + Date.now() + '@example.com';
+      const runMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: runEmail, password: password, returnSecureToken: true });
+      const runWho = { uid: runMade.body && runMade.body.localId, name: 'Rae Run', age: 31, gender: 'woman' };
+      const runFootprint = footprintOf(runWho, runEmail, CANDIDATES[0]);
+      await seedFootprint(runFootprint);
+      const runWhole = Object.keys(runFootprint).length + 1;
+      // Where a button of the open prompt is, and what is under it with the
+      // prompt out of the way: the tab bar link's page, or the element.
+      const actionAt = function (tab, label) {
+        return tab.evaluate(function (text) {
+          const button = Array.prototype.filter.call(document.querySelectorAll('.modal-backdrop .modal-foot button'), function (node) {
+            return node.textContent.trim() === text;
+          })[0];
+          if (!button) return null;
+          const box = button.getBoundingClientRect();
+          const at = { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+          const backdrop = button.closest('.modal-backdrop');
+          backdrop.style.visibility = 'hidden';
+          const under = document.elementFromPoint(at.x, at.y);
+          backdrop.style.visibility = '';
+          const link = under && under.closest('[data-zc-tabbar] a[href]');
+          at.under = link ? link.getAttribute('href').replace(/^.*\//, '') : (under ? under.tagName.toLowerCase() : 'nothing');
+          return at;
+        }, label).catch(function () { return null; });
+      };
+      const running = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const rp = running.page;
+      // Every page the session went to once it had signed in.
+      const runPages = [];
+      const runOut = {
+        before: [], afterCancel: [], afterWrong: [], after: [], at: '',
+        cancel: null, wrong: null, right: null, cancelPages: [], wrongPages: [], rightPages: [],
+        cancelSaid: nothingSaid, wrongSaid: nothingSaid
+      };
+      try {
+        await rp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await rp.waitForSelector('#auth-form');
+        await rp.fill('#input-email', runEmail);
+        await rp.fill('#input-password', password);
+        await rp.click('#submit-btn');
+        await rp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(rp);
+        runOut.before = await storedOf(runFootprint, runWho.uid);
+        rp.on('framenavigated', function (frame) {
+          if (frame === rp.mainFrame()) runPages.push(frame.url().replace(base, ''));
+        });
+        // Each answer starts from Settings with the box reading DELETE and the
+        // button given back, a page that went elsewhere being brought back,
+        // so that each is measured on its own. Then the prompt is opened, the
+        // password typed when there is one, and the button pressed twice;
+        // then the half second passes within which the second press is still
+        // the rest of the run, so that it has gone wherever it goes. Says
+        // where the button was, what was under it, and from which of the
+        // pages gone to the presses' own begin, or null when there was no
+        // prompt to answer.
+        const answerTwice = async function (label, secret) {
+          if (!h.pageUrl('settings').test(rp.url())) {
+            await rp.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+          }
+          await settingsReady(rp);
+          if ((await rp.inputValue('#delete-confirm')) !== 'DELETE') await rp.fill('#delete-confirm', 'DELETE');
+          await rp.waitForSelector('#delete-account:not([disabled])', { timeout: 10000 });
+          await rp.click('#delete-account');
+          if (!(await promptOpen(rp))) return null;
+          if (secret) await rp.fill('.modal-backdrop input[type="password"]', secret);
+          await h.waitOutRun(rp);
+          const at = await actionAt(rp, label);
+          if (!at) return null;
+          at.from = runPages.length;
+          await h.pressRun(rp, at, [1, 2]);
+          await h.waitOutRun(rp);
+          return at;
+        };
+        // The pages gone to since an answer's presses.
+        const pagesSince = function (at) { return at ? runPages.slice(at.from) : []; };
+        runOut.cancel = await answerTwice('Cancel', '');
+        runOut.cancelPages = pagesSince(runOut.cancel);
+        runOut.cancelSaid = await deleteSaid(rp);
+        runOut.afterCancel = await storedOf(runFootprint, runWho.uid);
+        runOut.wrong = await answerTwice('Continue', 'not-' + password);
+        runOut.wrongPages = pagesSince(runOut.wrong);
+        runOut.wrongSaid = await deleteSaid(rp);
+        runOut.afterWrong = await storedOf(runFootprint, runWho.uid);
+        runOut.right = await answerTwice('Continue', password);
+        await rp.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        runOut.rightPages = pagesSince(runOut.right);
+        runOut.at = rp.url().replace(base, '');
+        runOut.after = await storedOf(runFootprint, runWho.uid);
+      } finally {
+        await running.context.close();
+      }
+      // A button pressed over a link of the tab bar, as each is on a phone.
+      const overTab = function (at) { return !!at && /\.html$/.test(at.under); };
+      t.check('a double-click on the prompt\'s Cancel, over the tab bar, deletes nothing and stays on Settings, saying so: its second press answers nothing under the prompt',
+        overTab(runOut.cancel) && runOut.cancelPages.length === 0 && runOut.cancelSaid.error === 'Nothing was deleted.' &&
+          runOut.cancelSaid.button === 'Delete my account' && runOut.before.length === runWhole && runOut.afterCancel.length === runWhole,
+        'over ' + (runOut.cancel ? runOut.cancel.under : 'no prompt') + '; went to ' + (runOut.cancelPages.join(' ') || 'no page') +
+          '; said ' + JSON.stringify(runOut.cancelSaid.error.slice(0, 30)) + '; kept ' + runOut.afterCancel.length + ' of ' + runWhole);
+      t.check('and one on its Continue with a wrong password deletes nothing and stays on Settings, saying the password was not right',
+        overTab(runOut.wrong) && runOut.wrongPages.length === 0 &&
+          runOut.wrongSaid.error === 'That password is not right, so nothing was deleted. Try again.' &&
+          runOut.wrongSaid.button === 'Delete my account' && runOut.afterWrong.length === runWhole,
+        'over ' + (runOut.wrong ? runOut.wrong.under : 'no prompt') + '; went to ' + (runOut.wrongPages.join(' ') || 'no page') +
+          '; said ' + JSON.stringify(runOut.wrongSaid.error.slice(0, 30)) + '; kept ' + runOut.afterWrong.length + ' of ' + runWhole);
+      t.check('and one on its Continue with the right password deletes every document of the account and its sign-in, and goes to the home page and nowhere else',
+        overTab(runOut.right) && h.pageUrl('index').test(runOut.at) && runOut.rightPages.length > 0 &&
+          runOut.rightPages.every(function (url) { return h.pageUrl('index').test(url); }) && runOut.after.length === 0,
+        'over ' + (runOut.right ? runOut.right.under : 'no prompt') + '; went to ' + (runOut.rightPages.join(' ') || 'no page') +
+          '; left: ' + (runOut.after.join(' ') || 'nothing'));
+
+      // The purge held at the store, as a slow connection holds it, so that
+      // the page can be pressed and left while it runs: a session of its own,
+      // with an account of its own that has only its account document, since
+      // nothing here is deleted. The session accepts every native dialog (see
+      // harness.openSession), so each leaving goes either way, Settings
+      // loaded again, and this records whether it was asked.
+      const holdEmail = 'e2e-hold-' + Date.now() + '@example.com';
+      const holdMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: holdEmail, password: password, returnSecureToken: true });
+      const holdWho = { uid: holdMade.body && holdMade.body.localId, name: 'Hal Held', age: 33, gender: 'man' };
+      const holdFootprint = { users: ['users/' + holdWho.uid, Object.assign(userDoc(holdWho), { email: holdEmail })] };
+      await seedFootprint(holdFootprint);
+      const holding = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const hp = holding.page;
+      const holdAsked = [];
+      hp.on('dialog', function (dialog) { holdAsked.push(dialog.type()); });
+      const holdOut = {
+        idle: null, started: false, tappedAt: '', whileHeld: null,
+        stopped: false, stoppedSaid: nothingSaid, afterStopped: null, leaving: false, leftByItself: null,
+        offline: false, offlineSaid: nothingSaid, offlinePurges: -1, kept: []
+      };
+      try {
+        await hp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await hp.waitForSelector('#auth-form');
+        await hp.fill('#input-email', holdEmail);
+        await hp.fill('#input-password', password);
+        await hp.click('#submit-btn');
+        await hp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(hp);
+        // Settings loaded again, and what leaving asked.
+        const leave = async function () {
+          const was = holdAsked.length;
+          await hp.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+          await settingsReady(hp);
+          return holdAsked.slice(was);
+        };
+        // The purge, from now until the page is left, either held or refused
+        // as a purge the connection stops is.
+        const holdPurge = function (refuse) {
+          return hp.evaluate(function (no) {
+            window.__purge = { asked: 0 };
+            window.ZC.store.deleteAccountData = function () {
+              window.__purge.asked += 1;
+              if (!no) return new Promise(function () { /* held until the page goes */ });
+              const stopped = new Error('Refused by the spec.');
+              stopped.code = 'unavailable';
+              return Promise.reject(stopped);
+            };
+          }, !!refuse);
+        };
+        // A deletion started, the password given, until the purge is asked for.
+        const startDeletion = async function () {
+          await hp.fill('#delete-confirm', 'DELETE');
+          await hp.click('#delete-account');
+          if (!(await confirmItsMe(hp, password))) return false;
+          return hp.waitForFunction(function () { return !!window.__purge && window.__purge.asked === 1; }, null, { timeout: 10000 })
+            .then(function () { return true; }, function () { return false; });
+        };
+        holdOut.idle = await leave();
+        await holdPurge(false);
+        holdOut.started = await startDeletion();
+        await h.waitOutRun(hp);
+        await hp.click('[data-zc-tabbar] a[href$="matches.html"]');
+        await hp.waitForTimeout(600);
+        holdOut.tappedAt = hp.url().replace(base, '');
+        holdOut.whileHeld = await leave();
+        // A deletion that stopped, and said so. Settings logs every failed
+        // deletion as an error: tolerated by its words alone, and only while
+        // this one stops.
+        await holdPurge(true);
+        holding.expectConsoleError(/\[zc\] Account deletion failed/);
+        holdOut.stopped = await startDeletion();
+        holdOut.stoppedSaid = await deleteSaid(hp);
+        holding.expectConsoleError(null);
+        holdOut.afterStopped = await leave();
+        // The app leaving by itself, as auth.js does when the account signs
+        // out in another tab: it says `zc:leaving` first.
+        await holdPurge(false);
+        holdOut.leaving = await startDeletion();
+        await hp.evaluate(function () { window.dispatchEvent(new Event('zc:leaving')); });
+        holdOut.leftByItself = await leave();
+        // Delete pressed with no connection: the password cannot be checked,
+        // and nothing is asked of the store. The reports panel has loaded
+        // first: its read, made as the page opens, failed when the connection
+        // went with it still out, and Settings logged that as an error. The
+        // browser logs the check's failed requests, and Firestore that it
+        // cannot reach its backend, both tolerated from here until the
+        // session closes.
+        await hp.waitForFunction(function () {
+          const status = document.getElementById('reports-status');
+          return !!status && status.textContent === 'You have not reported anyone.';
+        }, null, { timeout: 10000 }).catch(function () { /* the log check says what was left out */ });
+        holding.expectNetworkErrors(true);
+        holding.expectConsoleError(/Could not reach Cloud Firestore backend/);
+        await holding.context.setOffline(true);
+        await holdPurge(false);
+        await hp.fill('#delete-confirm', 'DELETE');
+        await hp.click('#delete-account');
+        holdOut.offline = await confirmItsMe(hp, password);
+        holdOut.offlineSaid = await deleteSaid(hp);
+        holdOut.offlinePurges = await hp.evaluate(function () { return window.__purge.asked; }).catch(function () { return -1; });
+        await holding.context.setOffline(false);
+        holdOut.kept = await storedOf(holdFootprint, holdWho.uid);
+      } finally {
+        await holding.context.close();
+      }
+      const askedOf = function (said) { return said ? JSON.stringify(said) : 'never left'; };
+      t.check('while a deletion runs, a tap on the tab bar does not leave Settings, and leaving it asks first; leaving while none runs does not',
+        JSON.stringify(holdOut.idle) === '[]' && holdOut.started && h.pageUrl('settings').test(holdOut.tappedAt) &&
+          JSON.stringify(holdOut.whileHeld) === '["beforeunload"]',
+        'idle ' + askedOf(holdOut.idle) + '; ' + (holdOut.started ? 'purge asked for' : 'no purge') + '; tapped, at ' +
+          holdOut.tappedAt + '; held ' + askedOf(holdOut.whileHeld));
+      t.check('and once a deletion has stopped, saying so, or when the app leaves by itself, leaving asks nothing',
+        holdOut.stopped && /^Deletion did not finish/.test(holdOut.stoppedSaid.error) &&
+          holdOut.stoppedSaid.button === 'Delete my account' && JSON.stringify(holdOut.afterStopped) === '[]' &&
+          holdOut.leaving && JSON.stringify(holdOut.leftByItself) === '[]' && holdOut.kept.length === 2,
+        'stopped: said ' + JSON.stringify(holdOut.stoppedSaid.error.slice(0, 24)) + ', then ' + askedOf(holdOut.afterStopped) +
+          '; ' + (holdOut.leaving ? 'zc:leaving' : 'no purge') + ', then ' + askedOf(holdOut.leftByItself) +
+          '; kept ' + holdOut.kept.join(' '));
+      t.check('and Delete pressed with no connection deletes nothing and says the network did not answer',
+        holdOut.offline && holdOut.offlinePurges === 0 &&
+          holdOut.offlineSaid.error === 'The network did not answer, so nothing was deleted. Check your connection and try again.' &&
+          holdOut.offlineSaid.button === 'Delete my account' && holdOut.kept.length === 2,
+        (holdOut.offline ? 'asked' : 'no prompt') + '; said ' + JSON.stringify(holdOut.offlineSaid.error.slice(0, 40)) +
+          '; purge asked for ' + holdOut.offlinePurges + ' time(s); kept ' + holdOut.kept.join(' '));
+      const runRefused = drain(running.errors, 'accounts:signInWithPassword', 400);
+      t.check('and the two sessions log nothing else but the wrong password\'s refusal',
+        runRefused.length === 1 && running.errors.length === 0 && holding.errors.length === 0,
+        runRefused.length + ' refused password(s) set aside; ' +
+          (running.errors.concat(holding.errors).slice(0, 3).join(' | ') || 'nothing else'));
+
+      /* ---- the page held while the password is being checked ---- */
+
+      // The page is held from the moment the person answers, not from the
+      // moment Firebase does. Firebase checks a password with two round
+      // trips, accounts:signInWithPassword and then accounts:lookup, and the
+      // page used to be held only once both had answered, so leaving it while
+      // they ran asked nothing, and the purge began while the next page
+      // loaded. Measured against the emulators at 390x844, with each Auth
+      // request 400 ms slower, each Firestore post 150 ms slower and the load
+      // of Matches or Settings 1,300 ms slower, as on a slow phone
+      // connection: a tap on the Matches tab 183 ms after Continue began the
+      // load of Matches at 185 ms; the purge began at 1,047 ms, and Matches
+      // came up at 1,504 ms with the account's report deleted and its sign-in
+      // and the rest kept, nothing said and nothing asked. A reload 168 ms
+      // after Continue asked nothing and came up with the report deleted. At
+      // the emulators' own speed the purge began 86 to 103 ms after Continue,
+      // and the held-purge session above taps only once the purge has been
+      // asked for, so no check saw it. Here the password check is held at the
+      // network instead, until let through, in a session of its own with an
+      // account of its own that has something in every collection the purge
+      // reaches. Cancel, then the box left empty, then a wrong password are
+      // answered first, each followed by leaving Settings, which must ask
+      // nothing: none of them leaves the page held. The empty box is refused
+      // by Settings itself, before the page is held, so it is the answer that
+      // would stay held if the hold began a line earlier. Then, with the
+      // right password held, leaving must ask first; the session accepts the
+      // question (see harness.openSession), and Settings comes up again with
+      // nothing deleted, the check its page made never having answered.
+      // Then, held again, a tap on the tab bar and Sign out must leave
+      // nothing and sign nothing out, and once the check is let through the
+      // deletion must finish whole and go to the home page and nowhere else,
+      // asking nothing on the way: a question asked there would be accepted
+      // too, so it is counted.
+      const checkEmail = 'e2e-check-' + Date.now() + '@example.com';
+      const checkMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: checkEmail, password: password, returnSecureToken: true });
+      const checkWho = { uid: checkMade.body && checkMade.body.localId, name: 'Cy Checked', age: 34, gender: 'man' };
+      const checkFootprint = footprintOf(checkWho, checkEmail, CANDIDATES[1]);
+      await seedFootprint(checkFootprint);
+      const checkWhole = Object.keys(checkFootprint).length + 1;
+      const checking = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const cp = checking.page;
+      // Every native dialog the session is asked, and every page it goes to
+      // once it has signed in.
+      const checkAsked = [];
+      const checkPages = [];
+      cp.on('dialog', function (dialog) { checkAsked.push(dialog.type()); });
+      // The password checks held at the network, each until let through; one
+      // whose page has gone is let through to nothing.
+      const checksHeld = [];
+      const letChecksThrough = function () {
+        checksHeld.splice(0).forEach(function (go) { go(); });
+      };
+      // Whether a password check is held, waiting for one a while.
+      const checkHeld = async function () {
+        for (let i = 0; i < 100 && !checksHeld.length; i += 1) await cp.waitForTimeout(50);
+        return checksHeld.length > 0;
+      };
+      const checkOut = {
+        before: [], cancelSaid: nothingSaid, cancelLeft: null, emptySaid: nothingSaid, emptyLeft: null,
+        wrongSaid: nothingSaid, wrongLeft: null,
+        reloadHeld: false, reloadLeft: null, afterReload: [],
+        tapHeld: false, tappedAt: '', signOutAt: '', signedIn: null, pages: [], asked: null, at: '', after: []
+      };
+      try {
+        await cp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await cp.waitForSelector('#auth-form');
+        await cp.fill('#input-email', checkEmail);
+        await cp.fill('#input-password', password);
+        await cp.click('#submit-btn');
+        await cp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(cp);
+        checkOut.before = await storedOf(checkFootprint, checkWho.uid);
+        cp.on('framenavigated', function (frame) {
+          if (frame === cp.mainFrame()) checkPages.push(frame.url().replace(base, ''));
+        });
+        // Settings loaded again, and what leaving asked.
+        const leaveChecked = async function () {
+          const was = checkAsked.length;
+          await cp.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+          await settingsReady(cp);
+          return checkAsked.slice(was);
+        };
+        // Delete my account pressed, with the box reading DELETE.
+        const pressDelete = async function () {
+          await cp.fill('#delete-confirm', 'DELETE');
+          await cp.click('#delete-account');
+        };
+        await pressDelete();
+        if (await promptOpen(cp)) {
+          await h.clickModalAction(cp, 'Cancel');
+          checkOut.cancelSaid = await deleteSaid(cp);
+        }
+        checkOut.cancelLeft = await leaveChecked();
+        await pressDelete();
+        if (await confirmItsMe(cp, '')) checkOut.emptySaid = await deleteSaid(cp);
+        checkOut.emptyLeft = await leaveChecked();
+        await pressDelete();
+        if (await confirmItsMe(cp, 'not-' + password)) checkOut.wrongSaid = await deleteSaid(cp);
+        checkOut.wrongLeft = await leaveChecked();
+        // From here on, every password check is held until let through.
+        await cp.route('**/accounts:signInWithPassword*', function (route) {
+          return new Promise(function (resolve) { checksHeld.push(resolve); }).then(function () {
+            return route.continue();
+          }).catch(function () { /* its page had gone */ });
+        });
+        await pressDelete();
+        checkOut.reloadHeld = await confirmItsMe(cp, password) && await checkHeld();
+        await h.waitOutRun(cp);
+        checkOut.reloadLeft = await leaveChecked();
+        letChecksThrough();
+        checkOut.afterReload = await storedOf(checkFootprint, checkWho.uid);
+        await pressDelete();
+        checkOut.tapHeld = await confirmItsMe(cp, password) && await checkHeld();
+        await h.waitOutRun(cp);
+        const pagesBefore = checkPages.length;
+        const askedBefore = checkAsked.length;
+        await cp.click('[data-zc-tabbar] a[href$="matches.html"]');
+        await cp.waitForTimeout(600);
+        checkOut.tappedAt = cp.url().replace(base, '');
+        if (h.pageUrl('settings').test(cp.url())) {
+          await cp.click('button.btn-secondary[data-signout]');
+          await cp.waitForTimeout(600);
+        }
+        checkOut.signOutAt = cp.url().replace(base, '');
+        checkOut.signedIn = await cp.evaluate(function () {
+          return !!(window.ZC.firebase && window.ZC.firebase.auth && window.ZC.firebase.auth.currentUser);
+        }).catch(function () { return null; });
+        letChecksThrough();
+        await cp.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        checkOut.at = cp.url().replace(base, '');
+        checkOut.pages = checkPages.slice(pagesBefore);
+        checkOut.asked = checkAsked.slice(askedBefore);
+        checkOut.after = await storedOf(checkFootprint, checkWho.uid);
+      } finally {
+        await checking.context.close();
+      }
+      t.check('after Cancel on the deletion prompt, its box left empty, or a password Firebase refuses, leaving Settings asks nothing',
+        checkOut.before.length === checkWhole &&
+          checkOut.cancelSaid.error === 'Nothing was deleted.' && JSON.stringify(checkOut.cancelLeft) === '[]' &&
+          checkOut.emptySaid.error === 'No password was entered, so nothing was deleted. Enter it and try again.' &&
+          JSON.stringify(checkOut.emptyLeft) === '[]' &&
+          checkOut.wrongSaid.error === 'That password is not right, so nothing was deleted. Try again.' &&
+          JSON.stringify(checkOut.wrongLeft) === '[]',
+        'Cancel: said ' + JSON.stringify(checkOut.cancelSaid.error.slice(0, 30)) + ', then ' + askedOf(checkOut.cancelLeft) +
+          '; empty: said ' + JSON.stringify(checkOut.emptySaid.error.slice(0, 20)) + ', then ' + askedOf(checkOut.emptyLeft) +
+          '; wrong: said ' + JSON.stringify(checkOut.wrongSaid.error.slice(0, 30)) + ', then ' + askedOf(checkOut.wrongLeft));
+      t.check('while the right password is being checked, leaving Settings asks first',
+        checkOut.reloadHeld && JSON.stringify(checkOut.reloadLeft) === '["beforeunload"]' &&
+          checkOut.afterReload.length === checkWhole,
+        (checkOut.reloadHeld ? 'check held' : 'no check held') + '; leaving ' + askedOf(checkOut.reloadLeft) +
+          '; kept ' + checkOut.afterReload.length + ' of ' + checkWhole);
+      t.check('and a tap on the tab bar, or Sign out, meanwhile leaves nothing and signs nothing out',
+        checkOut.tapHeld && h.pageUrl('settings').test(checkOut.tappedAt) && h.pageUrl('settings').test(checkOut.signOutAt) &&
+          checkOut.signedIn === true,
+        (checkOut.tapHeld ? 'check held' : 'no check held') + '; tapped, at ' + checkOut.tappedAt + '; Sign out, at ' +
+          checkOut.signOutAt + ', signed in ' + checkOut.signedIn);
+      t.check('and once Firebase answers, the deletion finishes whole and goes to the home page and nowhere else, asking nothing on the way',
+        checkOut.tapHeld && h.pageUrl('index').test(checkOut.at) && checkOut.pages.length > 0 &&
+          checkOut.pages.every(function (url) { return h.pageUrl('index').test(url); }) &&
+          JSON.stringify(checkOut.asked) === '[]' && checkOut.after.length === 0,
+        'at ' + checkOut.at + '; went to ' + (checkOut.pages.join(' ') || 'no page') + '; asked ' + askedOf(checkOut.asked) +
+          '; left: ' + (checkOut.after.join(' ') || 'nothing'));
+      const checkRefused = drain(checking.errors, 'accounts:signInWithPassword', 400);
+      t.check('and the session logs nothing else but the wrong password\'s refusal',
+        checkRefused.length === 1 && checking.errors.length === 0,
+        checkRefused.length + ' refused password(s) set aside; ' + (checking.errors.slice(0, 3).join(' | ') || 'nothing else'));
+
+      /* ---- the same at 1280x800 ---- */
+
+      // This spec runs at 390x844, where the prompt is a sheet along the
+      // bottom of the window and the links are in the tab bar. Run whole at
+      // 1280x800 it stops early, on main as on this tree: 35 checks of 37,
+      // at the tab-bar focus check (the tab bar is the phone's alone) and
+      // then a click that times out, long before the deletions. So the prompt
+      // and the hold were checked at that size by a probe alone. A session of
+      // its own at 1280x800, with an account of its own that has something in
+      // every collection the purge reaches, where the prompt is a dialog in
+      // the middle of the window and the header carries the links: the
+      // prompt must open with every document and the sign-in there; with the
+      // right password's check held at the network, a click on the header's
+      // Matches link and one on Settings' Sign out must leave nothing and
+      // sign nothing out; and once the check is let through the deletion must
+      // finish whole and go to the home page and nowhere else, asking nothing.
+      const deskEmail = 'e2e-desk-' + Date.now() + '@example.com';
+      const deskMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: deskEmail, password: password, returnSecureToken: true });
+      const deskWho = { uid: deskMade.body && deskMade.body.localId, name: 'Wyn Wide', age: 41, gender: 'woman' };
+      const deskFootprint = footprintOf(deskWho, deskEmail, CANDIDATES[1]);
+      await seedFootprint(deskFootprint);
+      const deskWhole = Object.keys(deskFootprint).length + 1;
+      const desking = await h.openSession(ctx.session.context.browser(), h.VIEWPORTS.desktop,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const dk = desking.page;
+      const deskAsked = [];
+      const deskPages = [];
+      dk.on('dialog', function (dialog) { deskAsked.push(dialog.type()); });
+      const deskHeld = [];
+      const deskOut = {
+        viewport: '', opened: false, whilePrompt: [], box: { centred: false, said: 'not measured' }, held: false,
+        clickedAt: '', signOutAt: '', signedIn: null, at: '', pages: [], asked: null, after: []
+      };
+      try {
+        await dk.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await dk.waitForSelector('#auth-form');
+        await dk.fill('#input-email', deskEmail);
+        await dk.fill('#input-password', password);
+        await dk.click('#submit-btn');
+        await dk.waitForURL(h.pageUrl('settings'));
+        await settingsReady(dk);
+        deskOut.viewport = await dk.evaluate(function () { return window.innerWidth + 'x' + window.innerHeight; });
+        dk.on('framenavigated', function (frame) {
+          if (frame === dk.mainFrame()) deskPages.push(frame.url().replace(base, ''));
+        });
+        await dk.route('**/accounts:signInWithPassword*', function (route) {
+          return new Promise(function (resolve) { deskHeld.push(resolve); }).then(function () {
+            return route.continue();
+          }).catch(function () { /* its page had gone */ });
+        });
+        await dk.fill('#delete-confirm', 'DELETE');
+        await dk.click('#delete-account');
+        deskOut.opened = await promptOpen(dk);
+        deskOut.whilePrompt = await storedOf(deskFootprint, deskWho.uid);
+        // A dialog in the middle of the window, not a sheet along its foot:
+        // clear of the foot by more than 40 px, narrower than half the window,
+        // and its middle within 40 px of the window's, across and down.
+        // Without the last two, a dialog drawn at the top of the window
+        // passed: with the backdrop's align-items flex-start at this size, it
+        // sat 16 px from the top, its middle 243 px above the window's, and
+        // every check passed. Measured once the dialog's entrance has
+        // finished, which moves it 18 px and scales it, or a second on,
+        // whichever comes first.
+        deskOut.box = await dk.evaluate(function () {
+          const dialog = document.querySelector('.modal-backdrop .modal');
+          return Promise.race([
+            Promise.all(dialog.getAnimations().map(function (run) {
+              return run.finished.catch(function () { /* cancelled */ });
+            })),
+            new Promise(function (resolve) { setTimeout(resolve, 1000); })
+          ]).then(function () {
+            const box = dialog.getBoundingClientRect();
+            const across = (box.left + box.right) / 2 - window.innerWidth / 2;
+            const down = (box.top + box.bottom) / 2 - window.innerHeight / 2;
+            return {
+              centred: box.bottom < window.innerHeight - 40 && box.width < window.innerWidth / 2 &&
+                Math.abs(across) < 40 && Math.abs(down) < 40,
+              said: Math.round(box.width) + 'x' + Math.round(box.height) + ' at ' + Math.round(box.left) + ',' + Math.round(box.top)
+            };
+          });
+        }).catch(function () { return { centred: false, said: 'none' }; });
+        if (deskOut.opened) {
+          await dk.fill('.modal-backdrop input[type="password"]', password);
+          await h.clickModalAction(dk, 'Continue');
+          for (let i = 0; i < 100 && !deskHeld.length; i += 1) await dk.waitForTimeout(50);
+          deskOut.held = deskHeld.length > 0;
+        }
+        await h.waitOutRun(dk);
+        const pagesBefore = deskPages.length;
+        const askedBefore = deskAsked.length;
+        await dk.click('[data-zc-nav] .nav-links a[href$="matches.html"]');
+        await dk.waitForTimeout(600);
+        deskOut.clickedAt = dk.url().replace(base, '');
+        if (h.pageUrl('settings').test(dk.url())) {
+          await dk.click('button.btn-secondary[data-signout]');
+          await dk.waitForTimeout(600);
+        }
+        deskOut.signOutAt = dk.url().replace(base, '');
+        deskOut.signedIn = await dk.evaluate(function () {
+          return !!(window.ZC.firebase && window.ZC.firebase.auth && window.ZC.firebase.auth.currentUser);
+        }).catch(function () { return null; });
+        deskHeld.splice(0).forEach(function (go) { go(); });
+        await dk.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        deskOut.at = dk.url().replace(base, '');
+        deskOut.pages = deskPages.slice(pagesBefore);
+        deskOut.asked = deskAsked.slice(askedBefore);
+        deskOut.after = await storedOf(deskFootprint, deskWho.uid);
+      } finally {
+        await desking.context.close();
+      }
+      t.check('at 1280x800 too, the prompt opens with every document and the sign-in there, a click on the header\'s Matches link or on Sign out while the password is checked leaves nothing and signs nothing out, and the deletion then finishes whole on the home page and nowhere else, asking nothing',
+        deskOut.viewport === '1280x800' && deskOut.opened && deskOut.box.centred && deskOut.whilePrompt.length === deskWhole &&
+          deskOut.held && h.pageUrl('settings').test(deskOut.clickedAt) && h.pageUrl('settings').test(deskOut.signOutAt) &&
+          deskOut.signedIn === true && h.pageUrl('index').test(deskOut.at) && deskOut.pages.length > 0 &&
+          deskOut.pages.every(function (url) { return h.pageUrl('index').test(url); }) &&
+          JSON.stringify(deskOut.asked) === '[]' && deskOut.after.length === 0 && desking.errors.length === 0,
+        deskOut.viewport + '; ' + (deskOut.opened ? 'asked in a dialog ' + deskOut.box.said + (deskOut.box.centred ? '' : ' (not centred)') : 'no prompt') +
+          ' with ' + deskOut.whilePrompt.length + ' of ' + deskWhole + ' there; ' + (deskOut.held ? 'check held' : 'no check held') +
+          '; clicked, at ' + deskOut.clickedAt + '; Sign out, at ' + deskOut.signOutAt + ', signed in ' + deskOut.signedIn +
+          '; at ' + deskOut.at + ' via ' + (deskOut.pages.join(' ') || 'no page') + '; asked ' + askedOf(deskOut.asked) +
+          '; left: ' + (deskOut.after.join(' ') || 'nothing') + (desking.errors.length ? '; ' + desking.errors[0] : ''));
+
+      /* ---- a purge that outlasts Firebase's recent-login window ---- */
+
+      // The prompt comes before the purge, so the purge and the sign-in's
+      // deletion run inside Firebase's recent-login window; a purge that
+      // outlasts it is refused the sign-in's deletion
+      // (auth/requires-recent-login), and the person is asked again after
+      // it. The Auth emulator never refuses that, so account.delete() is made
+      // to, once, as Firebase does for an older sign-in. Measured that way
+      // before the page said otherwise: Cancel on the prompt asked again said
+      // "Sign in again and repeat “Delete account” to finish.", where the
+      // person was still signed in, the button reads "Delete my account",
+      // and pressing it again asked once for the password and finished the
+      // deletion. The prompt answered with its box empty said only "Nothing
+      // was deleted.", and marked the DELETE box, which read DELETE as it
+      // should, with aria-invalid="true" and the error colour; and Enter in
+      // its box with the password typed did nothing in 1,200 ms, the prompt
+      // still open and no request sent; an Enter held on Delete my account
+      // opened the prompt, and the ten repeats that followed landed in its
+      // box. A session of its own, with an account of its own that has
+      // something in every collection the purge reaches, holds Enter on
+      // Delete my account, answers the prompt with its box empty, then with
+      // the password and Enter, then Cancel on the prompt asked again after
+      // the purge, and presses Delete my account again.
+      const lateEmail = 'e2e-late-' + Date.now() + '@example.com';
+      const lateMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: lateEmail, password: password, returnSecureToken: true });
+      const lateWho = { uid: lateMade.body && lateMade.body.localId, name: 'Lee Late', age: 35, gender: 'man' };
+      const lateFootprint = footprintOf(lateWho, lateEmail, CANDIDATES[2]);
+      await seedFootprint(lateFootprint);
+      const lateWhole = Object.keys(lateFootprint).length + 1;
+      const late = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const lp = late.page;
+      const lateOut = {
+        heldOpened: false, held: { open: 0, inBox: false, said: '' },
+        emptyOpened: false, emptySaid: nothingSaid, afterEmpty: [], enterOpened: false, enterAnswered: false,
+        askedAgain: false, whileAskedAgain: [], lateSaid: nothingSaid, afterLate: [], thirdOpened: false,
+        at: '', after: []
+      };
+      // Delete pressed again, once the page has given the button back and
+      // the half second after the press that closed the prompt has passed;
+      // says whether it had.
+      const pressDeleteAgain = async function () {
+        await h.waitOutRun(lp);
+        const back = await lp.evaluate(function () {
+          const button = document.getElementById('delete-account');
+          return !!button && !button.disabled;
+        }).catch(function () { return false; });
+        if (back) await lp.click('#delete-account');
+        return back;
+      };
+      try {
+        await lp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await lp.waitForSelector('#auth-form');
+        await lp.fill('#input-email', lateEmail);
+        await lp.fill('#input-password', password);
+        await lp.click('#submit-btn');
+        await lp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(lp);
+        // account.delete() refused the first time it is asked, as Firebase
+        // refuses a session that signed in too long ago, and counted.
+        await lp.evaluate(function () {
+          const user = window.ZC.firebase.auth.currentUser;
+          const real = user.delete.bind(user);
+          window.__deletes = 0;
+          user.delete = function () {
+            window.__deletes += 1;
+            if (window.__deletes > 1) return real();
+            const stale = new Error('Firebase: This operation is sensitive and requires recent authentication. (auth/requires-recent-login).');
+            stale.code = 'auth/requires-recent-login';
+            return Promise.reject(stale);
+          };
+        });
+        // An Enter held on Delete my account, from the keyboard: the first
+        // press, then ten repeats.
+        await lp.fill('#delete-confirm', 'DELETE');
+        await lp.focus('#delete-account');
+        await lp.keyboard.down('Enter');
+        for (let i = 0; i < 10; i += 1) {
+          await lp.waitForTimeout(35);
+          await lp.keyboard.down('Enter');
+        }
+        await lp.keyboard.up('Enter');
+        lateOut.heldOpened = await promptOpen(lp);
+        lateOut.held = await lp.evaluate(function () {
+          const focus = document.activeElement;
+          const error = document.getElementById('error-delete');
+          return {
+            open: document.querySelectorAll('.modal-backdrop').length,
+            inBox: !!focus && focus.matches('.modal-backdrop input[type="password"]'),
+            said: error ? error.textContent.trim() : ''
+          };
+        }).catch(function () { return { open: 0, inBox: false, said: 'not read' }; });
+        if (lateOut.held.open) {
+          await h.clickModalAction(lp, 'Cancel');
+          await deleteSaid(lp);
+        }
+        lateOut.emptyOpened = await pressDeleteAgain() && await promptOpen(lp);
+        if (lateOut.emptyOpened) {
+          await h.clickModalAction(lp, 'Continue');
+          lateOut.emptySaid = await deleteSaid(lp);
+          lateOut.afterEmpty = await storedOf(lateFootprint, lateWho.uid);
+          lateOut.enterOpened = await pressDeleteAgain() && await promptOpen(lp);
+        }
+        if (lateOut.enterOpened) {
+          await lp.fill('.modal-backdrop input[type="password"]', password);
+          await lp.press('.modal-backdrop input[type="password"]', 'Enter');
+          // Answered, the purge runs and then the sign-in's deletion is asked
+          // for, and refused.
+          lateOut.enterAnswered = await lp.waitForFunction(function () { return window.__deletes === 1; }, null, { timeout: 10000 })
+            .then(function () { return true; }, function () { return false; });
+          // Left open, Continue answers it instead, so that what follows is
+          // measured all the same.
+          if (!lateOut.enterAnswered) {
+            await h.clickModalAction(lp, 'Continue');
+            await lp.waitForFunction(function () { return window.__deletes === 1; }, null, { timeout: 10000 }).catch(function () {});
+          }
+          lateOut.askedAgain = await promptOpen(lp);
+          lateOut.whileAskedAgain = await storedOf(lateFootprint, lateWho.uid);
+        }
+        if (lateOut.askedAgain) {
+          // Settings logs every failed deletion as an error: tolerated by its
+          // words alone, and only while this one stops.
+          late.expectConsoleError(/\[zc\] Account deletion failed/);
+          await h.clickModalAction(lp, 'Cancel');
+          lateOut.lateSaid = await deleteSaid(lp);
+          late.expectConsoleError(null);
+          lateOut.afterLate = await storedOf(lateFootprint, lateWho.uid);
+          lateOut.thirdOpened = await pressDeleteAgain() && await confirmItsMe(lp, password);
+        }
+        await lp.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        lateOut.at = lp.url().replace(base, '');
+        lateOut.after = await storedOf(lateFootprint, lateWho.uid);
+      } finally {
+        await late.context.close();
+      }
+      t.check('an Enter held on Delete my account opens the prompt with the focus in its password box, and its repeats answer nothing',
+        lateOut.heldOpened && lateOut.held.open === 1 && lateOut.held.inBox && lateOut.held.said === '',
+        (lateOut.heldOpened ? 'open' : 'not open') + ' after the repeats; ' + JSON.stringify(lateOut.held));
+      t.check('answered with its box empty, the prompt deletes nothing and says no password was entered, the DELETE box left unmarked',
+        lateOut.emptyOpened && lateOut.emptySaid.error === 'No password was entered, so nothing was deleted. Enter it and try again.' &&
+          lateOut.emptySaid.toasts.indexOf(lateOut.emptySaid.error) !== -1 && lateOut.emptySaid.button === 'Delete my account' &&
+          lateOut.emptySaid.invalid === null && lateOut.emptySaid.marked === false && lateOut.afterEmpty.length === lateWhole,
+        'said ' + JSON.stringify(lateOut.emptySaid.error.slice(0, 40)) + '; aria-invalid ' + lateOut.emptySaid.invalid +
+          ', marked ' + lateOut.emptySaid.marked + '; kept ' + lateOut.afterEmpty.length + ' of ' + lateWhole);
+      t.check('and Enter in its box, with the password typed, answers it as Continue does',
+        lateOut.enterOpened && lateOut.enterAnswered,
+        lateOut.enterOpened ? (lateOut.enterAnswered ? 'the purge ran' : 'still open after 10 s') : 'no prompt');
+      t.check('a purge that outlasts Firebase\'s recent-login window asks again after it; Cancel there says the data was deleted and the sign-in was not, and Delete my account pressed again finishes',
+        lateOut.askedAgain && JSON.stringify(lateOut.whileAskedAgain) === '["signIn"]' &&
+          lateOut.lateSaid.error === 'Your data was deleted, but the sign-in itself was not. Press “Delete my account” again to finish.' &&
+          lateOut.lateSaid.button === 'Delete my account' && JSON.stringify(lateOut.afterLate) === '["signIn"]' &&
+          lateOut.thirdOpened && h.pageUrl('index').test(lateOut.at) && lateOut.after.length === 0,
+        (lateOut.askedAgain ? 'asked again, ' + lateOut.whileAskedAgain.join(' ') + ' left' : 'not asked again') + '; said ' +
+          JSON.stringify(lateOut.lateSaid.error.slice(55, 100)) + '; at ' + lateOut.at + '; left: ' + (lateOut.after.join(' ') || 'nothing'));
+      t.check('and the session logs nothing else',
+        late.errors.length === 0, late.errors.slice(0, 3).join(' | ') || 'nothing');
+
+      /* ---- the account deleted on another device while the prompt is open ---- */
+
+      // The prompt can be open on one device while the account is deleted on
+      // another. Measured against the emulators before Settings asked
+      // Firebase about the refusal: the right password was refused
+      // auth/user-mismatch, and the page said "That is not the account signed
+      // in here, so nothing was deleted." and stayed on Settings, signed in,
+      // which was false twice over: it was that account, and the other device
+      // had deleted it. A session of its own, with an account of its own,
+      // whose sign-in is deleted through the emulator while the prompt is
+      // open. The Auth emulator runs with email enumeration protection off,
+      // as the reset check above has it, so this, and every deletion here up
+      // to the sessions that switch it on (below the could-not-confirm one),
+      // holds for a project with it off; with it on, Firebase answers that
+      // password as it answers a wrong one.
+      //
+      // The sentence is read on the sign-in page the person lands on, once it
+      // has settled, not on Settings as it goes. Settings used to say it
+      // itself, after the session's end had begun to take the page to the
+      // sign-in page, and this check read it from an observer that copied each
+      // line into sessionStorage as it was written, which never asked whether
+      // anyone could have read it. Measured against the emulators at 390x844:
+      // it was written 2 ms after the page began to leave and was on screen
+      // for 13 ms, one frame, and the sign-in page said nothing; at 1280x800
+      // for 18 ms with no frame drawn. That observer is kept for what
+      // Settings must never say, however briefly, and a listener beside it
+      // counts how often the page says it is leaving (`zc:leaving`): once,
+      // straight for the sign-in page that says why.
+      const signInPageSays = async function (tab) {
+        await tab.waitForSelector('[data-auth-page][data-view]', { timeout: 10000 }).catch(function () { /* read below */ });
+        await tab.waitForTimeout(1000);
+        return tab.evaluate(function () {
+          const line = document.getElementById('auth-alert');
+          const box = line ? line.getBoundingClientRect() : null;
+          return {
+            text: line ? line.textContent.trim() : '',
+            drawn: !!line && !line.classList.contains('hidden') && !!box && box.width > 0 && box.height > 0,
+            at: location.pathname + location.search
+          };
+        }).catch(function () { return { text: '', drawn: false, at: '' }; });
+      };
+      const vanishEmail = 'e2e-vanish-' + Date.now() + '@example.com';
+      const vanishMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: vanishEmail, password: password, returnSecureToken: true });
+      const vanishWho = { uid: vanishMade.body && vanishMade.body.localId, name: 'Val Vanished', age: 36, gender: 'woman' };
+      await seedFootprint({ users: ['users/' + vanishWho.uid, Object.assign(userDoc(vanishWho), { email: vanishEmail })] });
+      const vanishing = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const vp = vanishing.page;
+      const vanishOut = {
+        opened: false, removed: 0, at: '', said: [], leaving: 0, as: { signedIn: null, firebase: null },
+        signIn: { text: '', drawn: false, at: '' }
+      };
+      try {
+        await vp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await vp.waitForSelector('#auth-form');
+        await vp.fill('#input-email', vanishEmail);
+        await vp.fill('#input-password', password);
+        await vp.click('#submit-btn');
+        await vp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(vp);
+        // Every line the delete section and the toasts say, once each, in
+        // the order said, and each time the page says it is leaving.
+        await vp.evaluate(function () {
+          sessionStorage.setItem('e2e-said', '[]');
+          sessionStorage.setItem('e2e-leaving', '0');
+          window.addEventListener('zc:leaving', function () {
+            sessionStorage.setItem('e2e-leaving', String(Number(sessionStorage.getItem('e2e-leaving')) + 1));
+          });
+          new MutationObserver(function () {
+            const said = JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
+            const lines = Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+              return node.textContent.trim();
+            });
+            const error = document.getElementById('error-delete');
+            if (error && error.textContent.trim()) lines.push(error.textContent.trim());
+            lines.forEach(function (line) { if (said.indexOf(line) === -1) said.push(line); });
+            sessionStorage.setItem('e2e-said', JSON.stringify(said));
+          }).observe(document.body, { childList: true, subtree: true, characterData: true });
+        });
+        await vp.fill('#delete-confirm', 'DELETE');
+        await vp.click('#delete-account');
+        vanishOut.opened = await promptOpen(vp);
+        vanishOut.removed = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:delete',
+          { localId: vanishWho.uid })).status;
+        if (vanishOut.opened) {
+          await vp.fill('.modal-backdrop input[type="password"]', password);
+          await h.clickModalAction(vp, 'Continue');
+        }
+        // Bounded: a page that stays signed in never goes.
+        await vp.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        vanishOut.signIn = await signInPageSays(vp);
+        vanishOut.at = vp.url();
+        vanishOut.said = await vp.evaluate(function () {
+          return JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
+        }).catch(function () { return []; });
+        vanishOut.leaving = await vp.evaluate(function () {
+          return Number(sessionStorage.getItem('e2e-leaving'));
+        }).catch(function () { return 0; });
+        vanishOut.as = await vp.evaluate(function () {
+          return window.ZC.auth.ready.then(function () {
+            const fb = window.ZC.firebase && window.ZC.firebase.auth;
+            return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
+          });
+        }).catch(function () { return { signedIn: null, firebase: null }; });
+      } finally {
+        await vanishing.context.close();
+      }
+      // Firebase refuses the password for the deleted account, and then the
+      // lookup that asks after it, and the browser logs each refusal as a
+      // failed resource; nothing else may be logged.
+      const vanishRefused = drain(vanishing.errors, 'accounts:signInWithPassword', 400)
+        .concat(drain(vanishing.errors, 'accounts:lookup', 400));
+      t.check('a password given for an account deleted on another device while the prompt was open sends the page to the sign-in page, signed out, which says, once it has settled, that the account no longer exists',
+        vanishOut.opened && vanishOut.removed === 200 &&
+          vanishOut.signIn.text === 'This account no longer exists.' && vanishOut.signIn.drawn &&
+          vanishOut.said.indexOf('That is not the account signed in here, so nothing was deleted.') === -1 && vanishOut.leaving === 1 &&
+          h.pageUrl('auth').test(vanishOut.at) && h.pageUrl('settings').test(new URL(vanishOut.at).searchParams.get('next') || '') &&
+          !new URL(vanishOut.at).searchParams.has('ended') &&
+          vanishOut.as.signedIn === false && vanishOut.as.firebase === false &&
+          vanishRefused.length === 2 && vanishing.errors.length === 0,
+        'sign-in page says ' + JSON.stringify(vanishOut.signIn.text.slice(0, 30)) + (vanishOut.signIn.drawn ? '' : ' (not drawn)') +
+          '; Settings said ' + vanishOut.said.length + ', left ' + vanishOut.leaving + 'x; at ' + vanishOut.at.replace(base, '') + '; ' +
+          JSON.stringify(vanishOut.as) + '; ' + vanishRefused.length + ' refusal(s), ' + vanishing.errors.length + ' other');
+
+      // A disabled account has not gone: its sign-in and its documents are
+      // still stored, and Firebase will not serve it. Measured against the
+      // emulators before Settings told the two apart, with the account
+      // disabled through the emulator while the prompt was open: the right
+      // password was told "This account no longer exists.", and the page went
+      // to the sign-in page, signed out, with the account's sign-in and its
+      // seven documents still stored. It is now told the account has been
+      // disabled, and its session still ends, as for an account that has
+      // gone. A session of its own, with an account of its own holding its
+      // account document, disabled through the emulator while the prompt is
+      // open. The sentence is read on the sign-in page once it has settled,
+      // as above: Settings used to write it 2 ms after the page began to
+      // leave, and it was on screen for 13 ms, one frame, at 390x844. The
+      // sign-in page says it once: loaded again, it says nothing.
+      const disabledEmail = 'e2e-disabled-' + Date.now() + '@example.com';
+      const disabledMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: disabledEmail, password: password, returnSecureToken: true });
+      const disabledWho = { uid: disabledMade.body && disabledMade.body.localId, name: 'Dee Disabled', age: 37, gender: 'woman' };
+      const disabledFootprint = { users: ['users/' + disabledWho.uid, Object.assign(userDoc(disabledWho), { email: disabledEmail })] };
+      await seedFootprint(disabledFootprint);
+      const disabling = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const dp = disabling.page;
+      const disabledOut = {
+        opened: false, disabled: 0, at: '', said: [], leaving: 0, as: { signedIn: null, firebase: null }, kept: [],
+        signIn: { text: '', drawn: false, at: '' }, reloaded: { text: '', drawn: false, at: '' }
+      };
+      try {
+        await dp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await dp.waitForSelector('#auth-form');
+        await dp.fill('#input-email', disabledEmail);
+        await dp.fill('#input-password', password);
+        await dp.click('#submit-btn');
+        await dp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(dp);
+        await dp.evaluate(function () {
+          sessionStorage.setItem('e2e-said', '[]');
+          sessionStorage.setItem('e2e-leaving', '0');
+          window.addEventListener('zc:leaving', function () {
+            sessionStorage.setItem('e2e-leaving', String(Number(sessionStorage.getItem('e2e-leaving')) + 1));
+          });
+          new MutationObserver(function () {
+            const said = JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
+            const lines = Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+              return node.textContent.trim();
+            });
+            const error = document.getElementById('error-delete');
+            if (error && error.textContent.trim()) lines.push(error.textContent.trim());
+            lines.forEach(function (line) { if (said.indexOf(line) === -1) said.push(line); });
+            sessionStorage.setItem('e2e-said', JSON.stringify(said));
+          }).observe(document.body, { childList: true, subtree: true, characterData: true });
+        });
+        await dp.fill('#delete-confirm', 'DELETE');
+        await dp.click('#delete-account');
+        disabledOut.opened = await promptOpen(dp);
+        disabledOut.disabled = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:update',
+          { localId: disabledWho.uid, disableUser: true })).status;
+        if (disabledOut.opened) {
+          await dp.fill('.modal-backdrop input[type="password"]', password);
+          await h.clickModalAction(dp, 'Continue');
+        }
+        // Bounded: a page that stays signed in never goes.
+        await dp.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        disabledOut.signIn = await signInPageSays(dp);
+        disabledOut.at = dp.url();
+        disabledOut.said = await dp.evaluate(function () {
+          return JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
+        }).catch(function () { return []; });
+        disabledOut.leaving = await dp.evaluate(function () {
+          return Number(sessionStorage.getItem('e2e-leaving'));
+        }).catch(function () { return 0; });
+        disabledOut.as = await dp.evaluate(function () {
+          return window.ZC.auth.ready.then(function () {
+            const fb = window.ZC.firebase && window.ZC.firebase.auth;
+            return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
+          });
+        }).catch(function () { return { signedIn: null, firebase: null }; });
+        if (h.pageUrl('auth').test(dp.url())) {
+          await dp.reload({ waitUntil: 'domcontentloaded' });
+          disabledOut.reloaded = await signInPageSays(dp);
+        }
+      } finally {
+        await disabling.context.close();
+      }
+      disabledOut.kept = await storedOf(disabledFootprint, disabledWho.uid);
+      // Firebase refuses the password for the disabled account, and then the
+      // lookup that asks after it, as for the deleted one above.
+      const disabledRefused = drain(disabling.errors, 'accounts:signInWithPassword', 400)
+        .concat(drain(disabling.errors, 'accounts:lookup', 400));
+      t.check('and one given for an account disabled while the prompt was open deletes nothing of it and sends the page to the sign-in page, signed out, which says, once it has settled, that the account has been disabled, and says nothing loaded again',
+        disabledOut.opened && disabledOut.disabled === 200 &&
+          disabledOut.signIn.text === 'This account has been disabled, so nothing was deleted.' && disabledOut.signIn.drawn &&
+          disabledOut.reloaded.text === '' && !disabledOut.reloaded.drawn && h.pageUrl('auth').test(disabledOut.reloaded.at) &&
+          disabledOut.said.indexOf('This account no longer exists.') === -1 && disabledOut.leaving === 1 && disabledOut.kept.length === 2 &&
+          h.pageUrl('auth').test(disabledOut.at) && h.pageUrl('settings').test(new URL(disabledOut.at).searchParams.get('next') || '') &&
+          !new URL(disabledOut.at).searchParams.has('ended') &&
+          disabledOut.as.signedIn === false && disabledOut.as.firebase === false &&
+          disabledRefused.length === 2 && disabling.errors.length === 0,
+        'sign-in page says ' + JSON.stringify(disabledOut.signIn.text.slice(0, 30)) + (disabledOut.signIn.drawn ? '' : ' (not drawn)') +
+          ', reloaded ' + JSON.stringify(disabledOut.reloaded.text.slice(0, 20)) + '; Settings said ' + disabledOut.said.length +
+          ', left ' + disabledOut.leaving + 'x; kept ' + (disabledOut.kept.join(' ') || 'nothing') + '; at ' +
+          disabledOut.at.replace(base, '') + '; ' + JSON.stringify(disabledOut.as) + '; ' + disabledRefused.length + ' refusal(s), ' +
+          disabling.errors.length + ' other');
+
+      /* ---- the page left while Firebase is asked about a refused prompt ---- */
+
+      // A prompt refused in a way that can mean the account has gone is
+      // asked about (leaveIfGone in auth.js): one Auth round trip,
+      // accounts:lookup, while the guard that follows a sign-out made in
+      // another tab waits. It used to wait on the mark the page's own
+      // sign-out sets, put back as it had been found once Firebase answered,
+      // which wiped out the mark of a Sign out pressed meanwhile. Measured
+      // against the emulators at 390x844 before the wait was kept apart, with
+      // a Google account's popup refused auth/user-mismatch, as another
+      // account chosen in it is, the lookup held at the network, the landing
+      // page's load 1,500 ms slower, and Sign out pressed while the lookup was
+      // held, let through 400 ms later: Sign out began to leave at 2,643 ms,
+      // and at 3,044 ms the guard took the page's own sign-out for one made in
+      // another tab and left again, Settings wrote "That is not the account
+      // signed in here, so nothing was deleted." 1 ms after that, and the page
+      // went to the sign-in page instead of the landing page. With a sign-out
+      // made in another tab instead, the page waited for the answer and went
+      // to the sign-in page once, as it should, but Settings wrote the same
+      // sentence 2 ms after it began to leave. A session of its own, with a
+      // Google account of its own, its popup stubbed to refuse that way and
+      // the lookup held until let through: another tab signs out while it is
+      // held, and then, signed in again, Sign out is pressed while it is held,
+      // with the landing page's load slowed so that the answer comes while it
+      // loads. Each lets the lookup through only once this page has heard of
+      // the sign-out, so that the answer always comes after it. Then another,
+      // with an account of its own whose sign-in is deleted through the
+      // emulator while the prompt is open, presses Sign out while the lookup
+      // that finds the account gone is held, the same way.
+      //
+      // What the delete section and the toasts say from here on, each line
+      // once, in the order said, and how often the page says it is leaving,
+      // kept in sessionStorage so that they are read on the page it goes to.
+      // Listened for once a page, and counted afresh at each call.
+      const watchLeaving = function (tab) {
+        return tab.evaluate(function () {
+          sessionStorage.setItem('e2e-said', '[]');
+          sessionStorage.setItem('e2e-leaving', '0');
+          if (window.__e2eWatching) return;
+          window.__e2eWatching = true;
+          window.addEventListener('zc:leaving', function () {
+            sessionStorage.setItem('e2e-leaving', String(Number(sessionStorage.getItem('e2e-leaving')) + 1));
+          });
+          new MutationObserver(function () {
+            const said = JSON.parse(sessionStorage.getItem('e2e-said') || '[]');
+            const lines = Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+              return node.textContent.trim();
+            });
+            const error = document.getElementById('error-delete');
+            if (error && error.textContent.trim()) lines.push(error.textContent.trim());
+            lines.forEach(function (line) { if (said.indexOf(line) === -1) said.push(line); });
+            sessionStorage.setItem('e2e-said', JSON.stringify(said));
+          }).observe(document.body, { childList: true, subtree: true, characterData: true });
+        });
+      };
+      const leavingOf = function (tab) {
+        return tab.evaluate(function () {
+          return { said: JSON.parse(sessionStorage.getItem('e2e-said') || '[]'), leaving: Number(sessionStorage.getItem('e2e-leaving')) };
+        }).catch(function () { return { said: ['not read'], leaving: -1 }; });
+      };
+      // Whether the page has said it is leaving, waiting for it a while.
+      const saidLeaving = function (tab) {
+        return tab.waitForFunction(function () { return Number(sessionStorage.getItem('e2e-leaving')) > 0; }, null, { timeout: 10000 })
+          .then(function () { return true; }, function () { return false; });
+      };
+      // accounts:lookup on a tab, held while `holding` is set, until let
+      // through, and let through at once otherwise; one whose page has gone
+      // is let through to nothing.
+      const lookupGate = async function (tab) {
+        const gate = { holding: false, held: [] };
+        await tab.route('**/accounts:lookup*', function (route) {
+          if (!gate.holding) return route.continue();
+          return new Promise(function (resolve) { gate.held.push(resolve); }).then(function () {
+            return route.continue();
+          }).catch(function () { /* its page had gone */ });
+        });
+        gate.letThrough = function () {
+          gate.holding = false;
+          gate.held.splice(0).forEach(function (go) { go(); });
+        };
+        gate.waitHeld = async function () {
+          for (let i = 0; i < 100 && !gate.held.length; i += 1) await tab.waitForTimeout(50);
+          return gate.held.length > 0;
+        };
+        return gate;
+      };
+      // The landing page's load, 1,500 ms slower, as on a slow phone connection.
+      const slowLanding = function (tab) {
+        return tab.route(function (url) { return /^\/(index(\.html)?)?$/.test(url.pathname); }, async function (route) {
+          if (route.request().isNavigationRequest()) await new Promise(function (resolve) { setTimeout(resolve, 1500); });
+          return route.continue();
+        });
+      };
+      // Every page a tab asks the server for from now on, a redirect's
+      // included.
+      const navigationsOf = function (tab) {
+        const asked = [];
+        tab.on('request', function (request) {
+          if (request.isNavigationRequest() && request.frame() === tab.mainFrame()) asked.push(request.url().replace(base, ''));
+        });
+        return asked;
+      };
+      // Where a tab is once it has left Settings, and has had a moment to go
+      // on from there if it was going to.
+      const settledAway = async function (tab) {
+        await tab.waitForURL(function (url) { return !h.pageUrl('settings').test(url.href); }, { timeout: 10000 })
+          .catch(function () { /* reported below */ });
+        await tab.waitForLoadState('domcontentloaded').catch(function () { /* read below */ });
+        await tab.waitForTimeout(800);
+        return tab.url().replace(base, '');
+      };
+      const signedOutThere = function (tab) {
+        return tab.evaluate(function () {
+          return window.ZC.auth.ready.then(function () {
+            const fb = window.ZC.firebase && window.ZC.firebase.auth;
+            return !window.ZC.auth.current && !(fb && fb.currentUser);
+          });
+        }).catch(function () { return null; });
+      };
+      const midSub = 'e2e-asked-mid-' + Date.now();
+      const midEmail = midSub + '@example.com';
+      const midToken = JSON.stringify({ sub: midSub, email: midEmail, email_verified: true, name: 'Mo Midway' });
+      const midMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=emulator-api-key', {
+        postBody: 'id_token=' + encodeURIComponent(midToken) + '&providerId=google.com',
+        requestUri: 'http://localhost', returnIdpCredential: true, returnSecureToken: true
+      });
+      const midWho = { uid: midMade.body && midMade.body.localId, name: 'Mo Midway', age: 31, gender: 'man' };
+      const midFootprint = { users: ['users/' + midWho.uid, Object.assign(userDoc(midWho), { email: midEmail })] };
+      await seedFootprint(midFootprint);
+      const midway = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const mp = midway.page;
+      const midNavs = navigationsOf(mp);
+      // Signed in with the Google credential, on the sign-in page, which goes
+      // on to Settings; then the popup is refused as another account chosen
+      // in it is, on the user object of the page as it is now.
+      const midSignIn = async function () {
+        await mp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await mp.waitForSelector('#auth-form');
+        const uid = await mp.evaluate(function (idToken) {
+          return window.ZC.auth.ready.then(function () {
+            return window.ZC.firebase.auth.signInWithCredential(window.firebase.auth.GoogleAuthProvider.credential(idToken));
+          }).then(function (made) { return made.user.uid; }, function (err) { return 'refused: ' + (err && (err.code || err.message)); });
+        }, midToken);
+        await mp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(mp);
+        await mp.evaluate(function () {
+          window.ZC.firebase.auth.currentUser.reauthenticateWithPopup = function () {
+            const other = new Error('Firebase: Error (auth/user-mismatch).');
+            other.code = 'auth/user-mismatch';
+            return Promise.reject(other);
+          };
+        });
+        return uid;
+      };
+      const midOut = {
+        signedIn: '', held: false, heardThere: false, whileHeld: '', at: '', pages: [], left: { said: [], leaving: 0 },
+        signIn: { text: '', drawn: false, at: '' },
+        signedInAgain: '', outHeld: false, outLeft: false, outAt: '', outPages: [], outSaid: { said: [], leaving: 0 }, outSignedOut: null,
+        kept: []
+      };
+      try {
+        const gate = await lookupGate(mp);
+        midOut.signedIn = await midSignIn();
+        await watchLeaving(mp);
+        await mp.fill('#delete-confirm', 'DELETE');
+        gate.holding = true;
+        await mp.click('#delete-account');
+        midOut.held = await gate.waitHeld();
+        // Signed out in another tab, and heard of on this one.
+        const elsewhere = await midway.context.newPage();
+        midway.watch(elsewhere);
+        await elsewhere.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
+        await elsewhere.evaluate(function () {
+          return window.ZC.auth.ready.then(function () { return window.ZC.auth.signOut(); });
+        }).catch(function () { /* read below, as this page hearing of it */ });
+        midOut.heardThere = await mp.waitForFunction(function () { return !window.ZC.firebase.auth.currentUser; }, null, { timeout: 10000 })
+          .then(function () { return true; }, function () { return false; });
+        await mp.waitForTimeout(300);
+        midOut.whileHeld = mp.url().replace(base, '');
+        const pagesBefore = midNavs.length;
+        gate.letThrough();
+        midOut.at = await settledAway(mp);
+        midOut.pages = midNavs.slice(pagesBefore);
+        midOut.left = await leavingOf(mp);
+        midOut.signIn = await signInPageSays(mp);
+        await elsewhere.close();
+        // Signed in again, and Sign out pressed while the question is held.
+        midOut.signedInAgain = await midSignIn();
+        await slowLanding(mp);
+        await watchLeaving(mp);
+        await mp.fill('#delete-confirm', 'DELETE');
+        gate.holding = true;
+        await mp.click('#delete-account');
+        midOut.outHeld = await gate.waitHeld();
+        await h.waitOutRun(mp);
+        const outBefore = midNavs.length;
+        await mp.click('button.btn-secondary[data-signout]');
+        midOut.outLeft = await saidLeaving(mp);
+        gate.letThrough();
+        midOut.outAt = await settledAway(mp);
+        midOut.outPages = midNavs.slice(outBefore);
+        midOut.outSaid = await leavingOf(mp);
+        midOut.outSignedOut = await signedOutThere(mp);
+      } finally {
+        await midway.context.close();
+      }
+      midOut.kept = await storedOf(midFootprint, midWho.uid);
+      const onlyTo = function (pages, name) {
+        return pages.length > 0 && pages.every(function (url) { return h.pageUrl(name).test(url); });
+      };
+      t.check('when another tab signs out while Firebase is asked about the account a deletion prompt was refused for, Settings waits for the answer, then goes to the sign-in page once, with nothing to say, saying nothing itself on its way out',
+        midOut.signedIn === midWho.uid && midOut.held && midOut.heardThere && h.pageUrl('settings').test(midOut.whileHeld) &&
+          h.pageUrl('auth').test(midOut.at) && onlyTo(midOut.pages, 'auth') && midOut.left.leaving === 1 &&
+          midOut.left.said.length === 0 && midOut.signIn.text === '' && !midOut.signIn.drawn &&
+          h.pageUrl('settings').test(new URL(base + midOut.at).searchParams.get('next') || '') &&
+          !new URL(base + midOut.at).searchParams.has('ended'),
+        (midOut.held ? 'lookup held' : 'no lookup held') + '; ' + (midOut.heardThere ? 'heard' : 'not heard') + ' of the sign-out; at ' +
+          midOut.whileHeld + ' while held; then ' + midOut.at + ' via ' + (midOut.pages.join(' ') || 'no page') + ', left ' +
+          midOut.left.leaving + 'x; Settings said ' + JSON.stringify(midOut.left.said).slice(0, 80) + '; sign-in page says ' +
+          JSON.stringify(midOut.signIn.text.slice(0, 30)));
+      t.check('and the page\'s own Sign out pressed while Firebase is asked goes to the landing page and nowhere else, signed out, saying nothing on its way out',
+        midOut.signedInAgain === midWho.uid && midOut.outHeld && midOut.outLeft && h.pageUrl('index').test(midOut.outAt) &&
+          onlyTo(midOut.outPages, 'index') && midOut.outSaid.leaving === 1 && midOut.outSaid.said.length === 0 &&
+          midOut.outSignedOut === true && midOut.kept.length === 2 && midway.errors.length === 0,
+        (midOut.outHeld ? 'lookup held' : 'no lookup held') + '; at ' + midOut.outAt + ' via ' + (midOut.outPages.join(' ') || 'no page') +
+          ', left ' + midOut.outSaid.leaving + 'x; Settings said ' + JSON.stringify(midOut.outSaid.said).slice(0, 80) + '; signed out ' +
+          midOut.outSignedOut + '; kept ' + (midOut.kept.join(' ') || 'nothing') + '; ' +
+          (midway.errors.slice(0, 2).join(' | ') || 'nothing logged'));
+
+      const quitEmail = 'e2e-quit-' + Date.now() + '@example.com';
+      const quitMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: quitEmail, password: password, returnSecureToken: true });
+      const quitWho = { uid: quitMade.body && quitMade.body.localId, name: 'Quinn Quit', age: 38, gender: 'nonbinary' };
+      const quitFootprint = { users: ['users/' + quitWho.uid, Object.assign(userDoc(quitWho), { email: quitEmail })] };
+      await seedFootprint(quitFootprint);
+      const quitting = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const qp = quitting.page;
+      const quitNavs = navigationsOf(qp);
+      const quitOut = {
+        opened: false, removed: 0, held: false, outLeft: false, at: '', pages: [], left: { said: [], leaving: 0 }, signedOut: null,
+        kept: []
+      };
+      try {
+        await qp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await qp.waitForSelector('#auth-form');
+        await qp.fill('#input-email', quitEmail);
+        await qp.fill('#input-password', password);
+        await qp.click('#submit-btn');
+        await qp.waitForURL(h.pageUrl('settings'));
+        await settingsReady(qp);
+        const gate = await lookupGate(qp);
+        await slowLanding(qp);
+        await watchLeaving(qp);
+        await qp.fill('#delete-confirm', 'DELETE');
+        await qp.click('#delete-account');
+        quitOut.opened = await promptOpen(qp);
+        quitOut.removed = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:delete',
+          { localId: quitWho.uid })).status;
+        if (quitOut.opened) {
+          gate.holding = true;
+          await qp.fill('.modal-backdrop input[type="password"]', password);
+          await h.clickModalAction(qp, 'Continue');
+          quitOut.held = await gate.waitHeld();
+        }
+        await h.waitOutRun(qp);
+        const pagesBefore = quitNavs.length;
+        await qp.click('button.btn-secondary[data-signout]');
+        quitOut.outLeft = await saidLeaving(qp);
+        gate.letThrough();
+        quitOut.at = await settledAway(qp);
+        quitOut.pages = quitNavs.slice(pagesBefore);
+        quitOut.left = await leavingOf(qp);
+        quitOut.signedOut = await signedOutThere(qp);
+      } finally {
+        await quitting.context.close();
+      }
+      quitOut.kept = await storedOf(quitFootprint, quitWho.uid);
+      // Firebase refuses the password for the deleted account, and then the
+      // lookup that finds it gone, as for the deleted account above.
+      const quitRefused = drain(quitting.errors, 'accounts:signInWithPassword', 400)
+        .concat(drain(quitting.errors, 'accounts:lookup', 400));
+      t.check('and so it does when the answer is that the account was deleted on another device while the prompt was open',
+        quitOut.opened && quitOut.removed === 200 && quitOut.held && quitOut.outLeft && h.pageUrl('index').test(quitOut.at) &&
+          onlyTo(quitOut.pages, 'index') && quitOut.left.leaving === 1 && quitOut.left.said.length === 0 &&
+          quitOut.signedOut === true && JSON.stringify(quitOut.kept) === '["users"]' &&
+          quitRefused.length === 2 && quitting.errors.length === 0,
+        (quitOut.held ? 'lookup held' : 'no lookup held') + '; at ' + quitOut.at + ' via ' + (quitOut.pages.join(' ') || 'no page') +
+          ', left ' + quitOut.left.leaving + 'x; Settings said ' + JSON.stringify(quitOut.left.said).slice(0, 80) + '; signed out ' +
+          quitOut.signedOut + '; kept ' + (quitOut.kept.join(' ') || 'nothing') + '; ' + quitRefused.length + ' refusal(s), ' +
+          (quitting.errors.slice(0, 2).join(' | ') || 'nothing else'));
+
+      // With email enumeration protection off, as the Auth emulator runs it,
+      // Firebase answers a password checked for an account deleted elsewhere
+      // auth/user-mismatch, as it answers another Google account chosen in
+      // the popup, and only the lookup that asks after the account
+      // (leaveIfGone) tells the two apart. Measured against the emulators at
+      // 390x844 before Settings told a lookup that did not reach Firebase
+      // apart, with the account's sign-in deleted through the emulator while
+      // the prompt was open and accounts:lookup failing as a dropped
+      // connection fails: the right password was answered "That is not the
+      // account signed in here, so nothing was deleted.", false for the
+      // account the person had signed in as. With the account disabled
+      // instead, Settings said, rightly, that it had been disabled. A session
+      // of its own, with an account of its own, answers the prompt so; then,
+      // with the lookup reaching Firebase again, Delete my account is pressed
+      // again and the same password given, which must find the account gone.
+      const unsureEmail = 'e2e-unsure-' + Date.now() + '@example.com';
+      const unsureMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: unsureEmail, password: password, returnSecureToken: true });
+      const unsureWho = { uid: unsureMade.body && unsureMade.body.localId, name: 'Uma Unsure', age: 34, gender: 'woman' };
+      const unsureFootprint = { users: ['users/' + unsureWho.uid, Object.assign(userDoc(unsureWho), { email: unsureEmail })] };
+      await seedFootprint(unsureFootprint);
+      const unsuring = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const up = unsuring.page;
+      const unsureOut = {
+        opened: false, removed: 0, cut: 0, said: nothingSaid, at: '', signedIn: null, kept: [],
+        again: false, signIn: { text: '', drawn: false, at: '' }
+      };
+      // The lookup, failed as a dropped connection fails it, and counted.
+      const cutLookup = function (route) {
+        unsureOut.cut += 1;
+        return route.abort('internetdisconnected');
+      };
+      try {
+        await up.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await up.waitForSelector('#auth-form');
+        await up.fill('#input-email', unsureEmail);
+        await up.fill('#input-password', password);
+        await up.click('#submit-btn');
+        await up.waitForURL(h.pageUrl('settings'));
+        await settingsReady(up);
+        await up.fill('#delete-confirm', 'DELETE');
+        await up.click('#delete-account');
+        unsureOut.opened = await promptOpen(up);
+        unsureOut.removed = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:delete',
+          { localId: unsureWho.uid })).status;
+        // The browser logs the failed lookup as a failed resource: tolerated
+        // by its words alone, and only while the lookup fails.
+        unsuring.expectConsoleError(/net::ERR_INTERNET_DISCONNECTED/);
+        await up.route('**/accounts:lookup*', cutLookup);
+        if (unsureOut.opened) {
+          await up.fill('.modal-backdrop input[type="password"]', password);
+          await h.clickModalAction(up, 'Continue');
+          unsureOut.said = await deleteSaid(up);
+        }
+        await up.unroute('**/accounts:lookup*', cutLookup);
+        unsuring.expectConsoleError(null);
+        unsureOut.at = up.url().replace(base, '');
+        unsureOut.signedIn = await up.evaluate(function () { return !!window.ZC.firebase.auth.currentUser; })
+          .catch(function () { return null; });
+        unsureOut.kept = await storedOf(unsureFootprint, unsureWho.uid);
+        // Pressed again, with the lookup reaching Firebase.
+        await h.waitOutRun(up);
+        if (unsureOut.said.button === 'Delete my account') {
+          await up.click('#delete-account');
+          unsureOut.again = await confirmItsMe(up, password);
+        }
+        // Bounded: a page that stays signed in never goes.
+        await up.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        unsureOut.signIn = await signInPageSays(up);
+      } finally {
+        await unsuring.context.close();
+      }
+      // Firebase refuses the password for the deleted account each time, and
+      // the lookup that reaches it the second time.
+      const unsureRefused = drain(unsuring.errors, 'accounts:signInWithPassword', 400)
+        .concat(drain(unsuring.errors, 'accounts:lookup', 400));
+      t.check('a password given for an account deleted on another device while the prompt was open, when the lookup that asks after it does not reach Firebase, says it could not be confirmed, not that it is another account, and gives the button back; given again once Firebase is reached, the sign-in page says the account no longer exists',
+        unsureOut.opened && unsureOut.removed === 200 && unsureOut.cut === 1 &&
+          unsureOut.said.error === 'It could not be confirmed that this is you, so nothing was deleted. Try again.' &&
+          unsureOut.said.toasts.indexOf(unsureOut.said.error) !== -1 && unsureOut.said.button === 'Delete my account' &&
+          h.pageUrl('settings').test(unsureOut.at) && unsureOut.signedIn === true && JSON.stringify(unsureOut.kept) === '["users"]' &&
+          unsureOut.again && unsureOut.signIn.text === 'This account no longer exists.' && unsureOut.signIn.drawn &&
+          unsureRefused.length === 3 && unsuring.errors.length === 0,
+        (unsureOut.opened ? 'asked' : 'no prompt') + '; lookup cut ' + unsureOut.cut + 'x; said ' +
+          JSON.stringify(unsureOut.said.error.slice(0, 40)) + ', button ' + JSON.stringify(unsureOut.said.button) + '; at ' +
+          unsureOut.at + ', signed in ' + unsureOut.signedIn + '; kept ' + (unsureOut.kept.join(' ') || 'nothing') +
+          '; again: sign-in page says ' + JSON.stringify(unsureOut.signIn.text.slice(0, 30)) + '; ' + unsureRefused.length +
+          ' refusal(s), ' + (unsuring.errors.slice(0, 2).join(' | ') || 'nothing else'));
+
+      /* ---- the same, on a project with email enumeration protection on ---- */
+
+      // Every deletion above runs with email enumeration protection off, as
+      // the Auth emulator runs it and as projects made before 15 September
+      // 2023 run unless it was turned on. Projects made since run with it
+      // on, and docs/DEPLOY.md recommends turning it on. Firebase then
+      // answers a password checked for an account that has gone
+      // INVALID_LOGIN_CREDENTIALS, as it answers a wrong password, and SDK
+      // 10.12.2 reports that as auth/invalid-credential, not
+      // auth/user-mismatch. Measured against the emulators at 390x844 with
+      // protection on, before Settings asked Firebase about that answer: the
+      // right password given for an account deleted on another device while
+      // the prompt was open was answered
+      // "That password is not right, so nothing was deleted. Try again.",
+      // with no lookup made, and the page stayed on Settings, signed in, and
+      // said the same when Delete my account was pressed again with the right
+      // password. Two sessions of their own, each with an account of its own,
+      // with protection switched on through the emulator's config and off
+      // again after them whatever happens. In the first the account is
+      // deleted while the prompt is open, as above. In the second a wrong
+      // password is given for the account while it is still there, which
+      // must still be told it was not right; then the account is deleted
+      // while the prompt is open again, and the lookup that asks after it
+      // fails as a dropped connection fails, as in the session above. What
+      // Firebase answered each Auth request is read off the network, so that
+      // a config the emulator did not take cannot pass for one it did.
+      const privacy = function (on) {
+        return emulator(AUTH, 'PATCH', '/emulator/v1/projects/' + PROJECT + '/config',
+          { emailPrivacyConfig: { enableImprovedEmailPrivacy: on } });
+      };
+      // Each Auth request a tab makes from now on, as its method, its status
+      // and, for a refusal, the message Firebase gave, once that is read.
+      const authAnswers = function (tab) {
+        const prefix = '/identitytoolkit.googleapis.com/v1/';
+        const answers = [];
+        tab.on('response', function (response) {
+          const at = response.url().indexOf(prefix);
+          if (at === -1) return;
+          const entry = { said: response.url().slice(at + prefix.length).split('?')[0] + ' ' + response.status(), read: null };
+          answers.push(entry);
+          if (response.status() === 200) return;
+          entry.read = response.text().then(function (body) {
+            const message = /"message"\s*:\s*"([^"]+)"/.exec(body);
+            if (message) entry.said += ' ' + message[1];
+          }).catch(function () { /* its page had gone */ });
+        });
+        return {
+          from: function () { return answers.length; },
+          since: async function (from) {
+            const these = answers.slice(from);
+            await Promise.all(these.map(function (entry) { return entry.read; }));
+            return these.map(function (entry) { return entry.said; });
+          }
+        };
+      };
+      const shutEmail = 'e2e-shut-' + Date.now() + '@example.com';
+      const shutMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: shutEmail, password: password, returnSecureToken: true });
+      const shutWho = { uid: shutMade.body && shutMade.body.localId, name: 'Pia Private', age: 35, gender: 'woman' };
+      await seedFootprint({ users: ['users/' + shutWho.uid, Object.assign(userDoc(shutWho), { email: shutEmail })] });
+      const keptEmail = 'e2e-kept-' + Date.now() + '@example.com';
+      const keptMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: keptEmail, password: password, returnSecureToken: true });
+      const keptWho = { uid: keptMade.body && keptMade.body.localId, name: 'Hal Hidden', age: 39, gender: 'man' };
+      const keptFootprint = { users: ['users/' + keptWho.uid, Object.assign(userDoc(keptWho), { email: keptEmail })] };
+      await seedFootprint(keptFootprint);
+      const shutOut = {
+        on: null, opened: false, removed: 0, answers: [], at: '', said: [], leaving: 0, as: { signedIn: null, firebase: null },
+        signIn: { text: '', drawn: false, at: '' }, errors: []
+      };
+      const keptOut = {
+        opened: false, wrong: nothingSaid, wrongAnswers: [], wrongKept: [], reopened: false, removed: 0, cut: 0,
+        unsure: nothingSaid, unsureAnswers: [], at: '', signedIn: null, kept: [], errors: []
+      };
+      try {
+        const switched = await privacy(true);
+        shutOut.on = !!(switched.body && switched.body.emailPrivacyConfig &&
+          switched.body.emailPrivacyConfig.enableImprovedEmailPrivacy === true);
+        const shutting = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+          { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+        const sp = shutting.page;
+        const shutAsked = authAnswers(sp);
+        try {
+          await sp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+          await sp.waitForSelector('#auth-form');
+          await sp.fill('#input-email', shutEmail);
+          await sp.fill('#input-password', password);
+          await sp.click('#submit-btn');
+          await sp.waitForURL(h.pageUrl('settings'));
+          await settingsReady(sp);
+          await watchLeaving(sp);
+          await sp.fill('#delete-confirm', 'DELETE');
+          await sp.click('#delete-account');
+          shutOut.opened = await promptOpen(sp);
+          shutOut.removed = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:delete',
+            { localId: shutWho.uid })).status;
+          const from = shutAsked.from();
+          if (shutOut.opened) {
+            await sp.fill('.modal-backdrop input[type="password"]', password);
+            await h.clickModalAction(sp, 'Continue');
+          }
+          // Bounded: a page that stays signed in never goes.
+          await sp.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+          shutOut.signIn = await signInPageSays(sp);
+          shutOut.at = sp.url();
+          shutOut.answers = await shutAsked.since(from);
+          const left = await leavingOf(sp);
+          shutOut.said = left.said;
+          shutOut.leaving = left.leaving;
+          shutOut.as = await sp.evaluate(function () {
+            return window.ZC.auth.ready.then(function () {
+              const fb = window.ZC.firebase && window.ZC.firebase.auth;
+              return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
+            });
+          }).catch(function () { return { signedIn: null, firebase: null }; });
+        } finally {
+          await shutting.context.close();
+        }
+        // Firebase refuses the password for the deleted account, and then the
+        // lookup that asks after it, as with protection off.
+        shutOut.refused = drain(shutting.errors, 'accounts:signInWithPassword', 400)
+          .concat(drain(shutting.errors, 'accounts:lookup', 400)).length;
+        shutOut.errors = shutting.errors.slice();
+
+        const keeping = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+          { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+        const kp = keeping.page;
+        const keptAsked = authAnswers(kp);
+        // The lookup, failed as a dropped connection fails it, and counted.
+        const cutKeptLookup = function (route) {
+          keptOut.cut += 1;
+          return route.abort('internetdisconnected');
+        };
+        try {
+          await kp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+          await kp.waitForSelector('#auth-form');
+          await kp.fill('#input-email', keptEmail);
+          await kp.fill('#input-password', password);
+          await kp.click('#submit-btn');
+          await kp.waitForURL(h.pageUrl('settings'));
+          await settingsReady(kp);
+          await kp.fill('#delete-confirm', 'DELETE');
+          await kp.click('#delete-account');
+          keptOut.opened = await promptOpen(kp);
+          let from = keptAsked.from();
+          if (keptOut.opened) {
+            await kp.fill('.modal-backdrop input[type="password"]', 'not-the-password');
+            await h.clickModalAction(kp, 'Continue');
+            keptOut.wrong = await deleteSaid(kp);
+          }
+          keptOut.wrongAnswers = await keptAsked.since(from);
+          keptOut.wrongKept = await storedOf(keptFootprint, keptWho.uid);
+          // Asked again, and the account deleted on another device while the
+          // prompt is open, with the lookup that asks after it cut.
+          await h.waitOutRun(kp);
+          if (keptOut.wrong.button === 'Delete my account') {
+            await kp.click('#delete-account');
+            keptOut.reopened = await promptOpen(kp);
+          }
+          keptOut.removed = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:delete',
+            { localId: keptWho.uid })).status;
+          // The browser logs the failed lookup as a failed resource: tolerated
+          // by its words alone, and only while the lookup fails.
+          keeping.expectConsoleError(/net::ERR_INTERNET_DISCONNECTED/);
+          await kp.route('**/accounts:lookup*', cutKeptLookup);
+          from = keptAsked.from();
+          if (keptOut.reopened) {
+            await kp.fill('.modal-backdrop input[type="password"]', password);
+            await h.clickModalAction(kp, 'Continue');
+            keptOut.unsure = await deleteSaid(kp);
+          }
+          await kp.unroute('**/accounts:lookup*', cutKeptLookup);
+          keeping.expectConsoleError(null);
+          keptOut.unsureAnswers = await keptAsked.since(from);
+          keptOut.at = kp.url().replace(base, '');
+          keptOut.signedIn = await kp.evaluate(function () { return !!window.ZC.firebase.auth.currentUser; })
+            .catch(function () { return null; });
+          keptOut.kept = await storedOf(keptFootprint, keptWho.uid);
+        } finally {
+          await keeping.context.close();
+        }
+        // Firebase refuses both passwords; the lookup that reaches it answers.
+        keptOut.refused = drain(keeping.errors, 'accounts:signInWithPassword', 400).length;
+        keptOut.errors = keeping.errors.slice();
+      } finally {
+        await privacy(false);
+      }
+      t.check('with email enumeration protection on, as projects made since 15 September 2023 have it, a password given for an account deleted on another device while the prompt was open still sends the page to the sign-in page, signed out, which says, once it has settled, that the account no longer exists',
+        shutOut.on === true && shutOut.opened && shutOut.removed === 200 &&
+          JSON.stringify(shutOut.answers) === '["accounts:signInWithPassword 400 INVALID_LOGIN_CREDENTIALS","accounts:lookup 400 USER_NOT_FOUND"]' &&
+          shutOut.signIn.text === 'This account no longer exists.' && shutOut.signIn.drawn &&
+          shutOut.said.length === 0 && shutOut.leaving === 1 &&
+          h.pageUrl('auth').test(shutOut.at) && h.pageUrl('settings').test(new URL(shutOut.at).searchParams.get('next') || '') &&
+          shutOut.as.signedIn === false && shutOut.as.firebase === false &&
+          shutOut.refused === 2 && shutOut.errors.length === 0,
+        (shutOut.on ? '' : 'protection not switched on; ') + 'answered ' + JSON.stringify(shutOut.answers).slice(0, 70) +
+          '; sign-in page says ' + JSON.stringify(shutOut.signIn.text.slice(0, 30)) + (shutOut.signIn.drawn ? '' : ' (not drawn)') +
+          '; Settings said ' + JSON.stringify(shutOut.said).slice(0, 60) + ', left ' + shutOut.leaving + 'x; at ' +
+          shutOut.at.replace(base, '') + '; ' + JSON.stringify(shutOut.as) + '; ' + (shutOut.errors.slice(0, 2).join(' | ') || 'nothing else'));
+      t.check('and a wrong password given for an account that is still there is told it was not right, once Firebase has been asked after the account, at one lookup more, and nothing is deleted',
+        keptOut.opened &&
+          keptOut.wrong.error === 'That password is not right, so nothing was deleted. Try again.' &&
+          keptOut.wrong.toasts.indexOf(keptOut.wrong.error) !== -1 && keptOut.wrong.button === 'Delete my account' &&
+          JSON.stringify(keptOut.wrongAnswers) === '["accounts:signInWithPassword 400 INVALID_LOGIN_CREDENTIALS","accounts:lookup 200"]' &&
+          JSON.stringify(keptOut.wrongKept) === '["signIn","users"]',
+        'said ' + JSON.stringify(keptOut.wrong.error.slice(0, 40)) + ', button ' + JSON.stringify(keptOut.wrong.button) +
+          '; answered ' + JSON.stringify(keptOut.wrongAnswers).slice(0, 80) + '; kept ' + (keptOut.wrongKept.join(' ') || 'nothing'));
+      t.check('and one given for an account deleted on another device while the prompt was open, when the lookup that asks after it does not reach Firebase, is told it could not be confirmed, not that the password was wrong, and gets the button back',
+        keptOut.reopened && keptOut.removed === 200 && keptOut.cut === 1 &&
+          keptOut.unsure.error === 'It could not be confirmed that this is you, so nothing was deleted. Try again.' &&
+          keptOut.unsure.toasts.indexOf(keptOut.unsure.error) !== -1 && keptOut.unsure.button === 'Delete my account' &&
+          JSON.stringify(keptOut.unsureAnswers) === '["accounts:signInWithPassword 400 INVALID_LOGIN_CREDENTIALS"]' &&
+          h.pageUrl('settings').test(keptOut.at) && keptOut.signedIn === true && JSON.stringify(keptOut.kept) === '["users"]' &&
+          keptOut.refused === 2 && keptOut.errors.length === 0,
+        (keptOut.reopened ? 'asked' : 'no prompt') + '; lookup cut ' + keptOut.cut + 'x; said ' +
+          JSON.stringify(keptOut.unsure.error.slice(0, 40)) + ', button ' + JSON.stringify(keptOut.unsure.button) + '; at ' +
+          keptOut.at + ', signed in ' + keptOut.signedIn + '; kept ' + (keptOut.kept.join(' ') || 'nothing') + '; ' +
+          keptOut.refused + ' refusal(s), ' + (keptOut.errors.slice(0, 2).join(' | ') || 'nothing else'));
+
+      /* ---- a refusal said on a page handed back after its own Sign out ---- */
+
+      // Settings says nothing of a refused prompt once the app has said it is
+      // leaving the page (`zc:leaving`), and the page's own Sign out says that
+      // just before it goes. The back-forward cache can hand that page back,
+      // still signed in as the same account when it signed in again while the
+      // page was away, and then a refusal must be said again; settings.js
+      // sets `leaving` back on `pageshow` for that, and nothing reached that
+      // line: taken out, every check passed (round 30's review). Left set,
+      // the prompt's refusal was said nowhere and the button stayed busy. A
+      // session of its own, with an account of its own: its Sign out is
+      // answered with 204 No Content for the landing page, which leaves the
+      // page where it was with the real sign-out done, as 03-matches keeps
+      // it; `pagehide`; the same account signed in through the form in
+      // another tab of the session, which the page's SDK hears; and a
+      // `pageshow` marked persisted, the restore the demo specs dispatch.
+      // Then a wrong password is given to the prompt, and must be told it was
+      // not right, with the button given back.
+      const backEmail = 'e2e-back-' + Date.now() + '@example.com';
+      const backMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: backEmail, password: password, returnSecureToken: true });
+      const backWho = { uid: backMade.body && backMade.body.localId, name: 'Bea Back', age: 32, gender: 'woman' };
+      const backFootprint = { users: ['users/' + backWho.uid, Object.assign(userDoc(backWho), { email: backEmail })] };
+      await seedFootprint(backFootprint);
+      const returning = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const bk = returning.page;
+      const backOut = { signedOut: false, leaving: 0, again: false, at: '', as: null, opened: false, said: nothingSaid, kept: [] };
+      const isLandingPage = function (url) { return /^\/(index(\.html)?)?$/.test(url.pathname); };
+      try {
+        await bk.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await bk.waitForSelector('#auth-form');
+        await bk.fill('#input-email', backEmail);
+        await bk.fill('#input-password', password);
+        await bk.click('#submit-btn');
+        await bk.waitForURL(h.pageUrl('settings'));
+        await settingsReady(bk);
+        await watchLeaving(bk);
+        let answered;
+        const landed = new Promise(function (resolve) { answered = resolve; });
+        await bk.route(isLandingPage, async function (route) {
+          await route.fulfill({ status: 204, body: '' });
+          answered();
+        });
+        await bk.click('button.btn-secondary[data-signout]');
+        await Promise.race([landed, bk.waitForTimeout(10000)]);
+        await bk.unroute(isLandingPage);
+        backOut.signedOut = await bk.waitForFunction(function () {
+          return !window.ZC.firebase.auth.currentUser && !window.ZC.auth.current;
+        }, null, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        backOut.leaving = (await leavingOf(bk)).leaving;
+        await bk.evaluate(function () { window.dispatchEvent(new Event('pagehide')); });
+        const twin = returning.watch(await returning.context.newPage());
+        await twin.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await twin.waitForSelector('#auth-form');
+        await twin.fill('#input-email', backEmail);
+        await twin.fill('#input-password', password);
+        await twin.click('#submit-btn');
+        await twin.waitForURL(h.pageUrl('settings'));
+        backOut.again = await bk.waitForFunction(function (uid) {
+          const fb = window.ZC.firebase.auth.currentUser;
+          return !!fb && fb.uid === uid && !!window.ZC.auth.current && window.ZC.auth.current.uid === uid;
+        }, backWho.uid, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        await twin.close();
+        await bk.evaluate(function () {
+          window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        });
+        await bk.waitForTimeout(500);
+        backOut.at = bk.url().replace(base, '');
+        backOut.as = await bk.evaluate(function () { return window.ZC.auth.current ? window.ZC.auth.current.uid : null; })
+          .catch(function () { return null; });
+        await bk.fill('#delete-confirm', 'DELETE');
+        await bk.click('#delete-account');
+        backOut.opened = await confirmItsMe(bk, 'not-' + password);
+        backOut.said = await deleteSaid(bk);
+        backOut.kept = await storedOf(backFootprint, backWho.uid);
+      } finally {
+        await returning.context.close();
+      }
+      const backRefused = drain(returning.errors, 'accounts:signInWithPassword', 400);
+      t.check('a Settings page the back-forward cache hands back after its own Sign out, with the same account signed in again in another tab while it was away, still says why a deletion prompt was refused: a wrong password is told it was not right, and the button comes back',
+        backOut.signedOut && backOut.leaving === 1 && backOut.again && h.pageUrl('settings').test(backOut.at) &&
+          backOut.as === backWho.uid && backOut.opened &&
+          backOut.said.error === 'That password is not right, so nothing was deleted. Try again.' &&
+          backOut.said.button === 'Delete my account' && JSON.stringify(backOut.kept) === '["signIn","users"]' &&
+          backRefused.length === 1 && returning.errors.length === 0,
+        (backOut.signedOut ? 'signed out' : 'still signed in') + ', said leaving ' + backOut.leaving + 'x; ' +
+          (backOut.again ? 'signed in again there' : 'not signed in again') + '; at ' + backOut.at + ' as ' +
+          (backOut.as === backWho.uid ? 'the account' : JSON.stringify(backOut.as)) + '; ' + (backOut.opened ? 'asked' : 'no prompt') +
+          '; said ' + JSON.stringify(backOut.said.error.slice(0, 32)) + ', button ' + JSON.stringify(backOut.said.button) +
+          '; kept ' + (backOut.kept.join(' ') || 'nothing') + (returning.errors.length ? '; ' + returning.errors[0] : ''));
+
       /* ---- a save from another device, after the account was deleted ---- */
 
       // The rebuild above is for an account that is still signed in. Settings
@@ -1985,6 +3994,8 @@ module.exports = {
         await toSettings(deleting);
         await deleting.page.fill('#delete-confirm', 'DELETE');
         await deleting.page.click('#delete-account');
+        // The password first, as Settings now asks before it deletes anything.
+        await confirmItsMe(deleting.page, password);
         await deleting.page.waitForURL(h.pageUrl('index'), { timeout: 20000 });
         const listed = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:query', {});
         const deleted = {
@@ -2094,6 +4105,8 @@ module.exports = {
         await settingsReady(remover.page);
         await remover.page.fill('#delete-confirm', 'DELETE');
         await remover.page.click('#delete-account');
+        // The password first, as Settings now asks before it deletes anything.
+        await confirmItsMe(remover.page, password);
         await remover.page.waitForURL(h.pageUrl('index'), { timeout: 20000 });
         const listed = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:query', {});
         const deleted = {
@@ -2169,11 +4182,14 @@ module.exports = {
 
       /* ---- the save that finishes a profile, before the sign-in goes ---- */
 
-      // Settings deletes an account's data and then its sign-in, which waits
-      // on a password prompt when the session is old, and Firebase answers
-      // that the account is live until it goes. A device part-way through
-      // onboarding that presses Start matching in that gap builds the two
-      // documents again, and updateUser builds them incomplete, which no deck
+      // Settings deletes an account's data and then its sign-in, and Firebase
+      // answers that the account is live until the sign-in goes. It asks who
+      // it is before the purge now (see above), so the two normally follow
+      // each other at once; but a purge that outlasts Firebase's recent-login
+      // window is refused the sign-in's deletion, which then waits on the
+      // password prompt asked again after the purge. A device part-way
+      // through onboarding that presses Start matching in that gap builds the
+      // two documents again, and updateUser builds them incomplete, which no deck
       // deals, so the deck sends the page back to onboarding. The SDK runs
       // the save again when its commit is lost, and when the commit had
       // landed and only its answer was lost, the second attempt found those
@@ -2365,9 +4381,17 @@ module.exports = {
           return !!count && count.textContent.trim() === '1';
         });
         offlineBefore = await stillThere();
-        offline.expectNetworkErrors(true);
-        offline.expectConsoleError(/Could not reach Cloud Firestore backend/);
-        try {
+        // Settings asks for the password before the purge now, and has the
+        // server check it, so the connection goes as that check answers. Its
+        // last request, the account lookup the SDK makes once the password is
+        // right, goes through to the emulator, and its answer is held until
+        // the browser is offline and the SDK has heard it too. The purge then
+        // starts with no connection, as it did when the button was pressed
+        // offline before Settings asked first.
+        const lookup = function (url) { return url.pathname.endsWith('/accounts:lookup'); };
+        const goneAsItAnswers = async function (route) {
+          if (offlineHeard) return route.fallback();
+          const answer = await route.fetch();
           await offline.context.setOffline(true);
           // Until the SDK has heard too: a read of a document nothing on the
           // page holds then fails, where before it went to the server.
@@ -2375,8 +4399,15 @@ module.exports = {
             return window.ZC.firebase.db.collection('discovery').doc('e2e-held-by-nobody').get()
               .then(function () { return 'answered'; }, function (err) { return String(err && err.code); });
           });
+          return route.fulfill({ response: answer });
+        };
+        offline.expectNetworkErrors(true);
+        offline.expectConsoleError(/Could not reach Cloud Firestore backend/);
+        try {
           await op.fill('#delete-confirm', 'DELETE');
           await op.click('#delete-account');
+          await op.route(lookup, goneAsItAnswers);
+          await confirmItsMe(op, password);
           // Bounded: a purge that waits for the connection never says anything.
           await op.waitForFunction(function () {
             const error = document.getElementById('error-delete');
@@ -2394,6 +4425,7 @@ module.exports = {
             };
           });
         } finally {
+          await op.unroute(lookup, goneAsItAnswers);
           await offline.context.setOffline(false);
         }
         // Back online, once the SDK has heard it too: a read from the server
@@ -2419,11 +4451,12 @@ module.exports = {
         offline.expectConsoleError(null);
         offline.expectNetworkErrors(false);
         offlineKept = await stillThere();
-        // Run again, as the message says, if it said so.
+        // Run again, as the message says, if it said so, the password asked first.
         if (!!offlineSaid && /^Deletion did not finish/.test(offlineSaid.error) && h.pageUrl('settings').test(op.url())) {
           offlineRetried = true;
           await op.fill('#delete-confirm', 'DELETE');
           await op.click('#delete-account');
+          await confirmItsMe(op, password);
         }
         await op.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () {});
         offlineFinal = await stillThere();
@@ -3177,6 +5210,397 @@ module.exports = {
         t.check('and the two tabs log nothing else', race.errors.length === 0, race.errors.slice(0, 3).join(' | '));
       } finally {
         await race.context.close();
+      }
+
+      /* ---- who liked you, sorted with a change saved on another device ---- */
+
+      // Premium's who-liked-you panel sorts each person waiting on an answer
+      // with the page's copy of the account (matches.js deckStanding): its
+      // filters, its own age, gender and place, and its block list. A change
+      // saved on another device tells the page nothing, so the draws the
+      // page makes by itself read the account again first (renderLikes):
+      // after an unmatch here, after "Try again", and the first draw of a
+      // page the back-forward cache hands back before its list came.
+      // 03-matches holds the three in demo mode, in tabs of one browser, and
+      // nothing held them against Firestore, nor what the re-read costs. Two
+      // sessions of their own stand for two devices signed in to an account
+      // of its own, on Premium, with three people waiting on an answer and
+      // two matches. The other device moves the top of the age range in its
+      // Settings, each time so that a reload sends all three likers the
+      // other way, and each draw here is compared with a reload of the page,
+      // so a draw sorted with the copy the page had cannot pass. Last in the
+      // spec, so the people seeded for it are in no deck above.
+      const likedEmail = 'e2e-liked-' + Date.now() + '@example.com';
+      const likedMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: likedEmail, password: password, returnSecureToken: true });
+      const likedWho = { uid: likedMade.body && likedMade.body.localId, name: 'Liv Premium', age: 30, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + likedWho.uid, { fields: encodeFields(discoveryDoc(likedWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + likedWho.uid, { fields: encodeFields(Object.assign(userDoc(likedWho),
+        { email: likedEmail, plan: 'premium', planSince: '2026-08-01T00:00:00.000Z' })) });
+      // Each liker's own filters take this account in (every gender, 18 to
+      // 100), so the top of this account's own range alone decides whether
+      // its deck will show them.
+      const likers = [
+        { uid: 'e2e-liker-wren', name: 'Wren Liker', age: 28, gender: 'woman' },
+        { uid: 'e2e-liker-jude', name: 'Jude Liker', age: 30, gender: 'man' },
+        { uid: 'e2e-liker-noor', name: 'Noor Liker', age: 34, gender: 'nonbinary' }
+      ];
+      const matched = [
+        { uid: 'e2e-matched-ash', name: 'Ash Matched', age: 31, gender: 'man' },
+        { uid: 'e2e-matched-bo', name: 'Bo Matched', age: 29, gender: 'woman' }
+      ];
+      for (const who of likers.concat(matched)) {
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + who.uid, { fields: encodeFields(discoveryDoc(who)) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + who.uid, { fields: encodeFields(userDoc(who)) });
+      }
+      const likeFrom = function (from, to) {
+        const id = from + '_' + to;
+        return emulator(FIRESTORE, 'PATCH', DOCS + '/swipes/' + id, { fields: encodeFields({
+          id: id, from: from, to: to, action: 'like', createdAt: '2026-08-01T01:00:00.000Z'
+        }) });
+      };
+      for (const who of likers) await likeFrom(who.uid, likedWho.uid);
+      for (const who of matched) {
+        await likeFrom(who.uid, likedWho.uid);
+        await likeFrom(likedWho.uid, who.uid);
+        const pair = [likedWho.uid, who.uid].sort().join('_');
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + pair, { fields: encodeFields({
+          id: pair, users: [likedWho.uid, who.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+          lastMessage: 'Hello from ' + who.name + '.', lastMessageAt: '2026-08-02T00:00:01.000Z',
+          unread: { [likedWho.uid]: 0, [who.uid]: 0 }
+        }) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + pair + '/messages/l1', { fields: encodeFields({
+          id: 'l1', from: who.uid, text: 'Hello from ' + who.name + '.', createdAt: '2026-08-02T00:00:01.000Z'
+        }) });
+      }
+      const likedDevice = function () {
+        return h.openSession(ctx.session.context.browser(), ctx.viewport,
+          { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      };
+      const here = await likedDevice();
+      const there = await likedDevice();
+      try {
+        const hp = here.page;
+        const tp = there.page;
+        // Signed in through the form, which goes on to the Settings it was asked for.
+        for (const device of [here, there]) {
+          await device.page.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+          await device.page.waitForSelector('#auth-form');
+          await device.page.fill('#input-email', likedEmail);
+          await device.page.fill('#input-password', password);
+          await device.page.click('#submit-btn');
+          await device.page.waitForURL(h.pageUrl('settings'));
+          await settingsReady(device.page);
+        }
+        // On this device: the list's stream on a string, as 03-matches has it
+        // (`__e2eStopList()` stops it as a lost connection does, and with
+        // `?e2ehold=1` the first subscription's deliveries are never passed
+        // on, as one still on its way has not been); every ZC.store.getUser of
+        // this account counted once the page has the account, and held 400 ms
+        // once `__e2eHoldReads` is set, the panel's re-read among them (it goes
+        // through auth.js refresh), so that a draw which does not wait for it
+        // sorts with the copy the page had; and every get() of a document,
+        // with whether the server answered it, for the cost below. Against the
+        // emulators the re-read is otherwise answered before the list's own
+        // reads are: with the wait taken out of renderLikes and nothing held,
+        // the three draws below matched a reload all the same.
+        await hp.addInitScript(function () {
+          const hold = new URLSearchParams(window.location.search).get('e2ehold') === '1';
+          window.__e2eReads = [];
+          window.__e2eHeld = 0;
+          window.__e2eAccountGets = 0;
+          let calls = 0;
+          const wrap = function () {
+            const fb = window.firebase;
+            if (fb && fb.firestore && fb.firestore.DocumentReference && !fb.firestore.__e2eCounted) {
+              fb.firestore.__e2eCounted = true;
+              const get = fb.firestore.DocumentReference.prototype.get;
+              fb.firestore.DocumentReference.prototype.get = function () {
+                const read = { path: this.path, server: false };
+                window.__e2eReads.push(read);
+                return get.apply(this, arguments).then(function (snap) {
+                  read.server = !snap.metadata.fromCache;
+                  return snap;
+                });
+              };
+            }
+            const store = window.ZC && window.ZC.store;
+            if (!store || store.__e2eStoppable) return;
+            store.__e2eStoppable = true;
+            const getUser = store.getUser;
+            store.getUser = function (asked) {
+              const args = arguments;
+              const me = window.ZC.auth && window.ZC.auth.current;
+              if (me && asked === me.uid) window.__e2eAccountGets += 1;
+              if (!window.__e2eHoldReads || !me || asked !== me.uid) return getUser.apply(store, args);
+              window.__e2eHeld += 1;
+              return new Promise(function (resolve) { window.setTimeout(resolve, 400); })
+                .then(function () { return getUser.apply(store, args); });
+            };
+            const listen = store.listenMatchViews;
+            store.listenMatchViews = function (uid, onViews, onError) {
+              calls += 1;
+              const held = hold && calls === 1;
+              const stop = listen.call(store, uid, function (views) {
+                if (!held) onViews(views);
+              }, onError);
+              window.__e2eWaiting = held;
+              window.__e2eStopList = function () {
+                stop();
+                onError(new Error('Missing or insufficient permissions.'));
+              };
+              return stop;
+            };
+          };
+          document.addEventListener('DOMContentLoaded', wrap);
+          window.setTimeout(wrap, 0);
+          window.setTimeout(wrap, 50);
+        });
+        // Bounded, and whether it got there is part of the answer.
+        const becomes = function (predicate) {
+          return hp.waitForFunction(predicate, null, { timeout: 10000 })
+            .then(function () { return true; }, function () { return false; });
+        };
+        // Where each face in the panel sends: Discover for the likers the deck
+        // will show, Settings for those the filters keep out, nowhere for the
+        // rest; and how many the panel says are "still in your deck".
+        const panelNow = function () {
+          return hp.evaluate(function () {
+            const body = document.getElementById('likes-body');
+            const text = (body.textContent || '').replace(/\s+/g, ' ').trim();
+            const claim = /(\d+|One) (?:people|person) liked you and (?:are|is) still in your deck/.exec(text);
+            const shown = {
+              locked: !document.getElementById('likes-badge').classList.contains('hidden'),
+              claim: claim ? (claim[1] === 'One' ? 1 : Number(claim[1])) : 0,
+              discover: [], settings: [], unlinked: []
+            };
+            Array.prototype.forEach.call(body.querySelectorAll('.new-match'), function (node) {
+              const name = (node.getAttribute('aria-label') || node.textContent).split(' liked')[0].trim();
+              const href = node.getAttribute('href');
+              shown[href === 'dashboard.html' ? 'discover' : href === 'settings.html' ? 'settings' : 'unlinked'].push(name);
+            });
+            return shown;
+          });
+        };
+        const sameAs = function (a, b) {
+          return a.locked === b.locked && a.claim === b.claim && a.discover.join() === b.discover.join() &&
+            a.settings.join() === b.settings.join() && a.unlinked.join() === b.unlinked.join();
+        };
+        // Short, because the runner prints the first 160 characters of a detail.
+        const said = function (shown) {
+          return (shown.locked ? 'locked, ' : '') + 'Discover ' + shown.discover.length + ', Settings ' +
+            shown.settings.length + ', apart ' + shown.unlinked.length +
+            (shown.claim === shown.discover.length ? '' : ', ' + shown.claim + ' said to be in the deck');
+        };
+        const errorsSaid = function () {
+          const both = here.errors.concat(there.errors);
+          return both.length ? '; ' + both.slice(0, 3).join(' | ') : '';
+        };
+        // The faces on screen are marked, so that a wait for the panel's next
+        // draw cannot be met by the one already there.
+        const markPanel = function () {
+          return hp.evaluate(function () {
+            Array.prototype.forEach.call(document.getElementById('likes-body').children, function (node) {
+              node.setAttribute('data-e2e-old', '');
+            });
+          });
+        };
+        const drawnAgain = function () {
+          return becomes(function () {
+            const body = document.getElementById('likes-body');
+            return body.children.length > 0 && !body.querySelector('[data-e2e-old]');
+          });
+        };
+        const holdReads = function () {
+          return hp.evaluate(function () { window.__e2eHeld = 0; window.__e2eHoldReads = true; });
+        };
+        const readsHeld = function () {
+          return hp.evaluate(function () { return window.__e2eHeld; });
+        };
+        // A reload of the page, or with `plain` a load of it without the hold
+        // the last draw's page is loaded with. Either takes the hold on reads
+        // away with the document.
+        const reloaded = async function (plain) {
+          if (plain) await hp.goto(base + '/matches.html', { waitUntil: 'domcontentloaded' });
+          else await hp.reload({ waitUntil: 'domcontentloaded' });
+          await hp.waitForSelector('#likes-card:not(.hidden) #likes-body > *', { timeout: 15000 });
+          return panelNow();
+        };
+        // The top of the age range saved in the other device's Settings. True
+        // once users/{uid} holds it while this device's copy of the account
+        // still does not: nothing told this one.
+        const rangeThere = async function (max) {
+          await tp.evaluate(function () { document.getElementById('discovery-status').textContent = ''; });
+          await tp.locator('#age-max').fill(String(max));
+          await tp.click('#save-discovery');
+          const stored = await awaitDoc('users/' + likedWho.uid, function (doc) {
+            return !!doc.preferences && doc.preferences.ageMax === max;
+          });
+          const kept = await hp.evaluate(function () { return window.ZC.auth.doc.preferences.ageMax; });
+          return !!stored && stored.preferences.ageMax === max && kept !== max;
+        };
+
+        await hp.goto(base + '/matches.html', { waitUntil: 'domcontentloaded' });
+        await hp.waitForSelector('#likes-card:not(.hidden) #likes-body > *', { timeout: 15000 });
+        const firstDrawn = await panelNow();
+
+        // With the top of the range narrowed to 18 there, a reload sends all
+        // three to Settings: widening the filters would bring them back.
+        const narrowed = await rangeThere(18);
+        await markPanel();
+        await holdReads();
+        if (await hp.locator('#chat-back').isVisible()) await hp.click('#chat-back');
+        await hp.locator('#match-list .match-row', { hasText: 'Ash' }).first().click();
+        await hp.waitForSelector('#chat:not(.hidden)');
+        await hp.click('#chat-menu');
+        await h.clickModalAction(hp, 'Unmatch');
+        await hp.waitForFunction(function () {
+          const body = document.querySelector('.modal-backdrop .modal-body');
+          return !!body && /^Unmatching/.test(body.textContent.trim());
+        });
+        await h.clickModalAction(hp, 'Unmatch');
+        await hp.waitForSelector('.modal-backdrop', { state: 'detached' });
+        const drawnForUnmatch = (await drawnAgain()) && await panelNow();
+        const heldForUnmatch = await readsHeld();
+        const afterUnmatch = await reloaded();
+        t.check('on Premium, who liked you drawn again after an unmatch sorts the likers as a reload does once the age range is narrowed on another device',
+          firstDrawn.discover.length === likers.length && narrowed && !!drawnForUnmatch && heldForUnmatch > 0 &&
+            afterUnmatch.discover.length === 0 && afterUnmatch.settings.length === likers.length &&
+            sameAs(drawnForUnmatch, afterUnmatch) && here.errors.length === 0 && there.errors.length === 0,
+          'first ' + said(firstDrawn) + '; ' + (narrowed ? '' : 'the range did not move there alone; ') +
+            (heldForUnmatch > 0 ? '' : 'no read of the account was held; ') +
+            'drawn: ' + (drawnForUnmatch ? said(drawnForUnmatch) : 'not drawn again') + '; reload: ' + said(afterUnmatch) + errorsSaid());
+
+        // Widened back to the seeded 100 there, a reload sends all three to
+        // Discover. The list's stream is stopped as a lost connection stops
+        // it, and "Try again" draws the panel again with the list's first
+        // delivery.
+        const widened = await rangeThere(100);
+        await markPanel();
+        await holdReads();
+        here.expectConsoleError(/conversation list stopped/);
+        await hp.evaluate(function () { window.__e2eStopList(); });
+        const retried = await hp.locator('#list-retry').click({ timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        const drawnForRetry = retried && (await drawnAgain()) && await panelNow();
+        const heldForRetry = await readsHeld();
+        here.expectConsoleError(null);
+        const afterRetry = await reloaded();
+        t.check('and so does its draw after "Try again" once the range is widened there again',
+          widened && retried && !!drawnForRetry && heldForRetry > 0 && afterRetry.settings.length === 0 &&
+            afterRetry.discover.length === likers.length && sameAs(drawnForRetry, afterRetry) &&
+            here.errors.length === 0 && there.errors.length === 0,
+          (widened ? '' : 'the range did not move there alone; ') + (heldForRetry > 0 ? '' : 'no read of the account was held; ') +
+            'drawn: ' + (drawnForRetry ? said(drawnForRetry) : retried ? 'not drawn again' : 'no "Try again" to press') +
+            '; reload: ' + said(afterRetry) + errorsSaid());
+
+        // Put away before its list came, as 03-matches puts it away: the
+        // first subscription's deliveries held with the browser online, so
+        // nothing is said to fail, then `pagehide`; the range narrowed again
+        // there while the page is away; then `visibilitychange`, on which the
+        // page subscribes again, and `pageshow`. The first draw is read
+        // before `pageshow`, and compared with a load of the page without the
+        // hold.
+        await hp.goto(base + '/matches.html?e2ehold=1', { waitUntil: 'domcontentloaded' });
+        // Subscribed, and nothing delivered, said to fail or drawn.
+        const waiting = await becomes(function () {
+          return window.__e2eWaiting === true &&
+            document.getElementById('list-error').classList.contains('hidden') &&
+            document.getElementById('likes-card').classList.contains('hidden');
+        });
+        await hp.evaluate(function () {
+          window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        });
+        const narrowedAway = await rangeThere(18);
+        await holdReads();
+        await hp.evaluate(function () { document.dispatchEvent(new Event('visibilitychange')); });
+        const drawnRestored = (await becomes(function () {
+          return !document.getElementById('likes-card').classList.contains('hidden') &&
+            document.getElementById('likes-body').children.length > 0;
+        })) && await panelNow();
+        const heldRestored = await readsHeld();
+        await hp.evaluate(function () {
+          window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        });
+        const afterRestore = await reloaded(true);
+        t.check('and so does its first draw on a page the back-forward cache hands back before its list came, once the range is narrowed there while it was away',
+          waiting && narrowedAway && !!drawnRestored && heldRestored > 0 && afterRestore.discover.length === 0 &&
+            afterRestore.settings.length === likers.length && sameAs(drawnRestored, afterRestore) &&
+            here.errors.length === 0 && there.errors.length === 0,
+          (waiting ? '' : 'the list delivered, failed or drew the panel before the page was put away; ') +
+            (narrowedAway ? '' : 'the range did not move there alone; ') + (heldRestored > 0 ? '' : 'no read of the account was held; ') +
+            'drawn: ' + (drawnRestored ? said(drawnRestored) : 'never drawn') + '; load: ' + said(afterRestore) + errorsSaid());
+
+        // What the re-read costs. renderLikes says one more read of
+        // users/{uid} for each draw that reads the account again, on Premium
+        // alone. 10-firebase counted no reads before this; this counts them
+        // as the store suite's cost specs do (store-tests/harness.js
+        // noteRead), every get() of a document and whether the server
+        // answered it, here at the SDK the page loaded, so a read the store
+        // makes inside itself is counted as well as the re-read. Nothing on
+        // the page listens to users/{uid}, and this draw's two reads of it
+        // are made one after the other, so the server answers each get(). The
+        // probe this was measured with also counted the Listen targets the
+        // page sent, and they named users/{uid} as often, 2 and 1. This check
+        // counts get()s only: a get() made while another of the same document
+        // is out joins its target, and it would still be counted here as
+        // answered by the server. The same draw, "Try again" on a page loaded
+        // plainly, is counted on Premium and then on Free, which the panel
+        // draws without reading the account again, written into users/{uid}
+        // as a switch on another device writes it.
+        //
+        // And the draws that should not read the account again do not. The
+        // first draw of a page loaded plainly sorts with the copy the guard
+        // has just read, so it reads nothing more. Nothing above told: a
+        // re-read on every Premium draw, the first included, passed every
+        // check above (round 30's review), since a re-read only ever sorts a
+        // draw with a newer copy, and it made one ZC.store.getUser of the
+        // account on that first draw where this tree makes none. Nor would
+        // the Listen targets have told it: against the emulators, that get()
+        // joined a read of users/{uid} the page already had out, and the
+        // targets stayed at 2. So it is counted at the store's facade, as
+        // 11-subscription counts there, from the moment the page has the
+        // account, on Premium, until half a second after the panel is drawn.
+        const accountReads = function (from) {
+          return hp.evaluate(function (args) {
+            const reads = window.__e2eReads.slice(args.from).filter(function (read) {
+              return read.path === 'users/' + args.uid;
+            });
+            return { reads: reads.length, server: reads.filter(function (read) { return read.server; }).length };
+          }, { from: from, uid: likedWho.uid });
+        };
+        const retryCounted = async function () {
+          await markPanel();
+          const from = await hp.evaluate(function () { return window.__e2eReads.length; });
+          here.expectConsoleError(/conversation list stopped/);
+          await hp.evaluate(function () { window.__e2eStopList(); });
+          const pressed = await hp.locator('#list-retry').click({ timeout: 5000 })
+            .then(function () { return true; }, function () { return false; });
+          const drawn = pressed && await drawnAgain();
+          here.expectConsoleError(null);
+          return Object.assign({ drawn: drawn }, await accountReads(from));
+        };
+        const plainDrawn = await reloaded(true);
+        await hp.waitForTimeout(500);
+        const plainGets = await hp.evaluate(function () { return window.__e2eAccountGets; });
+        t.check('and its first draw on a page loaded plainly, on Premium, reads the account no more: no ZC.store.getUser of it once the page has it',
+          !plainDrawn.locked && plainDrawn.discover.length + plainDrawn.settings.length === likers.length && plainGets === 0 &&
+            here.errors.length === 0 && there.errors.length === 0,
+          'drawn: ' + said(plainDrawn) + '; ' + plainGets + ' ZC.store.getUser of the account' + errorsSaid());
+        const onPremium = await retryCounted();
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + likedWho.uid +
+          '?updateMask.fieldPaths=plan&updateMask.fieldPaths=planSince',
+          { fields: { plan: { stringValue: 'free' }, planSince: { nullValue: null } } });
+        const freeLoaded = (await reloaded()).locked;
+        const onFree = await retryCounted();
+        t.check('and a draw that reads the account again costs one read of users/{uid} more, on Premium alone, each answered by the server',
+          onPremium.drawn && freeLoaded && onFree.drawn && onPremium.server === onPremium.reads &&
+            onFree.server === onFree.reads && onPremium.reads - onFree.reads === 1 &&
+            here.errors.length === 0 && there.errors.length === 0,
+          'Premium ' + JSON.stringify(onPremium) + ', Free ' + (freeLoaded ? '' : '(never locked) ') + JSON.stringify(onFree) + errorsSaid());
+      } finally {
+        await there.context.close();
+        await here.context.close();
       }
 
       /**

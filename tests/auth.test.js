@@ -333,6 +333,45 @@ test('signUp validates the email, the password length and the display name', asy
   assert.equal(auth.current.email, 'alice@example.com');
 });
 
+// The least a display name may be is counted on what of it can be seen
+// (ZC.util.visibleText). Counted as typed, a name of U+2069 and U+202E, two
+// characters, made an account in the sign-up form, and the store kept it
+// empty, as it keeps a name without the controls that set a direction; two
+// U+200F, or U+001C and U+0085, made one with a name drawn as nothing. The
+// most is counted as typed, as the box's maxlength counts.
+test('signUp counts the least a display name may be on what of it can be seen', async function () {
+  const auth = await resetWorld();
+  const SHOWS_NOTHING = {
+    'two controls': '\u2069\u202E',
+    'two RIGHT-TO-LEFT MARKs': '\u200F\u200F',
+    'two characters that end a paragraph': '\u001C\u0085',
+    'two zero-width spaces': '\u200B\u200B',
+    'a mark beside a control': '\u200F\u2069'
+  };
+  for (const label of Object.keys(SHOWS_NOTHING)) {
+    assert.equal(SHOWS_NOTHING[label].length, 2, label + ' is two characters as typed');
+    assert.equal((await auth.signUp('nobody@example.com', 'longenough', SHOWS_NOTHING[label])).error,
+      'Please use a display name between 2 and 40 characters.', label);
+  }
+  assert.equal((await auth.signUp('nobody@example.com', 'longenough', 'A\u200F\u200F')).error,
+    'Please use a display name between 2 and 40 characters.', 'one letter with two marks is one');
+  assert.deepEqual(Object.keys(raw(CREDENTIALS_KEY) || {}), [], 'and none of them made an account');
+
+  // Two letters with a mark or a control between them are two, and the name
+  // is kept as the store keeps it: the mark stays, the control goes.
+  const marked = await auth.signUp('al@example.com', 'longenough', 'A\u200Fl');
+  assert.equal(marked.ok, true);
+  assert.equal(marked.user.displayName, 'A\u200Fl');
+  const controlled = await auth.signUp('bo@example.com', 'longenough', 'B\u2069o');
+  assert.equal(controlled.ok, true);
+  assert.equal(controlled.user.displayName, 'Bo');
+
+  // The most is still counted as typed: forty letters with a mark among them
+  // are forty-one, one more than the box takes.
+  assert.equal((await auth.signUp('long@example.com', 'longenough', 'x'.repeat(20) + '\u200F' + 'x'.repeat(20))).error,
+    'Please use a display name between 2 and 40 characters.');
+});
+
 test('signUp rejects a duplicate email case-insensitively and keeps the first account', async function () {
   const auth = await resetWorld();
   const first = await auth.signUp('alice@example.com', 'correct horse', 'Alice');
@@ -1395,6 +1434,53 @@ test('a provider name longer than the editors allow is cut before it reaches a d
   assert.equal(spaced.current.displayName, 'y'.repeat(39));
 });
 
+// The Firebase record keeps the name a sign-up typed, and Google's is the
+// account's own, so either can hold the controls that set a direction. The
+// store keeps a name without them (normalizeUser), and loadOrCreateDoc puts
+// the record's name in a stored name that is empty: a record whose name was
+// nothing but those controls had it put back on every page load, a save each
+// time, into a name the store kept empty. providerName takes them out first.
+test('a provider name comes without direction controls, and one of nothing but them is not saved again on every page load', async function () {
+  await resetWorld();
+  const named = await bootFirebase({ uid: 'google-eve', email: 'eve@example.com', displayName: 'Eve\u2069\u202E' });
+  assert.equal(named.current.displayName, 'Eve');
+  assert.equal((await store.getUser('google-eve')).displayName, 'Eve');
+
+  const realUpdate = store.updateUser;
+  const sent = [];
+  store.updateUser = function (uid, patch) {
+    sent.push(patch);
+    return realUpdate.apply(store, arguments);
+  };
+  try {
+    // The first page load creates the document, and three more follow it.
+    for (let load = 0; load < 4; load += 1) {
+      await bootFirebase({ uid: 'google-blank', email: 'blank@example.com', displayName: '\u2069\u202E\u2069' });
+    }
+  } finally {
+    store.updateUser = realUpdate;
+  }
+  assert.equal((await store.getUser('google-blank')).displayName, '', 'stored with no name, for onboarding to ask for one');
+  assert.deepEqual(sent, [], 'and no page load saved the name again');
+});
+
+// providerName keeps a name as the store keeps it, with a space for each
+// character that ends a paragraph or separates segments of a line, and not
+// only without the controls. Nothing draws the identity's own name, and
+// normalizeUser maps them again on every save, so a providerName that took
+// out only the controls passed every other unit test.
+test('a provider name keeps a character that ends a paragraph or separates segments of a line only as a space, as the store keeps it', async function () {
+  await resetWorld();
+  const paragraph = await bootFirebase({ uid: 'google-ps', email: 'ps@example.com', displayName: 'Eve\u2029\u200F' });
+  assert.equal(paragraph.current.displayName, 'Eve \u200F', 'a paragraph separator becomes a space, the mark after it stays');
+  assert.equal((await store.getUser('google-ps')).displayName, 'Eve \u200F');
+  const segments = await bootFirebase({ uid: 'google-ss', email: 'ss@example.com', displayName: 'נועה\u000B ל.' });
+  assert.equal(segments.current.displayName, 'נועה  ל.', 'U+000B becomes a space beside the one written');
+  assert.equal((await store.getUser('google-ss')).displayName, 'נועה  ל.');
+  const tabbed = await bootFirebase({ uid: 'google-ts', email: 'ts@example.com', displayName: 'Eve\t\u001FSmith' });
+  assert.equal(tabbed.current.displayName, 'Eve  Smith', 'a tab and U+001F are a space each');
+});
+
 // loadOrCreateDoc corrects a stored email that differs from the account's on
 // every page load. When that write was refused — and firestore.rules refused
 // every one of them — it handed the page a blank in-memory document in place
@@ -1967,10 +2053,13 @@ test('a second read that lands after the account has signed out publishes nothin
 /**
  * Boot auth.js in firebase mode with `user` signed in, on a Firebase stand-in
  * that can say the account is gone the way the SDK does for one deleted on
- * another device: its currentUser.reload() signs the session out and rejects
- * with auth/user-token-expired (measured with SDK 10.12.2 against the Auth
- * emulator). Leaves ZC.firebase in place, for auth.js to ask later; the
- * caller removes it.
+ * another device: its currentUser.reload() rejects with
+ * auth/user-token-expired (measured with SDK 10.12.2 against the Auth
+ * emulator). The stand-in also ends the session before it rejects, which
+ * that SDK does not (measured the same way); in the browser accountState
+ * signs out itself once the reload is refused, so either way the session
+ * ends while Firebase is being asked. Leaves ZC.firebase in place, for
+ * auth.js to ask later; the caller removes it.
  * @param {Object} user uid, email, displayName
  * @param {{now:boolean}} gone whether the account is gone, read at each reload
  * @returns {Promise<{auth:Object, handle:Object}>}
@@ -2155,8 +2244,10 @@ test('an account found gone signs out only itself, not an account another tab si
     uid: 'fb-gone', email: 'gone@example.com', displayName: 'Gone',
     reload: async function () {
       await held;
-      // Like the SDK: it signs out an invalidated user only while that user
-      // is still the current one.
+      // As the SDK's source has it: an invalidated user is signed out only
+      // while it is still the current one. The build the pages load never
+      // runs that sign-out (measured; see accountState), and accountState's
+      // own has the same condition.
       if (handle.currentUser === gone) handle.currentUser = null;
       const err = new Error('Firebase: Error (auth/user-token-expired).');
       err.code = 'auth/user-token-expired';
@@ -2274,6 +2365,150 @@ test('accountState, the question the store asks before a save, ends the session 
       'and the page leaves for the sign-in page');
   } finally {
     delete window.ZC.firebase;
+  }
+});
+
+// Settings asks the same question when a deletion prompt is refused in a way
+// that can mean the account has gone, and the person has to be told what
+// happened to it. Said by Settings on hearing "gone", the sentence was
+// written on a page already on its way to the sign-in page, since the
+// session's end is what sends a guarded page there, and it was on screen for
+// 13 to 19 ms (see leaveIfGone). leaveIfGone holds the guard back while it
+// asks, and leaves once, for a sign-in page told by a word what to say.
+test('leaveIfGone takes a page whose account has gone to the sign-in page once, carrying the word that page says why by', async function () {
+  await resetWorld();
+  const gone = { now: false };
+  try {
+    const booted = await quiet(function () {
+      return bootFirebaseSession({ uid: 'fb-xia', email: 'xia@example.com', displayName: 'Xia' }, gone);
+    });
+    locationShim.pathname = '/settings.html';
+    locationShim.replaced.length = 0;
+    const doc = await booted.auth.requireAuth();
+    assert.equal(doc && doc.uid, 'fb-xia', 'the page is open as the account');
+    assert.equal(await booted.auth.leaveIfGone('fb-xia', 'deletion-disabled'), 'live', 'asked while the account exists');
+    await tick();
+    assert.equal(booted.auth.current && booted.auth.current.uid, 'fb-xia', 'and the session is left as it is');
+    assert.deepEqual(locationShim.replaced, [], 'and the page stays');
+
+    // Disabled, or deleted, on another device: the session ends as Firebase
+    // answers (this stand-in's reload ends it before it rejects; in the
+    // browser accountState signs out itself once the reload is refused, since
+    // the SDK the pages load did not, measured), and the guard would follow
+    // that at once, for a sign-in page with nothing to say.
+    gone.now = true;
+    assert.equal(await quiet(function () { return booted.auth.leaveIfGone('fb-xia', 'deletion-disabled'); }), 'gone');
+    await tick();
+    assert.equal(booted.auth.current, null, 'the session is over');
+    assert.deepEqual(locationShim.replaced, ['auth.html?ended=deletion-disabled&next=%2Fsettings.html'],
+      'and the page leaves once, for a sign-in page told what to say');
+  } finally {
+    delete window.ZC.firebase;
+  }
+});
+
+test('leaveIfGone carries only a word the sign-in page has a sentence for', async function () {
+  for (const word of ['deletion-gone', 'constructor', 'something-else', '']) {
+    await resetWorld();
+    const gone = { now: false };
+    try {
+      const booted = await quiet(function () {
+        return bootFirebaseSession({ uid: 'fb-xia', email: 'xia@example.com', displayName: 'Xia' }, gone);
+      });
+      locationShim.pathname = '/settings.html';
+      locationShim.replaced.length = 0;
+      const doc = await booted.auth.requireAuth();
+      assert.equal(doc && doc.uid, 'fb-xia', 'the page is open as the account');
+      gone.now = true;
+      assert.equal(await quiet(function () { return booted.auth.leaveIfGone('fb-xia', word); }), 'gone');
+      await tick();
+      assert.deepEqual(locationShim.replaced,
+        [word === 'deletion-gone' ? 'auth.html?ended=deletion-gone&next=%2Fsettings.html' : 'auth.html?next=%2Fsettings.html'],
+        'for ' + JSON.stringify(word));
+    } finally {
+      delete window.ZC.firebase;
+    }
+  }
+});
+
+// The guard is held back while the question is out, and a session change
+// made in another tab meanwhile is held back with it. When the answer is that
+// the account is still there, nothing else would look at the session again.
+test('when the account is still there, leaveIfGone follows a sign-out made in another tab while it asked', async function () {
+  await resetWorld();
+  try {
+    const booted = await quiet(function () {
+      return bootFirebaseSession({ uid: 'fb-xia', email: 'xia@example.com', displayName: 'Xia' }, { now: false });
+    });
+    locationShim.pathname = '/settings.html';
+    locationShim.replaced.length = 0;
+    const doc = await booted.auth.requireAuth();
+    assert.equal(doc && doc.uid, 'fb-xia', 'the page is open as the account');
+    let release = null;
+    const held = new Promise(function (resolve) { release = resolve; });
+    const account = booted.handle.currentUser;
+    account.reload = async function () { await held; };
+    const asked = booted.auth.leaveIfGone('fb-xia', 'deletion-gone');
+    await tick();
+    // Signed out in another tab while Firebase is being asked.
+    booted.handle.currentUser = null;
+    authStateChanged(null);
+    await tick();
+    assert.deepEqual(locationShim.replaced, [], 'held back while the question is out');
+    release();
+    assert.equal(await asked, 'live', 'the account is still there');
+    await tick();
+    assert.deepEqual(locationShim.replaced, ['auth.html?next=%2Fsettings.html'],
+      'and the sign-out made meanwhile sends the page to the sign-in page, with nothing to say');
+  } finally {
+    delete window.ZC.firebase;
+  }
+});
+
+// The guard's wait is kept apart from the mark the page's own sign-out sets.
+// It used to be that mark, put back as it had been found once Firebase
+// answered, which wiped out the mark of a Sign out pressed meanwhile, and the
+// guard took the page's own sign-out for one made in another tab: measured in
+// a browser at 390x844, Sign out began to leave for the landing page at
+// 2,643 ms and the guard left again at 3,044 ms, for the sign-in page. app.js
+// makes Sign out's own way to the landing page, so here no leave at all is
+// what is right, whatever Firebase answers, an account found gone included.
+test('a Sign out made on the page while leaveIfGone asks keeps its own way out, whatever Firebase answers', async function () {
+  for (const answer of ['live', 'unknown', 'gone']) {
+    await resetWorld();
+    try {
+      const booted = await quiet(function () {
+        return bootFirebaseSession({ uid: 'fb-xia', email: 'xia@example.com', displayName: 'Xia' }, { now: false });
+      });
+      locationShim.pathname = '/settings.html';
+      locationShim.replaced.length = 0;
+      const doc = await booted.auth.requireAuth();
+      assert.equal(doc && doc.uid, 'fb-xia', 'the page is open as the account');
+      let release = null;
+      const held = new Promise(function (resolve) { release = resolve; });
+      booted.handle.currentUser.reload = async function () {
+        await held;
+        if (answer === 'live') return;
+        const code = answer === 'gone' ? 'auth/user-token-expired' : 'auth/network-request-failed';
+        const err = new Error('Firebase: Error (' + code + ').');
+        err.code = code;
+        throw err;
+      };
+      const asked = booted.auth.leaveIfGone('fb-xia', 'deletion-gone');
+      await tick();
+      // The page's own Sign out, while Firebase is being asked.
+      const out = await booted.auth.signOut();
+      assert.equal(out.ok, true);
+      await tick();
+      assert.deepEqual(locationShim.replaced, [], answer + ': its own sign-out is not followed');
+      release();
+      assert.equal(await quiet(function () { return asked; }), answer, answer + ': what Firebase answered');
+      await tick();
+      assert.deepEqual(locationShim.replaced, [], answer + ': nor once Firebase has answered');
+      assert.equal(booted.auth.current, null, answer + ': and the session is over');
+    } finally {
+      delete window.ZC.firebase;
+    }
   }
 });
 

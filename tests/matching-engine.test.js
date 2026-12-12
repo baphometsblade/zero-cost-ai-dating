@@ -1125,6 +1125,64 @@
     assert.ok(away.some(function (l) { return l.indexOf('Lisbon') !== -1; }));
   });
 
+  test('icebreakers set the place apart with the quote they are given, and nothing else', function () {
+    // The pages draw an opener in a line of their own that runs left to
+    // right, and there a place quoted with nothing around it, "תל אביב,
+    // Israel", read "Israel , תל אביב" from the right (see showMatchBurst in
+    // dashboard.js). They pass ZC.util.isolate as `quote`; brackets stand in
+    // for it here, so what it was given can be read.
+    const mark = function (text) { return '[' + text + ']'; };
+    const shared = M.icebreakers(ALEX, RILEY, { count: 20, quote: mark });
+    assert.deepEqual(shared.filter(function (l) { return /[[\]]/.test(l); }),
+      ['Fellow [Portland] person — got a coffee spot I should know about?'],
+      'the place alone is quoted: the interests are the tag table\'s words, and a bio word is one word');
+    assert.deepEqual(shared.map(function (l) { return l.replace(/[[\]]/g, ''); }),
+      M.icebreakers(ALEX, RILEY, { count: 20 }), 'nothing else changes');
+
+    const elsewhere = clone(RILEY);
+    elsewhere.profile.interests = [];
+    elsewhere.profile.bio = '';
+    elsewhere.profile.location = { label: 'תל אביב, Israel', lat: 32.0853, lng: 34.7818 };
+    assert.equal(M.icebreakers(ALEX, elsewhere, { count: 1, quote: mark })[0],
+      'What’s the best thing about [תל אביב, Israel]? I keep meaning to visit.');
+    // Without one, or with something that is not a function, the place goes
+    // in as it is, as it did before there was a quote to give.
+    assert.equal(M.icebreakers(ALEX, elsewhere, { count: 1 })[0],
+      'What’s the best thing about תל אביב, Israel? I keep meaning to visit.');
+    assert.equal(M.icebreakers(ALEX, elsewhere, { count: 1, quote: 'isolate' })[0],
+      'What’s the best thing about תל אביב, Israel? I keep meaning to visit.');
+  });
+
+  test('icebreakers leave out a place that shows nothing', function () {
+    // A place stored as U+200F alone, which the store keeps, or as two
+    // U+200B was quoted as nothing: "What’s the best thing about ? I keep
+    // meaning to visit." The pages take such a place for none
+    // (ZC.util.visibleText), and so do the openers.
+    const mark = function (text) { return '[' + text + ']'; };
+    ['\u200F', '\u200B\u200B', '\u200E \u061C', '\u3164'].forEach(function (label) {
+      const blank = clone(RILEY);
+      blank.profile.interests = [];
+      blank.profile.bio = '';
+      blank.profile.location = { label: label, lat: 32.0853, lng: 34.7818 };
+      const lines = M.icebreakers(ALEX, blank, { count: 20, quote: mark });
+      assert.deepEqual(lines.filter(function (l) { return /[[\]]|best thing about|Fellow/.test(l); }), [],
+        JSON.stringify(label) + ' is quoted nowhere');
+      // Nor is a shared place that shows nothing a place in common.
+      const me = clone(ALEX);
+      me.profile.location = { label: label, lat: 45.5152, lng: -122.6784 };
+      const both = clone(blank);
+      assert.deepEqual(M.icebreakers(me, both, { count: 20, quote: mark }).filter(function (l) { return /Fellow/.test(l); }), [],
+        JSON.stringify(label) + ' is no place in common');
+    });
+    // A place with a mark beside letters is a place, quoted with its mark.
+    const marked = clone(RILEY);
+    marked.profile.interests = [];
+    marked.profile.bio = '';
+    marked.profile.location = { label: '\u200Fתל אביב', lat: 32.0853, lng: 34.7818 };
+    assert.equal(M.icebreakers(ALEX, marked, { count: 1, quote: mark })[0],
+      'What’s the best thing about [\u200Fתל אביב]? I keep meaning to visit.');
+  });
+
   test('compatibilityLabel bands the whole range', function () {
     assert.equal(M.compatibilityLabel(92).label, 'Exceptional match');
     assert.equal(M.compatibilityLabel(85).tone, 'excellent');

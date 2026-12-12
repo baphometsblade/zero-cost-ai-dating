@@ -146,6 +146,83 @@
   }
 
   /**
+   * Something somebody wrote, without the controls that set a direction for
+   * what comes after them: the embeddings and overrides, U+202A to U+202E,
+   * and the isolates, U+2066 to U+2069. A line of ours sets a name it quotes
+   * apart with an isolate (see isolate below), and a name holding its own
+   * U+2069 closed that isolate early, so what followed it in the name acted
+   * on the rest of our line. Measured on the matches page with a name stored
+   * as "Eve" then U+2069 and U+202E, as another account's client can store
+   * it: at 1280x800 the notice of a conversation that has ended read "Eve
+   * can more nothing so , you with matched longer no is", the Block dialog's
+   * question ran backwards the same way, and the header drew "Eve, 33" as
+   * "Eve 33 ,", at 390x844 as well. U+2069 then U+202B moved the notice's
+   * last period to the front of its line.
+   *
+   * The end of a paragraph closes every isolate open before it as well, so
+   * each character that ends one becomes a space: line feed, carriage
+   * return, U+001C to U+001E, U+0085 and U+2029, the seven that Unicode
+   * gives the class of a paragraph separator. After one, what followed it in
+   * the name set the direction of the rest of our line: "Eve" then U+2029
+   * and U+200F drew the header's "Eve, 33" as "Eve 33 ,", at 390x844 and at
+   * 1280x800, as did U+001C, U+001D, U+001E or U+0085 in place of the
+   * U+2029, U+2029 then a Hebrew letter, and U+2029 between two U+061C.
+   * Settings saved the first of these as typed. The header draws a line feed
+   * as a space, so there it moved nothing, but it split the Block dialog's
+   * question in two at the name, as ZC.ui.confirm makes a paragraph of each
+   * line it is given. A carriage return moved nothing on these lines, and
+   * goes with the rest of its class. A space, rather than nothing, keeps the
+   * words on either side apart, as a line feed drawn as one did.
+   *
+   * So does each character that separates segments of a line: a tab, U+000B
+   * and U+001F, the three that Unicode gives that class. Unicode puts each
+   * back at the level of its paragraph, inside an isolate or not, so one
+   * splits a name written right to left in two where the line that draws it
+   * runs left to right. "נועה" then U+000B and " ל." read "ל . נועה" from the
+   * right in the profile's header, typed, saved and after a reload, and in
+   * Settings' list of reports and the question asked before a retraction,
+   * at 390x844 and at 1280x800, as did U+001F in place of the U+000B. A
+   * place stored with a tab in it, "תל אביב" then a tab and ", Israel", read
+   * ", Israel תל אביב" from the right at 1280x800 in the bubble of an opener
+   * that quoted it, once sent, and "תל , Israel אביב" at 390x844, as the
+   * bubble keeps white space as written; where white space is collapsed, a
+   * tab is drawn as a space and moved nothing. Measured after "Eve", none of
+   * the three had anything written right to left to move. The characters
+   * next to these end neither and stay: form feed, U+000E, U+001B, U+0084,
+   * U+0086 and U+2028 moved nothing at either size, each after "Eve" with
+   * U+200F after it, and each between "נועה" and " ל." in the header, the
+   * list and the question, and form feed and U+2028 in that place in the
+   * bubble.
+   *
+   * The marks, U+200E, U+200F and U+061C, stay: right-to-left text uses
+   * them, and with nothing left in a name that can end the isolate, they act
+   * inside it alone. "Eve" with any one of them after it, or with U+200F
+   * before it, left the header, the dialog and the notice as written, and so
+   * did each name above once its controls were out and its separators were
+   * spaces, written past the store or saved through it, at both sizes.
+   *
+   * A name, pronouns and a place are kept so on every read and every save
+   * (normalizeUser in data-store.js), and isolate() does the same to every
+   * quote, a document another client wrote included. Messages and bios keep
+   * the controls and the separators, as written. Each is drawn in an element
+   * of its own with dir="auto", and what the controls do ends where that
+   * element ends: measured with a message and a bio holding U+2069 then
+   * U+202E, only their own words after the controls were drawn backwards, in
+   * the bubble, the list row's preview and the card's bio, while the time
+   * under the bubble, the next bubble, the row's stamp, the next row and the
+   * card's interests were drawn as written, at 390x844 and at 1280x800. With
+   * U+2029 then U+200F in place of the controls, every one of those was
+   * drawn as written, their own words included.
+   * @param {*} text what was written
+   * @returns {string}
+   */
+  function withoutDirectionControls(text) {
+    return String(text === null || text === undefined ? '' : text)
+      .replace(/[\u202A-\u202E\u2066-\u2069]/g, '')
+      .replace(/[\t\n\u000B\r\u001C-\u001F\u0085\u2029]/g, ' ');
+  }
+
+  /**
    * Something somebody wrote, set apart from a line of ours that quotes it,
    * for a line that goes in as text: FIRST STRONG ISOLATE (U+2068) in front
    * of it and POP DIRECTIONAL ISOLATE (U+2069) after it, which is what <bdi>
@@ -155,12 +232,42 @@
    * to left gave the marks at its edges the line's direction: in the toast
    * that says a message to "נועה ל." could not be sent, its period was drawn
    * at its right, where its reader starts. The marks take no room: measured
-   * in a toast, the line is as wide with them as without them.
+   * in a toast, the line is as wide with them as without them. What was
+   * written goes in without its own direction controls, and with a space for
+   * each character that ends a paragraph or separates segments of a line
+   * (withoutDirectionControls): the first two could otherwise close the
+   * isolate and turn the rest of the line around, and the last split what
+   * was written in two inside it.
    * @param {*} text what was written
    * @returns {string}
    */
   function isolate(text) {
-    return '\u2068' + String(text === null || text === undefined ? '' : text) + '\u2069';
+    return '\u2068' + withoutDirectionControls(text) + '\u2069';
+  }
+
+  /**
+   * What of a name, pronouns or a place somebody wrote can be seen: what
+   * withoutDirectionControls leaves of it, without the characters Unicode
+   * says are drawn as nothing (Default_Ignorable_Code_Point: the marks
+   * U+200E, U+200F and U+061C, the zero-width space, non-joiner and joiner
+   * U+200B to U+200D, the word joiner U+2060, U+FEFF, the Hangul fillers and
+   * the variation selectors among them), and without white space at either
+   * end. It tells whether one shows anything, and counts what shows; it is
+   * never what is drawn, which keeps its marks to set the direction of what
+   * is next to them. Written past the store as a name, two U+200F, two
+   * U+200B or two U+3164 were each drawn 0px wide in Settings' list of
+   * reports and on the deck's card, at 390x844 and at 1280x800, where "Devin
+   * A." took 66px in the list and 88px on the card; the conversation's
+   * header read ", 33", and the question asked before a retraction "Retract
+   * your report about ?". Two separators, U+001C and U+0085, which the store
+   * reads as two spaces, left the list's row as blank. Each is now taken for
+   * a name that shows nothing (see nameOf in js/matches.js), and the forms
+   * count a name's length on what this leaves.
+   * @param {*} text what was written
+   * @returns {string}
+   */
+  function visibleText(text) {
+    return withoutDirectionControls(text).replace(/\p{Default_Ignorable_Code_Point}/gu, '').trim();
   }
 
   /* ------------------------------------------------------------------------
@@ -584,7 +691,9 @@
     el: el,
     append: appendChildren,
     escapeHtml: escapeHtml,
+    withoutDirectionControls: withoutDirectionControls,
     isolate: isolate,
+    visibleText: visibleText,
     clamp: clamp,
     debounce: debounce,
     throttle: throttle,

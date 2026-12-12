@@ -349,6 +349,19 @@
     return out;
   }
 
+  /**
+   * A line somebody wrote about themselves, without the controls that set a
+   * direction and with a space for each character that ends a paragraph or
+   * separates segments of a line (ZC.util.withoutDirectionControls, which
+   * says what they did to the lines of ours that quote it). Anything but a
+   * string is left as it is.
+   * @param {*} value text
+   * @returns {*}
+   */
+  function plainLine(value) {
+    return typeof value === 'string' && util.withoutDirectionControls ? util.withoutDirectionControls(value) : value;
+  }
+
   function toIso(value) {
     const d = util.toDate ? util.toDate(value) : (value ? new Date(value) : null);
     return d ? d.toISOString() : null;
@@ -403,7 +416,31 @@
   function normalizeUser(doc) {
     const user = deepMerge(DEFAULT_USER, isPlainObject(doc) ? doc : {});
     user.uid = String(user.uid || '');
-    user.displayName = clampText(user.displayName, DISPLAY_NAME_MAX);
+    // The name, the pronouns and the place are the one-line fields somebody
+    // writes about themselves, and lines of ours quote them: the name in
+    // toasts, dialogs and notices, the place in "Based in …" and in an opener,
+    // the pronouns and the place in the profile's line of facts. Each is kept
+    // without the controls that set a direction, and with a space for each
+    // character that ends a paragraph or separates segments of a line
+    // (plainLine), on every read and every save, in both adapters: a name
+    // holding U+2069 then U+202E turned the rest of a line that quoted it
+    // backwards, one holding U+2029 then U+200F drew the header's "Eve, 33"
+    // as "Eve 33 ,", and "נועה" then U+000B and " ל." read "ל . נועה" in the
+    // profile's header and in Settings' list of reports (see
+    // ZC.util.withoutDirectionControls). Taken out on a read as well, they are
+    // gone from a document another client wrote before any page has it, which
+    // a line that quotes a name with nothing around it needs: for a name
+    // stored as "Eve" then U+202E alone, Settings' retract dialog read "Retract
+    // your report about Eve longer no will owner project The ?", and now reads
+    // as written. What is stored stays as it is until its owner saves. They go
+    // before the cut to 60, so a name of 60 letters with controls among them
+    // keeps every letter. A name that was nothing but controls is left empty,
+    // and each page shows an empty name as it always has ("Someone" in a
+    // conversation). The bio keeps them, and its line breaks, as written.
+    user.displayName = clampText(plainLine(user.displayName), DISPLAY_NAME_MAX);
+    user.profile.pronouns = plainLine(user.profile.pronouns);
+    const place = user.profile.location;
+    if (isPlainObject(place) && typeof place.label === 'string') place.label = plainLine(place.label);
     user.plan = user.plan === 'premium' ? 'premium' : 'free';
     user.profileComplete = !!user.profileComplete;
     if (!Array.isArray(user.profile.photos)) user.profile.photos = [];
@@ -3246,7 +3283,9 @@
           //
           // Settings deletes an account's data and then its sign-in, and
           // Firebase answers that the account is live until the second, which
-          // waits on a password prompt when the session is old. A save from
+          // follows at once, and waits on a second password prompt only when
+          // the purge outlasted Firebase's recent-login window (Settings asks
+          // for the password before the purge). A save from
           // another device still signed in to the account, landing in between,
           // finds users/{uid} gone, is told the account is live, and builds
           // both documents again, which nobody can delete once the sign-in has
@@ -4254,9 +4293,12 @@
       // free tier, from a browser — so a failure later in the walk does leave
       // the account part-way removed. What holds is the property the ORDER is
       // chosen for: `users/{uid}` and `discovery/{uid}` go last, so the identity
-      // needed to retry always survives, and deleting an already-deleted
-      // document succeeds, so a second run finishes what the first started.
-      // `settings.js` tells the user exactly that, in those words.
+      // needed to retry always survives, and deleting either once it has gone
+      // succeeds, so a second run, which looks up the rest again, finishes what
+      // the first started. `settings.js` tells the user exactly that, in those
+      // words. The rest must be looked up: measured against the emulators, the
+      // rules refused the delete of a report, a match or a like aimed at the
+      // account once it had gone.
       //
       // Every read here is the server's, through fromServer. With no
       // connection a query does not fail: it answers from this page's cache,
@@ -4362,9 +4404,10 @@
       // neither, so a save lands before it, and the batch deletes what the
       // save wrote, or after it, and finds users/{uid} gone. Firebase
       // answers that the account is live until Settings deletes the sign-in,
-      // which it does next, after a password prompt when the session is old, so
-      // a save in that gap builds both documents again, which nothing can
-      // delete once the sign-in has gone, and updateUser builds them
+      // which it does next, at once, or after a second password prompt when
+      // the purge outlasted Firebase's recent-login window, so a save in
+      // that gap builds both documents again, which nothing can delete once
+      // the sign-in has gone, and updateUser builds them
       // incomplete, whatever the save sent and on every attempt, which no deck
       // deals; a save that finishes a profile, landing in the same gap after
       // one of those, still finishes it, and decks deal that (see there). Run
