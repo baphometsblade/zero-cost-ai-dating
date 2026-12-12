@@ -1627,6 +1627,26 @@ legend {
   margin-top: var(--space-3);
 }
 
+/* A dialog's title, or a line of its body, may quote a name somebody wrote,
+   and the name may hold no space to break at. It is broken where it meets
+   the dialog's edge and shown whole, as in the profile's header
+   (.profile-name in components.css). Written past the store as 40 "W" for
+   everybody but this account, at 390x844 the title of a conversation's
+   menu, which is the name, ran from x=44 to 798 in a dialog at 20-370 and
+   pushed the close button out to 810-853, where the dialog's edge hid it;
+   the titles that put "Report", "Block" or "Unmatch" before the name did
+   the same. The retract question and the question before a block, which
+   quote it in the body, ran to 605 and 598 in a body that scrolled
+   sideways, 596 and 589px wide in 356. At 1280x800 the titles ran to 1183
+   and 1193 in a dialog at 405-875. The title shares a row with the close
+   button and can only get narrower than the name once the name may break
+   anywhere: with break-word in its place, the body's lines broke and the
+   title still pushed the button out. */
+.modal-title,
+.modal-body p {
+  overflow-wrap: anywhere;
+}
+
 .modal-foot {
   display: flex;
   flex-wrap: wrap;

@@ -412,6 +412,133 @@ module.exports = {
             ' in ' + one.column[0] + '-' + one.column[1] + ', the page ' + one.page + 'px in ' + one.window;
         }).join('; '));
 
+    // And the same name in the dialogs that quote it, in a title or a line
+    // of the body, which broke it nowhere. With Devin reported and 40 "W"
+    // given to everybody but this account, at 390x844 a conversation's menu,
+    // whose title is the name, drew it from x=44 to 798 in a dialog at
+    // 20-370 and pushed the close button out to 810-853, where the dialog's
+    // edge hid it; the report dialog's title and the question before a block
+    // did the same, and the retract question and the question before a
+    // block ran to 605 and 598 in a body that scrolled sideways, 596 and
+    // 589px wide in 356. At 1280x800 the titles ran to 1183 and 1193 in a
+    // dialog at 405-875. So, in a session of its own with the store written
+    // as above, four are opened in turn: the retract question from
+    // Settings' list, and from Devin's conversation its menu, the report
+    // dialog and the question before a block. In each, the name has to be
+    // quoted, the title and the lines of the body drawn inside the dialog,
+    // measured with a DOM Range, the close button inside it too, and
+    // neither the head nor the body wider than it shows.
+    const dialogRead = [];
+    let dialogError = null;
+    const dialogSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = dialogSession.page;
+      await h.signIn(p, ctx.base);
+      const devinMatch = await p.evaluate(async function (long) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const devin = (await store.getMatches(me)).filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        await store.reportUser(me, devin.otherUid, 'other', '');
+        const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+        Object.keys(users).forEach(function (uid) { if (uid !== me) users[uid].displayName = long; });
+        localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+        return devin.matchId;
+      }, 'W'.repeat(40));
+      // The open dialog as drawn: where its title and the lines of its body
+      // reach together, its close button, and how wide its head and body
+      // are against what they show.
+      const readDialog = async function (label) {
+        dialogRead.push(Object.assign({ label: label }, await p.evaluate(function (name) {
+          const dialog = document.querySelector('.modal-backdrop .modal');
+          const round = function (box) { return [Math.round(box.left), Math.round(box.right)]; };
+          const lines = [dialog.querySelector('.modal-title')]
+            .concat(Array.prototype.slice.call(dialog.querySelectorAll('.modal-body p')))
+            .filter(function (line) { return line.textContent.trim() !== ''; });
+          const drawn = lines.map(function (line) {
+            const range = document.createRange();
+            range.selectNodeContents(line);
+            return round(range.getBoundingClientRect());
+          });
+          const head = dialog.querySelector('.modal-head');
+          const body = dialog.querySelector('.modal-body');
+          const close = dialog.querySelector('.modal-close');
+          const scroller = document.scrollingElement;
+          return {
+            quoted: lines.some(function (line) { return line.textContent.indexOf(name) !== -1; }),
+            dialog: round(dialog.getBoundingClientRect()),
+            text: drawn.length
+              ? [Math.min.apply(null, drawn.map(function (x) { return x[0]; })), Math.max.apply(null, drawn.map(function (x) { return x[1]; }))]
+              : null,
+            close: close ? round(close.getBoundingClientRect()) : null,
+            head: [head.scrollWidth, head.clientWidth],
+            body: [body.scrollWidth, body.clientWidth],
+            page: scroller.scrollWidth,
+            window: scroller.clientWidth
+          };
+        }, 'W'.repeat(40))));
+      };
+      // Close the dialog that is up, and see it go.
+      const cancel = async function () {
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Cancel');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached', timeout: 5000 });
+      };
+      // Open the conversation's menu, and with `action`, the dialog that one
+      // of its buttons opens in its place, which holds `holds`.
+      const menu = async function (action, holds) {
+        await p.click('#chat-menu');
+        await p.waitForSelector('.modal-backdrop .modal-title', { timeout: 5000 });
+        if (!action) return;
+        const shown = await p.$('.modal-backdrop');
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, action);
+        await p.waitForFunction(function (was) { return !was.isConnected; }, shown, { timeout: 5000 });
+        await p.waitForSelector('.modal-backdrop ' + holds, { timeout: 5000 });
+      };
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#reports-list li button', { state: 'attached', timeout: 5000 });
+      await p.locator('#reports-list li button').first().click();
+      await p.waitForSelector('.modal-backdrop .modal-body p', { timeout: 5000 });
+      await readDialog('the retract question');
+      await cancel();
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#match-list .match-row[data-match-id="' + devinMatch + '"]', { timeout: 5000 });
+      await p.click('#match-list .match-row[data-match-id="' + devinMatch + '"]');
+      await p.waitForFunction(function () { return !document.getElementById('chat').classList.contains('hidden'); }, null, { timeout: 5000 });
+      await menu(null);
+      await readDialog('the conversation\'s menu');
+      await h.waitOutRun(p);
+      await h.clickModalAction(p, 'Close');
+      await p.waitForSelector('.modal-backdrop', { state: 'detached', timeout: 5000 });
+      await menu('Report', 'textarea');
+      await readDialog('the report dialog');
+      await cancel();
+      await menu('Block and unmatch', '.modal-body p');
+      await readDialog('the question before a block');
+      await cancel();
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      dialogError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await dialogSession.context.close();
+    }
+    const dialogFits = function (one) {
+      return one.quoted && !!one.text && one.text[0] >= one.dialog[0] && one.text[1] <= one.dialog[1] &&
+        !!one.close && one.close[0] >= one.dialog[0] && one.close[1] <= one.dialog[1] &&
+        one.head[0] <= one.head[1] && one.body[0] <= one.body[1] && one.page <= one.window;
+    };
+    // A dialog the name does not fit is named first: the runner shows 160
+    // characters.
+    t.check('and a long name with no space to break at stays inside the dialogs that quote it, the retract question in Settings and a conversation\'s menu, report dialog and question before a block, with each one\'s close button inside it and nothing in it scrolling sideways',
+      !dialogError && dialogRead.length === 4 && dialogRead.every(dialogFits) && dialogSession.errors.length === 0,
+      (dialogError ? dialogError + '; ' : '') + (dialogSession.errors.length ? dialogSession.errors[0] + '; ' : '') +
+        dialogRead.slice().sort(function (a, b) { return (dialogFits(a) ? 1 : 0) - (dialogFits(b) ? 1 : 0); }).map(function (one) {
+          return (dialogFits(one) ? '' : 'NOT ') + one.label + (one.quoted ? '' : ', without the name,') +
+            ' drawn at x=' + (one.text ? one.text.join('-') : 'nothing') + ' with its close button at ' + (one.close ? one.close.join('-') : 'nothing') +
+            ' in a dialog at ' + one.dialog.join('-') + ', its head ' + one.head[0] + 'px in ' + one.head[1] +
+            ' and body ' + one.body[0] + 'px in ' + one.body[1] + ', the page ' + one.page + 'px in ' + one.window;
+        }).join('; '));
+
     // And the pronouns, in the header's line of facts and in the preview's
     // pill, which holds nothing else. Written right to left first and then
     // in English, "היא / she" took the page's left-to-right in both and read
