@@ -843,8 +843,9 @@ These are real, and worth knowing before you show this to anyone:
     person reading carefully. `store-tests/specs/19-write-cost.store.js` now runs it: a pass
     is **2**, an ordinary like **3**, a mutual like **4**, a like on a pair already passed
     **0**, a message **2** (the message and the conversation row it moves), ending that
-    one-message conversation **4** (the like deleted and a pass created in its place, then
-    the message and the match), a profile save **2** (the private document and its
+    one-message conversation **3** (the like turned into a pass, then the message and the
+    match, in three reads: the match, the message, and one more look once the match has
+    gone, for a reply stored in between), a profile save **2** (the private document and its
     projection, in one transaction) — and every check names the documents, because three
     writes to the wrong places is also three writes.
     Against the free tier's **20,000 writes a day**, three a like is about 6,600 likes
@@ -943,6 +944,18 @@ These are real, and worth knowing before you show this to anyone:
   (1,477 to 1,505 ms at 1280x800). iOS Safari does not show that question at all, so there a
   reload or Back during the deletion stops it without asking. Pressing "Delete my account"
   again finishes it: the second run looks up what is left and deletes it.
+- **Once its match has gone, a conversation is found again only from a like that names it.**
+  In firebase mode the rules let the two people a match id names read and delete what is
+  stored under it whether or not the match is still there, and refuse anything new there, so
+  unmatch and account deletion look at the conversation, delete the match, and look again.
+  Either person may still delete a match directly, whatever is under it, and a page closed
+  between an unmatch's delete and its second look can leave a reply stored in between. What
+  is left stays readable and deletable by both, but the app lists a conversation only through
+  its match, so only account deletion finds it again, from a like of either person's that
+  names the pair: run under the real rules, it took a message under a match the other person
+  had deleted and a reply an unmatch had left, for each account. Passes are not looked
+  under, which would cost a read each for what is all but always nothing, so a pair whose
+  likes have both since become passes names nothing, and what is under it stays.
 - **Discovery scans candidate pages and ranks them in the browser.** `listCandidates` walks
   the public `discovery` collection with a cursor (newest-active first, with cheap mutual
   gender/age pre-filters and the engine's own distance filter) until the deck is full or a

@@ -29,11 +29,12 @@
       after the swipe was recorded is precisely the case the caller cannot see.
 
    3. What may legitimately remove a match is `unmatch`, and it has to take the
-      messages first. The message-delete rule proves membership through the
-      parent match, so once the parent is gone nothing can authorise deleting
-      them: they are not merely orphaned, they are permanently undeletable —
-      real message content left in the project with no way to reach or remove
-      it. Nothing had ever run `unmatch` against a real Firestore.
+      messages with it. The app finds a conversation only through its match, so
+      messages left under a deleted match are out of its reach — real message
+      content left in the project, still billable — and until round 31 the
+      message rules proved membership through the parent as well, so nothing
+      could even authorise deleting them. Nothing had ever run `unmatch`
+      against a real Firestore.
 
    4. Rewinding a swipe that is already gone is a no-op, as it is in demo
       mode. The delete rule dereferenced `resource`, which is null for a
@@ -46,7 +47,11 @@
    person's, a note on another device, or the other person at the console
    wrote the conversation back. And it takes the messages or nothing (section
    8): with no connection for its read of the conversation, it took the cache's
-   empty answer and deleted the match over them.
+   empty answer and deleted the match over them. And nothing of a conversation
+   is left that its two people cannot reach (sections 9 and 10): a reply that
+   landed while an unmatch was deleting the match, and a match deleted directly
+   by one of them, left messages under the deleted match that neither of them
+   could read or delete.
 
    The window in (1) is deliberately exceeded here rather than assumed. A test
    that seeds ten messages passes against both the broken and the fixed
@@ -181,8 +186,9 @@ module.exports = {
     const leftBehind = await k.admin.list('matches/' + matchId + '/messages');
     // The whole point. These documents would be unreachable by the app once
     // their parent was deleted, and unreachable is not the same as gone: still
-    // in the project, still billable, and no rule could now authorise removing
-    // them. All 520 have to go, which is more than one batch.
+    // in the project, still billable, and nothing in the app looks under a
+    // match that has gone but account deletion. All 520 have to go, which is
+    // more than one batch.
     t.check('no message survived the match it belonged to',
       leftBehind.length === 0,
       leftBehind.length + ' orphaned message(s), e.g. ' + k.show((leftBehind[0] || {}).data));
@@ -556,5 +562,180 @@ module.exports = {
       !!unread.again && unread.again.ok === true && unread.again.removed === true &&
         !unread.after.match && unread.after.messages === 0,
       'unmatch ' + k.show(unread.again) + '; left ' + k.show(unread.after));
+
+    /* ---- 9. a reply that lands while the conversation is being ended -- */
+
+    // unmatch reads the conversation, deletes what it found, and then deletes
+    // the match, and the rules take a message for as long as the match is
+    // there. A reply stored after that read and before the delete was left
+    // under the deleted match, where the message rules, which proved
+    // membership through the match, let nobody read or delete it again.
+    // Measured with the shipped store under these rules, with the other
+    // person's sendMessage started 13 to 27 ms into an unmatch: 14 replies in
+    // 42 were left, and sendMessage resolved for each of them, which the page
+    // says as "Message sent." Each pair here is a pair of mutual likes with a
+    // match and one message, from the person who replies.
+    const seedMatched = async function (a, b) {
+      const pair = k.h.pairId(a, b);
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        const db = c.firestore();
+        await k.fs.setDoc(k.fs.doc(db, 'users', a), k.h.userDoc(a));
+        await k.fs.setDoc(k.fs.doc(db, 'users', b), k.h.userDoc(b));
+        await k.fs.setDoc(k.fs.doc(db, 'swipes', a + '_' + b), k.h.swipeDoc(a, b, 'like'));
+        await k.fs.setDoc(k.fs.doc(db, 'swipes', b + '_' + a), k.h.swipeDoc(b, a, 'like'));
+        await k.fs.setDoc(k.fs.doc(db, 'matches', pair), k.h.matchDoc(a, b));
+        await k.fs.setDoc(k.fs.doc(db, 'matches', pair, 'messages', 'm1'), k.h.messageDoc(b, 'see you then'));
+      });
+      return pair;
+    };
+    const leftUnder = async function (pair) {
+      let out = [];
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        const snap = await k.fs.getDocs(k.fs.collection(c.firestore(), 'matches', pair, 'messages'));
+        out = snap.docs.map(function (doc) { return doc.data().from + ': ' + doc.data().text; });
+      });
+      return out;
+    };
+    // A signed-in client, unchanged but for one call on one document: the
+    // first `op` made on `path` runs `first`, and waits for it, before it is
+    // made.
+    const holdOnce = function (client, path, op, first) {
+      let fired = false;
+      const onRef = function (ref) {
+        if (ref.path !== path) return ref;
+        return new Proxy(ref, {
+          get: function (target, prop) {
+            const value = target[prop];
+            if (typeof value !== 'function') return value;
+            if (prop !== op || fired) return value.bind(target);
+            return function () {
+              const args = arguments;
+              fired = true;
+              return Promise.resolve(first()).then(function () { return value.apply(target, args); });
+            };
+          }
+        });
+      };
+      return new Proxy(client, {
+        get: function (target, prop) {
+          const value = target[prop];
+          if (typeof value !== 'function') return value;
+          if (prop !== 'collection') return value.bind(target);
+          return function () {
+            const col = value.apply(target, arguments);
+            return new Proxy(col, {
+              get: function (c, p) {
+                const v = c[p];
+                if (typeof v !== 'function') return v;
+                if (p !== 'doc') return v.bind(c);
+                return function () { return onRef(v.apply(c, arguments)); };
+              }
+            });
+          };
+        }
+      });
+    };
+
+    // The reply is sent at exactly that point, through the shipped
+    // sendMessage as the other person on a client of their own, by holding
+    // the ender's delete of the match until the reply is stored. The ender's
+    // Firestore is otherwise its own, unchanged.
+    const raceEnder = 'conv-race-ender';
+    const raceReplier = 'conv-race-replier';
+    const racePair = await seedMatched(raceEnder, raceReplier);
+    const REPLY = 'wait, one more thing';
+    let reply = null;
+    const enderHeld = holdOnce(signedIn(raceEnder), 'matches/' + racePair, 'delete', async function () {
+      k.ctx.ZC.firebase.db = signedIn(raceReplier);
+      try {
+        reply = await k.store.sendMessage(racePair, raceReplier, REPLY).catch(answer);
+      } finally {
+        k.ctx.ZC.firebase.db = enderHeld;
+      }
+    });
+    let raceEnded = null;
+    try {
+      k.ctx.ZC.firebase.db = enderHeld;
+      raceEnded = await k.store.unmatch(racePair, raceEnder).catch(answer);
+    } finally {
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    const raceLeft = await leftUnder(racePair);
+    const raceMatch = await stored('matches/' + racePair);
+
+    t.check('a reply stored after an unmatch has read the conversation and before it deletes the match is not left under it',
+      !!reply && !!reply.id && !!raceEnded && raceEnded.removed === true && raceMatch === null && raceLeft.length === 0,
+      'reply ' + (reply && reply.id ? 'stored' : k.show(reply)) + '; unmatch ' + k.show(raceEnded) +
+        '; match ' + (raceMatch === null ? 'gone' : 'still there') + '; left ' + k.show(raceLeft));
+
+    // And from the sender's side. sendMessage stores the message and then
+    // reads the match to move its preview, and a match gone by then used to
+    // leave the message there and resolve all the same. The match goes at
+    // that point here, deleted directly by the other person's own client
+    // with nothing looked at after it, so whatever becomes of the reply is
+    // the sender's doing.
+    const takeEnder = 'conv-take-ender';
+    const takeReplier = 'conv-take-replier';
+    const takePair = await seedMatched(takeEnder, takeReplier);
+    const TAKEN = 'are you still there?';
+    const replierHeld = holdOnce(signedIn(takeReplier), 'matches/' + takePair, 'get', function () {
+      return signedIn(takeEnder).collection('matches').doc(takePair).delete();
+    });
+    let taken = null;
+    try {
+      k.ctx.ZC.firebase.db = replierHeld;
+      taken = await k.store.sendMessage(takePair, takeReplier, TAKEN).catch(function (err) {
+        return { rejected: (err && err.code) || '', said: String((err && err.message) || '') };
+      });
+    } finally {
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    const takeLeft = await leftUnder(takePair);
+    const takeMatch = await stored('matches/' + takePair);
+
+    t.check('and a reply whose match goes after it is stored and before its sender reads the match is taken back, and the send refused',
+      !!taken && taken.said === 'That conversation no longer exists.' && takeMatch === null &&
+        takeLeft.every(function (line) { return line.indexOf(TAKEN) === -1; }),
+      'send ' + (taken && taken.id ? 'resolved' : k.show(taken)) + '; match ' + (takeMatch === null ? 'gone' : 'still there') +
+        '; left ' + k.show(takeLeft));
+
+    /* ---- 10. a match deleted directly leaves its conversation to both -- */
+
+    // Either person may delete the match document from their own client,
+    // whatever is under it: it is the write unmatch makes, and the rules
+    // cannot tell one that followed a purge from one that did not. Every
+    // message rule proved membership through that document, so the delete
+    // took the conversation from both of them: measured in round 31 with the
+    // shipped store under these rules, the author could neither read nor
+    // delete their own message once the other person had deleted the match.
+    // The rules prove it from the match id now. Run as each of them.
+    const keptDeleter = 'conv-kept-deleter';
+    const keptAuthor = 'conv-kept-author';
+    const keptPair = await seedMatched(keptDeleter, keptAuthor);
+    const KEPT = 'my number is 555-0100, call me after nine';
+    const kept = {};
+    try {
+      k.ctx.ZC.firebase.db = signedIn(keptAuthor);
+      kept.sent = await k.store.sendMessage(keptPair, keptAuthor, KEPT).catch(answer);
+      kept.deleted = await signedIn(keptDeleter).collection('matches').doc(keptPair).delete()
+        .then(function () { return 'deleted'; }, function (err) { return err.code; });
+      kept.author = await k.store.getMessages(keptPair).catch(answer);
+      k.ctx.ZC.firebase.db = signedIn(keptDeleter);
+      kept.deleter = await k.store.getMessages(keptPair).catch(answer);
+    } finally {
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    const textsOf = function (list) {
+      return Array.isArray(list) ? list.map(function (one) { return one.text; }) : list;
+    };
+
+    t.check('a match one of them deletes directly leaves the conversation readable by both, through the shipped getMessages',
+      !!kept.sent && !!kept.sent.id && kept.deleted === 'deleted' &&
+        Array.isArray(kept.author) && textsOf(kept.author).indexOf(KEPT) !== -1 &&
+        Array.isArray(kept.deleter) && textsOf(kept.deleter).indexOf(KEPT) !== -1,
+      k.show({ deleted: kept.deleted, author: textsOf(kept.author), deleter: textsOf(kept.deleter) }));
   }
 };

@@ -294,9 +294,13 @@ anywhere else was free to rot. It now reads every document.
   document to check — which a rule may do and no client can. Absent documents are held to
   the id as swipes are, though either of the pair may probe one rather than an author alone,
   for a fact worth hiding rather more: whether two named people have matched.
-- `matches/{matchId}/messages/{msgId}` — read if you participate in the parent match; create
-  only as yourself with 1–1000 characters of text. Never editable; deletable by participants
-  so unmatch and account deletion can purge the conversation before the match goes.
+- `matches/{matchId}/messages/{msgId}` — read and delete by the two people the match id names,
+  whether or not the match document is still there, so a match deleted with messages under it
+  leaves them to both, and unmatch and account deletion can purge the conversation before the
+  match goes and again after; create only as yourself, with 1–1000 characters of text, into a
+  match that is still there. Never editable. `data-store.js` relies on this and goes out with
+  it, as `npm run deploy` sends both: under the rules before it, unmatch is refused its look
+  after the match's delete, and account deletion its first look under a pair with no match.
 - `reports/{reportId}` — the abuse queue, id fixed to `from_about` so each account can file
   at most one report per existing user (bounding queue floods and quota burn), and the
   subject must exist: in `discovery`, or as the reporter's match, so a match who deletes

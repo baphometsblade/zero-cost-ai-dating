@@ -2144,12 +2144,6 @@
   }
 
   /**
-   * Remove every message under a match. Runs before the match document is
-   * deleted, because the message-delete rule proves membership via the parent.
-   * @param {Object} matchRef the match document reference
-   * @returns {Promise<void>}
-   */
-  /**
    * Whether a Firestore rejection is the rules refusing the write.
    *
    * The code, and only the code. This also matched the *message* at first —
@@ -2173,13 +2167,22 @@
     return code === 'permission-denied' || code === 'firestore/permission-denied';
   }
 
+  /**
+   * Remove every message stored under a match's id. firestore.rules lets either
+   * person the id names read and delete them with the match document there or
+   * gone, so this runs before a match is deleted, where a failure leaves the
+   * conversation whole for a retry, and again after, for whatever arrived in
+   * between, when the rules refuse anything new (see unmatch).
+   * @param {Object} matchRef the match document reference, there or not
+   * @returns {Promise<void>}
+   */
   async function deleteMatchMessages(matchRef) {
     for (;;) {
       // The server's answer, never the cache's (see fromServer). An empty
       // answer from the cache had the caller delete the match over messages
-      // this page had never read, and firestore.rules leaves messages under a
-      // deleted match unreadable and undeletable for good. unmatch and account
-      // deletion both read the conversation here.
+      // this page had never read, and nothing in the app looks under a match
+      // that has gone but account deletion. unmatch and account deletion both
+      // read the conversation here.
       const snap = fromServer(await matchRef.collection('messages').limit(200).get(), 'This conversation');
       if (snap.empty) return;
       await batchDelete(snap.docs.map(function (doc) { return doc.ref; }));
@@ -3826,10 +3829,22 @@
           createdAt: nowIso()
         });
       }
-      // Messages first: the delete rule checks membership of the parent match,
-      // which stops being checkable the moment the match document is gone.
+      // The messages, then the match, then the messages again. First, so that a
+      // read the server does not answer stops the unmatch with the match and
+      // its messages still there for a retry. The match's delete is what stops
+      // anything new: the rules refuse a message under a match that has gone.
+      // But a message written after the first look and before that delete
+      // landed was left under the deleted match, and with the message rules
+      // proving membership through the match, nobody could read or delete it
+      // again. Measured against the emulator, with the other person's shipped
+      // sendMessage started 13 to 27 ms into this unmatch, 14 replies in 42
+      // were stored and left. The second look takes whatever arrived in
+      // between: the rules let either person the id names read and delete
+      // under it with the match gone, and nothing can arrive after it. With
+      // nothing there it costs one read.
       await deleteMatchMessages(ref);
       await ref.delete();
+      await deleteMatchMessages(ref);
       return { ok: true, removed: true };
     },
 
@@ -3855,8 +3870,23 @@
       await ref.set(message);
 
       // Update the conversation preview + the other side's unread counter.
+      let gone = false;
       try {
         const snap = await matchRef.get();
+        // The conversation ended while the message was on its way. The match
+        // was there when the message was stored, or the rules would have
+        // refused it, and the server says it has gone since: an unmatch or an
+        // account deletion deleted it in between. Such a message used to be
+        // left under the deleted match, where nobody could read or delete it,
+        // and this resolved, so matches.js said "Message sent." for it.
+        // Measured against the emulator, it resolved for each of the 14
+        // replies in 42 left that way while the other person's unmatch ran. It
+        // is taken back now, which the rules let its author do with the match
+        // gone, and the send is refused as a send into a match already gone
+        // is, so matches.js gives the words back. The unmatch looks under the
+        // id again after its delete as well, and whichever gets there first
+        // takes it. An answer from the cache says nothing either way.
+        gone = !snap.exists && !(snap.metadata && snap.metadata.fromCache);
         const data = snap.data() || {};
         const other = otherOf(data, fromUid);
         const patch = {};
@@ -3880,9 +3910,17 @@
         if (other) {
           patch['unread.' + other] = FV ? FV.increment(1) : (Number((data.unread || {})[other]) || 0) + 1;
         }
-        if (Object.keys(patch).length) await matchRef.update(patch);
+        if (!gone && Object.keys(patch).length) await matchRef.update(patch);
       } catch (err) {
         console.warn('[zc.store] Message sent but the conversation preview did not update.', err);
+      }
+      if (gone) {
+        try {
+          await ref.delete();
+        } catch (err) {
+          console.warn('[zc.store] A message sent as its conversation ended could not be taken back.', err);
+        }
+        throw new Error('That conversation no longer exists.');
       }
       return message;
     },
@@ -4352,23 +4390,72 @@
         swipes.where('from', '==', uid),
         swipes.where('to', '==', uid).where('action', 'in', ['like', 'super'])
       ];
+      const what = ['Your swipes', 'The likes aimed at you'];
+      const found = [];
+      for (let q = 0; q < queries.length; q += 1) found.push(fromServer(await queries[q].get(), what[q]));
+
+      // Every conversation a like names, one this account made or one aimed at
+      // it, with its match there or gone, before any swipe goes.
+      //
+      // A conversation used to be found only through its match, and either
+      // person may delete a match whatever is under it. Measured against the
+      // emulator under the real rules: the other person deleting the match from
+      // their own client left this account's message under it, and this
+      // answered true with the message still stored; a reply sent while the
+      // other person's unmatch ran was left the same way, 14 in 42. The rules
+      // let either person a match id names read and delete under it with the
+      // match gone, and a match is only ever written for two people who have
+      // liked each other, so the likes name the conversations there can be.
+      // This account's passes are not looked under, which would cost a read
+      // each for what is all but always nothing: ending a conversation turns
+      // the ender's like into a pass, and the other person's like, which
+      // stays, names it from the other side. Before the swipes go, so a run
+      // that fails here leaves them for the next run to find the same
+      // conversations from. With nothing under an id it costs one read. Only
+      // an id of two halves: the rules name a pair by nothing else, and would
+      // refuse the look under one built from a uid with '_' in it, and the
+      // purge with it. No sign-in this app offers makes such a uid, so a like
+      // aimed at one is a tampered client's own, and no match was ever
+      // written for it.
+      const pairs = {};
+      found[0].docs.forEach(function (doc) {
+        const data = doc.data() || {};
+        if (isPositive(data.action) && data.to) pairs[pairId(uid, data.to)] = true;
+      });
+      found[1].docs.forEach(function (doc) {
+        const data = doc.data() || {};
+        if (data.from) pairs[pairId(uid, data.from)] = true;
+      });
+      const named = Object.keys(pairs).filter(function (id) { return id.split('_').length === 2; });
+      for (let i = 0; i < named.length; i += 1) {
+        await deleteMatchMessages(db().collection('matches').doc(named[i]));
+      }
+
       for (let q = 0; q < queries.length; q += 1) {
-        const what = q === 0 ? 'Your swipes' : 'The likes aimed at you';
-        const snap = fromServer(await queries[q].get(), what);
         try {
-          await batchDelete(snap.docs.map(function (doc) { return doc.ref; }));
+          await batchDelete(found[q].docs.map(function (doc) { return doc.ref; }));
         } catch (err) {
           if (q === 0 || !isPermissionDenied(err)) throw err;
-          const again = fromServer(await queries[q].get(), what);
+          const again = fromServer(await queries[q].get(), what[q]);
           await batchDelete(again.docs.map(function (doc) { return doc.ref; }));
         }
       }
 
-      // Every match this account is in, messages first (see unmatch).
+      // Every match this account is in, ended as unmatch ends one: its
+      // conversation, the match, and its conversation again. The swipes are
+      // gone by here, so neither person can write the match back from a like.
+      // Deleting the match is what refuses anything new under it, and a
+      // message that arrived after the look before it, from the other person
+      // or from another device of this account, was left under the deleted
+      // match: measured against the emulator, 6 in 42 replies from the other
+      // person sent while this ran, and 7 in 42 messages from the account's
+      // own other device, with this answering true each time. The look after
+      // the delete takes them, and nothing can arrive after it.
       const matches = fromServer(await db().collection('matches').where('users', 'array-contains', uid).get(), 'Your matches');
       for (let i = 0; i < matches.docs.length; i += 1) {
         await deleteMatchMessages(matches.docs[i].ref);
         await matches.docs[i].ref.delete();
+        await deleteMatchMessages(matches.docs[i].ref);
       }
 
       // The public projection and the private document, in one batch, with
@@ -5318,6 +5405,9 @@
 
     /**
      * Send a message; trims, caps at 1000 chars and rejects empty text.
+     * Rejects too when the conversation has ended: when its match is gone
+     * before the message is stored, and in firebase mode when it goes while
+     * the message is on its way, which takes the message back first.
      * @param {string} matchId match id
      * @param {string} fromUid sender
      * @param {string} text message body
@@ -5603,7 +5693,9 @@
 
     /**
      * Remove everything stored about an account: the swipes it made and the
-     * likes aimed at it, matches with their messages, the public discovery
+     * likes aimed at it, matches with their messages, the conversation any of
+     * its likes names whether or not its match is still there (firebase mode,
+     * where a match can go with messages left under it), the public discovery
      * projection (firebase mode) and the account document itself. A pass aimed
      * at it stays, in both modes, as the record of the account that made it:
      * firestore.rules keeps a pass private to its author, so firebase mode

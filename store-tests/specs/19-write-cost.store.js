@@ -288,6 +288,16 @@ module.exports = {
           ['swipes:set', 'batch:matches/messages:delete', 'matches:delete']),
       ended.writes + ' write(s): ' + k.show(ended.wrote));
 
+    // And three reads: the match, the conversation's one message, and the
+    // conversation once more after the match has gone, which finds nothing
+    // and bills the one read an empty answer costs. That last look is round
+    // 31's: a reply stored after the first look and before the match's
+    // delete was left under the deleted match, readable and deletable by
+    // nobody (08-conversation lands one there). It was two reads before it.
+    t.check('and three reads: the match, its message, and one more look once the match has gone',
+      ended.reads === 3 && ended.calls === 3,
+      ended.reads + ' read(s) in ' + ended.calls + ' call(s)');
+
     /* ---- 5. a profile save ----------------------------------------------- */
 
     const saved = await measure(function () {
@@ -399,22 +409,35 @@ module.exports = {
     const gone = await measure(function () { return k.store.deleteAccountData(leaver); });
     k.ctx.drainWarnings();
 
-    // A swipe each way, every message, the match, then the projection and the
-    // account, in one batch: one write per document deleted.
-    const purged = ['batch:swipes:delete', 'batch:swipes:delete']
-      .concat(messages.map(function () { return 'batch:matches/messages:delete'; }))
+    // Every message, a swipe each way, the match, then the projection and the
+    // account, in one batch: one write per document deleted. The messages
+    // used to go after the swipes, from the match's ref. Since round 31 the
+    // purge looks under every pair a like names before any swipe goes, so
+    // that it finds a conversation whose match has already gone, and a retry
+    // finds it from the same likes; the count is the same.
+    const purged = messages.map(function () { return 'batch:matches/messages:delete'; })
+      .concat(['batch:swipes:delete', 'batch:swipes:delete'])
       .concat(['matches:delete', 'batch:discovery:delete', 'batch:users:delete']);
     t.check('deleting an account bills the match it deletes, though it reaches it through a snapshot',
       gone.value === true && gone.writes === purged.length && k.same(shape(gone.wrote), purged),
       gone.writes + ' write(s): ' + k.show(gone.wrote));
 
     // Four queries the store makes from the database itself — filed reports
-    // (none, so the one read an empty result costs), swipes each way, matches —
-    // and one it makes from the match's own ref, which bills every message.
+    // (none, so the one read an empty result costs), swipes each way, matches
+    // — a fifth from the pair the likes name, which bills every message, and
+    // two from the match's own ref, before and after its delete, which find
+    // nothing and bill the one read an empty answer costs each. The fifth is
+    // new in round 31, so that a conversation whose match has already gone is
+    // found, and so is the look after the delete: a message stored between
+    // the purge's look and the match's delete was left under the deleted
+    // match (07-deletion lands one there). It was 4 + MESSAGES in five
+    // queries, with the message scan made from the snapshot's ref, and it is
+    // two reads and two queries more; the two from the ref are what keep this
+    // check on a query made from a snapshot.
     t.check('and the messages it looks for under that match are reads, not free',
-      gone.calls === 5 && gone.reads === 4 + MESSAGES,
-      gone.reads + ' read(s) in ' + gone.calls + ' quer(ies), against ' + (4 + MESSAGES) +
-      ' in 5 billed — one query and ' + MESSAGES + ' reads of it are the per-match message scan');
+      gone.calls === 7 && gone.reads === 6 + MESSAGES,
+      gone.reads + ' read(s) in ' + gone.calls + ' quer(ies), against ' + (6 + MESSAGES) +
+      ' in 7 billed — one query and ' + MESSAGES + ' reads of it are the message scan, and one read each the looks under the match\'s ref before and after its delete');
 
     /* ---- 10. the instrument: more ways a reference reaches the app ------- */
 

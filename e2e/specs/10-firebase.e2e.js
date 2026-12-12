@@ -1815,6 +1815,110 @@ module.exports = {
         (heldRtl.error ? heldRtl.error + '; ' : '') + (rtlHeld.errors.length ? rtlHeld.errors[0] + '; ' : '') +
           'read from the right: ' + heldTold.join(', '));
 
+      /* ---- a reply that lands as the other person ends the conversation ---- */
+
+      // An unmatch reads the conversation, deletes what it found, and then
+      // deletes the match, and the rules take a message for as long as the
+      // match is there. A reply stored in between was left under the deleted
+      // match, where nobody could read or delete it, and the store resolved,
+      // so this page said "Message sent." and kept the box empty. Here the
+      // reply goes from the composer, its write reaches the server, and its
+      // answer is held while the other person's unmatch deletes the
+      // conversation's one message and then the match, as the emulator's
+      // owner, until the page has said the conversation ended; then it is let
+      // go. Run on the code before round 31's fix, the page said "Message
+      // sent.", the box was empty and the reply was stored under the deleted
+      // match. A session of its own, with an account of its own.
+      const landEmail = 'e2e-landing-' + Date.now() + '@example.com';
+      const landMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: landEmail, password: password, returnSecureToken: true });
+      const lander = { uid: landMade.body && landMade.body.localId, name: 'Lou Landing', age: 31, gender: 'man' };
+      const landOther = CANDIDATES[1];
+      const landPair = [lander.uid, landOther.uid].sort().join('_');
+      const LANDING = 'Wait, one more thing';
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + lander.uid, { fields: encodeFields(discoveryDoc(lander)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + lander.uid,
+        { fields: encodeFields(Object.assign(userDoc(lander), { email: landEmail })) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + landPair, { fields: encodeFields({
+        id: landPair, users: [lander.uid, landOther.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+        lastMessage: 'Coffee on Sunday?', lastMessageAt: '2026-08-02T00:00:01.000Z', unread: { [lander.uid]: 0, [landOther.uid]: 0 }
+      }) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + landPair + '/messages/m1', { fields: encodeFields({
+        id: 'm1', from: landOther.uid, text: 'Coffee on Sunday?', createdAt: '2026-08-02T00:00:01.000Z'
+      }) });
+      const landing = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const landPage = landing.page;
+      const landSeen = { said: [], box: null, ended: false, stored: [] };
+      try {
+        await landPage.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + landPair), { waitUntil: 'domcontentloaded' });
+        await landPage.waitForSelector('#auth-form');
+        await landPage.fill('#input-email', landEmail);
+        await landPage.fill('#input-password', password);
+        await landPage.click('#submit-btn');
+        await landPage.waitForURL(h.pageUrl('matches'));
+        await landPage.waitForFunction(function () {
+          return /Coffee on Sunday\?/.test((document.getElementById('chat-log') || {}).textContent || '');
+        }, null, { timeout: 15000 });
+        // Every sentence the status line says, and the reply's write: let
+        // through to the server, its answer held until `release`.
+        await landPage.evaluate(function (pair) {
+          const status = document.getElementById('chat-status');
+          const said = [];
+          const observer = new MutationObserver(function () { said.push(status.textContent); });
+          observer.observe(status, { childList: true, characterData: true, subtree: true });
+          const proto = Object.getPrototypeOf(window.ZC.firebase.db.collection('matches').doc(pair));
+          const realSet = proto.set;
+          let release = null;
+          const gate = new Promise(function (resolve) { release = resolve; });
+          const probe = { said: said, stored: false, release: release };
+          proto.set = function () {
+            const out = realSet.apply(this, arguments);
+            if (this.path.indexOf('matches/' + pair + '/messages/') !== 0) return out;
+            return out.then(function (value) {
+              probe.stored = true;
+              return gate.then(function () { return value; });
+            });
+          };
+          probe.restore = function () {
+            proto.set = realSet;
+            observer.disconnect();
+          };
+          window.__zcLanding = probe;
+        }, landPair);
+        await landPage.fill('#chat-input', LANDING);
+        await landPage.press('#chat-input', 'Enter');
+        await landPage.waitForFunction(function () { return window.__zcLanding.stored; }, null, { timeout: 10000 });
+        await emulator(FIRESTORE, 'DELETE', DOCS + '/matches/' + landPair + '/messages/m1');
+        await emulator(FIRESTORE, 'DELETE', DOCS + '/matches/' + landPair);
+        landSeen.ended = await landPage.waitForSelector('#chat-ended', { timeout: 10000 })
+          .then(function () { return true; }, function () { return false; });
+        await landPage.evaluate(function () { window.__zcLanding.release(); });
+        await landPage.waitForFunction(function () {
+          const send = document.getElementById('chat-send');
+          return !!send && !send.hasAttribute('aria-busy');
+        }, null, { timeout: 10000 }).catch(function () { /* reported by the check */ });
+        Object.assign(landSeen, await landPage.evaluate(function () {
+          const probe = window.__zcLanding;
+          probe.restore();
+          return { said: probe.said.slice(), box: document.getElementById('chat-input').value };
+        }));
+        const answer = await emulator(FIRESTORE, 'GET', DOCS + '/matches/' + landPair + '/messages');
+        landSeen.stored = ((answer.body && answer.body.documents) || []).map(function (d) { return decodeFields(d.fields).text; });
+      } catch (err) {
+        landSeen.error = String(err && err.message || err).split('\n')[0];
+      } finally {
+        // Off this spec's server before it stops: see the end of the spec.
+        await landPage.goto('about:blank').catch(function () {});
+        await landing.context.close();
+      }
+      t.check('a reply that lands as the other person ends the conversation is not said to be sent: its words are back in the box and nothing of it is stored',
+        !landSeen.error && landSeen.ended && landSeen.said.indexOf('Message sent.') === -1 && landSeen.box === LANDING &&
+          landSeen.stored.length === 0 && landing.errors.length === 0,
+        (landSeen.error ? landSeen.error + '; ' : '') + (landing.errors.length ? landing.errors[0] + '; ' : '') +
+          'ended ' + landSeen.ended + '; said ' + JSON.stringify(landSeen.said) + '; box ' + JSON.stringify(landSeen.box) +
+          '; stored ' + JSON.stringify(landSeen.stored));
+
       /* ---- the finding ---- */
 
       // Run after everything that reads this account's document, because it

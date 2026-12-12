@@ -414,8 +414,8 @@ called a report still in the queue already removed. The Firestore adapter's `get
 cache rather than the server, because offline `get()` answers from the cache instead of
 failing. So do `deleteAccountData`'s reads, and the read of a conversation's messages that
 `unmatch` and `deleteAccountData` make before they delete its match (`deleteMatchMessages`):
-an empty answer from the cache had the match deleted over messages the rules then leave
-unreadable and undeletable for good.
+an empty answer from the cache had the match deleted over messages that nothing in the app
+looks for once their match has gone, but account deletion.
 
 `writeJson` returns false when the write did not land, and whether a caller must check it
 follows from whether the write can FAIL rather than from taste. A write that GROWS the
@@ -510,17 +510,21 @@ committed is added. Counting where `tx.set` is called reports twenty concurrent 
 forty, measured. `store-tests/specs/19-write-cost.store.js` pins a pass at 2, an ordinary
 like at 3, a mutual like at 4, a like on a pair already passed at 0, a swipe on a decided
 mutual pair that has lost its match at 1 (the match), a message at 2, ending that
-one-message conversation at 4 (the like deleted, the pass created, the message, the match)
-and a profile save at 2 — with the documents named, because three writes to the wrong
-places is also three writes.
+one-message conversation at 3 (the like turned into a pass, the message, the match) and
+three reads, and a profile save at 2 — with the documents named, because three writes to
+the wrong places is also three writes.
 
 The counter follows a reference along each of these routes — a snapshot's `ref`, `docs`,
 `forEach` or `docChanges()`, a listener's delivery however the listener was registered, a
 transaction's `get`, or what `add()` resolves to — and it once followed only the query `where`
 returned. Account deletion reaches each match as `matches.docs[i].ref`, so the
 per-match message scan and the match's own delete were billed and invisible: for an account
-with one match of two messages, a swipe each way and no filed reports, deletion is 7 writes
-and 6 reads. Nor does it bill what never reached Firestore — a write the SDK refuses before
+with one match of two messages, a swipe each way and no filed reports, deletion was 7 writes
+and 6 reads. It is 7 writes and 8 reads since round 31: the messages are found under the pair
+a like names, before any swipe goes, so that a conversation whose match has already gone is
+found too, and each match is ended as `unmatch` ends one, its own ref looked under before
+and after its delete, each look finding nothing and billing the one read an empty answer
+costs. Nor does it bill what never reached Firestore — a write the SDK refuses before
 sending it, or a read the client's own cache answers. It can count too much as well as too
 little: a `get()` of a query a live listener on the same page already holds is counted
 document by document, while the SDK can answer it from the listener's target, so such a count
@@ -656,15 +660,24 @@ asserted and the other remembered.
   pass is one write: `firestore.rules` lets a swipe's author turn it into a pass and change
   nothing else, so a page closed part-way can no longer leave no swipe under a live match,
   which put the person back in the ender's deck and likes list (the spec cuts an unmatch off
-  after its first write). The messages go before the match, because their delete rule checks
-  membership of the match. With a pass on record the pair is no longer
+  after its first write). The messages go before the match, so that a read the server does
+  not answer leaves the conversation whole for a retry, and again after it: deleting the match
+  is what refuses anything new under it, and a reply stored between the first look and that
+  delete was left under the deleted match, 14 replies in 42 sent 13 to 27 ms into an unmatch.
+  The second look takes it, which `firestore.rules` allows because a message's read and delete
+  rules prove membership from the match id, which names the pair, rather than from the match
+  document; a message's create still needs the match, so nothing arrives after that look. A
+  reply whose match goes after it is stored and before its sender reads the match back is
+  taken back by `sendMessage`, which then rejects, so the page gives the words back rather
+  than say "Message sent." With a pass on record the pair is no longer
   mutual, so none of these brings the conversation back: either person's stale deck tab, a
   pending-match note on another device, or the other person writing the match document
   directly (`store-tests/specs/08-conversation.store.js` runs each under the real rules).
   Only the ender can bring it back: by taking the pass back (`undoSwipe`) and liking again,
   or by writing the match document directly, which the create rule still allows them because
   the other person's like stands. The swipe goes first so that a failure after it leaves the
-  conversation whole for a retry. Ending a one-message conversation is four writes
+  conversation whole for a retry. Ending a one-message conversation is three writes and three
+  reads: the pass, the message and the match; the match, the message and the second look
   (`store-tests/specs/19-write-cost.store.js`). A conversation ended before `unmatch` did this
   still has both likes under it. A consequence: once the ender pauses, the other person can
   no longer read their face, so Settings names a report the other person filed about them

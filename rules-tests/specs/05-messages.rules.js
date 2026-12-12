@@ -2,9 +2,16 @@
 
    Messages are never editable, so neither side can rewrite what was said after
    the fact. Deletes ARE allowed to participants, because unmatch and account
-   deletion have to purge the conversation before removing the parent match —
-   a deleted match would otherwise strand its messages forever, unreadable but
-   undeletable. That trade-off is deliberate, and asserted here. */
+   deletion purge the conversation. That trade-off is deliberate, and asserted
+   here.
+
+   And a conversation stays its two people's after its match has gone. Reads and
+   deletes used to be proved through the match document alone, which either of
+   them may delete whatever is under it, so one delete left the messages where
+   nobody could read or delete them again. They are proved from the match id
+   now, which names the two people, while a new message still needs the match
+   itself: that is what lets a purge look once more after the match's delete
+   and know nothing can arrive after it. */
 'use strict';
 
 module.exports = {
@@ -128,5 +135,57 @@ module.exports = {
 
     t.check('a participant can delete a message (unmatch purges the thread first)',
       await ok(assertSucceeds(as(ME).doc('matches/' + mine + '/messages/seeded').delete())));
+
+    /* ---- after the match has gone ---- */
+
+    // Either person may delete the match document whatever is under it (the
+    // match's delete rule says why that stays), and every message rule proved
+    // membership through it. Measured against the emulator with the shipped
+    // store in round 31: the other person deleting the match from their own
+    // client left a message its author could neither read nor delete, and
+    // neither could they, nor anybody. Here a participant deletes it the same
+    // way, with a message from each side under it. The longer id is a pair in
+    // which `me` is only a fragment of the other uid's name: its two people are
+    // `aa` and `me_zz`, so `me` is not one of them.
+    const EX = 'ex';
+    const ended = h.pairId(ME, EX);
+    const thread = 'matches/' + ended + '/messages';
+    const longer = h.pairId('aa', ME + '_zz');
+    await seed(async function (admin) {
+      const db = admin.firestore();
+      await db.doc('matches/' + ended).set(h.matchDoc(ME, EX));
+      await db.doc(thread + '/mine').set(h.messageDoc(ME, 'my number, for later'));
+      await db.doc(thread + '/theirs').set(h.messageDoc(EX, 'call me after nine'));
+      await db.doc(thread + '/more').set(h.messageDoc(EX, 'or text'));
+      await db.doc('matches/' + longer + '/messages/seeded').set(h.messageDoc('aa', 'not yours either'));
+    });
+    const deleted = await ok(assertSucceeds(as(EX).doc('matches/' + ended).delete()));
+    const after = {
+      deleted: deleted,
+      meReads: await ok(assertSucceeds(as(ME).collection(thread).get())),
+      exReads: await ok(assertSucceeds(as(EX).collection(thread).get())),
+      outsiderRefused: await ok(assertFails(as(OUTSIDER).collection(thread).get())),
+      fragmentRefused: await ok(assertFails(as(ME).collection('matches/' + longer + '/messages').get())),
+      anonRefused: await ok(assertFails(anon().collection(thread).get()))
+    };
+    t.check('a participant may delete the match with messages under it, and both people its id names can still read them, and nobody else',
+      Object.keys(after).every(function (key) { return after[key]; }), JSON.stringify(after));
+
+    // And remove them, which is what lets unmatch and account deletion purge a
+    // conversation once its match has gone. Each removes one of the other's
+    // too: a conversation cannot have one side. Writing anything new is still
+    // refused to both of them, since a create needs the match itself, so a
+    // purge that looks under the id after the match's delete has looked for
+    // the last time.
+    const removal = {
+      meMine: await ok(assertSucceeds(as(ME).doc(thread + '/mine').delete())),
+      meTheirs: await ok(assertSucceeds(as(ME).doc(thread + '/theirs').delete())),
+      exMore: await ok(assertSucceeds(as(EX).doc(thread + '/more').delete())),
+      outsiderRefused: await ok(assertFails(as(OUTSIDER).doc(thread + '/gone').delete())),
+      meWritesRefused: await ok(assertFails(as(ME).collection(thread).add(h.messageDoc(ME, 'are you there?')))),
+      exWritesRefused: await ok(assertFails(as(EX).collection(thread).add(h.messageDoc(EX, 'one more thing'))))
+    };
+    t.check('and either of them can still delete what is under it, while neither can write anything new there',
+      Object.keys(removal).every(function (key) { return removal[key]; }), JSON.stringify(removal));
   }
 };
