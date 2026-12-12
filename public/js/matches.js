@@ -751,8 +751,9 @@
         // re-read's copy, Discover 3 where a reload showed Settings 3. It is
         // the window any read has, and the next draw the page makes by itself
         // reads again; sorting with that second read would take
-        // getLikesReceived handing back the account it read, for a window
-        // that lasts one round trip.
+        // getLikesReceived handing back the account it read, to close the gap
+        // between the two reads: two round trips, its query of the likers
+        // (data-store.js likeSenders) and then that read.
         if (reread && typeof ZC.auth.refresh === 'function') {
           await ZC.auth.refresh();
           if (asked !== likesAsked) return;
