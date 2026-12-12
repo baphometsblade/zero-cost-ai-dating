@@ -4293,9 +4293,12 @@
       // free tier, from a browser — so a failure later in the walk does leave
       // the account part-way removed. What holds is the property the ORDER is
       // chosen for: `users/{uid}` and `discovery/{uid}` go last, so the identity
-      // needed to retry always survives, and deleting an already-deleted
-      // document succeeds, so a second run finishes what the first started.
-      // `settings.js` tells the user exactly that, in those words.
+      // needed to retry always survives, and deleting either once it has gone
+      // succeeds, so a second run, which looks up the rest again, finishes what
+      // the first started. `settings.js` tells the user exactly that, in those
+      // words. The rest must be looked up: measured against the emulators, the
+      // rules refused the delete of a report, a match or a like aimed at the
+      // account once it had gone.
       //
       // Every read here is the server's, through fromServer. With no
       // connection a query does not fail: it answers from this page's cache,

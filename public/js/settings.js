@@ -1809,9 +1809,13 @@
         // several collections with no transaction around it — there cannot be
         // one, on the free tier, from a browser — so a failure part-way leaves
         // the account part-way removed. Saying otherwise would be comforting
-        // and wrong. Retrying is safe and is the way to finish: deleting a
-        // document that has already gone succeeds, so a second run picks up
-        // exactly where the first stopped.
+        // and wrong. Retrying is safe and is the way to finish: a second run
+        // looks up what is left and deletes it, so it picks up exactly where
+        // the first stopped. Deleting what had already gone would not do:
+        // measured against the emulators, the rules refused that for a
+        // report, a match and a like aimed at the account. Only the account's
+        // two documents are deleted by name, and deleting those once gone
+        // goes through.
         setFieldError(dom.deleteField, dom.deleteError,
           'Deletion did not finish, and it is not all-or-nothing — some of your data may already be gone. ' +
           'Your sign-in is untouched, so press “Delete my account” again to remove the rest.', dom.deleteInput);
