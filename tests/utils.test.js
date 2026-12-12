@@ -306,6 +306,65 @@ test('isolate turns each character that separates segments of a line into a spac
   });
 });
 
+// A name, pronouns or a place can be nothing a reader sees: two marks, two
+// zero-width spaces or two Hangul fillers were each drawn 0px wide where a
+// name goes (measured in utils.js). visibleText is what is left to see, which
+// the pages test before they draw one and the forms count a name's length
+// on; what is drawn keeps its marks.
+test('visibleText leaves what can be seen of what was written: no controls, separators, marks or other characters drawn as nothing, and no white space at its ends', function () {
+  // Nothing to see.
+  const NOTHING = {
+    'two controls': '\u2069\u202E',
+    'every control': EVERY_CONTROL,
+    'two characters that end a paragraph': '\u001C\u0085',
+    'every separator': '\n\r\u001C\u001D\u001E\u0085\u2029\t\u000B\u001F',
+    'two RIGHT-TO-LEFT MARKs': '\u200F\u200F',
+    'the three marks with spaces between': '\u200E \u200F \u061C',
+    'two zero-width spaces': '\u200B\u200B',
+    'the joiners': '\u200C\u200D\u2060',
+    'a zero-width no-break space': '\uFEFF',
+    'two Hangul fillers': '\u3164\u3164',
+    'a soft hyphen': '\u00AD',
+    'a variation selector': '\uFE0F',
+    'a tag character': '\u{E0041}',
+    'spaces and an ideographic space': '  \u3000 ',
+    'all of them together': '\u200F\u2069 \u001F\u200B\u3164\u202E'
+  };
+  Object.keys(NOTHING).forEach(function (label) {
+    assert.equal(util.visibleText(NOTHING[label]), '', label);
+  });
+  assert.equal(util.visibleText(''), '');
+  assert.equal(util.visibleText(null), '');
+  assert.equal(util.visibleText(undefined), '');
+
+  // What can be seen stays, without what draws nothing around or inside it.
+  assert.equal(util.visibleText('Eve'), 'Eve');
+  assert.equal(util.visibleText('\u200FEve\u200E'), 'Eve', 'the marks at its ends');
+  assert.equal(util.visibleText('E\u200Bve'), 'Eve', 'a zero-width space inside it');
+  assert.equal(util.visibleText('  Eve A.  '), 'Eve A.', 'spaces at its ends go, and the one inside stays');
+  assert.equal(util.visibleText('נועה\u000B ל.'), 'נועה  ל.', 'a separator inside a Hebrew name is a space, as the store keeps it');
+  assert.equal(util.visibleText('Eve\u2069\u202E'), 'Eve', 'controls at its end');
+  assert.equal(util.visibleText('\u{1F469}\u200D\u{1F4BB}'), '\u{1F469}\u{1F4BB}', 'an emoji sequence keeps the two it joins');
+  assert.equal(util.visibleText(0), '0');
+
+  // What is counted: two letters with marks or controls around them are two,
+  // and a name of two marks is none.
+  assert.equal(util.visibleText('\u200FA\u200FB\u200F').length, 2);
+  assert.equal(util.visibleText('\u2069\u202EA').length, 1);
+  assert.equal(util.visibleText('\u200F\u200F').length, 0);
+
+  // The characters next to those drawn as nothing are not taken: between
+  // letters, a hair space, a hyphen, a narrow no-break space and U+2028 stay.
+  ['\u200A', '\u2010', '\u202F', '\u2028'].forEach(function (ch) {
+    assert.equal(util.visibleText('E' + ch + 've'), 'E' + ch + 've',
+      'U+' + ch.charCodeAt(0).toString(16).toUpperCase() + ' stays');
+  });
+
+  // It is what is tested and counted, never what is drawn: the name a page
+  // draws keeps its marks.
+  assert.equal(util.withoutDirectionControls('\u200FEve'), '\u200FEve');
+});
+
 /* ------------------------------------------------------------------------
    2. clamp
    ------------------------------------------------------------------------ */

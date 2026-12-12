@@ -417,6 +417,129 @@ module.exports = {
           return (readsAsTyped(drawn) ? '' : 'NOT ') + shown(drawn) + (i ? ' from the left' : ' from the right');
         }).join(', '));
 
+    // Pronouns and a place that show nothing (ZC.util.visibleText) get no
+    // pill on the card and no "Based in" in "Why this card, in full". With
+    // everybody the deck could show given U+001F alone as both, which the
+    // store reads as a space, the top card drew two pills 26px wide holding
+    // the space, and the panel's line of facts read "4 km away · Based in  ·
+    // Active 3h ago", at 390x844 and at 1280x800; U+200F alone, which the
+    // store keeps, drew the same with the mark in them. Each is written
+    // straight into the demo store, past the app's own saves, as another
+    // account's client can store it, in a session of its own, and the top
+    // card's pills and the panel's lines are read.
+    const BLANK_FACTS = [['U+001F', '\u001F'], ['U+200F', '\u200F']];
+    const blankFacts = [];
+    let blankFactsError = null;
+    const factsDeck = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = factsDeck.page;
+      await h.signIn(p, ctx.base);
+      for (const blank of BLANK_FACTS) {
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
+            const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+            list.forEach(function (doc) {
+              const profile = users[doc.uid].profile;
+              profile.pronouns = want;
+              if (profile.location) profile.location.label = want;
+            });
+            localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+          });
+        }, blank[1]);
+        await p.reload({ waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+        const pills = await p.evaluate(function () {
+          const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+          return Array.prototype.map.call(card.querySelectorAll('.swipe-meta .pill'), function (pill) { return pill.textContent; });
+        });
+        await p.click('#btn-info');
+        await p.waitForSelector('#deck-details:not(.hidden) #details-body strong', { timeout: 5000 });
+        const facts = await p.evaluate(function () {
+          return Array.prototype.map.call(document.querySelectorAll('#details-body p'), function (node) { return node.textContent; })
+            .filter(function (text) { return / · |Based in /.test(text); });
+        });
+        await p.click('#btn-info');
+        blankFacts.push({ label: blank[0], pills: pills, facts: facts });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      blankFactsError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await factsDeck.context.close();
+    }
+    // Nothing to see: what is left without separators, marks and white space.
+    const showsNothing = function (text) { return !String(text).replace(/[\u0000-\u001F\u200E\u200F]/g, '').trim(); };
+    const leftOut = function (one) {
+      return one.pills.filter(showsNothing).length === 0 &&
+        one.facts.every(function (line) { return line.indexOf('Based in ') === -1; });
+    };
+    t.check('and pronouns and a place that show nothing, U+001F alone or U+200F alone, get no pill on the top card and no "Based in" in "Why this card, in full"',
+      !blankFactsError && blankFacts.length === BLANK_FACTS.length && blankFacts.every(leftOut) && factsDeck.errors.length === 0,
+      (blankFactsError ? blankFactsError + '; ' : '') + (factsDeck.errors.length ? factsDeck.errors[0] + '; ' : '') +
+        blankFacts.map(function (one) {
+          const shownLine = function (text) {
+            return JSON.stringify(String(text).replace(/[\u0000-\u001F\u200E\u200F\u2066-\u2069]/g, function (ch) {
+              return '<U+' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '>';
+            }));
+          };
+          const basedIn = one.facts.filter(function (line) { return line.indexOf('Based in ') !== -1; }).map(shownLine);
+          return (leftOut(one) ? '' : 'NOT ') + one.label + ': ' + one.pills.filter(showsNothing).length + ' empty pill(s)' +
+            (basedIn.length ? ', ' + basedIn.join(' ') : '');
+        }).join('; '));
+
+    // A name that shows nothing is named "Someone" on the card, as an empty
+    // one is (nameOf in js/dashboard.js). With everybody the deck could show
+    // given two U+200F, which the store keeps, the top card's name was drawn
+    // 0px wide, at 390x844 and at 1280x800, and its label read ", 29. 60%
+    // match", and two U+200B did the same. Each name is written straight
+    // into the demo store, past the app's own saves, as another account's
+    // client can store it, in a session of its own, and the top card's name
+    // and the start of its label are read.
+    const BLANK_CARD_NAMES = [['two U+200F', '\u200F\u200F'], ['two U+200B', '\u200B\u200B']];
+    const blankCards = [];
+    let blankCardError = null;
+    const blankDeck = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = blankDeck.page;
+      await h.signIn(p, ctx.base);
+      for (const blank of BLANK_CARD_NAMES) {
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
+            const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+            list.forEach(function (doc) { users[doc.uid].displayName = want; });
+            localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+          });
+        }, blank[1]);
+        await p.reload({ waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+        blankCards.push(Object.assign({ label: blank[0] }, await p.evaluate(function () {
+          const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+          return { name: card.querySelector('.swipe-name span').textContent, ariaLabel: card.getAttribute('aria-label') };
+        })));
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      blankCardError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await blankDeck.context.close();
+    }
+    const namedSomeone = function (one) { return one.name === 'Someone' && /^Someone, \d+\. /.test(one.ariaLabel || ''); };
+    t.check('a name that shows nothing, two marks or two zero-width spaces, is named "Someone" on the top card and in its label',
+      !blankCardError && blankCards.length === BLANK_CARD_NAMES.length && blankCards.every(namedSomeone) &&
+        blankDeck.errors.length === 0,
+      (blankCardError ? blankCardError + '; ' : '') + (blankDeck.errors.length ? blankDeck.errors[0] + '; ' : '') +
+        blankCards.map(function (one) {
+          const shownName = function (text) {
+            return JSON.stringify(String(text).replace(/[\u200B-\u200F]/g, function (ch) {
+              return '<U+' + ch.charCodeAt(0).toString(16).toUpperCase() + '>';
+            }));
+          };
+          return (namedSomeone(one) ? '' : 'NOT ') + one.label + ': ' + shownName(one.name) + ', label ' +
+            shownName(String(one.ariaLabel).split('.')[0]);
+        }).join('; '));
+
     /* ---- the like count drops as the card leaves, not when the write lands ---- */
 
     // `remainingOf` subtracts a `reserved` counter that `commit` bumps the moment

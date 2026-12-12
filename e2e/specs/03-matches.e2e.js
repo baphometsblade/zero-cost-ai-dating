@@ -891,6 +891,158 @@ module.exports = {
         'read from the left: ' + controlShown.join(', ') + '; still stored as ' +
         visible(JSON.stringify([controlRead.storedAfter].concat(controlRead.separatedStored))));
 
+    /* ---- a name that shows nothing ---- */
+
+    // The page names an empty name "Someone" (nameOf in js/matches.js), and
+    // a name the store reads as empty, as one of nothing but controls is.
+    // A name of nothing but the marks the store keeps, or of other characters
+    // drawn as nothing, was drawn as nothing: with Sam's name written into
+    // the demo store as two U+200F, his conversation's header read ", 32" and
+    // his row's name was blank, at 390x844 and at 1280x800, and somebody
+    // liked back under two U+200B had a blank name in the strip of new
+    // matches, and a header that read ", 33". The strip shows a name's first
+    // word, and a name of two U+200F, a space and "Kai" had the marks for
+    // its first word there, drawn as nothing. So, in a session of its own,
+    // Sam's name is written so, past the app's own saves, as another
+    // account's client can store it, and two people who liked this account
+    // are liked back and given the other two. Sam's row and header, and the
+    // first new match's name in the strip and its header, have to name each
+    // "Someone", the header read without the marks that set the name apart,
+    // and the second new match's name in the strip has to be "Kai".
+    const blankNames = {};
+    const blankSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = blankSession.page;
+      await h.signIn(p, ctx.base);
+      const ids = await p.evaluate(async function () {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const sam = (await store.getMatches(me)).filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        const liker = window.ZC.SEED_INBOUND_LIKES[0].from;
+        const made = (await store.recordSwipe(me, liker, 'like')).matchId;
+        const kai = window.ZC.SEED_INBOUND_LIKES[1].from;
+        const madeKai = (await store.recordSwipe(me, kai, 'like')).matchId;
+        const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+        users[sam.otherUid].displayName = '\u200F\u200F';
+        users[liker].displayName = '\u200B\u200B';
+        users[kai].displayName = '\u200F\u200F Kai';
+        localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+        return { sam: sam.matchId, made: made, kai: madeKai };
+      });
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#match-list .match-row[data-match-id="' + ids.sam + '"]', { timeout: 5000 });
+      await p.waitForSelector('.new-match[data-match-id="' + ids.made + '"]', { timeout: 5000 });
+      await p.waitForSelector('.new-match[data-match-id="' + ids.kai + '"]', { timeout: 5000 });
+      blankNames.row = await p.evaluate(function (id) {
+        return document.querySelector('#match-list .match-row[data-match-id="' + id + '"] .match-row-name').textContent;
+      }, ids.sam);
+      const stripName = function (id) {
+        return p.evaluate(function (want) {
+          return document.querySelector('.new-match[data-match-id="' + want + '"] span').textContent;
+        }, id);
+      };
+      blankNames.strip = await stripName(ids.made);
+      blankNames.kaiStrip = await stripName(ids.kai);
+      const header = async function (id) {
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(id), { waitUntil: 'domcontentloaded' });
+        return p.waitForFunction(function (want) {
+          const peer = document.getElementById('chat-peer-name');
+          return window.ZC.util.qs('m') === want && !!peer && peer.textContent.trim() ? peer.textContent.replace(/[\u2066-\u2069]/g, '') : null;
+        }, id, { timeout: 5000 }).then(function (handle) { return handle.jsonValue(); });
+      };
+      blankNames.samHeader = await header(ids.sam);
+      blankNames.madeHeader = await header(ids.made);
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      blankNames.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await blankSession.context.close();
+    }
+    // The marks and the zero-width spaces a failure shows, by their code points.
+    const blankShown = function (text) {
+      return JSON.stringify(String(text).replace(/[\u200B-\u200F]/g, function (ch) {
+        return '<U+' + ch.charCodeAt(0).toString(16).toUpperCase() + '>';
+      }));
+    };
+    t.check('a name that shows nothing, two marks or two zero-width spaces, is named "Someone" in a conversation\'s row and header and in the strip of new matches, and the strip shows the first word of a name that shows something',
+      !blankNames.error && blankNames.row === 'Someone' && blankNames.strip === 'Someone' &&
+        /^Someone, \d+$/.test(blankNames.samHeader || '') && /^Someone, \d+$/.test(blankNames.madeHeader || '') &&
+        blankNames.kaiStrip === 'Kai' && blankSession.errors.length === 0,
+      (blankNames.error ? blankNames.error + '; ' : '') + (blankSession.errors.length ? blankSession.errors[0] + '; ' : '') +
+        'two U+200F: row ' + blankShown(blankNames.row) + ', header ' + blankShown(blankNames.samHeader) +
+        '; two U+200B: strip ' + blankShown(blankNames.strip) + ', header ' + blankShown(blankNames.madeHeader) +
+        '; two U+200F and " Kai": strip ' + blankShown(blankNames.kaiStrip));
+
+    // And pronouns and a place that show nothing (ZC.util.visibleText) get
+    // no pill on a match's full card. Stored as U+001F alone, which the store
+    // reads as a space, each drew a pill 25px wide holding the space, at
+    // 390x844 and at 1280x800, and U+200F alone, which the store keeps, drew
+    // one holding the mark. In a session of its own, Devin is given both as
+    // U+001F alone and Sam both as U+200F alone, written straight into the
+    // demo store, past the app's own saves, as another account's client can
+    // store them, and the pills on each full card are read.
+    const blankPills = [];
+    let blankPillsError = null;
+    const pillsSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = pillsSession.page;
+      await h.signIn(p, ctx.base);
+      const ids = await p.evaluate(async function () {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const list = await store.getMatches(me);
+        const devin = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        const sam = list.filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+        [[devin.otherUid, '\u001F'], [sam.otherUid, '\u200F']].forEach(function (one) {
+          const profile = users[one[0]].profile;
+          profile.pronouns = one[1];
+          profile.location = Object.assign({ lat: 47.6062, lng: -122.3321 }, profile.location || {}, { label: one[1] });
+        });
+        localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+        return { devin: devin.matchId, sam: sam.matchId };
+      });
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      for (const one of [['U+001F', ids.devin], ['U+200F', ids.sam]]) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        await p.locator('#match-list .match-row[data-match-id="' + one[1] + '"]').click();
+        await p.waitForFunction(function (want) {
+          return !document.getElementById('chat').classList.contains('hidden') && window.ZC.util.qs('m') === want;
+        }, one[1], { timeout: 5000 });
+        await p.click('#chat-menu');
+        await h.clickModalAction(p, 'View profile');
+        await p.waitForSelector('.modal-backdrop .swipe-card');
+        blankPills.push({
+          label: one[0],
+          pills: await p.evaluate(function () {
+            return Array.prototype.map.call(document.querySelectorAll('.modal-backdrop .swipe-card .swipe-meta .pill'),
+              function (pill) { return pill.textContent; });
+          })
+        });
+        // As in the checks of the full card above, the Close is pressed once
+        // the half second has passed (h.waitOutRun).
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Close');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      blankPillsError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await pillsSession.context.close();
+    }
+    // Nothing to see: what is left without separators, marks and white space.
+    const emptyPills = function (one) {
+      return one.pills.filter(function (text) { return !String(text).replace(/[\u0000-\u001F\u200E\u200F]/g, '').trim(); }).length;
+    };
+    t.check('and a match\'s full card gives pronouns and a place that show nothing, U+001F alone or U+200F alone, no pill',
+      !blankPillsError && blankPills.length === 2 && blankPills.every(function (one) { return emptyPills(one) === 0; }) &&
+        pillsSession.errors.length === 0,
+      (blankPillsError ? blankPillsError + '; ' : '') + (pillsSession.errors.length ? pillsSession.errors[0] + '; ' : '') +
+        blankPills.map(function (one) {
+          return (emptyPills(one) ? 'NOT ' : '') + one.label + ': ' + emptyPills(one) + ' empty pill(s) of ' + one.pills.length;
+        }).join(', '));
+
     /* ---- Escape on a dialog belongs to the dialog ---- */
 
     // Below the two-pane width, Escape also backs out of an open conversation,

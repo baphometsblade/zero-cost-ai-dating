@@ -291,8 +291,14 @@
     clearFieldError(dom.nameField, dom.nameError, dom.nameInput);
     setStatus(dom.accountStatus, '');
 
+    // The least is counted on what of the name can be seen
+    // (ZC.util.visibleText), the most on what is typed, as the box's
+    // maxlength counts. Typed as U+2069 and U+202E, a name was answered
+    // "Saved." and "Display name updated.", and stored empty, as the store
+    // keeps a name without its direction controls; two U+200F were saved as
+    // typed, and drawn as nothing wherever the name is shown.
     const name = dom.nameInput.value.trim();
-    if (name.length < NAME_MIN || name.length > NAME_MAX) {
+    if (util.visibleText(name).length < NAME_MIN || name.length > NAME_MAX) {
       setFieldError(dom.nameField, dom.nameError,
         'Use between ' + NAME_MIN + ' and ' + NAME_MAX + ' characters.', dom.nameInput);
       dom.nameInput.focus();
@@ -971,9 +977,11 @@
     // right, at both sizes, where on the <strong> it read as written. The
     // store reads a name with a space for each, as it does for each character
     // that ends a paragraph (normalizeUser in data-store.js), so neither
-    // reaches this row.
+    // reaches this row. A name with no space to break at is broken at the
+    // list's edge (.wrap-anywhere in style.css): 40 "W" ran to x=719 at
+    // 390x844, and the page with it.
     const body = util.el('div', { class: 'stack stack-sm' }, [
-      util.el('strong', {}, [util.el('span', { text: name, attrs: { dir: 'auto' } })]),
+      util.el('strong', { class: 'wrap-anywhere' }, [util.el('span', { text: name, attrs: { dir: 'auto' } })]),
       util.el('p', { class: 'field-hint', text: meta })
     ]);
     if (report.details) {
@@ -1052,7 +1060,19 @@
       // a like with, which an account that ended the conversation no longer
       // has. The page gets no face either way and cannot tell which, so the
       // name says only what is true of both.
-      const name = (subject && subject.displayName) || 'an account you can no longer see';
+      //
+      // A face it does get is one it can see, whatever its name. A name that
+      // shows nothing (ZC.util.visibleText) is "Someone", as the matches page
+      // names it (nameOf in js/matches.js), and not that sentence: Devin's
+      // name written past the store as U+2069 and U+202E, which the store
+      // reads as empty, had his row read "an account you can no longer see",
+      // and the question "Retract your report about an account you can no
+      // longer see?", at 390x844 and at 1280x800, while his conversation's
+      // header named him "Someone". As two U+200F, or U+001C and U+0085, which
+      // the store reads as two spaces, the row was blank and the question read
+      // "Retract your report about ?".
+      const shown = subject && typeof subject.displayName === 'string' ? subject.displayName.trim() : '';
+      const name = !subject ? 'an account you can no longer see' : (util.visibleText(shown) ? shown : 'Someone');
       dom.reportsList.appendChild(reportRow(report, name));
     });
     if (focusedRow === -1) return;

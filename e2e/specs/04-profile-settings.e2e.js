@@ -275,6 +275,270 @@ module.exports = {
           ', its line of facts from x=' + Math.round(placed.facts)
         : (header.error || 'the name typed was not shown'));
 
+    // And a name too long for the header's column with no space to break at
+    // there. Typed into the editor at 390x844, 40 Hebrew letters ran from
+    // x=41 to 624 and 40 "W" from 41 to 973, past the header card's right
+    // edge, and the page scrolled sideways: 624 and 973px wide in a 390px
+    // window. Twenty "W", a space and nineteen more broke at the space, and
+    // the first twenty still ran to 507. At 1280x800 the card held all
+    // three, while 40 "W" ran from x=237 to 1169, past the name's column at
+    // 1151, where it now breaks. Each is typed in turn, and once the header
+    // shows it, the name's extent is measured with a DOM Range: it has to
+    // stay inside its column (.profile-name), which lies inside the header
+    // card, and the page no wider than its window. Measured against the card
+    // alone, this check passed at 1280x800 with the name left unbroken. The
+    // box gets back what it held, and the reads have an error slot of their
+    // own.
+    const LONG_NAMES = [
+      ['40 Hebrew letters', 'א'.repeat(40)],
+      ['40 W', 'W'.repeat(40)],
+      ['20 W, a space and 19 W', 'W'.repeat(20) + ' ' + 'W'.repeat(19)]
+    ];
+    const longRead = [];
+    let longError = null;
+    const longWas = await page.inputValue('#input-name');
+    try {
+      for (const one of LONG_NAMES) {
+        await page.fill('#input-name', one[1]);
+        await page.waitForFunction(function (want) {
+          return document.getElementById('hero-name').textContent === want;
+        }, one[1], { timeout: 5000 });
+        longRead.push(Object.assign({ label: one[0] }, await page.evaluate(function () {
+          const shown = document.getElementById('hero-name');
+          const range = document.createRange();
+          range.selectNodeContents(shown);
+          const name = range.getBoundingClientRect();
+          const column = shown.closest('.profile-name').getBoundingClientRect();
+          const card = document.querySelector('.profile-hero').getBoundingClientRect();
+          const scroller = document.scrollingElement;
+          return {
+            name: [Math.round(name.left), Math.round(name.right)],
+            column: [Math.round(column.left), Math.round(column.right)],
+            card: [Math.round(card.left), Math.round(card.right)],
+            page: scroller.scrollWidth,
+            window: scroller.clientWidth
+          };
+        })));
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      longError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-name', longWas);
+    }
+    const fits = function (one) {
+      return one.name[0] >= one.column[0] && one.name[1] <= one.column[1] &&
+        one.name[0] >= one.card[0] && one.name[1] <= one.card[1] && one.page <= one.window;
+    };
+    // A name that does not fit is named first: the runner shows 160
+    // characters.
+    t.check('and the header keeps a long name with no space to break at inside its column and its card, and the page from scrolling sideways',
+      !longError && longRead.length === LONG_NAMES.length && longRead.every(fits),
+      (longError ? longError + '; ' : '') + longRead.slice().sort(function (a, b) {
+        return (fits(a) ? 1 : 0) - (fits(b) ? 1 : 0);
+      }).map(function (one) {
+        return (fits(one) ? '' : 'NOT ') + one.label + ' at x=' + one.name[0] + '-' + one.name[1] +
+          ' in its column at ' + one.column[0] + '-' + one.column[1] + ' and a card at ' + one.card[0] + '-' + one.card[1] +
+          ', the page ' + one.page + 'px in ' + one.window;
+      }).join('; '));
+
+    // And the same name where others are shown it. In "Why this card, in
+    // full" on the deck, and in Settings' list of reports, a name is the
+    // first thing in a row that cannot get narrower than the name. Written
+    // past the store as 40 "W" for everybody but this account, at 390x844 the
+    // name ran from x=33 to 711 in the panel, which ends at 357, and from 41
+    // to 719 in the list, which ends at 349, and each page scrolled sideways,
+    // 711 and 719px wide in a 390px window. So, in a session of its own,
+    // Devin is reported through the store, everybody but this account is
+    // given that name the same way, as another account's client can store it,
+    // and the panel and the list are read: the name, measured with a DOM
+    // Range, has to stay inside the panel and the list, and each page no
+    // wider than its window.
+    const elsewhereRead = [];
+    let elsewhereError = null;
+    const elsewhereSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = elsewhereSession.page;
+      await h.signIn(p, ctx.base);
+      await p.evaluate(async function (long) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const devin = (await store.getMatches(me)).filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        await store.reportUser(me, devin.otherUid, 'other', '');
+        const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+        Object.keys(users).forEach(function (uid) { if (uid !== me) users[uid].displayName = long; });
+        localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+      }, 'W'.repeat(40));
+      // The name's extent and its column's, and the page's width.
+      const extent = function (nameSelector, columnSelector) {
+        return p.evaluate(function (want) {
+          const name = document.querySelector(want.name);
+          const range = document.createRange();
+          range.selectNodeContents(name);
+          const drawn = range.getBoundingClientRect();
+          const column = document.querySelector(want.column).getBoundingClientRect();
+          const scroller = document.scrollingElement;
+          return {
+            text: name.textContent,
+            name: [Math.round(drawn.left), Math.round(drawn.right)],
+            column: [Math.round(column.left), Math.round(column.right)],
+            page: scroller.scrollWidth,
+            window: scroller.clientWidth
+          };
+        }, { name: nameSelector, column: columnSelector });
+      };
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+      await p.click('#btn-info');
+      await p.waitForSelector('#deck-details:not(.hidden) #details-body strong', { timeout: 5000 });
+      elsewhereRead.push(Object.assign({ label: 'the deck\'s panel' }, await extent('#details-body strong', '#details-body')));
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#reports-list li strong', { state: 'attached', timeout: 5000 });
+      elsewhereRead.push(Object.assign({ label: 'Settings\' list' }, await extent('#reports-list li strong', '#reports-list')));
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      elsewhereError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await elsewhereSession.context.close();
+    }
+    const fitsElsewhere = function (one) {
+      return one.text === 'W'.repeat(40) && one.name[0] >= one.column[0] && one.name[1] <= one.column[1] && one.page <= one.window;
+    };
+    t.check('and a long name with no space to break at stays inside "Why this card, in full" on the deck and inside Settings\' list of reports, and neither page scrolls sideways',
+      !elsewhereError && elsewhereRead.length === 2 && elsewhereRead.every(fitsElsewhere) && elsewhereSession.errors.length === 0,
+      (elsewhereError ? elsewhereError + '; ' : '') + (elsewhereSession.errors.length ? elsewhereSession.errors[0] + '; ' : '') +
+        elsewhereRead.map(function (one) {
+          return (fitsElsewhere(one) ? '' : 'NOT ') + one.label + ' at x=' + one.name[0] + '-' + one.name[1] +
+            ' in ' + one.column[0] + '-' + one.column[1] + ', the page ' + one.page + 'px in ' + one.window;
+        }).join('; '));
+
+    // And the same name in the dialogs that quote it, in a title or a line
+    // of the body, which broke it nowhere. With Devin reported and 40 "W"
+    // given to everybody but this account, at 390x844 a conversation's menu,
+    // whose title is the name, drew it from x=44 to 798 in a dialog at
+    // 20-370 and pushed the close button out to 810-853, where the dialog's
+    // edge hid it; the report dialog's title and the question before a block
+    // did the same, and the retract question and the question before a
+    // block ran to 605 and 598 in a body that scrolled sideways, 596 and
+    // 589px wide in 356. At 1280x800 the titles ran to 1183 and 1193 in a
+    // dialog at 405-875. So, in a session of its own with the store written
+    // as above, four are opened in turn: the retract question from
+    // Settings' list, and from Devin's conversation its menu, the report
+    // dialog and the question before a block. In each, the name has to be
+    // quoted, the title and the lines of the body drawn inside the dialog,
+    // measured with a DOM Range, the close button inside it too, and
+    // neither the head nor the body wider than it shows.
+    const dialogRead = [];
+    let dialogError = null;
+    const dialogSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = dialogSession.page;
+      await h.signIn(p, ctx.base);
+      const devinMatch = await p.evaluate(async function (long) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const devin = (await store.getMatches(me)).filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        await store.reportUser(me, devin.otherUid, 'other', '');
+        const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+        Object.keys(users).forEach(function (uid) { if (uid !== me) users[uid].displayName = long; });
+        localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+        return devin.matchId;
+      }, 'W'.repeat(40));
+      // The open dialog as drawn: where its title and the lines of its body
+      // reach together, its close button, and how wide its head and body
+      // are against what they show.
+      const readDialog = async function (label) {
+        dialogRead.push(Object.assign({ label: label }, await p.evaluate(function (name) {
+          const dialog = document.querySelector('.modal-backdrop .modal');
+          const round = function (box) { return [Math.round(box.left), Math.round(box.right)]; };
+          const lines = [dialog.querySelector('.modal-title')]
+            .concat(Array.prototype.slice.call(dialog.querySelectorAll('.modal-body p')))
+            .filter(function (line) { return line.textContent.trim() !== ''; });
+          const drawn = lines.map(function (line) {
+            const range = document.createRange();
+            range.selectNodeContents(line);
+            return round(range.getBoundingClientRect());
+          });
+          const head = dialog.querySelector('.modal-head');
+          const body = dialog.querySelector('.modal-body');
+          const close = dialog.querySelector('.modal-close');
+          const scroller = document.scrollingElement;
+          return {
+            quoted: lines.some(function (line) { return line.textContent.indexOf(name) !== -1; }),
+            dialog: round(dialog.getBoundingClientRect()),
+            text: drawn.length
+              ? [Math.min.apply(null, drawn.map(function (x) { return x[0]; })), Math.max.apply(null, drawn.map(function (x) { return x[1]; }))]
+              : null,
+            close: close ? round(close.getBoundingClientRect()) : null,
+            head: [head.scrollWidth, head.clientWidth],
+            body: [body.scrollWidth, body.clientWidth],
+            page: scroller.scrollWidth,
+            window: scroller.clientWidth
+          };
+        }, 'W'.repeat(40))));
+      };
+      // Close the dialog that is up, and see it go.
+      const cancel = async function () {
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Cancel');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached', timeout: 5000 });
+      };
+      // Open the conversation's menu, and with `action`, the dialog that one
+      // of its buttons opens in its place, which holds `holds`.
+      const menu = async function (action, holds) {
+        await p.click('#chat-menu');
+        await p.waitForSelector('.modal-backdrop .modal-title', { timeout: 5000 });
+        if (!action) return;
+        const shown = await p.$('.modal-backdrop');
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, action);
+        await p.waitForFunction(function (was) { return !was.isConnected; }, shown, { timeout: 5000 });
+        await p.waitForSelector('.modal-backdrop ' + holds, { timeout: 5000 });
+      };
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#reports-list li button', { state: 'attached', timeout: 5000 });
+      await p.locator('#reports-list li button').first().click();
+      await p.waitForSelector('.modal-backdrop .modal-body p', { timeout: 5000 });
+      await readDialog('the retract question');
+      await cancel();
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#match-list .match-row[data-match-id="' + devinMatch + '"]', { timeout: 5000 });
+      await p.click('#match-list .match-row[data-match-id="' + devinMatch + '"]');
+      await p.waitForFunction(function () { return !document.getElementById('chat').classList.contains('hidden'); }, null, { timeout: 5000 });
+      await menu(null);
+      await readDialog('the conversation\'s menu');
+      await h.waitOutRun(p);
+      await h.clickModalAction(p, 'Close');
+      await p.waitForSelector('.modal-backdrop', { state: 'detached', timeout: 5000 });
+      await menu('Report', 'textarea');
+      await readDialog('the report dialog');
+      await cancel();
+      await menu('Block and unmatch', '.modal-body p');
+      await readDialog('the question before a block');
+      await cancel();
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      dialogError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await dialogSession.context.close();
+    }
+    const dialogFits = function (one) {
+      return one.quoted && !!one.text && one.text[0] >= one.dialog[0] && one.text[1] <= one.dialog[1] &&
+        !!one.close && one.close[0] >= one.dialog[0] && one.close[1] <= one.dialog[1] &&
+        one.head[0] <= one.head[1] && one.body[0] <= one.body[1] && one.page <= one.window;
+    };
+    // A dialog the name does not fit is named first: the runner shows 160
+    // characters.
+    t.check('and a long name with no space to break at stays inside the dialogs that quote it, the retract question in Settings and a conversation\'s menu, report dialog and question before a block, with each one\'s close button inside it and nothing in it scrolling sideways',
+      !dialogError && dialogRead.length === 4 && dialogRead.every(dialogFits) && dialogSession.errors.length === 0,
+      (dialogError ? dialogError + '; ' : '') + (dialogSession.errors.length ? dialogSession.errors[0] + '; ' : '') +
+        dialogRead.slice().sort(function (a, b) { return (dialogFits(a) ? 1 : 0) - (dialogFits(b) ? 1 : 0); }).map(function (one) {
+          return (dialogFits(one) ? '' : 'NOT ') + one.label + (one.quoted ? '' : ', without the name,') +
+            ' drawn at x=' + (one.text ? one.text.join('-') : 'nothing') + ' with its close button at ' + (one.close ? one.close.join('-') : 'nothing') +
+            ' in a dialog at ' + one.dialog.join('-') + ', its head ' + one.head[0] + 'px in ' + one.head[1] +
+            ' and body ' + one.body[0] + 'px in ' + one.body[1] + ', the page ' + one.page + 'px in ' + one.window;
+        }).join('; '));
+
     // And the pronouns, in the header's line of facts and in the preview's
     // pill, which holds nothing else. Written right to left first and then
     // in English, "היא / she" took the page's left-to-right in both and read
@@ -517,6 +781,102 @@ module.exports = {
           (one.emptyPills ? ', ' + one.emptyPills + ' empty pill' : '');
       }).join(', '));
 
+    // And a name, pronouns or a place typed as what shows nothing
+    // (ZC.util.visibleText): the marks, which the store keeps, or other
+    // characters drawn as nothing. Typed as two U+200F, the name was drawn
+    // as nothing in the header and in the preview, where an empty box draws
+    // "Your profile" and "Your name", at 390x844 and at 1280x800. Pronouns
+    // typed as U+200F alone left an empty quote between two dots in the
+    // header's line of facts, "31 years old ·  · Portland, OR", and a pill
+    // 26px wide in the preview holding the mark; a place typed so left the
+    // same at the end of the line, and a pill holding "📍" and an empty quote.
+    // The completeness meter counted the name and the pronouns as filled in:
+    // "90% complete" and "Next: add a photo link." with the name typed as
+    // two U+200F. Each is typed in turn, and read once the box's old value
+    // has left the header's line for it: the name has to be "Your profile"
+    // and "Your name", no part of the line between the dots, nor any pill in
+    // the preview, may hold nothing to see, and the meter's next step has to
+    // name the name or the pronouns typed so. The boxes get back what they
+    // held, and the reads have an error slot of their own.
+    const NOTHING_TO_SEE = [
+      ['name two U+200F', '#input-name', '\u200F\u200F', 'a display name'],
+      ['name two U+200B', '#input-name', '\u200B\u200B', 'a display name'],
+      ['pronouns U+200F', '#input-pronouns', '\u200F', 'your pronouns'],
+      ['place U+200F', '#input-location', '\u200F', null]
+    ];
+    const unseenRead = [];
+    let unseenError = null;
+    const unseenWas = {
+      name: await page.inputValue('#input-name'),
+      pronouns: await page.inputValue('#input-pronouns'),
+      location: await page.inputValue('#input-location')
+    };
+    try {
+      for (const one of NOTHING_TO_SEE) {
+        const was = await page.inputValue(one[1]);
+        await page.fill(one[1], one[2]);
+        // The name's own line no longer the old name, or the line of facts
+        // without the old pronouns or place in it.
+        const drawn = await page.waitForFunction(function (want) {
+          if (want.name) return document.getElementById('hero-name').textContent !== want.old;
+          return document.getElementById('hero-meta').textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want.old) === -1;
+        }, { name: one[1] === '#input-name', old: was.trim() }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        unseenRead.push(Object.assign({ label: one[0], name: one[1] === '#input-name', meter: one[3], drawn: drawn }, await page.evaluate(function () {
+          // Nothing to see: what is left without controls, marks, zero-width
+          // characters, white space and the pin.
+          const blank = function (text) {
+            return !text.replace(/[\u0000-\u001F\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '').replace('📍', '').trim();
+          };
+          const facts = document.getElementById('hero-meta').textContent;
+          return {
+            hero: document.getElementById('hero-name').textContent,
+            preview: document.getElementById('preview-name').textContent,
+            facts: facts.replace(/[\u0000-\u001F\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, ''),
+            emptyFacts: facts.split(' · ').filter(blank).length,
+            emptyPills: Array.prototype.filter.call(document.querySelectorAll('#preview-meta .pill'), function (pill) {
+              return blank(pill.textContent);
+            }).length,
+            hint: document.getElementById('completeness-hint').textContent
+          };
+        })));
+        await page.fill(one[1], was);
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      unseenError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-name', unseenWas.name);
+      await page.fill('#input-pronouns', unseenWas.pronouns);
+      await page.fill('#input-location', unseenWas.location);
+    }
+    // A name has to be the empty box's, nothing may be left empty, and the
+    // meter's next step has to name what was typed so.
+    const unseenMetered = function (one) {
+      return !one.meter || (/^Next: add /.test(one.hint) && one.hint.indexOf(one.meter) !== -1);
+    };
+    const unseenLeftOut = function (one) {
+      return one.drawn && (!one.name || (one.hero === 'Your profile' && one.preview === 'Your name')) &&
+        one.emptyFacts === 0 && one.emptyPills === 0 && unseenMetered(one);
+    };
+    // A mark or a zero-width space a failure shows, by its code point.
+    const unseenShown = function (text) {
+      return JSON.stringify(String(text).replace(/[\u200B-\u200F]/g, function (ch) {
+        return '<U+' + ch.charCodeAt(0).toString(16).toUpperCase() + '>';
+      }));
+    };
+    t.check('and the header, the preview and the completeness meter take a name, pronouns or a place typed as what shows nothing for none: "Your profile" and "Your name", no empty place between the dots, no pill, and the name or the pronouns still to add',
+      !unseenError && unseenRead.length === NOTHING_TO_SEE.length && unseenRead.every(unseenLeftOut),
+      // The ones not taken for none first: the runner shows 160 characters.
+      (unseenError ? unseenError + '; ' : '') + unseenRead.slice().sort(function (a, b) {
+        return (unseenLeftOut(a) ? 1 : 0) - (unseenLeftOut(b) ? 1 : 0);
+      }).map(function (one) {
+        if (!one.drawn) return one.label + ' not drawn';
+        return (unseenLeftOut(one) ? '' : 'NOT ') + one.label + ' ' +
+          (one.name ? unseenShown(one.hero) + ' / ' + unseenShown(one.preview) : JSON.stringify(one.facts)) +
+          (one.emptyPills ? ', ' + one.emptyPills + ' empty pill' : '') +
+          (unseenMetered(one) ? '' : ', meter ' + JSON.stringify(one.hint));
+      }).join(', '));
+
     // The name is typed in two more boxes, the sign-up form's and Settings',
     // and both kept the page's left-to-right while they held "נועה ל.", at
     // 390x844 and at 1280x800. Each box's computed direction is read, as the
@@ -558,6 +918,142 @@ module.exports = {
         nameBoxSession.errors.length === 0,
       (nameBoxError ? nameBoxError + '; ' : '') + (nameBoxSession.errors.length ? nameBoxSession.errors[0] + '; ' : '') +
         'with Hebrew, then English: ' + nameBoxes.map(function (read) { return read.box + ' ' + read.hebrew + ', ' + read.english; }).join('; '));
+
+    // The least a name may be is counted on what of it can be seen
+    // (ZC.util.visibleText), in each of the three forms that take one. Each
+    // counted what was typed: a name of U+2069 and U+202E, two characters,
+    // made an account in the sign-up form, and Settings and the profile
+    // editor saved it, "Saved." with "Display name updated." and "Saved just
+    // now.", and the store kept it empty, as it keeps a name without the
+    // controls that set a direction; two U+200F were saved as typed, and
+    // drawn as nothing wherever the name is shown; at 390x844 and at
+    // 1280x800. So, in a session of its own, each of the two is typed into
+    // the sign-up form, signed out, with an address and a password it takes,
+    // and then, signed in to the demo, into Settings and the profile editor,
+    // and saved. Each form has to put its own error under the name's box and
+    // go no further: no account made, the page still the form, and the name
+    // stored before the save still stored. The profile editor's saves are
+    // measured against the name stored once Settings' are done, so that a
+    // name Settings let through is not laid at the editor's door: measured
+    // against the name stored before Settings, with Settings alone counting
+    // what was typed, each of the editor's rows read "and stored it" though
+    // the editor had refused the name.
+    const SHOW_NOTHING = [['U+2069 U+202E', '\u2069\u202E'], ['two U+200F', '\u200F\u200F']];
+    const minRead = [];
+    // What the sign-up form says under the name's box once the box is left,
+    // for "Jo" and then for the name (see the check after this one).
+    const leftRead = [];
+    let minError = null;
+    const minSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = minSession.page;
+      // The error under the name's box once the form has answered, or ''
+      // when none came. A sign-up that went through leaves for the profile
+      // page while this asks, and the page it leaves for may not have the
+      // box yet.
+      const nameError = function () {
+        return p.waitForFunction(function () {
+          const under = document.getElementById('error-name');
+          return (under && under.textContent.trim()) || null;
+        }, null, { timeout: 3000 }).then(function (handle) { return handle.jsonValue(); }, function () { return ''; });
+      };
+      for (let i = 0; i < SHOW_NOTHING.length; i += 1) {
+        await p.goto(ctx.base + '/auth.html?mode=signup', { waitUntil: 'domcontentloaded' });
+        const form = await p.waitForSelector('#auth-form #input-name:not([disabled])', { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        if (!form) {
+          minRead.push({ form: 'sign-up', label: SHOW_NOTHING[i][0], error: '', went: 'no sign-up form, at ' + new URL(p.url()).pathname });
+          leftRead.push({ label: SHOW_NOTHING[i][0], control: '', said: '' });
+          continue;
+        }
+        const email = 'nobody' + i + '@example.com';
+        // Filling the address's box moves the focus there, which leaves the
+        // name's.
+        const leftWith = async function (name) {
+          await p.fill('#input-name', name);
+          await p.fill('#input-email', email);
+          return ((await p.textContent('#error-name')) || '').trim();
+        };
+        const control = await leftWith('Jo');
+        leftRead.push({ label: SHOW_NOTHING[i][0], control: control, said: await leftWith(SHOW_NOTHING[i][1]) });
+        await p.fill('#input-password', 'long enough to pass');
+        await p.click('#submit-btn');
+        const error = await nameError();
+        const went = await p.evaluate(function (address) {
+          const made = Object.keys(JSON.parse(localStorage.getItem('zc.demo.credentials') || '{}')).indexOf(address) !== -1;
+          return made ? 'an account was made' : (/\/auth(\.html)?$/.test(location.pathname) ? '' : 'left for ' + location.pathname);
+        }, email);
+        minRead.push({ form: 'sign-up', label: SHOW_NOTHING[i][0], error: error, went: went });
+        // A sign-up that went through leaves the page signed in, and the
+        // sign-up page then sends it on before the next name can be typed:
+        // the demo's session is dropped, so that each name meets the form.
+        if (went) await p.evaluate(function () { localStorage.removeItem('zc.demo.session'); });
+      }
+      await h.signIn(p, ctx.base);
+      const storedName = function () {
+        return p.evaluate(function () {
+          return JSON.parse(localStorage.getItem(window.ZC.store.KEYS.users))[window.ZC.auth.current.uid].displayName;
+        });
+      };
+      const before = await storedName();
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(function () { return document.getElementById('input-name').value !== ''; }, null, { timeout: 5000 });
+      for (const name of SHOW_NOTHING) {
+        await p.fill('#input-name', name[1]);
+        await p.click('#save-account');
+        const error = await nameError();
+        const said = (await p.textContent('#account-status')).trim();
+        const stored = await storedName();
+        minRead.push({ form: 'Settings', label: name[0], error: error, went: (said ? 'said ' + JSON.stringify(said) : '') + (stored === before ? '' : ' and stored it') });
+      }
+      const beforeProfile = await storedName();
+      await p.goto(ctx.base + '/profile.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#profile-main:not(.hidden)', { timeout: 5000 });
+      for (const name of SHOW_NOTHING) {
+        await p.fill('#input-name', name[1]);
+        await p.click('#save-btn');
+        const error = await nameError();
+        await p.waitForFunction(function () {
+          return !document.getElementById('save-btn').hasAttribute('aria-busy');
+        }, null, { timeout: 5000 });
+        const said = (await p.textContent('#save-status')).trim();
+        const stored = await storedName();
+        minRead.push({ form: 'profile', label: name[0], error: error, went: (/^Saved/.test(said) ? 'said ' + JSON.stringify(said) : '') + (stored === beforeProfile ? '' : ' and stored it') });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      minError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await minSession.context.close();
+    }
+    const refused = function (one) { return !!one.error && !one.went; };
+    t.check('and a name that shows nothing, U+2069 and U+202E or two U+200F, is refused under its box by the sign-up form, Settings and the profile editor, which make no account and save nothing',
+      !minError && minRead.length === 3 * SHOW_NOTHING.length && minRead.every(refused) && minSession.errors.length === 0,
+      (minError ? minError + '; ' : '') + (minSession.errors.length ? minSession.errors[0] + '; ' : '') +
+        minRead.slice().sort(function (a, b) { return (refused(a) ? 1 : 0) - (refused(b) ? 1 : 0); }).map(function (one) {
+          return (refused(one) ? '' : 'NOT ') + one.form + ' ' + one.label + ': ' + (one.error ? JSON.stringify(one.error) : 'no error') +
+            (one.went ? ', ' + one.went.trim() : '');
+        }).join('; '));
+
+    // And the sign-up form says so as soon as the name's box is left, before
+    // anything is submitted (the box's blur listener in js/auth.js). On
+    // 33d0c6d that listener counted what was typed and said nothing under
+    // the box for either name, at 390x844 and at 1280x800; 7c85c01 made it
+    // count what shows with no check of its own, and with it counting what
+    // was typed again, node --test and this spec at 390x844 still passed,
+    // since the check above reads the error the submit puts there. So, in
+    // the sign-up form above, before each name is submitted, "Jo" is typed
+    // and the box left for the address's, which has to put nothing under
+    // it, and then the name, which has to put "Use at least 2 characters."
+    // there.
+    const flagged = function (one) { return one.control === '' && one.said === 'Use at least 2 characters.'; };
+    t.check('and the sign-up form says "Use at least 2 characters." under the name\'s box as soon as the box is left with a name that shows nothing, and nothing with "Jo"',
+      leftRead.length === SHOW_NOTHING.length && leftRead.every(flagged) && minSession.errors.length === 0,
+      (minError && leftRead.length < SHOW_NOTHING.length ? minError + '; ' : '') + (minSession.errors.length ? minSession.errors[0] + '; ' : '') +
+        leftRead.map(function (one) {
+          return (flagged(one) ? '' : 'NOT ') + one.label + ': ' + (one.said ? JSON.stringify(one.said) : 'nothing') +
+            ', "Jo": ' + (one.control ? JSON.stringify(one.control) : 'nothing');
+        }).join('; '));
 
     await page.fill('#input-bio', loaded.bio + MARKER);
     await page.click('#save-btn');

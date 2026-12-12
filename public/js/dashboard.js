@@ -145,10 +145,16 @@
    * rest of the update did not and that a decision on record stands, in the
    * one that says a second match is waiting, and in the match burst's "You
    * and … both said yes", at 390x844 and at 1280x800.
+   *
+   * A name of nothing but the marks the store keeps, or of other characters
+   * drawn as nothing, is "Someone", as an empty one is (ZC.util.visibleText):
+   * written past the store as two U+200F, the card's name was drawn 0px
+   * wide, at 390x844 and at 1280x800, and its label read ", 29. 60% match",
+   * and so did two U+200B or two U+3164.
    */
   function nameOf(doc) {
     const name = doc && typeof doc.displayName === 'string' ? doc.displayName.trim() : '';
-    return name || 'Someone';
+    return ZC.util.visibleText(name) ? name : 'Someone';
   }
 
   /** Age to display, or null when there is none or they hid it. */
@@ -289,15 +295,21 @@
     // right to left first, "היא / she", read "she / היא", at 390x844 and at
     // 1280x800. Pronouns in one script, "היא/שלה", read as written either
     // way: it takes both directions in them to show it.
+    //
+    // Each gets a pill only when it shows something (ZC.util.visibleText).
+    // Pronouns and a place stored as U+001F alone, which the store reads as a
+    // space, each drew a pill 26px wide holding the space, at 390x844 and at
+    // 1280x800, as U+200F alone, which the store keeps, drew one holding the
+    // mark.
     const meta = el('div', { class: 'swipe-meta' });
     const where = distanceText(result);
     if (where) meta.appendChild(el('span', { class: 'pill', text: '📍 ' + where }));
-    if (p.location && p.location.label) {
+    if (p.location && ZC.util.visibleText(p.location.label)) {
       meta.appendChild(el('span', { class: 'pill', text: String(p.location.label), attrs: { dir: 'auto' } }));
     }
     const active = activeText(doc);
     if (active) meta.appendChild(el('span', { class: 'pill', text: '⚡ ' + active }));
-    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
+    if (ZC.util.visibleText(p.pronouns)) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
     if (meta.childNodes.length) info.appendChild(meta);
 
     if (typeof p.bio === 'string' && p.bio.trim()) {
@@ -1569,14 +1581,16 @@
     // left-to-right, "נועה ל." had its period drawn first here, and a Hebrew
     // bio read from its last clause to its first, at 1280x800, 390x844 and
     // 375x667. A card under 460px tall, 364px at 375x667, drops its bio, so
-    // there this panel is the only place the deck shows it.
+    // there this panel is the only place the deck shows it. A name with no
+    // space to break at is broken at the panel's edge (.wrap-anywhere in
+    // style.css): 40 "W" ran to x=711 at 390x844, and the page with it.
     const ring = el('span', { class: 'match-score-ring' }, [
       el('span', { class: 'match-score-value', text: String(score) })
     ]);
     ring.style.setProperty('--pct', String(ZC.util.clamp(score, 0, 100)));
     detailsBodyEl.appendChild(el('div', { class: 'spread' }, [
       el('div', {}, [
-        el('strong', { text: nameOf(doc), attrs: { dir: 'auto' } }),
+        el('strong', { class: 'wrap-anywhere', text: nameOf(doc), attrs: { dir: 'auto' } }),
         el('p', { class: 'text-muted', text: band.label })
       ]),
       el('span', { class: 'match-score' }, [ring, el('span', { text: 'match' })])
@@ -1637,11 +1651,15 @@
     // is what they wrote, quoted in a sentence of ours, so it is set apart
     // (ZC.util.isolate) and drawn in its own direction. With nothing around
     // it, "תל אביב, Israel" took the sentence's left-to-right and read
-    // "Israel , תל אביב" from the right, where its reader starts.
+    // "Israel , תל אביב" from the right, where its reader starts. It is
+    // quoted only when it shows something (ZC.util.visibleText): stored as
+    // U+001F alone, which the store reads as a space, the line read "4 km
+    // away · Based in  · Active 3h ago", at 390x844 and at 1280x800, and so
+    // did U+200F alone, which the store keeps.
     const facts = [];
     const where = distanceText(result);
     if (where) facts.push(where);
-    if (p.location && p.location.label) facts.push('Based in ' + ZC.util.isolate(p.location.label));
+    if (p.location && ZC.util.visibleText(p.location.label)) facts.push('Based in ' + ZC.util.isolate(p.location.label));
     const seen = activeText(doc);
     if (seen) facts.push(seen);
     if (facts.length) detailsBodyEl.appendChild(el('p', { class: 'text-muted', text: facts.join(' · ') }));

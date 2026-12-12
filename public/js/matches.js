@@ -149,15 +149,26 @@
     return (doc && doc.profile && typeof doc.profile === 'object') ? doc.profile : {};
   }
 
-  /** Display name, never empty. */
+  /**
+   * Display name, never one that shows nothing. A name of nothing but the
+   * marks the store keeps, or of other characters drawn as nothing, is
+   * "Someone", as an empty one is (ZC.util.visibleText): written past the
+   * store as two U+200F, the conversation's header read ", 33", at 390x844
+   * and at 1280x800, and so did two U+200B or two U+3164.
+   */
   function nameOf(doc) {
     const name = doc && typeof doc.displayName === 'string' ? doc.displayName.trim() : '';
-    return name || 'Someone';
+    return ZC.util.visibleText(name) ? name : 'Someone';
   }
 
-  /** First word of a name, trimmed to fit the new-matches strip. */
+  /**
+   * First word of a name, trimmed to fit the new-matches strip: the first
+   * that shows something (ZC.util.visibleText). For a name of two U+200F, a
+   * space and "Kai", the strip showed the two marks, which draw nothing, at
+   * 390x844 and at 1280x800.
+   */
   function shortNameOf(doc) {
-    const first = nameOf(doc).split(/\s+/)[0] || 'Someone';
+    const first = nameOf(doc).split(/\s+/).filter(function (word) { return ZC.util.visibleText(word); })[0] || 'Someone';
     return first.length > NEW_MATCH_NAME_MAX ? first.slice(0, NEW_MATCH_NAME_MAX - 1) + '…' : first;
   }
 
@@ -1888,12 +1899,15 @@
     // they wrote, so each is drawn in its own direction too, as on the deck's
     // card (see buildCard in dashboard.js): with the page's left-to-right,
     // "תל אביב, Israel" read "Israel , תל אביב" from the right, and "היא /
-    // she" read "she / היא", at 390x844 and at 1280x800.
+    // she" read "she / היא", at 390x844 and at 1280x800. Each gets a pill only
+    // when it shows something (ZC.util.visibleText): stored as U+001F alone,
+    // which the store reads as a space, each drew a pill 25px wide holding the
+    // space, at both sizes, and so did U+200F alone, which the store keeps.
     const meta = el('div', { class: 'swipe-meta' });
-    if (p.location && p.location.label) {
+    if (p.location && ZC.util.visibleText(p.location.label)) {
       meta.appendChild(el('span', { class: 'pill', text: String(p.location.label), attrs: { dir: 'auto' } }));
     }
-    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
+    if (ZC.util.visibleText(p.pronouns)) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
     const active = activeText(other);
     if (active) meta.appendChild(el('span', { class: 'pill', text: '⚡ ' + active }));
     if (meta.childNodes.length) info.appendChild(meta);

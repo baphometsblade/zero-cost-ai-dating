@@ -333,6 +333,45 @@ test('signUp validates the email, the password length and the display name', asy
   assert.equal(auth.current.email, 'alice@example.com');
 });
 
+// The least a display name may be is counted on what of it can be seen
+// (ZC.util.visibleText). Counted as typed, a name of U+2069 and U+202E, two
+// characters, made an account in the sign-up form, and the store kept it
+// empty, as it keeps a name without the controls that set a direction; two
+// U+200F, or U+001C and U+0085, made one with a name drawn as nothing. The
+// most is counted as typed, as the box's maxlength counts.
+test('signUp counts the least a display name may be on what of it can be seen', async function () {
+  const auth = await resetWorld();
+  const SHOWS_NOTHING = {
+    'two controls': '\u2069\u202E',
+    'two RIGHT-TO-LEFT MARKs': '\u200F\u200F',
+    'two characters that end a paragraph': '\u001C\u0085',
+    'two zero-width spaces': '\u200B\u200B',
+    'a mark beside a control': '\u200F\u2069'
+  };
+  for (const label of Object.keys(SHOWS_NOTHING)) {
+    assert.equal(SHOWS_NOTHING[label].length, 2, label + ' is two characters as typed');
+    assert.equal((await auth.signUp('nobody@example.com', 'longenough', SHOWS_NOTHING[label])).error,
+      'Please use a display name between 2 and 40 characters.', label);
+  }
+  assert.equal((await auth.signUp('nobody@example.com', 'longenough', 'A\u200F\u200F')).error,
+    'Please use a display name between 2 and 40 characters.', 'one letter with two marks is one');
+  assert.deepEqual(Object.keys(raw(CREDENTIALS_KEY) || {}), [], 'and none of them made an account');
+
+  // Two letters with a mark or a control between them are two, and the name
+  // is kept as the store keeps it: the mark stays, the control goes.
+  const marked = await auth.signUp('al@example.com', 'longenough', 'A\u200Fl');
+  assert.equal(marked.ok, true);
+  assert.equal(marked.user.displayName, 'A\u200Fl');
+  const controlled = await auth.signUp('bo@example.com', 'longenough', 'B\u2069o');
+  assert.equal(controlled.ok, true);
+  assert.equal(controlled.user.displayName, 'Bo');
+
+  // The most is still counted as typed: forty letters with a mark among them
+  // are forty-one, one more than the box takes.
+  assert.equal((await auth.signUp('long@example.com', 'longenough', 'x'.repeat(20) + '\u200F' + 'x'.repeat(20))).error,
+    'Please use a display name between 2 and 40 characters.');
+});
+
 test('signUp rejects a duplicate email case-insensitively and keeps the first account', async function () {
   const auth = await resetWorld();
   const first = await auth.signUp('alice@example.com', 'correct horse', 'Alice');
@@ -1423,6 +1462,23 @@ test('a provider name comes without direction controls, and one of nothing but t
   }
   assert.equal((await store.getUser('google-blank')).displayName, '', 'stored with no name, for onboarding to ask for one');
   assert.deepEqual(sent, [], 'and no page load saved the name again');
+});
+
+// providerName keeps a name as the store keeps it, with a space for each
+// character that ends a paragraph or separates segments of a line, and not
+// only without the controls. Nothing draws the identity's own name, and
+// normalizeUser maps them again on every save, so a providerName that took
+// out only the controls passed every other unit test.
+test('a provider name keeps a character that ends a paragraph or separates segments of a line only as a space, as the store keeps it', async function () {
+  await resetWorld();
+  const paragraph = await bootFirebase({ uid: 'google-ps', email: 'ps@example.com', displayName: 'Eve\u2029\u200F' });
+  assert.equal(paragraph.current.displayName, 'Eve \u200F', 'a paragraph separator becomes a space, the mark after it stays');
+  assert.equal((await store.getUser('google-ps')).displayName, 'Eve \u200F');
+  const segments = await bootFirebase({ uid: 'google-ss', email: 'ss@example.com', displayName: 'נועה\u000B ל.' });
+  assert.equal(segments.current.displayName, 'נועה  ל.', 'U+000B becomes a space beside the one written');
+  assert.equal((await store.getUser('google-ss')).displayName, 'נועה  ל.');
+  const tabbed = await bootFirebase({ uid: 'google-ts', email: 'ts@example.com', displayName: 'Eve\t\u001FSmith' });
+  assert.equal(tabbed.current.displayName, 'Eve  Smith', 'a tab and U+001F are a space each');
 });
 
 // loadOrCreateDoc corrects a stored email that differs from the account's on

@@ -389,6 +389,47 @@ test('a name, pronouns and a place keep a character that ends a paragraph only a
   assert.equal(raw(KEYS.users).bob.displayName, 'Bob\u001C\u200F', 'reading it wrote nothing back');
 });
 
+// A character that separates segments of a line, a tab, U+000B or U+001F,
+// split a name written right to left in two inside the isolate around it:
+// "נועה" then U+000B and " ל." read "ל . נועה" in the profile's header and in
+// Settings' list of reports (see withoutDirectionControls in utils.js). In a
+// name, pronouns and a place, normalizeUser turns each into a space, on a
+// save and on a read, as it does each character that ends a paragraph. A
+// bio keeps them, as written.
+test('a name, pronouns and a place keep a character that separates segments of a line only as a space, saved or read, and a bio keeps them', async function () {
+  await resetWorld();
+  const created = await store.createUser('alice', { email: 'alice@example.com', displayName: 'נועה\u000B ל.' });
+  assert.equal(created.displayName, 'נועה  ל.');
+  assert.equal(raw(KEYS.users).alice.displayName, 'נועה  ל.', 'and it is stored so');
+
+  const bio = 'Hi\tthere\u000Bfriend\u001F';
+  const saved = await store.updateUser('alice', {
+    displayName: 'Eve\t\u200F',
+    profile: { pronouns: 'she\u001Fher', bio: bio, location: { label: 'תל אביב\t, Israel', lat: 32.08, lng: 34.78 } }
+  });
+  assert.deepEqual([saved.displayName, saved.profile.pronouns, saved.profile.location.label, saved.profile.bio],
+    ['Eve \u200F', 'she her', 'תל אביב , Israel', bio]);
+  const stored = raw(KEYS.users).alice;
+  assert.deepEqual([stored.displayName, stored.profile.pronouns, stored.profile.location.label, stored.profile.bio],
+    ['Eve \u200F', 'she her', 'תל אביב , Israel', bio], 'and they are stored so');
+
+  // Written with them by another client, they are read with a space in their
+  // place, and the document stays as it was written.
+  const users = raw(KEYS.users);
+  users.bob = {
+    uid: 'bob', email: 'bob@example.com', displayName: 'Bob\u000B\u200F',
+    profile: { pronouns: 'he\thim', location: { label: '\u001F', lat: 60.39, lng: 5.32 } }
+  };
+  writeRaw(KEYS.users, users);
+  const own = await store.getUser('bob');
+  assert.deepEqual([own.displayName, own.profile.pronouns, own.profile.location.label], ['Bob \u200F', 'he him', ' '], 'its own read');
+  const face = (await store.getPublicProfiles(['bob'])).bob;
+  assert.deepEqual([face.displayName, face.profile.pronouns, face.profile.location.label], ['Bob \u200F', 'he him', ' '],
+    'the face another account is shown');
+  assert.deepEqual([raw(KEYS.users).bob.displayName, raw(KEYS.users).bob.profile.location.label], ['Bob\u000B\u200F', '\u001F'],
+    'reading it wrote nothing back');
+});
+
 // updateUser writes a document that is not there yet: Settings and Plans only
 // need a signed-in account, so they save through it while auth.js is holding
 // an in-memory stand-in for a document whose create failed. It used to start

@@ -129,11 +129,16 @@
   ];
 
   // The completeness meter. Weights add up to 100; every entry doubles as the
-  // "next thing to do" hint, so the copy has to read as an instruction.
+  // "next thing to do" hint, so the copy has to read as an instruction. A
+  // name and pronouns are counted on what of them can be seen
+  // (ZC.util.visibleText), as the header and the preview draw them and as a
+  // save counts a name. Counted as typed, two U+200F made a name, "90%
+  // complete" and "Next: add a photo link.", and U+200F alone pronouns,
+  // while the header drew nothing for either.
   const COMPLETENESS = [
-    { weight: 10, label: 'a display name', test: function (s) { return s.displayName.trim().length >= NAME_MIN; } },
+    { weight: 10, label: 'a display name', test: function (s) { return util.visibleText(s.displayName).length >= NAME_MIN; } },
     { weight: 15, label: 'your birthdate', test: function (s) { return isAdult(s.birthdate); } },
-    { weight: 5, label: 'your pronouns', test: function (s) { return s.pronouns.trim().length > 0; } },
+    { weight: 5, label: 'your pronouns', test: function (s) { return util.visibleText(s.pronouns).length > 0; } },
     { weight: 20, label: 'a bio of at least ' + BIO_GOOD + ' characters', test: function (s) { return s.bio.trim().length >= BIO_GOOD; } },
     { weight: 15, label: 'at least ' + MIN_INTERESTS + ' interests', test: function (s) { return s.interests.length >= MIN_INTERESTS; } },
     { weight: 10, label: 'a move on the personality sliders', test: function (s) { return AXES.some(function (axis) { return s.personality[axis.key] !== 50; }); } },
@@ -1108,7 +1113,12 @@
     // as typed, until a reload drew the name the store kept; the U+000B and
     // the U+001F after a reload too, while the store kept them. Without the
     // controls, and with a space for each separator, each reads as written.
-    refs.heroName.textContent = util.withoutDirectionControls(state.displayName).trim() || 'Your profile';
+    // A name that shows nothing (ZC.util.visibleText) is no name here either:
+    // typed as two U+200F, which the store keeps, the header drew nothing
+    // where its name goes, at 390x844 and at 1280x800, where an empty box
+    // draws "Your profile".
+    const heroName = util.withoutDirectionControls(state.displayName).trim();
+    refs.heroName.textContent = util.visibleText(heroName) ? heroName : 'Your profile';
 
     // The pronouns and the place are set apart in this line of ours
     // (ZC.util.isolate). With nothing around it, "תל אביב, Israel" read
@@ -1125,14 +1135,17 @@
     // dots, "31 years old ·  · Portland, OR", and U+001F alone a quote
     // holding a space, typed and after Save, until a reload drew what the
     // store kept, at 390x844 and at 1280x800. A place typed so left the same
-    // at the end of the line.
+    // at the end of the line. Nor do they go in when what is left shows
+    // nothing (ZC.util.visibleText): pronouns typed as U+200F alone, which the
+    // store keeps, left an empty quote between the dots, and a place so at the
+    // end of the line, at both sizes.
     const bits = [];
     const age = util.ageFromBirthdate(state.birthdate);
     if (age !== null) bits.push(age + ' years old');
     const pronouns = util.withoutDirectionControls(state.pronouns).trim();
-    if (pronouns) bits.push(util.isolate(pronouns));
+    if (util.visibleText(pronouns)) bits.push(util.isolate(pronouns));
     const place = util.withoutDirectionControls(state.locationLabel).trim();
-    if (state.coords && place) bits.push(util.isolate(place));
+    if (state.coords && util.visibleText(place)) bits.push(util.isolate(place));
     refs.heroMeta.textContent = bits.length ? bits.join(' · ') : 'Nothing filled in yet';
     renderPlanBadge();
   }
@@ -1175,8 +1188,10 @@
     // typed, "נועה" then U+2066 and " ל." read "נועה . ל" from the right,
     // and "Maya" then U+2067 and " O." read "Maya . O" from the left, at
     // 390x844 and at 1280x800, while the name the store kept read as written
-    // after a reload.
-    refs.previewName.textContent = util.withoutDirectionControls(state.displayName).trim() || 'Your name';
+    // after a reload. A name that shows nothing is "Your name", as an empty
+    // box's is, as in the header.
+    const previewName = util.withoutDirectionControls(state.displayName).trim();
+    refs.previewName.textContent = util.visibleText(previewName) ? previewName : 'Your name';
 
     const age = util.ageFromBirthdate(state.birthdate);
     refs.previewAge.textContent = state.showAge && age !== null ? String(age) : '';
@@ -1194,16 +1209,19 @@
     // are stored empty, and get no pill. Nor does a place that is nothing but
     // controls: typed as U+2069 alone, it drew "📍" and an empty quote, and as
     // U+001F alone "📍" and a quote holding a space, typed and after Save,
-    // until a reload, at both sizes.
+    // until a reload, at both sizes. Nor do pronouns or a place that show
+    // nothing get one (ZC.util.visibleText): typed as U+200F alone, which the
+    // store keeps, the pronouns drew an empty pill and the place "📍" and an
+    // empty quote, at both sizes.
     clearNode(refs.previewMeta);
     const pronouns = util.withoutDirectionControls(state.pronouns).trim();
-    if (pronouns) {
+    if (util.visibleText(pronouns)) {
       refs.previewMeta.appendChild(el('span', { class: 'pill', text: pronouns, attrs: { dir: 'auto' } }));
     }
     const pills = [];
     pills.push(GENDERS[state.gender] || GENDERS.other);
     const place = util.withoutDirectionControls(state.locationLabel).trim();
-    if (state.coords && place) pills.push('📍 ' + util.isolate(place));
+    if (state.coords && util.visibleText(place)) pills.push('📍 ' + util.isolate(place));
     if (!state.showAge) pills.push('Age hidden');
     if (!state.showDistance) pills.push('Distance hidden');
     pills.forEach(function (text) {
@@ -1299,7 +1317,10 @@
     const errors = {};
     const name = state.displayName.trim();
 
-    if (name.length < NAME_MIN || name.length > NAME_MAX) {
+    // The least is counted on what of the name can be seen, as Settings
+    // counts it (onSaveAccount in js/settings.js), and the most on what is
+    // typed, as the box's maxlength counts.
+    if (util.visibleText(name).length < NAME_MIN || name.length > NAME_MAX) {
       errors.name = 'Use a display name between ' + NAME_MIN + ' and ' + NAME_MAX + ' characters.';
     }
 

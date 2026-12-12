@@ -315,6 +315,21 @@
     return String(email === null || email === undefined ? '' : email).trim().toLowerCase();
   }
 
+  /**
+   * How long a display name is where NAME_MIN counts it: what of it can be
+   * seen (ZC.util.visibleText), as Settings and the profile editor count it.
+   * Counted as typed, a name of U+2069 and U+202E made an account in the
+   * sign-up form, at 390x844 and at 1280x800, and was stored empty, as the
+   * store keeps a name without its direction controls; two U+200F made one
+   * with a name drawn as nothing. NAME_MAX counts what is typed, as the
+   * box's maxlength does.
+   * @param {string} name the name, trimmed
+   * @returns {number}
+   */
+  function shownLength(name) {
+    return (typeof util.visibleText === 'function' ? util.visibleText(name) : String(name || '').trim()).length;
+  }
+
   /* ------------------------------------------------------------------------
      5. Shared state
      ------------------------------------------------------------------------ */
@@ -888,11 +903,10 @@
    * Without the controls that set a direction, and with a space for each
    * character that ends a paragraph or separates segments of a line, as the
    * store keeps a name (normalizeUser in data-store.js). The Firebase record
-   * also keeps the name
-   * a sign-up typed, and loadOrCreateDoc puts this name into a stored name
-   * that is empty. A name that was nothing but those controls is stored
-   * empty, so taken as it was, it went in again on every page load: over
-   * four page loads, the three after the first each saved it
+   * also keeps the name a sign-up typed, and loadOrCreateDoc puts this name
+   * into a stored name that is empty. A name that was nothing but those
+   * controls is stored empty, so taken as it was, it went in again on every
+   * page load: over four page loads, the three after the first each saved it
    * (tests/auth.test.js).
    * @param {*} name firebase.User#displayName
    * @returns {string}
@@ -1302,7 +1316,7 @@
 
       if (!EMAIL_RE.test(address)) return { ok: false, error: ERROR_TEXT['auth/invalid-email'] };
       if (secret.length < PASSWORD_MIN) return { ok: false, error: ERROR_TEXT['auth/weak-password'] };
-      if (name.length < NAME_MIN || name.length > NAME_MAX) {
+      if (shownLength(name) < NAME_MIN || name.length > NAME_MAX) {
         return { ok: false, error: 'Please use a display name between ' + NAME_MIN + ' and ' + NAME_MAX + ' characters.' };
       }
 
@@ -2007,7 +2021,7 @@
 
       if (view === 'signup') {
         const name = dom.nameInput.value.trim();
-        if (name.length < NAME_MIN || name.length > NAME_MAX) {
+        if (shownLength(name) < NAME_MIN || name.length > NAME_MAX) {
           setFieldError(dom.nameField, dom.nameInput, dom.nameError,
             'Use between ' + NAME_MIN + ' and ' + NAME_MAX + ' characters.');
           firstInvalid = firstInvalid || dom.nameInput;
@@ -2215,7 +2229,7 @@
     });
     dom.nameInput.addEventListener('blur', function () {
       const value = dom.nameInput.value.trim();
-      if (view === 'signup' && value && value.length < NAME_MIN) {
+      if (view === 'signup' && value && shownLength(value) < NAME_MIN) {
         setFieldError(dom.nameField, dom.nameInput, dom.nameError, 'Use at least ' + NAME_MIN + ' characters.');
       }
     });
