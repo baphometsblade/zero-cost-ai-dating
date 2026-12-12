@@ -805,7 +805,12 @@ module.exports = {
     // and then, signed in to the demo, into Settings and the profile editor,
     // and saved. Each form has to put its own error under the name's box and
     // go no further: no account made, the page still the form, and the name
-    // stored before the save still stored.
+    // stored before the save still stored. The profile editor's saves are
+    // measured against the name stored once Settings' are done, so that a
+    // name Settings let through is not laid at the editor's door: measured
+    // against the name stored before Settings, with Settings alone counting
+    // what was typed, each of the editor's rows read "and stored it" though
+    // the editor had refused the name.
     const SHOW_NOTHING = [['U+2069 U+202E', '\u2069\u202E'], ['two U+200F', '\u200F\u200F']];
     const minRead = [];
     let minError = null;
@@ -863,6 +868,7 @@ module.exports = {
         const stored = await storedName();
         minRead.push({ form: 'Settings', label: name[0], error: error, went: (said ? 'said ' + JSON.stringify(said) : '') + (stored === before ? '' : ' and stored it') });
       }
+      const beforeProfile = await storedName();
       await p.goto(ctx.base + '/profile.html', { waitUntil: 'domcontentloaded' });
       await p.waitForSelector('#profile-main:not(.hidden)', { timeout: 5000 });
       for (const name of SHOW_NOTHING) {
@@ -874,7 +880,7 @@ module.exports = {
         }, null, { timeout: 5000 });
         const said = (await p.textContent('#save-status')).trim();
         const stored = await storedName();
-        minRead.push({ form: 'profile', label: name[0], error: error, went: (/^Saved/.test(said) ? 'said ' + JSON.stringify(said) : '') + (stored === before ? '' : ' and stored it') });
+        minRead.push({ form: 'profile', label: name[0], error: error, went: (/^Saved/.test(said) ? 'said ' + JSON.stringify(said) : '') + (stored === beforeProfile ? '' : ' and stored it') });
       }
     } catch (err) {
       // The check below says so, rather than the spec stopping here.
