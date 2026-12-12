@@ -1873,12 +1873,15 @@
     // they wrote, so each is drawn in its own direction too, as on the deck's
     // card (see buildCard in dashboard.js): with the page's left-to-right,
     // "תל אביב, Israel" read "Israel , תל אביב" from the right, and "היא /
-    // she" read "she / היא", at 390x844 and at 1280x800.
+    // she" read "she / היא", at 390x844 and at 1280x800. Each gets a pill only
+    // when it shows something (ZC.util.visibleText): stored as U+001F alone,
+    // which the store reads as a space, each drew a pill 25px wide holding the
+    // space, at both sizes, and so did U+200F alone, which the store keeps.
     const meta = el('div', { class: 'swipe-meta' });
-    if (p.location && p.location.label) {
+    if (p.location && ZC.util.visibleText(p.location.label)) {
       meta.appendChild(el('span', { class: 'pill', text: String(p.location.label), attrs: { dir: 'auto' } }));
     }
-    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
+    if (ZC.util.visibleText(p.pronouns)) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
     const active = activeText(other);
     if (active) meta.appendChild(el('span', { class: 'pill', text: '⚡ ' + active }));
     if (meta.childNodes.length) info.appendChild(meta);

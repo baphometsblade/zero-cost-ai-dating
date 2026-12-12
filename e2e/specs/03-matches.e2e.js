@@ -973,6 +973,76 @@ module.exports = {
         '; two U+200B: strip ' + blankShown(blankNames.strip) + ', header ' + blankShown(blankNames.madeHeader) +
         '; two U+200F and " Kai": strip ' + blankShown(blankNames.kaiStrip));
 
+    // And pronouns and a place that show nothing (ZC.util.visibleText) get
+    // no pill on a match's full card. Stored as U+001F alone, which the store
+    // reads as a space, each drew a pill 25px wide holding the space, at
+    // 390x844 and at 1280x800, and U+200F alone, which the store keeps, drew
+    // one holding the mark. In a session of its own, Devin is given both as
+    // U+001F alone and Sam both as U+200F alone, written straight into the
+    // demo store, past the app's own saves, as another account's client can
+    // store them, and the pills on each full card are read.
+    const blankPills = [];
+    let blankPillsError = null;
+    const pillsSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = pillsSession.page;
+      await h.signIn(p, ctx.base);
+      const ids = await p.evaluate(async function () {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const list = await store.getMatches(me);
+        const devin = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        const sam = list.filter(function (m) { return /sam/.test(m.otherUid); })[0];
+        const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+        [[devin.otherUid, '\u001F'], [sam.otherUid, '\u200F']].forEach(function (one) {
+          const profile = users[one[0]].profile;
+          profile.pronouns = one[1];
+          profile.location = Object.assign({ lat: 47.6062, lng: -122.3321 }, profile.location || {}, { label: one[1] });
+        });
+        localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+        return { devin: devin.matchId, sam: sam.matchId };
+      });
+      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
+      for (const one of [['U+001F', ids.devin], ['U+200F', ids.sam]]) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        await p.locator('#match-list .match-row[data-match-id="' + one[1] + '"]').click();
+        await p.waitForFunction(function (want) {
+          return !document.getElementById('chat').classList.contains('hidden') && window.ZC.util.qs('m') === want;
+        }, one[1], { timeout: 5000 });
+        await p.click('#chat-menu');
+        await h.clickModalAction(p, 'View profile');
+        await p.waitForSelector('.modal-backdrop .swipe-card');
+        blankPills.push({
+          label: one[0],
+          pills: await p.evaluate(function () {
+            return Array.prototype.map.call(document.querySelectorAll('.modal-backdrop .swipe-card .swipe-meta .pill'),
+              function (pill) { return pill.textContent; });
+          })
+        });
+        // As in the checks of the full card above, the Close is pressed once
+        // the half second has passed (h.waitOutRun).
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Close');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      blankPillsError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await pillsSession.context.close();
+    }
+    // Nothing to see: what is left without separators, marks and white space.
+    const emptyPills = function (one) {
+      return one.pills.filter(function (text) { return !String(text).replace(/[\u0000-\u001F\u200E\u200F]/g, '').trim(); }).length;
+    };
+    t.check('and a match\'s full card gives pronouns and a place that show nothing, U+001F alone or U+200F alone, no pill',
+      !blankPillsError && blankPills.length === 2 && blankPills.every(function (one) { return emptyPills(one) === 0; }) &&
+        pillsSession.errors.length === 0,
+      (blankPillsError ? blankPillsError + '; ' : '') + (pillsSession.errors.length ? pillsSession.errors[0] + '; ' : '') +
+        blankPills.map(function (one) {
+          return (emptyPills(one) ? 'NOT ' : '') + one.label + ': ' + emptyPills(one) + ' empty pill(s) of ' + one.pills.length;
+        }).join(', '));
+
     /* ---- Escape on a dialog belongs to the dialog ---- */
 
     // Below the two-pane width, Escape also backs out of an open conversation,

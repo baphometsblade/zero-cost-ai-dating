@@ -295,15 +295,21 @@
     // right to left first, "היא / she", read "she / היא", at 390x844 and at
     // 1280x800. Pronouns in one script, "היא/שלה", read as written either
     // way: it takes both directions in them to show it.
+    //
+    // Each gets a pill only when it shows something (ZC.util.visibleText).
+    // Pronouns and a place stored as U+001F alone, which the store reads as a
+    // space, each drew a pill 26px wide holding the space, at 390x844 and at
+    // 1280x800, as U+200F alone, which the store keeps, drew one holding the
+    // mark.
     const meta = el('div', { class: 'swipe-meta' });
     const where = distanceText(result);
     if (where) meta.appendChild(el('span', { class: 'pill', text: '📍 ' + where }));
-    if (p.location && p.location.label) {
+    if (p.location && ZC.util.visibleText(p.location.label)) {
       meta.appendChild(el('span', { class: 'pill', text: String(p.location.label), attrs: { dir: 'auto' } }));
     }
     const active = activeText(doc);
     if (active) meta.appendChild(el('span', { class: 'pill', text: '⚡ ' + active }));
-    if (p.pronouns) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
+    if (ZC.util.visibleText(p.pronouns)) meta.appendChild(el('span', { class: 'pill', text: String(p.pronouns), attrs: { dir: 'auto' } }));
     if (meta.childNodes.length) info.appendChild(meta);
 
     if (typeof p.bio === 'string' && p.bio.trim()) {
@@ -1643,11 +1649,15 @@
     // is what they wrote, quoted in a sentence of ours, so it is set apart
     // (ZC.util.isolate) and drawn in its own direction. With nothing around
     // it, "תל אביב, Israel" took the sentence's left-to-right and read
-    // "Israel , תל אביב" from the right, where its reader starts.
+    // "Israel , תל אביב" from the right, where its reader starts. It is
+    // quoted only when it shows something (ZC.util.visibleText): stored as
+    // U+001F alone, which the store reads as a space, the line read "4 km
+    // away · Based in  · Active 3h ago", at 390x844 and at 1280x800, and so
+    // did U+200F alone, which the store keeps.
     const facts = [];
     const where = distanceText(result);
     if (where) facts.push(where);
-    if (p.location && p.location.label) facts.push('Based in ' + ZC.util.isolate(p.location.label));
+    if (p.location && ZC.util.visibleText(p.location.label)) facts.push('Based in ' + ZC.util.isolate(p.location.label));
     const seen = activeText(doc);
     if (seen) facts.push(seen);
     if (facts.length) detailsBodyEl.appendChild(el('p', { class: 'text-muted', text: facts.join(' · ') }));

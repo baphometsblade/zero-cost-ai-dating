@@ -328,6 +328,8 @@
     'gu'
   );
   const DIACRITIC_RE = /\p{Diacritic}/gu;
+  // The characters Unicode says are drawn as nothing (see icebreakers).
+  const DRAWN_AS_NOTHING_RE = /\p{Default_Ignorable_Code_Point}/gu;
 
   // Latin letters that NFD leaves whole because they are letters in their own
   // right, not a letter plus a mark, so the split rule would cut the word at
@@ -1269,14 +1271,19 @@
     // page that draws the opener says how: with nothing around it, "תל אביב,
     // Israel" took the opener's left-to-right and read "Israel , תל אביב"
     // from the right, in the match burst and in a conversation nobody has
-    // written in, at 1280x800 (see showMatchBurst in dashboard.js).
+    // written in, at 1280x800 (see showMatchBurst in dashboard.js). A place
+    // that shows nothing is no place, as the pages take it
+    // (ZC.util.visibleText, which this file runs without): stored as U+200F
+    // alone, which the store keeps, or as two U+200B, the opener read
+    // "What’s the best thing about ? I keep meaning to visit." The characters
+    // Unicode draws as nothing are left out of the test, not of the quote.
     const theirPlace = theirProfile.location && typeof theirProfile.location.label === 'string'
       ? theirProfile.location.label.trim()
       : '';
     const myPlace = myProfile.location && typeof myProfile.location.label === 'string'
       ? myProfile.location.label.trim()
       : '';
-    if (theirPlace) {
+    if (theirPlace.replace(DRAWN_AS_NOTHING_RE, '').trim()) {
       pool.push(myPlace && myPlace.toLowerCase() === theirPlace.toLowerCase()
         ? 'Fellow ' + quote(theirPlace) + ' person — got a coffee spot I should know about?'
         : 'What’s the best thing about ' + quote(theirPlace) + '? I keep meaning to visit.');
