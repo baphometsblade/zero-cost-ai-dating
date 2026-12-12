@@ -280,11 +280,15 @@ module.exports = {
     // x=41 to 624 and 40 "W" from 41 to 973, past the header card's right
     // edge, and the page scrolled sideways: 624 and 973px wide in a 390px
     // window. Twenty "W", a space and nineteen more broke at the space, and
-    // the first twenty still ran to 507. At 1280x800 the column held all
-    // three. Each is typed in turn, and once the header shows it, the name's
-    // extent is measured with a DOM Range: it has to stay inside the header
-    // card, and the page no wider than its window. The box gets back what it
-    // held, and the reads have an error slot of their own.
+    // the first twenty still ran to 507. At 1280x800 the card held all
+    // three, while 40 "W" ran from x=237 to 1169, past the name's column at
+    // 1151, where it now breaks. Each is typed in turn, and once the header
+    // shows it, the name's extent is measured with a DOM Range: it has to
+    // stay inside its column (.profile-name), which lies inside the header
+    // card, and the page no wider than its window. Measured against the card
+    // alone, this check passed at 1280x800 with the name left unbroken. The
+    // box gets back what it held, and the reads have an error slot of their
+    // own.
     const LONG_NAMES = [
       ['40 Hebrew letters', 'א'.repeat(40)],
       ['40 W', 'W'.repeat(40)],
@@ -300,13 +304,16 @@ module.exports = {
           return document.getElementById('hero-name').textContent === want;
         }, one[1], { timeout: 5000 });
         longRead.push(Object.assign({ label: one[0] }, await page.evaluate(function () {
+          const shown = document.getElementById('hero-name');
           const range = document.createRange();
-          range.selectNodeContents(document.getElementById('hero-name'));
+          range.selectNodeContents(shown);
           const name = range.getBoundingClientRect();
+          const column = shown.closest('.profile-name').getBoundingClientRect();
           const card = document.querySelector('.profile-hero').getBoundingClientRect();
           const scroller = document.scrollingElement;
           return {
             name: [Math.round(name.left), Math.round(name.right)],
+            column: [Math.round(column.left), Math.round(column.right)],
             card: [Math.round(card.left), Math.round(card.right)],
             page: scroller.scrollWidth,
             window: scroller.clientWidth
@@ -320,13 +327,19 @@ module.exports = {
       await page.fill('#input-name', longWas);
     }
     const fits = function (one) {
-      return one.name[0] >= one.card[0] && one.name[1] <= one.card[1] && one.page <= one.window;
+      return one.name[0] >= one.column[0] && one.name[1] <= one.column[1] &&
+        one.name[0] >= one.card[0] && one.name[1] <= one.card[1] && one.page <= one.window;
     };
-    t.check('and the header keeps a long name with no space to break at inside its card, and the page from scrolling sideways',
+    // A name that does not fit is named first: the runner shows 160
+    // characters.
+    t.check('and the header keeps a long name with no space to break at inside its column and its card, and the page from scrolling sideways',
       !longError && longRead.length === LONG_NAMES.length && longRead.every(fits),
-      (longError ? longError + '; ' : '') + longRead.map(function (one) {
+      (longError ? longError + '; ' : '') + longRead.slice().sort(function (a, b) {
+        return (fits(a) ? 1 : 0) - (fits(b) ? 1 : 0);
+      }).map(function (one) {
         return (fits(one) ? '' : 'NOT ') + one.label + ' at x=' + one.name[0] + '-' + one.name[1] +
-          ' in a card at ' + one.card[0] + '-' + one.card[1] + ', the page ' + one.page + 'px in ' + one.window;
+          ' in its column at ' + one.column[0] + '-' + one.column[1] + ' and a card at ' + one.card[0] + '-' + one.card[1] +
+          ', the page ' + one.page + 'px in ' + one.window;
       }).join('; '));
 
     // And the same name where others are shown it. In "Why this card, in

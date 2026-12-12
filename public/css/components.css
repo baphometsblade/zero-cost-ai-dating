@@ -1184,7 +1184,8 @@
      editor at 390x844, 40 Hebrew letters ran from x=41 to 624 and 40 "W"
      from 41 to 973, past the card, and the page scrolled sideways; twenty
      "W", a space and nineteen more broke at the space and still ran to 507.
-     At 1280x800 the column held all three. */
+     At 1280x800 the card held all three, but 40 "W" ran from x=237 to 1169,
+     18px past the edge of its column at 1151, and now breaks there. */
   overflow-wrap: anywhere;
 }
 
