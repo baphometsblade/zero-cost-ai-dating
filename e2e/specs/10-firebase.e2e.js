@@ -3626,14 +3626,15 @@ module.exports = {
 
       // Every deletion above runs with email enumeration protection off, as
       // the Auth emulator runs it and as projects made before 15 September
-      // 2023 run. Projects made since run with it on, and docs/DEPLOY.md
-      // recommends turning it on. Firebase then answers a password checked
-      // for an account that has gone INVALID_LOGIN_CREDENTIALS, as it answers
-      // a wrong password, and SDK 10.12.2 reports that as
-      // auth/invalid-credential, not auth/user-mismatch. Measured against the
-      // emulators at 390x844 with protection on, before Settings asked
-      // Firebase about that answer: the right password given for an account
-      // deleted on another device while the prompt was open was answered
+      // 2023 run unless it was turned on. Projects made since run with it
+      // on, and docs/DEPLOY.md recommends turning it on. Firebase then
+      // answers a password checked for an account that has gone
+      // INVALID_LOGIN_CREDENTIALS, as it answers a wrong password, and SDK
+      // 10.12.2 reports that as auth/invalid-credential, not
+      // auth/user-mismatch. Measured against the emulators at 390x844 with
+      // protection on, before Settings asked Firebase about that answer: the
+      // right password given for an account deleted on another device while
+      // the prompt was open was answered
       // "That password is not right, so nothing was deleted. Try again.",
       // with no lookup made, and the page stayed on Settings, signed in, and
       // said the same when Delete my account was pressed again with the right
