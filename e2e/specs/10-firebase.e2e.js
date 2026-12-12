@@ -2782,8 +2782,8 @@ module.exports = {
       dk.on('dialog', function (dialog) { deskAsked.push(dialog.type()); });
       const deskHeld = [];
       const deskOut = {
-        viewport: '', opened: false, whilePrompt: [], centred: false, held: false, clickedAt: '', signOutAt: '',
-        signedIn: null, at: '', pages: [], asked: null, after: []
+        viewport: '', opened: false, whilePrompt: [], box: { centred: false, said: 'not measured' }, held: false,
+        clickedAt: '', signOutAt: '', signedIn: null, at: '', pages: [], asked: null, after: []
       };
       try {
         await dk.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
@@ -2806,11 +2806,33 @@ module.exports = {
         await dk.click('#delete-account');
         deskOut.opened = await promptOpen(dk);
         deskOut.whilePrompt = await storedOf(deskFootprint, deskWho.uid);
-        // A dialog in the middle of the window, not a sheet along its foot.
-        deskOut.centred = await dk.evaluate(function () {
-          const box = document.querySelector('.modal-backdrop .modal').getBoundingClientRect();
-          return box.bottom < window.innerHeight - 40 && box.width < window.innerWidth / 2;
-        }).catch(function () { return false; });
+        // A dialog in the middle of the window, not a sheet along its foot:
+        // clear of the foot by more than 40 px, narrower than half the window,
+        // and its middle within 40 px of the window's, across and down.
+        // Without the last two, a dialog drawn at the top of the window
+        // passed: with the backdrop's align-items flex-start at this size, it
+        // sat 16 px from the top, its middle 243 px above the window's, and
+        // every check passed. Measured once the dialog's entrance has
+        // finished, which moves it 18 px and scales it, or a second on,
+        // whichever comes first.
+        deskOut.box = await dk.evaluate(function () {
+          const dialog = document.querySelector('.modal-backdrop .modal');
+          return Promise.race([
+            Promise.all(dialog.getAnimations().map(function (run) {
+              return run.finished.catch(function () { /* cancelled */ });
+            })),
+            new Promise(function (resolve) { setTimeout(resolve, 1000); })
+          ]).then(function () {
+            const box = dialog.getBoundingClientRect();
+            const across = (box.left + box.right) / 2 - window.innerWidth / 2;
+            const down = (box.top + box.bottom) / 2 - window.innerHeight / 2;
+            return {
+              centred: box.bottom < window.innerHeight - 40 && box.width < window.innerWidth / 2 &&
+                Math.abs(across) < 40 && Math.abs(down) < 40,
+              said: Math.round(box.width) + 'x' + Math.round(box.height) + ' at ' + Math.round(box.left) + ',' + Math.round(box.top)
+            };
+          });
+        }).catch(function () { return { centred: false, said: 'none' }; });
         if (deskOut.opened) {
           await dk.fill('.modal-backdrop input[type="password"]', password);
           await h.clickModalAction(dk, 'Continue');
@@ -2841,12 +2863,12 @@ module.exports = {
         await desking.context.close();
       }
       t.check('at 1280x800 too, the prompt opens with every document and the sign-in there, a click on the header\'s Matches link or on Sign out while the password is checked leaves nothing and signs nothing out, and the deletion then finishes whole on the home page and nowhere else, asking nothing',
-        deskOut.viewport === '1280x800' && deskOut.opened && deskOut.centred && deskOut.whilePrompt.length === deskWhole &&
+        deskOut.viewport === '1280x800' && deskOut.opened && deskOut.box.centred && deskOut.whilePrompt.length === deskWhole &&
           deskOut.held && h.pageUrl('settings').test(deskOut.clickedAt) && h.pageUrl('settings').test(deskOut.signOutAt) &&
           deskOut.signedIn === true && h.pageUrl('index').test(deskOut.at) && deskOut.pages.length > 0 &&
           deskOut.pages.every(function (url) { return h.pageUrl('index').test(url); }) &&
           JSON.stringify(deskOut.asked) === '[]' && deskOut.after.length === 0 && desking.errors.length === 0,
-        deskOut.viewport + '; ' + (deskOut.opened ? 'asked' + (deskOut.centred ? '' : ' (not centred)') : 'no prompt') +
+        deskOut.viewport + '; ' + (deskOut.opened ? 'asked in a dialog ' + deskOut.box.said + (deskOut.box.centred ? '' : ' (not centred)') : 'no prompt') +
           ' with ' + deskOut.whilePrompt.length + ' of ' + deskWhole + ' there; ' + (deskOut.held ? 'check held' : 'no check held') +
           '; clicked, at ' + deskOut.clickedAt + '; Sign out, at ' + deskOut.signOutAt + ', signed in ' + deskOut.signedIn +
           '; at ' + deskOut.at + ' via ' + (deskOut.pages.join(' ') || 'no page') + '; asked ' + askedOf(deskOut.asked) +
