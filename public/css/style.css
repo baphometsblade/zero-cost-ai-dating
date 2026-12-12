@@ -453,6 +453,19 @@ h3 {
   text-overflow: ellipsis;
 }
 
+/* A name somebody wrote may hold no space to break at. Where it heads a row
+   that cannot get narrower than the name, it is broken where it meets the
+   edge of its column and shown whole, as in the profile's header
+   (.profile-name in components.css). Written past the store as 40 "W", at
+   390x844 the name ran from x=33 to 711 in "Why this card, in full"
+   (js/dashboard.js), in a panel that ends at 357, and from 41 to 719 in
+   Settings' list of reports (js/settings.js), which ends at 349, and each
+   page scrolled sideways, 711 and 719px wide in a 390px window. At 1280x800
+   both held it. */
+.wrap-anywhere {
+  overflow-wrap: anywhere;
+}
+
 /* --------------------------------------------------------------------------
    4. Layout primitives
    -------------------------------------------------------------------------- */

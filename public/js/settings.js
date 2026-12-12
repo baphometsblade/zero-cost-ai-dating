@@ -977,9 +977,11 @@
     // right, at both sizes, where on the <strong> it read as written. The
     // store reads a name with a space for each, as it does for each character
     // that ends a paragraph (normalizeUser in data-store.js), so neither
-    // reaches this row.
+    // reaches this row. A name with no space to break at is broken at the
+    // list's edge (.wrap-anywhere in style.css): 40 "W" ran to x=719 at
+    // 390x844, and the page with it.
     const body = util.el('div', { class: 'stack stack-sm' }, [
-      util.el('strong', {}, [util.el('span', { text: name, attrs: { dir: 'auto' } })]),
+      util.el('strong', { class: 'wrap-anywhere' }, [util.el('span', { text: name, attrs: { dir: 'auto' } })]),
       util.el('p', { class: 'field-hint', text: meta })
     ]);
     if (report.details) {

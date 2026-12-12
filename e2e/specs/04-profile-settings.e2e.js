@@ -275,6 +275,130 @@ module.exports = {
           ', its line of facts from x=' + Math.round(placed.facts)
         : (header.error || 'the name typed was not shown'));
 
+    // And a name too long for the header's column with no space to break at
+    // there. Typed into the editor at 390x844, 40 Hebrew letters ran from
+    // x=41 to 624 and 40 "W" from 41 to 973, past the header card's right
+    // edge, and the page scrolled sideways: 624 and 973px wide in a 390px
+    // window. Twenty "W", a space and nineteen more broke at the space, and
+    // the first twenty still ran to 507. At 1280x800 the column held all
+    // three. Each is typed in turn, and once the header shows it, the name's
+    // extent is measured with a DOM Range: it has to stay inside the header
+    // card, and the page no wider than its window. The box gets back what it
+    // held, and the reads have an error slot of their own.
+    const LONG_NAMES = [
+      ['40 Hebrew letters', 'א'.repeat(40)],
+      ['40 W', 'W'.repeat(40)],
+      ['20 W, a space and 19 W', 'W'.repeat(20) + ' ' + 'W'.repeat(19)]
+    ];
+    const longRead = [];
+    let longError = null;
+    const longWas = await page.inputValue('#input-name');
+    try {
+      for (const one of LONG_NAMES) {
+        await page.fill('#input-name', one[1]);
+        await page.waitForFunction(function (want) {
+          return document.getElementById('hero-name').textContent === want;
+        }, one[1], { timeout: 5000 });
+        longRead.push(Object.assign({ label: one[0] }, await page.evaluate(function () {
+          const range = document.createRange();
+          range.selectNodeContents(document.getElementById('hero-name'));
+          const name = range.getBoundingClientRect();
+          const card = document.querySelector('.profile-hero').getBoundingClientRect();
+          const scroller = document.scrollingElement;
+          return {
+            name: [Math.round(name.left), Math.round(name.right)],
+            card: [Math.round(card.left), Math.round(card.right)],
+            page: scroller.scrollWidth,
+            window: scroller.clientWidth
+          };
+        })));
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      longError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-name', longWas);
+    }
+    const fits = function (one) {
+      return one.name[0] >= one.card[0] && one.name[1] <= one.card[1] && one.page <= one.window;
+    };
+    t.check('and the header keeps a long name with no space to break at inside its card, and the page from scrolling sideways',
+      !longError && longRead.length === LONG_NAMES.length && longRead.every(fits),
+      (longError ? longError + '; ' : '') + longRead.map(function (one) {
+        return (fits(one) ? '' : 'NOT ') + one.label + ' at x=' + one.name[0] + '-' + one.name[1] +
+          ' in a card at ' + one.card[0] + '-' + one.card[1] + ', the page ' + one.page + 'px in ' + one.window;
+      }).join('; '));
+
+    // And the same name where others are shown it. In "Why this card, in
+    // full" on the deck, and in Settings' list of reports, a name is the
+    // first thing in a row that cannot get narrower than the name. Written
+    // past the store as 40 "W" for everybody but this account, at 390x844 the
+    // name ran from x=33 to 711 in the panel, which ends at 357, and from 41
+    // to 719 in the list, which ends at 349, and each page scrolled sideways,
+    // 711 and 719px wide in a 390px window. So, in a session of its own,
+    // Devin is reported through the store, everybody but this account is
+    // given that name the same way, as another account's client can store it,
+    // and the panel and the list are read: the name, measured with a DOM
+    // Range, has to stay inside the panel and the list, and each page no
+    // wider than its window.
+    const elsewhereRead = [];
+    let elsewhereError = null;
+    const elsewhereSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = elsewhereSession.page;
+      await h.signIn(p, ctx.base);
+      await p.evaluate(async function (long) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const devin = (await store.getMatches(me)).filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        await store.reportUser(me, devin.otherUid, 'other', '');
+        const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+        Object.keys(users).forEach(function (uid) { if (uid !== me) users[uid].displayName = long; });
+        localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+      }, 'W'.repeat(40));
+      // The name's extent and its column's, and the page's width.
+      const extent = function (nameSelector, columnSelector) {
+        return p.evaluate(function (want) {
+          const name = document.querySelector(want.name);
+          const range = document.createRange();
+          range.selectNodeContents(name);
+          const drawn = range.getBoundingClientRect();
+          const column = document.querySelector(want.column).getBoundingClientRect();
+          const scroller = document.scrollingElement;
+          return {
+            text: name.textContent,
+            name: [Math.round(drawn.left), Math.round(drawn.right)],
+            column: [Math.round(column.left), Math.round(column.right)],
+            page: scroller.scrollWidth,
+            window: scroller.clientWidth
+          };
+        }, { name: nameSelector, column: columnSelector });
+      };
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+      await p.click('#btn-info');
+      await p.waitForSelector('#deck-details:not(.hidden) #details-body strong', { timeout: 5000 });
+      elsewhereRead.push(Object.assign({ label: 'the deck\'s panel' }, await extent('#details-body strong', '#details-body')));
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#reports-list li strong', { state: 'attached', timeout: 5000 });
+      elsewhereRead.push(Object.assign({ label: 'Settings\' list' }, await extent('#reports-list li strong', '#reports-list')));
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      elsewhereError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await elsewhereSession.context.close();
+    }
+    const fitsElsewhere = function (one) {
+      return one.text === 'W'.repeat(40) && one.name[0] >= one.column[0] && one.name[1] <= one.column[1] && one.page <= one.window;
+    };
+    t.check('and a long name with no space to break at stays inside "Why this card, in full" on the deck and inside Settings\' list of reports, and neither page scrolls sideways',
+      !elsewhereError && elsewhereRead.length === 2 && elsewhereRead.every(fitsElsewhere) && elsewhereSession.errors.length === 0,
+      (elsewhereError ? elsewhereError + '; ' : '') + (elsewhereSession.errors.length ? elsewhereSession.errors[0] + '; ' : '') +
+        elsewhereRead.map(function (one) {
+          return (fitsElsewhere(one) ? '' : 'NOT ') + one.label + ' at x=' + one.name[0] + '-' + one.name[1] +
+            ' in ' + one.column[0] + '-' + one.column[1] + ', the page ' + one.page + 'px in ' + one.window;
+        }).join('; '));
+
     // And the pronouns, in the header's line of facts and in the preview's
     // pill, which holds nothing else. Written right to left first and then
     // in English, "היא / she" took the page's left-to-right in both and read

@@ -1581,14 +1581,16 @@
     // left-to-right, "נועה ל." had its period drawn first here, and a Hebrew
     // bio read from its last clause to its first, at 1280x800, 390x844 and
     // 375x667. A card under 460px tall, 364px at 375x667, drops its bio, so
-    // there this panel is the only place the deck shows it.
+    // there this panel is the only place the deck shows it. A name with no
+    // space to break at is broken at the panel's edge (.wrap-anywhere in
+    // style.css): 40 "W" ran to x=711 at 390x844, and the page with it.
     const ring = el('span', { class: 'match-score-ring' }, [
       el('span', { class: 'match-score-value', text: String(score) })
     ]);
     ring.style.setProperty('--pct', String(ZC.util.clamp(score, 0, 100)));
     detailsBodyEl.appendChild(el('div', { class: 'spread' }, [
       el('div', {}, [
-        el('strong', { text: nameOf(doc), attrs: { dir: 'auto' } }),
+        el('strong', { class: 'wrap-anywhere', text: nameOf(doc), attrs: { dir: 'auto' } }),
         el('p', { class: 'text-muted', text: band.label })
       ]),
       el('span', { class: 'match-score' }, [ring, el('span', { text: 'match' })])

@@ -1179,6 +1179,13 @@
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--text);
+  /* A name with no space to break at is broken where it meets the edge of
+     its column, as a message is (.msg-text), and shown whole. Typed into the
+     editor at 390x844, 40 Hebrew letters ran from x=41 to 624 and 40 "W"
+     from 41 to 973, past the card, and the page scrolled sideways; twenty
+     "W", a space and nineteen more broke at the space and still ran to 507.
+     At 1280x800 the column held all three. */
+  overflow-wrap: anywhere;
 }
 
 .profile-body {
