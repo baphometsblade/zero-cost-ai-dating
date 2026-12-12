@@ -874,15 +874,15 @@ module.exports = {
     // the drag went down, as the check above asks for a finger's swipe: at
     // both sizes, an opener. One press, counted 1, is made there only where
     // the page says a press goes further when nothing holds it back, and has
-    // to land on what the page named. It came 31 to 44 ms after the release
-    // at 390x844 and 63 to 72 ms at 1280x800; the check says when, which has
-    // to be within the half second, and where. The page has to let it go, as
-    // the window hears it, as for the finger's tap above: its mousedown
-    // prevented, and its click kept from the window. The overlay is read
-    // once the half second has passed, so that a conversation the press
-    // opened has had the time to load: it has to be the one the drag raised,
-    // with the focus in it, and the page the dashboard still. Then "Keep
-    // swiping" is pressed once.
+    // to land on what the page named. In the runs made for this check and
+    // its reviews it came 31 to 73 ms after the release at 390x844 and 60 to
+    // 125 ms at 1280x800; the check says when, which has to be within the
+    // half second, and where. The page has to let it go, as the window hears
+    // it, as for the finger's tap above: its mousedown prevented, and its
+    // click kept from the window. The overlay is read once the half second
+    // has passed, so that a conversation the press opened has had the time
+    // to load: it has to be the one the drag raised, with the focus in it,
+    // and the page the dashboard still. Then "Keep swiping" is pressed once.
     const downDrag = await (async function () {
       const s = await h.openSession(page.context().browser(), ctx.viewport);
       const p = s.page;
