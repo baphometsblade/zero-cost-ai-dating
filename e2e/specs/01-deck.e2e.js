@@ -1757,5 +1757,49 @@ module.exports = {
     t.check('and so does a page given back by the back/forward cache on a later day',
       kept && shownAgain,
       JSON.stringify(beforeKept) + ' -> ' + JSON.stringify(afterKept) + ' on ' + new Date(dayAfter).toDateString());
+
+    // The other way across midnight. The clock stands a minute or so after
+    // midnight now; the day is spent there, and the clock is put back two
+    // hours, as NTP puts right one that ran fast, or as a flight west moves the
+    // zone. Round 31 measured the demo deck giving the whole day back after
+    // that, and again at the real midnight: the counter took its own record,
+    // dated the day after the clock's, for yesterday's and zeroed it.
+    const spentAt = await page.evaluate(async function () {
+      const uid = window.ZC.auth.current.uid;
+      const limit = (await window.ZC.store.canSpend(uid, 'likes')).limit;
+      await window.ZC.store.updateUser(uid, {
+        usage: { date: window.ZC.util.todayKey(), likes: limit, superLikes: 1, rewinds: 0 }
+      });
+      return { day: window.ZC.util.todayKey(), limit: limit };
+    });
+    const twoHoursBack = await page.evaluate(function () { return Date.now() - 2 * 60 * 60 * 1000; });
+    await page.clock.setSystemTime(twoHoursBack);
+    await page.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#deck-stack .swipe-card');
+    const stillSpent = await becomes(page, function () {
+      return /^0 of \d+ likes left today/.test((document.getElementById('usage-hint').textContent || '').trim());
+    });
+    const deckBack = await page.evaluate(async function () {
+      return {
+        day: window.ZC.util.todayKey(),
+        hint: (document.getElementById('usage-hint').textContent || '').trim(),
+        likeDisabled: document.getElementById('btn-like').disabled,
+        stored: (await window.ZC.store.getUser(window.ZC.auth.current.uid)).usage
+      };
+    });
+    await page.goto(ctx.base + '/subscription.html', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#usage-list[aria-busy="false"] .usage-row');
+    const meter = await page.evaluate(function () {
+      return Array.prototype.map.call(document.querySelectorAll('#usage-list .usage-row'), function (row) {
+        return row.textContent.replace(/\s+/g, ' ').trim();
+      });
+    });
+    const usedAll = new RegExp('^Likes ?' + spentAt.limit + ' of ' + spentAt.limit + ' used');
+    t.check('and a clock put back across midnight, with that day spent, finds it spent: the deck\'s hint and Like button, and the plans page meter',
+      stillSpent && deckBack.likeDisabled && deckBack.day < spentAt.day && deckBack.stored.date === spentAt.day &&
+        deckBack.stored.likes === spentAt.limit && usedAll.test(meter[0] || ''),
+      'spent on ' + spentAt.day + ', put back to ' + deckBack.day + ': ' + JSON.stringify(deckBack.hint) +
+        (deckBack.likeDisabled ? ', Like disabled' : ', Like enabled') + ', stored ' + JSON.stringify(deckBack.stored) +
+        '; plans ' + JSON.stringify(meter));
   }
 };
