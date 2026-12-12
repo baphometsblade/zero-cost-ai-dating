@@ -656,3 +656,91 @@ test('a visit stores what it fetched the way the install does: no redirect, no h
   }
   assert.equal(problems.length, 0, report('A visit stored a copy the install would not have:', problems));
 });
+
+test('Back and Forward ask the server for a page, a script or a stylesheet, not the HTTP cache', async function () {
+  // Chrome asks for a page loaded by Back or Forward with `cache: 'force-cache'`,
+  // and for each script and stylesheet that page loads the same way: take what
+  // the HTTP cache kept and ask the server nothing. Passed on as they came,
+  // Back after a deploy ran the deck's page and its script from before the
+  // deploy with a shared script from after it, the server up and this worker
+  // in control (measured in Chromium; the fetch handler has the run). Those
+  // three are asked `no-cache` now, as any other load asks for them. An image
+  // keeps the year its headers give it, and every load that is not Back or
+  // Forward is passed on as it came.
+  const loads = [
+    { why: 'a page loaded by Back', url: 'dashboard', mode: 'navigate', destination: 'document', cache: 'force-cache', want: 'no-cache' },
+    { why: 'a script it loads', url: 'js/dashboard.js', mode: 'no-cors', destination: 'script', cache: 'force-cache', want: 'no-cache' },
+    { why: 'a stylesheet it loads', url: 'css/style.css', mode: 'no-cors', destination: 'style', cache: 'force-cache', want: 'no-cache' },
+    { why: 'an image it loads', url: 'img/people/maya-okonkwo-card.svg', mode: 'no-cors', destination: 'image', cache: 'force-cache', want: null },
+    { why: 'a page loaded by a link', url: 'dashboard', mode: 'navigate', destination: 'document', cache: 'default', want: null },
+    { why: 'a script that page loads', url: 'js/dashboard.js', mode: 'no-cors', destination: 'script', cache: 'default', want: null },
+    { why: 'a page loaded by Reload', url: 'dashboard', mode: 'navigate', destination: 'document', cache: 'no-cache', want: null }
+  ];
+  const problems = [];
+  for (const load of loads) {
+    const worker = runWorker({ fetch: function (url) { return fakeResponse('live ' + url); } });
+    const request = { method: 'GET', url: 'https://example.test/' + load.url, mode: load.mode, destination: load.destination, cache: load.cache };
+    await worker.fire('fetch', { request: request });
+    const sent = worker.fetched.map(function (call) { return call.init && call.init.cache ? call.init.cache : null; });
+    if (sent.length !== 1 || sent[0] !== load.want) {
+      problems.push(load.why + ' (' + load.cache + ', ' + load.url + ') was fetched ' +
+        (sent.length === 1 ? (sent[0] ? 'as ' + sent[0] : 'as it came') : sent.length + ' times') +
+        ', not ' + (load.want ? 'as ' + load.want : 'as it came'));
+    }
+  }
+  assert.equal(problems.length, 0, report('Back and Forward are not asked of the server as other loads are:', problems));
+});
+
+test('a script or stylesheet is handed to the page `no-store`, online and offline, and a page is not', async function () {
+  // The browser keeps the scripts and stylesheets a page ran in memory, and a
+  // page loaded by Back takes each one from there, whatever its Cache-Control
+  // says, without a request this worker sees: with the page alone asked of the
+  // server, Back after a deploy ran the new deck page with the deck's script
+  // from before it. A copy marked `no-store` is not reused that way. The mark
+  // is on the page's copy alone, since the worker's own copy is what it
+  // serves offline and keeps the server's header; and never on a page, which
+  // Chrome then keeps out of the back-forward cache.
+  let online = true;
+  const worker = runWorker({
+    fetch: function (url) {
+      if (!online) return Promise.reject(new TypeError('Failed to fetch'));
+      return fakeResponse('deploy 2 ' + url, { headers: { 'content-type': 'text/plain', 'cache-control': 'no-cache' } });
+    }
+  });
+  await worker.fire('install');
+  const problems = [];
+  const expect = async function (why, url, destination, mark) {
+    const answered = await worker.fire('fetch', {
+      request: {
+        method: 'GET', url: 'https://example.test/' + url, cache: 'default',
+        mode: destination === 'document' ? 'navigate' : 'no-cors', destination: destination
+      }
+    });
+    if (!answered) {
+      problems.push(why + ': nothing was answered');
+      return;
+    }
+    const said = answered.headers.get('cache-control');
+    if (said !== mark) problems.push(why + ' was handed over `cache-control: ' + said + '`, not `' + mark + '`');
+    const body = await answered.text();
+    if (body !== 'deploy 2 https://example.test/' + url) problems.push(why + ' lost its body: ' + JSON.stringify(body));
+  };
+  await expect('a script, online', 'js/utils.js', 'script', 'no-store');
+  await expect('a stylesheet, online', 'css/style.css', 'style', 'no-store');
+  await expect('a page, online', 'dashboard', 'document', 'no-cache');
+  await expect('an image, online', 'favicon.svg', 'image', 'no-cache');
+  // The writes land after the answers; every step of them is a settled
+  // promise here, so they have landed once the microtasks drain.
+  await new Promise(function (resolve) { setImmediate(resolve); });
+  const shell = worker.stores.get(worker.cacheName);
+  ['js/utils.js', 'css/style.css', 'dashboard.html'].forEach(function (key) {
+    const stored = shell.get('https://example.test/' + key);
+    const said = stored ? stored.headers.get('cache-control') : 'nothing stored';
+    if (said !== 'no-cache') problems.push('the worker\'s own copy of ' + key + ' said `' + said + '`, not the server\'s `no-cache`');
+  });
+  // Offline the answer is the copy the online visit stored, and it is marked as well.
+  online = false;
+  await expect('a script, offline', 'js/utils.js', 'script', 'no-store');
+  await expect('a stylesheet, offline', 'css/style.css', 'style', 'no-store');
+  assert.equal(problems.length, 0, report('A page\'s copy is not marked as it should be:', problems));
+});

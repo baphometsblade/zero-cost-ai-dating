@@ -177,6 +177,23 @@ function rebuilt(response) {
 }
 
 /**
+ * A script or stylesheet as a page is handed it: rebuilt as above, and marked
+ * `no-store`, so that the copy the page keeps in memory is never reused by a
+ * page loaded later without this worker being asked (the fetch handler below
+ * says what that reuse did after a deploy). The mark is on the page's copy
+ * alone: the browser's HTTP cache and this worker's cache keep the headers the
+ * server sent.
+ * @param {Response} response what the network or the cache answered
+ * @returns {Promise<Response>} the same status, headers and bytes, `no-store`
+ */
+function unshared(response) {
+  return rebuilt(response).then(function (clean) {
+    clean.headers.set('cache-control', 'no-store');
+    return clean;
+  });
+}
+
+/**
  * The name a page is cached under, from the URL a navigation asked for.
  *
  * The address bar need not say `matches.html`: on Firebase Hosting cleanUrls
@@ -260,11 +277,28 @@ self.addEventListener('fetch', function (event) {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  const scriptOrStyle = request.destination === 'script' || request.destination === 'style';
+
+  // Back and Forward ask for the page with `cache: 'force-cache'`, and so do
+  // the scripts and stylesheets it loads: take whatever the HTTP cache kept,
+  // and ask the server nothing. Passed on as it came, that is what the page
+  // got. Measured in Chromium, with Hosting's headers, after a deploy that
+  // changed the dashboard, its script and the shared ones but not sw.js
+  // (dashboard, deploy, matches, Back): the worker was handed the page as
+  // `navigate force-cache`, the server was asked for no page, script or
+  // stylesheet, and Back ran the dashboard and dashboard.js from before the
+  // deploy with the utils.js the matches page had fetched after it. A page,
+  // script or stylesheet is asked of the server here as any other load asks
+  // for it, `no-cache`, which Hosting answers with a 304 and no body when
+  // nothing has changed. Images keep the year their headers give them.
+  const init = request.cache === 'force-cache' && (request.mode === 'navigate' || scriptOrStyle)
+    ? { cache: 'no-cache' }
+    : undefined;
 
   // Network first: a live response is always preferred and refreshes the
   // cache; the cache only answers when the network fails.
   event.respondWith(
-    fetch(request).then(function (response) {
+    fetch(request, init).then(function (response) {
       if (response && response.ok) {
         // A page is stored under its file name, the one an offline navigation
         // looks it up by, not under the URL the visit asked for. On Firebase
@@ -309,6 +343,23 @@ self.addEventListener('fetch', function (event) {
         });
       }
       return caches.match(request);
+    }).then(function (answer) {
+      // Asking the server on Back was only half of it. The browser keeps the
+      // scripts and stylesheets a page ran in memory, and a page loaded by
+      // Back takes each one from there whatever its Cache-Control says,
+      // `no-cache` included, without a request this worker sees. With only
+      // the page asked of the server, Back ran the new dashboard with the
+      // dashboard.js still in memory from before the deploy, and none of its
+      // eleven scripts and stylesheets reached this worker. A copy marked
+      // `no-store` is not reused that way: with every one handed over marked,
+      // all eleven came here on Back, as `force-cache`, and the dashboard,
+      // its script and every shared one were the new deploy. Offline answers
+      // are marked too, or a page opened offline would leave copies behind
+      // that a page loaded by Back, online again, would reuse. A page is not
+      // marked: it is asked of this worker on every Back already, and Chrome
+      // may keep a page whose own answer says `no-store` out of its
+      // back-forward cache, which is the Back that reloads nothing at all.
+      return answer && scriptOrStyle ? unshared(answer) : answer;
     })
   );
 });

@@ -3,8 +3,9 @@
    runs its own server precisely so it can take it away.
 
    And the other side of caching: after a deploy, a returning visitor runs that
-   deploy's scripts, not the ones their browser kept — and offline, the page
-   they last opened comes back with the scripts it ran, from one deploy. */
+   deploy's page and scripts, not the ones their browser kept, on a reload and
+   on Back — and offline, the page they last opened comes back with the scripts
+   it ran, from one deploy. */
 'use strict';
 
 const fs = require('node:fs');
@@ -64,6 +65,107 @@ async function deployedScriptRuns(h, workers) {
     if (server) await server.stop();
     fs.rmSync(site, { recursive: true, force: true });
   }
+}
+
+/**
+ * Load the deck as a returning visitor, deploy a changed deck page, its script,
+ * a script every page runs and the stylesheet under it — and not sw.js, which
+ * is the usual deploy — open the matches page, which runs the new shared
+ * script, and go Back to the deck. Report which deploy each of those came from.
+ *
+ * Production's caching as deployedScriptRuns has it, Hosting's headers to a
+ * browser of this spec's own with its HTTP cache on; and Back as Chrome makes
+ * it once a page has left the back-forward cache, ten minutes after it was
+ * left or sooner under memory pressure. Playwright's Chromium keeps no page
+ * there, so every Back here loads the page again.
+ *
+ * With the server up and the service worker in control, Back ran the deck
+ * page and its script from before the deploy with the shared script from
+ * after it, and asked the server for nothing. Chrome asks for a page loaded by
+ * Back, and for its scripts and stylesheets, with `force-cache`, which the
+ * worker passed on to the HTTP cache; and it keeps the scripts and stylesheets
+ * a page ran in memory, where a page loaded by Back takes them from without
+ * asking the worker at all. With no worker Back still mixes the two, as a
+ * browser's history may (RFC 9111, section 6): only pages served `no-store`
+ * would stop it, and Chrome may keep those out of its back-forward cache, the
+ * Back that loads nothing. So this runs with a worker.
+ * @param {Object} h the harness
+ * @returns {Promise<Object>} the deploy each part of the deck ran after Back,
+ *   whether that load was the one this is about, and any page errors
+ */
+async function deployedPageOnBack(h) {
+  const site = fs.mkdtempSync(path.join(os.tmpdir(), 'zc-back-deploy-'));
+  let server = null;
+  let browser = null;
+  try {
+    fs.cpSync(h.PUBLIC_DIR, site, { recursive: true });
+    server = await h.startServer(site, { cacheHeaders: true });
+    browser = await h.loadPlaywright().chromium.launch({
+      args: ['--host-resolver-rules=MAP www.gstatic.com ~NOTFOUND, MAP apis.google.com ~NOTFOUND']
+    });
+    const context = await browser.newContext({ serviceWorkers: 'allow' });
+    // A page the back-forward cache handed back would be the old page with
+    // its old scripts, and would test none of this.
+    await context.addInitScript(function () {
+      window.addEventListener('pageshow', function (event) { window.__zcPersisted = event.persisted; });
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', function (err) { errors.push(page.url() + ' :: ' + (err && err.message)); });
+    await h.signIn(page, server.origin);
+    // The matches page and the deck again, so the worker has installed and
+    // claimed the tab, and the deck the visitor goes Back to ran under it.
+    await page.goto(server.origin + '/matches.html', { waitUntil: 'load' });
+    await page.goto(server.origin + '/dashboard.html', { waitUntil: 'load' });
+    await page.waitForSelector('#deck-stack .swipe-card');
+    const controlled = await page.evaluate(function () {
+      return !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+    });
+
+    // The deploy.
+    const html = path.join(site, 'dashboard.html');
+    fs.writeFileSync(html, fs.readFileSync(html, 'utf8').replace('<title>', '<title>Deploy 2 · '));
+    fs.appendFileSync(path.join(site, 'js', 'dashboard.js'), '\n;window.__zcPageScript = 2;\n');
+    fs.appendFileSync(path.join(site, 'js', 'utils.js'), '\n;window.__zcShared = 2;\n');
+    fs.appendFileSync(path.join(site, 'css', 'style.css'), '\n:root { --zc-deploy: 2; }\n');
+
+    await page.goto(server.origin + '/matches.html', { waitUntil: 'load' });
+    const matches = await page.evaluate(function () { return { shared: window.__zcShared || 1 }; });
+    await page.goBack({ waitUntil: 'load' });
+    // Bounded, so a deck that never comes back is in the report, not thrown.
+    await page.waitForSelector('#deck-stack .swipe-card', { timeout: 10000 }).catch(function () {});
+    const back = await page.evaluate(function () {
+      const nav = performance.getEntriesByType('navigation')[0];
+      const css = getComputedStyle(document.documentElement).getPropertyValue('--zc-deploy').trim();
+      return {
+        path: location.pathname,
+        type: nav ? nav.type : null,
+        persisted: window.__zcPersisted,
+        controlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller),
+        page: /^Deploy 2 · /.test(document.title) ? 2 : 1,
+        script: window.__zcPageScript || 1,
+        shared: window.__zcShared || 1,
+        css: css === '2' ? 2 : 1,
+        cards: document.querySelectorAll('#deck-stack .swipe-card').length
+      };
+    });
+    return { controlled: controlled, matches: matches, back: back, errors: errors };
+  } finally {
+    if (browser) await browser.close();
+    if (server) await server.stop();
+    fs.rmSync(site, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Whether deployedPageOnBack's Back was the load it is about: the page loaded
+ * again by Back, not handed back by the back-forward cache, with the worker
+ * in control before and after.
+ * @param {Object} seen what deployedPageOnBack returned
+ * @returns {boolean}
+ */
+function loadedByBack(seen) {
+  return seen.controlled && seen.back.controlled && seen.back.type === 'back_forward' && seen.back.persisted === false;
 }
 
 /**
@@ -344,6 +446,24 @@ module.exports = {
       withWorker.controlled && withWorker.ran === 2, JSON.stringify(withWorker));
     const withoutWorker = await deployedScriptRuns(h, 'block');
     t.check('and with no service worker at all', withoutWorker.ran === 2, JSON.stringify(withoutWorker));
+
+    /* ---- after a deploy, Back: the page and its scripts from the new deploy ---- */
+
+    // The worker asks the server for a page loaded by Back and for each of its
+    // scripts and stylesheets, and hands the page every script and stylesheet
+    // `no-store`, so the copies it ran are not taken from memory on Back. Each
+    // taken out of a copy in turn: without the page asked for, the deck was
+    // the page from before the deploy, running the new script; without its
+    // scripts asked for, its script was the one the HTTP cache kept, and
+    // without the mark, the one the browser kept in memory, from before the
+    // deploy both times.
+    const onBack = await deployedPageOnBack(h);
+    t.check('after a deploy, Back to a page loads the page the server has now, with the service worker in control',
+      loadedByBack(onBack) && onBack.back.page === 2, JSON.stringify(onBack));
+    t.check('and runs that deploy\'s scripts and stylesheet with it, its own script and the shared ones',
+      loadedByBack(onBack) && onBack.back.script === 2 && onBack.back.shared === 2 && onBack.back.css === 2 &&
+        onBack.back.cards > 0 && onBack.errors.length === 0,
+      JSON.stringify(onBack));
 
     /* ---- after a deploy, offline: the page and its scripts from one deploy ---- */
 
