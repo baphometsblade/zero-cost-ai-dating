@@ -813,6 +813,9 @@ module.exports = {
     // the editor had refused the name.
     const SHOW_NOTHING = [['U+2069 U+202E', '\u2069\u202E'], ['two U+200F', '\u200F\u200F']];
     const minRead = [];
+    // What the sign-up form says under the name's box once the box is left,
+    // for "Jo" and then for the name (see the check after this one).
+    const leftRead = [];
     let minError = null;
     const minSession = await h.openSession(page.context().browser(), ctx.viewport);
     try {
@@ -833,11 +836,19 @@ module.exports = {
           .then(function () { return true; }, function () { return false; });
         if (!form) {
           minRead.push({ form: 'sign-up', label: SHOW_NOTHING[i][0], error: '', went: 'no sign-up form, at ' + new URL(p.url()).pathname });
+          leftRead.push({ label: SHOW_NOTHING[i][0], control: '', said: '' });
           continue;
         }
         const email = 'nobody' + i + '@example.com';
-        await p.fill('#input-name', SHOW_NOTHING[i][1]);
-        await p.fill('#input-email', email);
+        // Filling the address's box moves the focus there, which leaves the
+        // name's.
+        const leftWith = async function (name) {
+          await p.fill('#input-name', name);
+          await p.fill('#input-email', email);
+          return ((await p.textContent('#error-name')) || '').trim();
+        };
+        const control = await leftWith('Jo');
+        leftRead.push({ label: SHOW_NOTHING[i][0], control: control, said: await leftWith(SHOW_NOTHING[i][1]) });
         await p.fill('#input-password', 'long enough to pass');
         await p.click('#submit-btn');
         const error = await nameError();
@@ -895,6 +906,26 @@ module.exports = {
         minRead.slice().sort(function (a, b) { return (refused(a) ? 1 : 0) - (refused(b) ? 1 : 0); }).map(function (one) {
           return (refused(one) ? '' : 'NOT ') + one.form + ' ' + one.label + ': ' + (one.error ? JSON.stringify(one.error) : 'no error') +
             (one.went ? ', ' + one.went.trim() : '');
+        }).join('; '));
+
+    // And the sign-up form says so as soon as the name's box is left, before
+    // anything is submitted (the box's blur listener in js/auth.js). On
+    // 33d0c6d that listener counted what was typed and said nothing under
+    // the box for either name, at 390x844 and at 1280x800; 7c85c01 made it
+    // count what shows with no check of its own, and with it counting what
+    // was typed again, node --test and this spec at 390x844 still passed,
+    // since the check above reads the error the submit puts there. So, in
+    // the sign-up form above, before each name is submitted, "Jo" is typed
+    // and the box left for the address's, which has to put nothing under
+    // it, and then the name, which has to put "Use at least 2 characters."
+    // there.
+    const flagged = function (one) { return one.control === '' && one.said === 'Use at least 2 characters.'; };
+    t.check('and the sign-up form says "Use at least 2 characters." under the name\'s box as soon as the box is left with a name that shows nothing, and nothing with "Jo"',
+      leftRead.length === SHOW_NOTHING.length && leftRead.every(flagged) && minSession.errors.length === 0,
+      (minError && leftRead.length < SHOW_NOTHING.length ? minError + '; ' : '') + (minSession.errors.length ? minSession.errors[0] + '; ' : '') +
+        leftRead.map(function (one) {
+          return (flagged(one) ? '' : 'NOT ') + one.label + ': ' + (one.said ? JSON.stringify(one.said) : 'nothing') +
+            ', "Jo": ' + (one.control ? JSON.stringify(one.control) : 'nothing');
         }).join('; '));
 
     await page.fill('#input-bio', loaded.bio + MARKER);
