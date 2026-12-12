@@ -517,6 +517,102 @@ module.exports = {
           (one.emptyPills ? ', ' + one.emptyPills + ' empty pill' : '');
       }).join(', '));
 
+    // And a name, pronouns or a place typed as what shows nothing
+    // (ZC.util.visibleText): the marks, which the store keeps, or other
+    // characters drawn as nothing. Typed as two U+200F, the name was drawn
+    // as nothing in the header and in the preview, where an empty box draws
+    // "Your profile" and "Your name", at 390x844 and at 1280x800. Pronouns
+    // typed as U+200F alone left an empty quote between two dots in the
+    // header's line of facts, "31 years old ·  · Portland, OR", and a pill
+    // 26px wide in the preview holding the mark; a place typed so left the
+    // same at the end of the line, and a pill holding "📍" and an empty quote.
+    // The completeness meter counted the name and the pronouns as filled in:
+    // "90% complete" and "Next: add a photo link." with the name typed as
+    // two U+200F. Each is typed in turn, and read once the box's old value
+    // has left the header's line for it: the name has to be "Your profile"
+    // and "Your name", no part of the line between the dots, nor any pill in
+    // the preview, may hold nothing to see, and the meter's next step has to
+    // name the name or the pronouns typed so. The boxes get back what they
+    // held, and the reads have an error slot of their own.
+    const NOTHING_TO_SEE = [
+      ['name two U+200F', '#input-name', '\u200F\u200F', 'a display name'],
+      ['name two U+200B', '#input-name', '\u200B\u200B', 'a display name'],
+      ['pronouns U+200F', '#input-pronouns', '\u200F', 'your pronouns'],
+      ['place U+200F', '#input-location', '\u200F', null]
+    ];
+    const unseenRead = [];
+    let unseenError = null;
+    const unseenWas = {
+      name: await page.inputValue('#input-name'),
+      pronouns: await page.inputValue('#input-pronouns'),
+      location: await page.inputValue('#input-location')
+    };
+    try {
+      for (const one of NOTHING_TO_SEE) {
+        const was = await page.inputValue(one[1]);
+        await page.fill(one[1], one[2]);
+        // The name's own line no longer the old name, or the line of facts
+        // without the old pronouns or place in it.
+        const drawn = await page.waitForFunction(function (want) {
+          if (want.name) return document.getElementById('hero-name').textContent !== want.old;
+          return document.getElementById('hero-meta').textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want.old) === -1;
+        }, { name: one[1] === '#input-name', old: was.trim() }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        unseenRead.push(Object.assign({ label: one[0], name: one[1] === '#input-name', meter: one[3], drawn: drawn }, await page.evaluate(function () {
+          // Nothing to see: what is left without controls, marks, zero-width
+          // characters, white space and the pin.
+          const blank = function (text) {
+            return !text.replace(/[\u0000-\u001F\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '').replace('📍', '').trim();
+          };
+          const facts = document.getElementById('hero-meta').textContent;
+          return {
+            hero: document.getElementById('hero-name').textContent,
+            preview: document.getElementById('preview-name').textContent,
+            facts: facts.replace(/[\u0000-\u001F\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, ''),
+            emptyFacts: facts.split(' · ').filter(blank).length,
+            emptyPills: Array.prototype.filter.call(document.querySelectorAll('#preview-meta .pill'), function (pill) {
+              return blank(pill.textContent);
+            }).length,
+            hint: document.getElementById('completeness-hint').textContent
+          };
+        })));
+        await page.fill(one[1], was);
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      unseenError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await page.fill('#input-name', unseenWas.name);
+      await page.fill('#input-pronouns', unseenWas.pronouns);
+      await page.fill('#input-location', unseenWas.location);
+    }
+    // A name has to be the empty box's, nothing may be left empty, and the
+    // meter's next step has to name what was typed so.
+    const unseenMetered = function (one) {
+      return !one.meter || (/^Next: add /.test(one.hint) && one.hint.indexOf(one.meter) !== -1);
+    };
+    const unseenLeftOut = function (one) {
+      return one.drawn && (!one.name || (one.hero === 'Your profile' && one.preview === 'Your name')) &&
+        one.emptyFacts === 0 && one.emptyPills === 0 && unseenMetered(one);
+    };
+    // A mark or a zero-width space a failure shows, by its code point.
+    const unseenShown = function (text) {
+      return JSON.stringify(String(text).replace(/[\u200B-\u200F]/g, function (ch) {
+        return '<U+' + ch.charCodeAt(0).toString(16).toUpperCase() + '>';
+      }));
+    };
+    t.check('and the header, the preview and the completeness meter take a name, pronouns or a place typed as what shows nothing for none: "Your profile" and "Your name", no empty place between the dots, no pill, and the name or the pronouns still to add',
+      !unseenError && unseenRead.length === NOTHING_TO_SEE.length && unseenRead.every(unseenLeftOut),
+      // The ones not taken for none first: the runner shows 160 characters.
+      (unseenError ? unseenError + '; ' : '') + unseenRead.slice().sort(function (a, b) {
+        return (unseenLeftOut(a) ? 1 : 0) - (unseenLeftOut(b) ? 1 : 0);
+      }).map(function (one) {
+        if (!one.drawn) return one.label + ' not drawn';
+        return (unseenLeftOut(one) ? '' : 'NOT ') + one.label + ' ' +
+          (one.name ? unseenShown(one.hero) + ' / ' + unseenShown(one.preview) : JSON.stringify(one.facts)) +
+          (one.emptyPills ? ', ' + one.emptyPills + ' empty pill' : '') +
+          (unseenMetered(one) ? '' : ', meter ' + JSON.stringify(one.hint));
+      }).join(', '));
+
     // The name is typed in two more boxes, the sign-up form's and Settings',
     // and both kept the page's left-to-right while they held "נועה ל.", at
     // 390x844 and at 1280x800. Each box's computed direction is read, as the
@@ -558,6 +654,105 @@ module.exports = {
         nameBoxSession.errors.length === 0,
       (nameBoxError ? nameBoxError + '; ' : '') + (nameBoxSession.errors.length ? nameBoxSession.errors[0] + '; ' : '') +
         'with Hebrew, then English: ' + nameBoxes.map(function (read) { return read.box + ' ' + read.hebrew + ', ' + read.english; }).join('; '));
+
+    // The least a name may be is counted on what of it can be seen
+    // (ZC.util.visibleText), in each of the three forms that take one. Each
+    // counted what was typed: a name of U+2069 and U+202E, two characters,
+    // made an account in the sign-up form, and Settings and the profile
+    // editor saved it, "Saved." with "Display name updated." and "Saved just
+    // now.", and the store kept it empty, as it keeps a name without the
+    // controls that set a direction; two U+200F were saved as typed, and
+    // drawn as nothing wherever the name is shown; at 390x844 and at
+    // 1280x800. So, in a session of its own, each of the two is typed into
+    // the sign-up form, signed out, with an address and a password it takes,
+    // and then, signed in to the demo, into Settings and the profile editor,
+    // and saved. Each form has to put its own error under the name's box and
+    // go no further: no account made, the page still the form, and the name
+    // stored before the save still stored.
+    const SHOW_NOTHING = [['U+2069 U+202E', '\u2069\u202E'], ['two U+200F', '\u200F\u200F']];
+    const minRead = [];
+    let minError = null;
+    const minSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = minSession.page;
+      // The error under the name's box once the form has answered, or ''
+      // when none came. A sign-up that went through leaves for the profile
+      // page while this asks, and the page it leaves for may not have the
+      // box yet.
+      const nameError = function () {
+        return p.waitForFunction(function () {
+          const under = document.getElementById('error-name');
+          return (under && under.textContent.trim()) || null;
+        }, null, { timeout: 3000 }).then(function (handle) { return handle.jsonValue(); }, function () { return ''; });
+      };
+      for (let i = 0; i < SHOW_NOTHING.length; i += 1) {
+        await p.goto(ctx.base + '/auth.html?mode=signup', { waitUntil: 'domcontentloaded' });
+        const form = await p.waitForSelector('#auth-form #input-name:not([disabled])', { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        if (!form) {
+          minRead.push({ form: 'sign-up', label: SHOW_NOTHING[i][0], error: '', went: 'no sign-up form, at ' + new URL(p.url()).pathname });
+          continue;
+        }
+        const email = 'nobody' + i + '@example.com';
+        await p.fill('#input-name', SHOW_NOTHING[i][1]);
+        await p.fill('#input-email', email);
+        await p.fill('#input-password', 'long enough to pass');
+        await p.click('#submit-btn');
+        const error = await nameError();
+        const went = await p.evaluate(function (address) {
+          const made = Object.keys(JSON.parse(localStorage.getItem('zc.demo.credentials') || '{}')).indexOf(address) !== -1;
+          return made ? 'an account was made' : (/\/auth(\.html)?$/.test(location.pathname) ? '' : 'left for ' + location.pathname);
+        }, email);
+        minRead.push({ form: 'sign-up', label: SHOW_NOTHING[i][0], error: error, went: went });
+        // A sign-up that went through leaves the page signed in, and the
+        // sign-up page then sends it on before the next name can be typed:
+        // the demo's session is dropped, so that each name meets the form.
+        if (went) await p.evaluate(function () { localStorage.removeItem('zc.demo.session'); });
+      }
+      await h.signIn(p, ctx.base);
+      const storedName = function () {
+        return p.evaluate(function () {
+          return JSON.parse(localStorage.getItem(window.ZC.store.KEYS.users))[window.ZC.auth.current.uid].displayName;
+        });
+      };
+      const before = await storedName();
+      await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(function () { return document.getElementById('input-name').value !== ''; }, null, { timeout: 5000 });
+      for (const name of SHOW_NOTHING) {
+        await p.fill('#input-name', name[1]);
+        await p.click('#save-account');
+        const error = await nameError();
+        const said = (await p.textContent('#account-status')).trim();
+        const stored = await storedName();
+        minRead.push({ form: 'Settings', label: name[0], error: error, went: (said ? 'said ' + JSON.stringify(said) : '') + (stored === before ? '' : ' and stored it') });
+      }
+      await p.goto(ctx.base + '/profile.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#profile-main:not(.hidden)', { timeout: 5000 });
+      for (const name of SHOW_NOTHING) {
+        await p.fill('#input-name', name[1]);
+        await p.click('#save-btn');
+        const error = await nameError();
+        await p.waitForFunction(function () {
+          return !document.getElementById('save-btn').hasAttribute('aria-busy');
+        }, null, { timeout: 5000 });
+        const said = (await p.textContent('#save-status')).trim();
+        const stored = await storedName();
+        minRead.push({ form: 'profile', label: name[0], error: error, went: (/^Saved/.test(said) ? 'said ' + JSON.stringify(said) : '') + (stored === before ? '' : ' and stored it') });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      minError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await minSession.context.close();
+    }
+    const refused = function (one) { return !!one.error && !one.went; };
+    t.check('and a name that shows nothing, U+2069 and U+202E or two U+200F, is refused under its box by the sign-up form, Settings and the profile editor, which make no account and save nothing',
+      !minError && minRead.length === 3 * SHOW_NOTHING.length && minRead.every(refused) && minSession.errors.length === 0,
+      (minError ? minError + '; ' : '') + (minSession.errors.length ? minSession.errors[0] + '; ' : '') +
+        minRead.slice().sort(function (a, b) { return (refused(a) ? 1 : 0) - (refused(b) ? 1 : 0); }).map(function (one) {
+          return (refused(one) ? '' : 'NOT ') + one.form + ' ' + one.label + ': ' + (one.error ? JSON.stringify(one.error) : 'no error') +
+            (one.went ? ', ' + one.went.trim() : '');
+        }).join('; '));
 
     await page.fill('#input-bio', loaded.bio + MARKER);
     await page.click('#save-btn');

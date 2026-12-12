@@ -417,6 +417,58 @@ module.exports = {
           return (readsAsTyped(drawn) ? '' : 'NOT ') + shown(drawn) + (i ? ' from the left' : ' from the right');
         }).join(', '));
 
+    // A name that shows nothing is named "Someone" on the card, as an empty
+    // one is (nameOf in js/dashboard.js). With everybody the deck could show
+    // given two U+200F, which the store keeps, the top card's name was drawn
+    // 0px wide, at 390x844 and at 1280x800, and its label read ", 29. 60%
+    // match", and two U+200B did the same. Each name is written straight
+    // into the demo store, past the app's own saves, as another account's
+    // client can store it, in a session of its own, and the top card's name
+    // and the start of its label are read.
+    const BLANK_CARD_NAMES = [['two U+200F', '\u200F\u200F'], ['two U+200B', '\u200B\u200B']];
+    const blankCards = [];
+    let blankCardError = null;
+    const blankDeck = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = blankDeck.page;
+      await h.signIn(p, ctx.base);
+      for (const blank of BLANK_CARD_NAMES) {
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          return store.listCandidates(window.ZC.auth.current.uid, { limit: 1000 }).then(function (list) {
+            const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+            list.forEach(function (doc) { users[doc.uid].displayName = want; });
+            localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+          });
+        }, blank[1]);
+        await p.reload({ waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#deck-stack .swipe-card .swipe-name', { state: 'attached', timeout: 5000 });
+        blankCards.push(Object.assign({ label: blank[0] }, await p.evaluate(function () {
+          const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+          return { name: card.querySelector('.swipe-name span').textContent, ariaLabel: card.getAttribute('aria-label') };
+        })));
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      blankCardError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await blankDeck.context.close();
+    }
+    const namedSomeone = function (one) { return one.name === 'Someone' && /^Someone, \d+\. /.test(one.ariaLabel || ''); };
+    t.check('a name that shows nothing, two marks or two zero-width spaces, is named "Someone" on the top card and in its label',
+      !blankCardError && blankCards.length === BLANK_CARD_NAMES.length && blankCards.every(namedSomeone) &&
+        blankDeck.errors.length === 0,
+      (blankCardError ? blankCardError + '; ' : '') + (blankDeck.errors.length ? blankDeck.errors[0] + '; ' : '') +
+        blankCards.map(function (one) {
+          const shownName = function (text) {
+            return JSON.stringify(String(text).replace(/[\u200B-\u200F]/g, function (ch) {
+              return '<U+' + ch.charCodeAt(0).toString(16).toUpperCase() + '>';
+            }));
+          };
+          return (namedSomeone(one) ? '' : 'NOT ') + one.label + ': ' + shownName(one.name) + ', label ' +
+            shownName(String(one.ariaLabel).split('.')[0]);
+        }).join('; '));
+
     /* ---- the like count drops as the card leaves, not when the write lands ---- */
 
     // `remainingOf` subtracts a `reserved` counter that `commit` bumps the moment

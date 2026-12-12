@@ -245,6 +245,31 @@
     return '\u2068' + withoutDirectionControls(text) + '\u2069';
   }
 
+  /**
+   * What of a name, pronouns or a place somebody wrote can be seen: what
+   * withoutDirectionControls leaves of it, without the characters Unicode
+   * says are drawn as nothing (Default_Ignorable_Code_Point: the marks
+   * U+200E, U+200F and U+061C, the zero-width space, non-joiner and joiner
+   * U+200B to U+200D, the word joiner U+2060, U+FEFF, the Hangul fillers and
+   * the variation selectors among them), and without white space at either
+   * end. It tells whether one shows anything, and counts what shows; it is
+   * never what is drawn, which keeps its marks to set the direction of what
+   * is next to them. Written past the store as a name, two U+200F, two
+   * U+200B or two U+3164 were each drawn 0px wide in Settings' list of
+   * reports and on the deck's card, at 390x844 and at 1280x800, where "Devin
+   * A." took 66px in the list and 88px on the card; the conversation's
+   * header read ", 33", and the question asked before a retraction "Retract
+   * your report about ?". Two separators, U+001C and U+0085, which the store
+   * reads as two spaces, left the list's row as blank. Each is now taken for
+   * a name that shows nothing (see nameOf in js/matches.js), and the forms
+   * count a name's length on what this leaves.
+   * @param {*} text what was written
+   * @returns {string}
+   */
+  function visibleText(text) {
+    return withoutDirectionControls(text).replace(/\p{Default_Ignorable_Code_Point}/gu, '').trim();
+  }
+
   /* ------------------------------------------------------------------------
      2. Numbers, timing and ids
      ------------------------------------------------------------------------ */
@@ -668,6 +693,7 @@
     escapeHtml: escapeHtml,
     withoutDirectionControls: withoutDirectionControls,
     isolate: isolate,
+    visibleText: visibleText,
     clamp: clamp,
     debounce: debounce,
     throttle: throttle,

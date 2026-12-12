@@ -145,10 +145,16 @@
    * rest of the update did not and that a decision on record stands, in the
    * one that says a second match is waiting, and in the match burst's "You
    * and … both said yes", at 390x844 and at 1280x800.
+   *
+   * A name of nothing but the marks the store keeps, or of other characters
+   * drawn as nothing, is "Someone", as an empty one is (ZC.util.visibleText):
+   * written past the store as two U+200F, the card's name was drawn 0px
+   * wide, at 390x844 and at 1280x800, and its label read ", 29. 60% match",
+   * and so did two U+200B or two U+3164.
    */
   function nameOf(doc) {
     const name = doc && typeof doc.displayName === 'string' ? doc.displayName.trim() : '';
-    return name || 'Someone';
+    return ZC.util.visibleText(name) ? name : 'Someone';
   }
 
   /** Age to display, or null when there is none or they hid it. */

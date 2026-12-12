@@ -2282,6 +2282,95 @@ module.exports = {
       (segmentedWhy ? segmentedWhy + '; ' : '') + (settingsSession.errors.length ? settingsSession.errors[0] + '; ' : '') +
         'stored ' + JSON.stringify(segmentedRead.stored) + '; as its reader reads it: ' + segmentedShown.join(', '));
 
+    /* ---- a name that shows nothing, in Settings' list ---- */
+
+    // A report about an account the page cannot see is named "an account you
+    // can no longer see" (above). One about an account it can see, whose
+    // name shows nothing, was named so as well: with Devin reported, and his
+    // name written straight into the demo store as U+2069 and U+202E, which
+    // the store reads as empty, his row read "an account you can no longer
+    // see", and the question asked before a retraction "Retract your report
+    // about an account you can no longer see?", at 390x844 and at 1280x800,
+    // while his conversation's header named him "Someone". As U+001C and
+    // U+0085, which the store reads as two spaces, as two U+200F, which it
+    // keeps, and as two U+200B, the row was blank, and the question read
+    // "Retract your report about ?". So, in a session of its own, Devin is
+    // reported through the store, and his name is written past the app's own
+    // saves, as another account's client can store it, as each of those four
+    // in turn. With Settings loaded again each time, his row and the question
+    // have to name him "Someone", as the matches page does. The question is
+    // read without the marks that set the name apart, as its reader sees it.
+    const BLANK_NAMES = [
+      ['U+2069 U+202E', '\u2069\u202E'],
+      ['U+001C U+0085', '\u001C\u0085'],
+      ['two U+200F', '\u200F\u200F'],
+      ['two U+200B', '\u200B\u200B']
+    ];
+    const blankRead = [];
+    let blankError = null;
+    const blankSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = blankSession.page;
+      await h.signIn(p, ctx.base);
+      const devin = await p.evaluate(async function () {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const list = await store.getMatches(me);
+        const match = list.filter(function (m) { return /devin/.test(m.otherUid); })[0];
+        await store.reportUser(me, match.otherUid, 'other', '');
+        return match.otherUid;
+      });
+      for (const blank of BLANK_NAMES) {
+        await p.evaluate(function (want) {
+          const store = window.ZC.store;
+          const users = JSON.parse(localStorage.getItem(store.KEYS.users));
+          users[want.uid].displayName = want.name;
+          localStorage.setItem(store.KEYS.users, JSON.stringify(users));
+        }, { uid: devin, name: blank[1] });
+        await p.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
+        // Attached, not shown: a name drawn as nothing leaves the row's name
+        // 0px wide, and the check has to read it to say so.
+        await p.waitForSelector('#reports-list li strong', { state: 'attached', timeout: 5000 });
+        const row = await p.evaluate(function () { return document.querySelector('#reports-list li strong').textContent; });
+        await p.locator('#reports-list li button').first().click();
+        const question = await p.waitForFunction(function () {
+          const body = document.querySelector('.modal-backdrop .modal-body p');
+          const seen = body ? body.textContent.replace(/[\u2066-\u2069]/g, '') : '';
+          return /^Retract your report about /.test(seen) ? seen : null;
+        }, null, { timeout: 5000 }).then(function (handle) { return handle.jsonValue(); });
+        await h.waitOutRun(p);
+        await h.clickModalAction(p, 'Cancel');
+        await p.waitForSelector('.modal-backdrop', { state: 'detached' });
+        blankRead.push({ label: blank[0], row: row, question: question });
+      }
+    } catch (err) {
+      // The check below says so, rather than the spec stopping here.
+      blankError = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await blankSession.context.close();
+    }
+    const namedSomeone = function (one) {
+      return one.row === 'Someone' &&
+        one.question === 'Retract your report about Someone? The project owner will no longer see it.';
+    };
+    // A character the runner's line would draw as nothing, by its code point.
+    const codePoints = function (text) {
+      return String(text).replace(/[\u0000-\u001F\u0085\u200B-\u200F\u2066-\u2069\u202A-\u202E]/g, function (c) {
+        return '<' + c.charCodeAt(0).toString(16).toUpperCase() + '>';
+      });
+    };
+    // The ones not named "Someone" first, as their readers read them: the
+    // runner shows 160 characters.
+    t.check('a report about an account the page can see, whose name shows nothing, names it "Someone" in Settings\' list and in the question asked before it is retracted, not "an account you can no longer see": two controls, two characters that end a paragraph, two marks or two zero-width spaces',
+      !blankError && blankRead.length === BLANK_NAMES.length && blankRead.every(namedSomeone) && blankSession.errors.length === 0,
+      (blankError ? blankError + '; ' : '') + (blankSession.errors.length ? blankSession.errors[0] + '; ' : '') +
+        blankRead.slice().sort(function (a, b) { return (namedSomeone(a) ? 1 : 0) - (namedSomeone(b) ? 1 : 0); }).map(function (one) {
+          if (namedSomeone(one)) return one.label + ' Someone';
+          const about = /^Retract your report about (.*)\? The project/.exec(one.question || '');
+          return 'NOT ' + one.label + ': row ' + JSON.stringify(codePoints(one.row)) +
+            ', question ' + JSON.stringify(codePoints(about ? about[1] : one.question));
+        }).join(', '));
+
     /* ---- the other branch: report, then accept the block ---- */
     await page.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#match-list .match-row');
