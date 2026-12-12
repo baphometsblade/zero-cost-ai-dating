@@ -120,9 +120,15 @@ module.exports = {
     // handing each other a fresh day on every deck load, 75 likes stored for a
     // Free account whose day is 25. A device here is the store asked with
     // util.todayKey answering that device's own day, which is the one thing
-    // the store asks the clock.
-    const tomorrow = util.todayKey(new Date(Date.now() + 24 * 60 * 60 * 1000));
+    // the store asks the clock. The days are counted on from `today` on the
+    // calendar, not in 24-hour steps from the clock, which late on the evening
+    // before clocks go forward land two days on in a zone that keeps summer time.
     const realKey = util.todayKey;
+    const daysOn = function (n) {
+      const parts = today.split('-').map(Number);
+      return realKey(new Date(parts[0], parts[1] - 1, parts[2] + n, 12));
+    };
+    const tomorrow = daysOn(1);
     async function onDay(day, fn) {
       util.todayKey = function (dateLike) { return dateLike === undefined ? day : realKey(dateLike); };
       try {
@@ -204,7 +210,7 @@ module.exports = {
     const corrected = await onDay(today, function () { return k.store.canSpendAll(stepUid); });
     const afterCorrection = await usageOf(stepUid);
     const atMidnight = await onDay(tomorrow, function () { return k.store.canSpend(stepUid, 'likes'); });
-    const dayAfter = util.todayKey(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000));
+    const dayAfter = daysOn(2);
     const nextDay = await onDay(dayAfter, function () { return k.store.canSpend(stepUid, 'likes'); });
     k.ctx.drainWarnings();
     t.check(
@@ -220,7 +226,7 @@ module.exports = {
     // ran days fast. Spending against it would hold the account to it until
     // real time caught up, so it is rolled over, and the roll-over persisted.
     const farUid = 'rollover-far-ahead';
-    const farAhead = util.todayKey(new Date(Date.now() + 3 * 24 * 60 * 60 * 1000));
+    const farAhead = daysOn(3);
     await k.admin.set('users', farUid, k.h.userDoc(farUid, { usage: { date: farAhead, likes: 25, superLikes: 1, rewinds: 0 } }));
     const farView = await onDay(today, function () { return k.store.getUsage(farUid); });
     k.ctx.drainWarnings();
