@@ -101,9 +101,31 @@ function tick(ms) {
   return new Promise(function (resolve) { setTimeout(resolve, ms || 5); });
 }
 
-// Two fixed days, so the pure tests never consult a clock.
+/**
+ * Run `fn` as a device whose own day is `day`. The store asks util.todayKey
+ * for the day every time it needs one, so answering `day` there is that
+ * device's clock, and changing the answer between calls is two devices of one
+ * account on different local days, or one device whose date stepped.
+ * @param {string} day YYYY-MM-DD
+ * @param {Function} fn async work done on that day
+ * @returns {Promise<*>} what fn returned
+ */
+async function onDay(day, fn) {
+  const real = util.todayKey;
+  util.todayKey = function (dateLike) { return dateLike === undefined ? day : real(dateLike); };
+  try {
+    return await fn();
+  } finally {
+    util.todayKey = real;
+  }
+}
+
+// Fixed days, so the pure tests never consult a clock. NEXT is the day after
+// DAY: the day a laptop on UTC is already on while a phone in New York is
+// still on DAY, from 19:00 to midnight there.
 const DAY = '2026-03-01';
 const PRIOR = '2026-02-28';
+const NEXT = '2026-03-02';
 
 /* ------------------------------------------------------------------------
    1. nextUsage — the pure decision
@@ -135,6 +157,42 @@ test('nextUsage rolls a stale day over to zeros before the amount lands', functi
 
   // A day that has not turned over yet leaves everything where it is.
   assert.deepEqual(nextUsage(spent, null, 0, PRIOR), spent);
+});
+
+test('nextUsage spends against a record dated a day after the device\'s own, date and all', function () {
+  // The counter is one per account, and a device a day behind the one that
+  // wrote it last used to take the record for yesterday's and zero it. Round
+  // 31 measured two devices of one Free account, in New York and on UTC,
+  // handing each other a fresh day on every deck load: 75 likes stored where
+  // the day allows 25. Spent from the day behind, it is the same record.
+  const spent = { date: NEXT, likes: 25, superLikes: 1, rewinds: 0 };
+
+  assert.deepEqual(nextUsage(spent, 'likes', 1, DAY), { date: NEXT, likes: 26, superLikes: 1, rewinds: 0 });
+  assert.deepEqual(nextUsage(spent, null, 0, DAY), spent, 'a read from the day behind rolls nothing over');
+  assert.deepEqual(nextUsage(spent, 'likes', 1, NEXT), { date: NEXT, likes: 26, superLikes: 1, rewinds: 0 },
+    'and on its own day it is just today\'s');
+
+  // One day across a month, a year and a leap day is still one day.
+  assert.deepEqual(nextUsage({ date: '2027-01-01', likes: 3, superLikes: 0, rewinds: 0 }, 'likes', 1, '2026-12-31'),
+    { date: '2027-01-01', likes: 4, superLikes: 0, rewinds: 0 });
+  assert.deepEqual(nextUsage({ date: '2028-03-01', likes: 3, superLikes: 0, rewinds: 0 }, 'likes', 1, '2028-02-29'),
+    { date: '2028-03-01', likes: 4, superLikes: 0, rewinds: 0 });
+  assert.deepEqual(nextUsage({ date: '2026-03-01', likes: 3, superLikes: 0, rewinds: 0 }, 'likes', 1, '2026-02-28'),
+    { date: '2026-03-01', likes: 4, superLikes: 0, rewinds: 0 });
+});
+
+test('nextUsage rolls over a record further ahead than another time zone\'s day, or not a calendar day', function () {
+  // Two time zones' days are at most one apart, but for two hours a day
+  // between UTC+14 and UTC-11 or -12. Further ahead is a clock that ran days
+  // fast, and spending against it would hold every device of the account to it
+  // until real time caught up, so it is stale, as a date that is not a day is.
+  const fresh = { date: DAY, likes: 1, superLikes: 0, rewinds: 0 };
+  ['2026-03-03', '2026-04-01', '2027-03-01', '9999-12-31'].forEach(function (date) {
+    assert.deepEqual(nextUsage({ date: date, likes: 25, superLikes: 1, rewinds: 0 }, 'likes', 1, DAY), fresh, date);
+  });
+  ['2026-02-30', '2026-03-32', '2026-3-2', '2026-03-02T00:00:00.000Z', '0026-03-02', 'tomorrow'].forEach(function (date) {
+    assert.deepEqual(nextUsage({ date: date, likes: 25, superLikes: 1, rewinds: 0 }, 'likes', 1, DAY), fresh, date);
+  });
 });
 
 test('nextUsage leaves the counters alone for a field it does not know', function () {
@@ -257,6 +315,86 @@ test('a bump rolls yesterday over to today inside the same write', async functio
   const likes = await store.canSpend('alice', 'likes');
   assert.equal(likes.allowed, true);
   assert.equal(likes.remaining, 24);
+});
+
+test('two devices a day apart spend one day\'s budget between them, and neither wipes the other', async function () {
+  await freshUser('alice', {});
+  // A is a phone in New York on Friday evening; B a laptop on UTC, on Saturday
+  // at the same instant. A spends its whole Free day.
+  await onDay(DAY, async function () {
+    await store.bumpUsage('alice', 'likes', 25);
+    await store.bumpUsage('alice', 'superLikes');
+  });
+  // B's own day is later than the record's, so it is a new day, as it should be.
+  const fresh = await onDay(NEXT, async function () {
+    const answer = await store.canSpendAll('alice');
+    await store.bumpUsage('alice', 'likes', 25);
+    await store.bumpUsage('alice', 'superLikes');
+    return answer;
+  });
+  assert.equal(fresh.likes.remaining, 25, 'Saturday is a new day for B');
+
+  // Back on A, still Friday. Before, this read zeroed Saturday under Friday's
+  // date and handed A 25 more likes and a super like; B's next read did the same back.
+  const behind = await onDay(DAY, function () { return store.canSpendAll('alice'); });
+  assert.deepEqual([behind.likes.allowed, behind.likes.remaining, behind.superLikes.remaining], [false, 0, 0],
+    'A spends against B\'s Saturday, which is spent');
+  assert.deepEqual(storedUsage('alice'), { date: NEXT, likes: 25, superLikes: 1, rewinds: 0 },
+    'and its read left that record as it was');
+  const again = await onDay(NEXT, function () { return store.canSpend('alice', 'likes'); });
+  assert.equal(again.allowed, false, 'so B, reloaded on the same Saturday, finds it spent too');
+});
+
+test('a bump from the device a day behind lands on the later record, dated as it is', async function () {
+  await freshUser('alice', {});
+  await onDay(NEXT, function () { return store.bumpUsage('alice', 'likes', 3); });
+
+  const usage = await onDay(DAY, function () { return store.bumpUsage('alice', 'likes'); });
+  assert.deepEqual(usage, { date: NEXT, likes: 4, superLikes: 0, rewinds: 0 });
+  assert.deepEqual(storedUsage('alice'), usage, 'the fourth like was stored on the same record');
+});
+
+test('a clock put back across midnight spends against the day it has spent, until the day after it', async function () {
+  await freshUser('alice', {});
+  // 00:30 on NEXT by a clock running two hours fast, with the day spent.
+  await onDay(NEXT, async function () {
+    await store.bumpUsage('alice', 'likes', 25);
+    await store.bumpUsage('alice', 'superLikes');
+  });
+  // The clock is corrected to 22:31 on DAY. Before, that was a new day, and
+  // the real midnight two hours later was another.
+  const corrected = await onDay(DAY, function () { return store.canSpendAll('alice'); });
+  assert.deepEqual([corrected.likes.allowed, corrected.superLikes.allowed], [false, false], 'still spent after the correction');
+  const midnight = await onDay(NEXT, function () { return store.canSpend('alice', 'likes'); });
+  assert.equal(midnight.allowed, false, 'and still spent at the real midnight, the record\'s own day');
+  const dayAfter = await onDay('2026-03-03', function () { return store.canSpend('alice', 'likes'); });
+  assert.equal(dayAfter.remaining, 25, 'the day after it is a new day');
+});
+
+test('the plans page meter on the device a day behind reads the account\'s day as spent', async function () {
+  // subscription.js paints exactly what getUsage answers. Round 31 measured it
+  // reading "0 of 25 used" on the device behind, after 50 likes on its own day.
+  await freshUser('alice', {});
+  await onDay(NEXT, async function () {
+    await store.bumpUsage('alice', 'likes', 25);
+    await store.bumpUsage('alice', 'superLikes');
+  });
+
+  const meter = await onDay(DAY, function () { return store.getUsage('alice'); });
+  assert.deepEqual(meter, { date: NEXT, likes: 25, superLikes: 1, rewinds: 0 });
+  assert.deepEqual(storedUsage('alice'), meter, 'and reading it wrote nothing back');
+});
+
+test('a record dated more than a day after the device\'s own is not spent against', async function () {
+  // Not another time zone's day: a clock that ran days fast wrote it. Spending
+  // against it would hold the account to it until real time caught up, so it
+  // rolls over, and the roll-over is persisted.
+  await freshUser('alice', {});
+  await store.updateUser('alice', { usage: { date: '2026-03-03', likes: 25, superLikes: 1, rewinds: 0 } });
+
+  const usage = await onDay(DAY, function () { return store.getUsage('alice'); });
+  assert.deepEqual(usage, { date: DAY, likes: 0, superLikes: 0, rewinds: 0 });
+  assert.deepEqual(storedUsage('alice'), usage);
 });
 
 test('a negative bump clamps at zero on the way to storage', async function () {

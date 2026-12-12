@@ -479,6 +479,71 @@
   }
 
   /**
+   * How many days after a device's own day a stored usage record may be dated
+   * and still be the record that device's spends count against.
+   *
+   * The counter is one per account, `users/{uid}.usage`, and the day it is
+   * filed under is the local day of whichever device wrote it last
+   * (util.todayKey). Two devices of one account are on different local days
+   * for hours at a time: a phone in New York and a laptop left on UTC from
+   * 19:00 to midnight New York time, every day, or a browser that reports UTC
+   * wherever it is. So is one device whose date steps back, a fast clock
+   * corrected across midnight or a flight west. The roll-over went by
+   * `date !== today`, which took a record dated after the device's own day
+   * for yesterday's and wiped it. Measured in round 31 against the emulators
+   * with the real SDK, every like pressed on the deck: a New York device and
+   * a UTC one at the same instant handed each other a fresh day on every deck
+   * load, so one Free account, whose day is 25 likes and a super like, stored
+   * 75 and 3, and the plans page on the New York device read "0 of 25 used"
+   * after 50 likes on its own Friday.
+   *
+   * A record dated after this device's day is now spent against as it stands,
+   * and the device rolls over only once its own day is later than the
+   * record's. One day is as far apart as two time zones' days are, except for
+   * up to two hours a day between UTC+14 and UTC-11 or UTC-12. A record
+   * further ahead is not another time zone's day but a clock that ran days
+   * fast, and spending against it would hold every device of the account to
+   * it until real time caught up, so it rolls over as before; so does one
+   * dated before today, or not a calendar day at all.
+   */
+  const USAGE_DAYS_AHEAD = 1;
+
+  /**
+   * A 'YYYY-MM-DD' day key as a count of whole days, or NaN for anything that
+   * is not a calendar day written that way. Date.UTC takes 2026-02-30 for
+   * 2 March and a year from 0 to 99 for 1900 to 1999, so the day it lands on
+   * is compared with the one written rather than trusted.
+   * @param {*} key a day key
+   * @returns {number} days since 1970-01-01, or NaN
+   */
+  function dayNumber(key) {
+    const parts = typeof key === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(key) : null;
+    if (!parts) return NaN;
+    const year = Number(parts[1]);
+    const month = Number(parts[2]) - 1;
+    const date = Number(parts[3]);
+    const at = new Date(Date.UTC(year, month, date));
+    return at.getUTCFullYear() === year && at.getUTCMonth() === month && at.getUTCDate() === date
+      ? at.getTime() / 86400000 : NaN;
+  }
+
+  /**
+   * Whether a stored usage record is the one a device whose own day is
+   * `today` spends against: dated `today`, or up to USAGE_DAYS_AHEAD days
+   * after it. Any other record is stale and rolls over to `today`'s zeros.
+   * nextUsage and usageFromUser both ask this, so a read and a bump cannot
+   * disagree about which record a device is on.
+   * @param {*} date the stored record's date
+   * @param {string} today the device's own day
+   * @returns {boolean}
+   */
+  function usageCurrent(date, today) {
+    if (date === today) return true;
+    const ahead = dayNumber(date) - dayNumber(today);
+    return ahead > 0 && ahead <= USAGE_DAYS_AHEAD;
+  }
+
+  /**
    * Decide what a usage record becomes after one bump. Pure and deterministic
    * — no storage and no clock — so the Firestore transaction and the demo
    * adapter can replay the same decision and always agree. `today` is the
@@ -491,14 +556,18 @@
    * A stale `date` rolls over to today's zeros *before* the amount lands.
    * That ordering is the whole reason a bare FieldValue.increment cannot do
    * this job: increment can add 1 atomically, but it cannot also decide that
-   * yesterday's 25 should have been a 0 first.
+   * yesterday's 25 should have been a 0 first. A record dated up to a day
+   * after `today` is not stale: it is another device's later day on the same
+   * account, and the amount lands on it as it stands, date and all (see
+   * USAGE_DAYS_AHEAD).
    *
    * @param {Object} current the stored usage record (missing or corrupt is fine)
    * @param {string} field counter to move: 'likes', 'superLikes' or 'rewinds';
    *   anything else leaves the counters alone (the roll-over still applies)
    * @param {number} [amount=1] how far to move it — a negative amount is
    *   allowed but the counter clamps at 0
-   * @param {string} today the YYYY-MM-DD day the result belongs to
+   * @param {string} today the device's own YYYY-MM-DD day: the result is
+   *   dated it, or the later day of a record still current (usageCurrent)
    * @returns {{date:string, likes:number, superLikes:number, rewinds:number}} a new record
    */
   function nextUsage(current, field, amount, today) {
@@ -506,8 +575,8 @@
     // writing a record dated `undefined`.
     const day = typeof today === 'string' && today ? today : todayKey();
     const base = normalizeUsage(current, day);
-    const usage = base.date === day
-      ? { date: day, likes: base.likes, superLikes: base.superLikes, rewinds: base.rewinds }
+    const usage = usageCurrent(base.date, day)
+      ? { date: base.date, likes: base.likes, superLikes: base.superLikes, rewinds: base.rewinds }
       : { date: day, likes: 0, superLikes: 0, rewinds: 0 };
     if (!Object.prototype.hasOwnProperty.call(LIMIT_FIELDS, field)) return usage;
     const by = amount === undefined ? 1 : Number(amount) || 0;
@@ -4778,8 +4847,11 @@
   async function usageFromUser(uid, user) {
     const today = todayKey();
     if (!uid || !user) return { date: today, likes: 0, superLikes: 0, rewinds: 0 };
-    const usage = normalizeUsage(user.usage);
-    if (usage.date === today) return usage;
+    const usage = normalizeUsage(user.usage, today);
+    // Today's record, or one up to a day ahead that another device of the
+    // account is spending on its own later day, which this device spends
+    // against too (USAGE_DAYS_AHEAD). Neither is written back.
+    if (usageCurrent(usage.date, today)) return usage;
     // No field to move: the bump IS the roll-over, and it already swallows its
     // own write failures. `null` is deliberate rather than careless — in
     // `nextUsage` the day is reset before the field is looked at, and an
@@ -5439,10 +5511,12 @@
     },
 
     /**
-     * Today's usage counters, reset automatically when the stored date is not
-     * today. The reset is persisted through the same atomic path a bump takes,
-     * so a roll-over and a swipe racing each other cannot overwrite one
-     * another the way two plain read-modify-writes could.
+     * Today's usage counters, reset automatically when the stored date is
+     * before today. A record dated up to a day after it is another device's
+     * later day on the account, and is spent against as it stands (see
+     * USAGE_DAYS_AHEAD). The reset is persisted through the same atomic path
+     * a bump takes, so a roll-over and a swipe racing each other cannot
+     * overwrite one another the way two plain read-modify-writes could.
      * @param {string} uid user id
      * @returns {Promise<{date:string, likes:number, superLikes:number, rewinds:number}>}
      */

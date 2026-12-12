@@ -446,10 +446,12 @@
   }
 
   /**
-   * Whether a usage record already in hand is today's. The store makes the
-   * same comparison before it trusts a stored record (`usageFromUser` in
-   * data-store.js), and a record from another day goes back to it, because
-   * rolling the day over is its job.
+   * Whether a usage record already in hand is today's. The store trusts a
+   * stored record dated today, and one dated up to a day after it as well,
+   * which another device of the account is spending on its own later day
+   * (`usageCurrent` in data-store.js). Only today's is painted from here; a
+   * record from any other day goes back to the store, for one read, because
+   * deciding what it means today is the store's job.
    * @param {Object} usage a usage record from a user document
    * @returns {boolean}
    */
