@@ -50,6 +50,14 @@
      Plan
      ------------------------------------------------------------------------ */
 
+  /** Stripe's own page: the card, what was paid, and changing plan. */
+  function receipts(me) {
+    return me.paying ? button('Card and receipts', 'ghost', async function (node) {
+      const said = await press(node, '/billing', {}, 'Opening…');
+      if (said.ok && said.url) window.location.assign(said.url);
+    }) : null;
+  }
+
   function drawPlan(me, justCancelled) {
     const name = PLANS[me.plan];
     const lines = el('ul', { class: 'plain-list' }, ZC.shell.planLines(me.limits).map(function (l) { return el('li', { text: l }); }));
@@ -68,7 +76,7 @@
         el('div', { class: 'row' }, [button('Keep ' + name + ' after all', 'secondary', async function (node) {
           const said = await press(node, '/resume', {}, 'Saving…');
           if (said.ok) drawPlan(said.me);
-        })])
+        }), receipts(me)])
       );
       if (justCancelled) parts.push(reason());
     } else {
@@ -82,10 +90,7 @@
             const said = await press(node, '/cancel', {}, 'Cancelling…');
             if (said.ok) drawPlan(said.me, true);
           }),
-          me.paying ? button('Card and receipts', 'ghost', async function (node) {
-            const said = await press(node, '/billing', {}, 'Opening…');
-            if (said.ok && said.url) window.location.assign(said.url);
-          }) : null
+          receipts(me)
         ]),
         el('p', { class: 'field-hint', text: me.owing ? 'One press cancels it. ' + name + ' ends straight away, and you are not charged again.' : 'One press cancels it. You keep ' + name + ' until ' + ZC.shell.day(me.until) + ' and are not charged again.' })
       );

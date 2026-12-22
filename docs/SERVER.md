@@ -60,9 +60,9 @@ part to play:
 | Request | What the page has to know |
 | --- | --- |
 | `POST /api/chat` `{ with, text, sent, zone }` | `zone` is the name of the visitor's time zone, such as `Europe/Paris`, so that "tomorrow" is their tomorrow in what is remembered. Without one, or with one that does not exist, it is UTC. `sent` is a random id the page makes for the message, 8 to 40 letters and digits. If a message with that id was already saved, or is saved by another request while this one is being answered, the answer is the lines saved then, and nothing comes off the day. So the same words sent again after a failure keep their id, and changed words get a new one. |
-| What comes back from it | `mode` is `ai`, `simple` or `note`, and each of the companion's lines has its own `meta.mode`, `ai` or `simple`. `note` says nothing about what writes the other replies: it comes with a line of kind `note`, one that turns something down (`meta.declined`), and one that says plainly that nobody is there. A line of kind `note` says which in `meta.card`: `ai` (the reminder), `crisis` or `harmed`. With `meta.ask` it is a question, whether they or somebody they know are thinking of suicide, and the next message is read as the answer. Its words, phone numbers included, are in `body`. When `age: { mayCorrect }` comes with a crisis or harmed answer, the same message also said the visitor is under 18: show the help, close the chat underneath it, and leave the help on the page. A `crisis` or `harmed` answer comes with status 200 whatever else is wrong with the request, so what usually comes with an answer may be missing: a line that was not saved has a null `id`, and there may be no `me`. |
+| What comes back from it | `mode` is `ai`, `simple` or `note`, and each of the companion's lines has its own `meta.mode`, `ai` or `simple`. `note` says nothing about what writes the other replies: it comes with a line of kind `note`, one that turns something down (`meta.declined`), and one that says plainly that nobody is there. A line of kind `note` says which in `meta.card`: `ai` (the reminder), `crisis` or `harmed`. With `meta.ask` it is a question, whether they or somebody they know are thinking of suicide, and the next message is read as the answer. Its words, phone numbers included, are in `body`. When `age: { mayCorrect, charge }` comes with a crisis or harmed answer, the same message also said the visitor is under 18: show the help, close the chat underneath it, and leave the help on the page. A `crisis` or `harmed` answer comes with status 200 whatever else is wrong with the request, so what usually comes with an answer may be missing: a line that was not saved has a null `id`, and there may be no `me`. |
 | `409 { error: 'gone' }` from it | The conversation was forgotten while the reply was being written. Nothing was kept and nothing comes off the day. |
-| Any request that answers `403 { error: 'age', mayCorrect }` | They have said they are under 18. `mayCorrect` is whether `POST /api/adult` would still take "that was a slip". Buying a plan, keeping one after all and Stripe's own page answer this too. Cancelling and deleting never do. |
+| Any request that answers `403 { error: 'age', mayCorrect }` | They have said they are under 18. `mayCorrect` is whether `POST /api/adult` would still take "that was a slip". When saying it stopped a plan, `charge` says how that went: `stopped` (it will not renew), `ended` (it is over already) or `unsure` (Stripe could not be told yet, so nobody may be told they will not be charged). Buying a plan, keeping one after all and Stripe's own page answer this too. Cancelling and deleting never do. |
 | `POST /api/date` `{ with, option, step }` | `step` is the `meta.step` of the line whose answers are on the page. If the date has moved on, in another tab or because an answer was lost, this is `409 { error: 'option', scene }`: open the conversation again, and keep what is typed. |
 | `GET /api/me`, and `me` in any answer | `owing`: a card was declined, the payment service is still trying it, and the plan is kept until `until` meanwhile. `paying`: they have gone to pay at some time, which is not to say that they did, or do now. `given`: the owner gave them the plan, so it ends on `until` and nothing renews. `account`: they have a private code. |
 | `POST /api/cancel` | Works on Free too for somebody with `paying`, and stops any payment still running. `409 free` when there is nothing to stop. `503 payments` when the payment service could not be told, and then nothing was cancelled. `until` in the answer is the payment service's own date. Stripe writes the bill for a renewal about an hour before it charges it, and stopping at the end of the month does not stop that one: in that hour, and when a card was declined, the plan ends straight away. |
@@ -261,6 +261,9 @@ from Stripe's page.
   somebody has Action on a card that was declined. And a move to the cheaper plan must happen
   straight away and not be put off to the end of the month, because a plan that is waiting to
   change cannot be cancelled in one press here.
+- Bank debits and other slow ways to pay left off, on Stripe's page of payment methods. The payment
+  page here asks for a card whatever that says, and the customer portal goes by the setting. A
+  payment that takes days leaves a plan on that may never be paid for.
 - A restricted key is enough. It has to write customers, checkout sessions, subscriptions and the
   customer portal, and read prices, charges and invoices. Leaving one out shows up as a `403` from
   Stripe in the log, and only when somebody first does what needs it.
@@ -284,9 +287,18 @@ so whoever bought it could not cancel, buy again or delete. In this order:
    shows `400`, the signing secret is the wrong one: everybody would pay and nobody would be given
    anything. Cancel it, refund it in Stripe, and end the subscription there.
 
-Before that, on Stripe's test side, one thing is worth seeing with its test clock: a subscription
-moved to the hour after its renewal, and cancelled on the account page. It has to be over at once,
-with no payment taken.
+Before that, on Stripe's test side, one thing is worth seeing: a subscription cancelled in the hour
+after its renewal. It has to be over at once, with no payment taken. Stripe can move time on for
+one customer, with a clock that has to be made through its API:
+
+1. Buy a plan here with the test code, so that Stripe has a customer. Its id starts with `cus_`.
+2. `curl https://api.stripe.com/v1/test_helpers/test_clocks -u sk_test_…: -d frozen_time=$(date +%s) -d customer=cus_…`
+   answers with the clock's id. A restricted key needs to be allowed to write test clocks.
+3. `curl https://api.stripe.com/v1/test_helpers/test_clocks/clock_…/advance -u sk_test_…: -d frozen_time=…`
+   with the time of the renewal, which the subscription's page in Stripe shows, and ten minutes
+   more, in seconds since 1970. The subscription now has a draft invoice.
+4. Press Cancel on the account page. The plan is over there at once, and in Stripe the subscription
+   is cancelled and the draft was never charged. The clock and its customer can be deleted after.
 
 **Giving money back.** A refund made in Stripe does not end the subscription, and it renews next
 month. End the subscription there as well: the plan here ends with it. A payment that somebody
@@ -300,7 +312,7 @@ charged for the other.
 | Words | What to do |
 | --- | --- |
 | `Refund what they last paid` | They paid at the moment they deleted everything. The subscription has been ended. Give the payment back in Stripe. |
-| `End it in Stripe` | Somebody who pays has said they are under 18, and Stripe could not be told to stop. End that subscription by hand. The id in the line is on it as `person`. |
+| `end it in Stripe` | Somebody who pays has said they are under 18, and Stripe could not be told to stop. It is tried again once a day. If the line comes back, end that subscription by hand. The id in the line is on it as `person`. |
 | `does not match STRIPE_WEBHOOK_SECRET` | Copy the signing secret of this webhook again, from the side of Stripe the key is from. Until then nobody is given what they pay for. Stripe goes on sending what was missed for up to three days. |
 | `is paid for and gives no plan` | See the prices above. |
 

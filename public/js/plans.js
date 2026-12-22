@@ -106,7 +106,7 @@
   function price(plan, shop) {
     if (plan.id === 'free') return el('p', { class: 'plan-price' }, ['$0', el('span', { class: 'plan-period', text: 'always' })]);
     // What is on sale now may not be the price they came in at.
-    if (plan.id === shop.plan) return el('p', { class: 'text-muted', text: 'What you pay is under "Card and receipts" on your account page.' });
+    if (plan.id === shop.plan) return el('p', { class: 'text-muted', text: 'Your account page says when it renews or ends.' });
     if (!plan.offer) {
       return el('p', { class: 'text-muted', text: shop.selling ? 'The price is on the payment page, before you pay.' : 'Price to be announced' });
     }

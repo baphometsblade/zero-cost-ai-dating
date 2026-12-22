@@ -195,8 +195,16 @@ function checks(label, open) {
     assert.deepEqual(await is(), ['free', true, true], 'no plan any more, and a card still being tried');
     await set({});
     assert.deepEqual(await is(), ['free', true, true], 'nobody said');
+    const tried = async function () { return (await db.rpc('still_charged')).includes(p.id); };
+    assert.equal(await tried(), false);
+    await db.rpc('set_age_stop', { p_person: p.id, p_stop: true, p_sure: false });
+    assert.equal(await tried(), true, 'under 18, and still to be stopped');
+    await db.rpc('set_age_stop', { p_person: p.id, p_stop: false });
+    assert.equal(await tried(), false, 'it was a slip');
+    await db.rpc('set_age_stop', { p_person: p.id, p_stop: true, p_sure: false });
     await set({ p_charging: false });
     assert.deepEqual(await is(), ['free', true, false]);
+    assert.equal(await tried(), false);
     await db.rpc('delete_person', { p_person: p.id });
     assert.equal(await db.rpc('set_customer', { p_person: p.id, p_customer: 'cus_3' }), null);
   });

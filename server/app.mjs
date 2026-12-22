@@ -144,27 +144,39 @@ export function createApp(parts) {
     await db.rpc('set_age_stop', { p_person: who.id, p_stop: true, p_sure: sure });
     await count('age_stop', who.id);
     const may = mayCorrect({ ageSure: sure, ageCleared: who.ageCleared });
-    if (mustAsk(who)) await stopPaying(who);
-    return { mayCorrect: may };
+    const charge = mustAsk(who) ? await stopPaying(who) : undefined;
+    // Somebody who had cancelled already is not told that this did it.
+    return { mayCorrect: may, charge: who.charging ? charge : undefined };
   }
 
   /**
    * Somebody under 18 cannot pay: no page they have open can be paid on, and
    * what they already pay for is not charged again. That is done before they
    * have said whether it was a slip, because nobody may ever say so. If it was,
-   * one press on the account page keeps the plan. Their answer is about their
-   * age, and is not kept back for this.
+   * one press on the account page keeps a plan that has not ended. Their answer
+   * is about their age, and is not kept back for this.
+   * @returns {Promise<string>} 'stopped' when it will not renew, 'ended' when it
+   *   is over already, 'unsure' while nobody can be told they will not be charged
    */
   async function stopPaying(who) {
     let timer;
-    const late = new Promise(function (go, no) { timer = setTimeout(function () { no(new Error('no answer yet')); }, AGE_WAIT_MS); });
+    const late = new Promise(function (go) { timer = setTimeout(go, AGE_WAIT_MS, 'unsure'); });
+    const asked = stopCharging(who);
+    later(asked);
+    try { return await Promise.race([asked, late]); } finally { clearTimeout(timer); }
+  }
+
+  /** The work of it. What fails is tried again once a day, by GET /daily. */
+  async function stopCharging(who) {
     try {
-      const asked = shop.renew(who.id, false).then(function (there) { return there.running || there.ended ? keepPlan(who, there) : null; });
-      later(asked.catch(function () {}));
-      await Promise.race([asked, late]);
+      const there = await shop.renew(who.id, false);
+      if (there.now && (there.running || there.ended || who.charging)) await keepPlan(who, there);
+      // Two can be paid for. "Ended" is only for somebody with nothing left.
+      return there.running ? 'stopped' : 'ended';
     } catch (err) {
-      log('[age] ' + who.id + ' says they are under 18, and what they pay for could not be stopped. End it in Stripe: ' + err.message);
-    } finally { clearTimeout(timer); }
+      log('[age] ' + who.id + ' says they are under 18, and what they pay for could not be stopped. It is tried again every day. To be sure, end it in Stripe: ' + err.message);
+      return 'unsure';
+    }
   }
 
   /** A person who may chat: known, and not somebody who said they are under 18. */
@@ -337,8 +349,9 @@ export function createApp(parts) {
    * no name of its own, so nothing here says who wrote about this.
    * What they wrote is never given to a model.
    * @param {string|null} verdict what the lists, or a model, made of the message
+   * @param {Promise} [books] the allowance being put right, which changes what is left of the day
    */
-  async function giveHelp(request, sent, verdict) {
+  async function giveHelp(request, sent, verdict, books) {
     let timer;
     const late = new Promise(function (go) { timer = setTimeout(go, HELP_WAIT_MS, null); });
     // Begun even when the time is up, so that a chat still closes for an age.
@@ -350,14 +363,18 @@ export function createApp(parts) {
       later(done);
       return Promise.race([done, late]);
     };
-    try { return await answerWithHelp(request, sent, verdict, quietly); } finally { clearTimeout(timer); }
+    try { return await answerWithHelp(request, sent, verdict, quietly, books); } finally { clearTimeout(timer); }
   }
 
   /** @param {Function} quietly runs something and gives null if it fails or is too slow */
-  async function answerWithHelp(request, sent, verdict, quietly) {
+  async function answerWithHelp(request, sent, verdict, quietly, books) {
     const text = typed(sent.text);
     const mine = typedLine(text, sent, true);
-    const who = await quietly(function () { return base.whoIs(request); });
+    // "I'm 15 and I want to die" is both. The help comes first and stays.
+    const young = saysUnder18(text);
+    let known = false;
+    const asked = base.whoIs(request).then(function (found) { known = true; return found; });
+    const who = await quietly(function () { return asked; });
     const before = who && await quietly(function () { return saidBefore(who, String(sent.with), mine); });
     // Nothing is added to a chat that is closed.
     const open = who && !before && !who.ageStop && !closedHere(request.headers, now().getTime()) && text.length <= TEXT_MAX;
@@ -370,14 +387,21 @@ export function createApp(parts) {
       return await say(who, voice, (needsReminder(thread.messages) ? [reminder(voice)] : []).concat(lines)) || saidBefore(who, voice.uid, mine);
     }));
     const answer = { messages: saved || lines.map(function (m) { return Object.assign({ id: null, at: now().toISOString() }, m); }), mode: 'note' };
-    if (!who) return json(200, answer);
+    const may = function (someone) { return mayCorrect({ ageSure: young === 'stated', ageCleared: someone.ageCleared }); };
+    if (!who) {
+      // Too slow to say who this is, and it may still be somebody with chats to close.
+      if (young && !known) {
+        answer.age = { mayCorrect: may({ ageCleared: false }) };
+        later(asked.then(function (found) { return found && closeForAge(found, young); }).catch(function (err) { log('[help] ' + err.message); }));
+      }
+      return json(200, answer);
+    }
     if (!before) await quietly(function () { return count(what.card); });
 
-    // "I'm 15 and I want to die" is both. The help comes first and stays.
-    const young = saysUnder18(text);
     // Closed on the page either way: writing it down may take longer than they wait.
-    if (young && !before) answer.age = await quietly(function () { return closeForAge(who, young); }) || { mayCorrect: mayCorrect({ ageSure: young === 'stated', ageCleared: who.ageCleared }) };
+    if (young && !before) answer.age = await quietly(function () { return closeForAge(who, young); }) || { mayCorrect: may(who), charge: who.charging ? 'unsure' : undefined };
     else if (who.ageStop) answer.age = { mayCorrect: mayCorrect(who) };
+    if (books) await quietly(function () { return books; });
     answer.me = await quietly(function () { return meOf(Object.assign({}, who, { ageStop: who.ageStop || Boolean(answer.age) })); }) || undefined;
     return json(200, answer);
   }
@@ -392,7 +416,12 @@ export function createApp(parts) {
     // Asked for once a day by vercel.json: it proves the database answers,
     // clears out what is past keeping, and stops a quiet project being paused.
     // Anybody may ask. It tells them nothing, and clears out once a day at most.
-    'GET /daily': async function () { return json(200, { ok: true, swept: await db.rpc('sweep') }); },
+    'GET /daily': async function () {
+      const swept = await db.rpc('sweep');
+      // Whoever said they are under 18 while the payment service could not be reached.
+      if (swept && shop.reachable) for (const id of await db.rpc('still_charged')) await stopCharging({ id, charging: true });
+      return json(200, { ok: true, swept });
+    },
 
     'POST /start': async function (request) {
       const sent = await body(request);
@@ -511,13 +540,17 @@ export function createApp(parts) {
         if (thinking) {
           const answer = await brain.reply(Object.assign({}, given, { memories }));
           paid = answer.neurons;
-          await base.settle(entry.entryId, paid);
-          line = answer.body;
-          // The lists let it through and the model did not. It is answered as if they had not.
+          const settled = base.settle(entry.entryId, paid);
+          // The lists let it through and the model did not. It is answered as if
+          // they had not, and keeping the books does not hold that up.
           if (answer.flag) {
-            await base.refund(entry.entryId, { keepCost: true });
-            return giveHelp(request, sent, answer.flag);
+            const note = function (err) { log('[help] ' + err.message); };
+            const books = settled.catch(note).then(function () { return base.refund(entry.entryId, { keepCost: true }); }).catch(note);
+            later(books);
+            return giveHelp(request, sent, answer.flag, books);
           }
+          await settled;
+          line = answer.body;
           // Long enough for them to have pressed Forget, here or in another
           // tab. Saving now would bring the conversation back.
           if (thread.startedAt && (await view(who, voice.uid, null, 1)).startedAt !== thread.startedAt) {

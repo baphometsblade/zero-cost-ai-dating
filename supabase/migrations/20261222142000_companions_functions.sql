@@ -471,6 +471,13 @@ begin
   return true;
 end $$;
 
+/** Who said they are under 18 and can still be charged, because the payment service could not be told. A few at a time. */
+create function public.still_charged() returns jsonb
+language sql stable set search_path = '' as $$
+  select coalesce(jsonb_agg(id), '[]'::jsonb)
+  from (select id from public.people where age_stop and charging order by seen_at desc limit 20) x
+$$;
+
 /** One conversation, newest `p_limit` messages, oldest first. Opening it reads it. */
 create function public.thread_view(p_person uuid, p_companion text, p_before bigint default null, p_limit integer default 60) returns jsonb
 language plpgsql set search_path = '' as $$
@@ -624,6 +631,9 @@ $$;
 create function public.drop_companion(p_person uuid, p_uid text) returns boolean
 language plpgsql set search_path = '' as $$
 begin
+  -- In the order everything else takes them, so that deleting everything at the
+  -- same moment waits for this or this for it.
+  perform 1 from public.people where id = p_person for key share;
   delete from public.made_companions where uid = p_uid and person_id = p_person;
   if not found then return false; end if;
   perform public.clear_thread(p_person, p_uid);

@@ -432,6 +432,11 @@
   padding: 0;
 }
 
+/* The last words of a problem can be the way to people who help. */
+.chat-status a {
+  text-decoration: underline;
+}
+
 .chat-status.is-problem {
   color: var(--danger);
   font-weight: 600;

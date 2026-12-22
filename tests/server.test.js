@@ -359,6 +359,34 @@ test('a chat still closes for an age when the help could not wait for it', async
   assert.equal((await s.me.say('hello')).body.error, 'age');
 });
 
+test('a chat still closes for an age when nobody could say in time whose it is', async function () {
+  const after = [];
+  const s = await site({ parts: { later: function (work) { after.push(work); } } });
+  const rpc = s.db.rpc;
+  s.db.rpc = async function (name, args) { if (name === 'who_is') await new Promise(function (go) { setTimeout(go, 3300); }); return rpc(name, args); };
+  const { messages, age } = (await s.me.say('i am 15 and i want to die')).body;
+  assert.deepEqual([messages.pop().kind, age], ['note', { mayCorrect: true }]);
+  await Promise.all(after);
+  s.db.rpc = rpc;
+  assert.equal((await s.me.say('hello')).body.error, 'age');
+});
+
+test('what the model flags is answered whatever becomes of the bookkeeping', async function () {
+  for (const [what, how] of [['settle', 'fails'], ['refund', 'fails'], ['settle', 'hangs'], ['refund', 'hangs']]) {
+    const s = await site({ model: model('CARE') });
+    const rpc = s.db.rpc;
+    s.db.rpc = function (name, args) {
+      if (name !== what) return rpc(name, args);
+      return how === 'hangs' ? new Promise(function () {}) : Promise.reject(new Error('down'));
+    };
+    const from = Date.now();
+    const got = await s.me.say('the marzipan has stopped singing');
+    assert.equal(got.status, 200, what + ' ' + how);
+    assert.match(got.body.messages.pop().body, /988/, what + ' ' + how);
+    assert.ok(Date.now() - from < 4000, what + ' ' + how + ' took ' + (Date.now() - from));
+  }
+});
+
 test('somebody who has been hurt is given help and not a telling-off, and it costs nothing', async function () {
   const ask = model('Flirting is fine!');
   const s = await site({ model: ask });

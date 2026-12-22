@@ -344,7 +344,7 @@
 
   /** The day's messages are gone, or a plan does not have something. */
   function refused(chat, said) {
-    if (said.error === 'age') { closeForAge(chat, said.mayCorrect); return; }
+    if (said.error === 'age') { closeForAge(chat, said); return; }
     if (said.error === 'day') {
       drawLeft(chat, 0);
       chat.log.appendChild(el('div', { class: 'chat-note' }, [
@@ -455,7 +455,10 @@
     const both = await Promise.all([ZC.api.ask('/chat', { with: uid, text: words, sent: id, zone: Intl.DateTimeFormat().resolvedOptions().timeZone }), ZC.util.sleep(500)]);
     const said = both[0];
     chat.busy = false;
-    if (!said.ok) giveBack(chat, words, id);
+    if (!said.ok) {
+      giveBack(chat, words, id);
+      if (chat.next) { handed(); giveBack(chat, chat.next, newId()); chat.next = ''; }
+    }
     if (open !== chat) { landed(chat, said); return; }
     pending.remove();
     dots.remove();
@@ -466,7 +469,7 @@
     }
     chat.turns += 1;
     add(chat, said.messages);
-    if (said.age) { closeForAge(chat, said.age.mayCorrect, true); return; }
+    if (said.age) { closeForAge(chat, said.age, true); return; }
     drawMode(chat, said.mode);
     drawLeft(chat, said.left === undefined && said.me ? said.me.left : said.left);
     drawChips(chat);
@@ -481,6 +484,12 @@
     }
     const reply = said.messages[said.messages.length - 1];
     if (aloud() && reply.kind === 'chat') readAloud(chat.person, reply.body);
+    if (chat.next) {
+      const next = chat.next;
+      chat.next = '';
+      handed();
+      send(chat, next);
+    }
   }
 
   function grow(chat) {
@@ -773,31 +782,55 @@
 
   /**
    * Nobody may chat who has said they are under 18. One slip can be corrected.
-   * `helped`: the same message brought a card about where to find help, which
-   * stays, above this one.
+   * @param {Object} chat
+   * @param {{mayCorrect: boolean, charge?: string}} age what the server said about it
+   * @param {boolean} [helped] whether the same message brought a card about
+   *   where to find help, which stays, above this one
    */
-  function closeForAge(chat, mayCorrect, helped) {
+  function closeForAge(chat, age, helped) {
     const help = helped ? ZC.util.$$('.chat-help', chat.log).pop() : null;
     chat.closed = true;
     chat.form.classList.add('hidden');
     chat.foot.classList.add('hidden');
     drawChips(chat);
     say(chat, '');
-    chat.log.replaceChildren.apply(chat.log, (help ? [help] : []).concat(ageCard(mayCorrect)));
+    chat.log.replaceChildren.apply(chat.log, (help ? [help] : []).concat(ageCard(age)));
     chat.log.scrollTop = 0;
   }
 
-  function ageCard(mayCorrect) {
+  /**
+   * What became of the plan they pay for, by the server's word for it. Nobody
+   * is told they will not be charged unless the payment service has said so.
+   */
+  function planAfter(charge) {
+    const link = el('a', { text: 'your account page', attrs: { href: 'account.html#plan' } });
+    if (charge === 'stopped') return ['Your plan will not renew, and nothing more will be charged.'];
+    if (charge === 'ended') return ['Your plan has ended, and nothing more will be charged.'];
+    if (charge === 'unsure') return ['Your plan could not be stopped just now. It will be tried again, and you can cancel it yourself on ', link, '.'];
+    return ['If you have a plan, ', link, ' says whether it renews.'];
+  }
+
+  /** The same, for somebody who has just said it was a slip. */
+  function planKept(charge, me) {
+    if (charge === 'ended') return 'Your plan ended when you said that, because its last payment had not gone through. You can choose one again on the plans page.';
+    if (charge === 'stopped' && me.cancelled) return 'Your plan was set not to renew when you said that. To keep it, go to your account page.';
+    if (charge === 'unsure') return 'Your plan may have been set not to renew when you said that. Your account page says, and can keep it.';
+    return me.cancelled ? 'Your plan is set not to renew. To keep it, go to your account page.' : '';
+  }
+
+  function ageCard(age) {
     return el('div', { class: 'chat-help' }, [
       el('h3', { text: 'Companions are for adults' }),
-      el('p', { text: 'You said you are under 18, so the chats are closed on this browser. If you were paying for a plan, it will not renew.' }),
-      mayCorrect ? el('button', {
+      el('p', { text: 'You said you are under 18, so the chats are closed on this browser.' }),
+      el('p', {}, planAfter(age.charge)),
+      age.mayCorrect ? el('button', {
         class: 'btn btn-secondary', text: 'I typed that wrong. I\'m 18 or over', attrs: { type: 'button' },
         on: { click: async function () {
           const said = await ZC.api.ask('/adult', { adult: true });
           if (!said.ok) { ZC.ui.toast(ZC.api.why(said), 'error'); return; }
           // What they pay for was told to stop when they said it, in case nobody ever pressed this.
-          if (said.me && said.me.cancelled) ZC.ui.toast('Your plan was set not to renew when you said that. To keep it, go to your account page.', 'info');
+          const kept = planKept(age.charge, said.me);
+          if (kept) ZC.ui.toast(kept, 'info', 12000);
           route();
         } }
       }) : null,
@@ -851,7 +884,7 @@
     document.title = person.name + ' · Zero Cost AI Dating';
     if (!ZC.api.known()) { meet(person, text); return; }
 
-    const chat = { person: person, me: {}, had: [], drawn: new Set(), scenes: [], busy: false, closed: false, lastDay: '', turns: 0, scene: null, asked: null, step: null };
+    const chat = { person: person, me: {}, had: [], drawn: new Set(), scenes: [], busy: false, next: '', closed: false, lastDay: '', turns: 0, scene: null, asked: null, step: null };
     chat.log = el('div', { class: 'chat-log', attrs: { role: 'log', 'aria-label': 'Conversation with ' + person.name, tabindex: 0 } });
     chat.chips = el('div', { class: 'chat-chips hidden' });
     chat.status = el('p', { class: 'chat-status', attrs: { role: 'status' } });
@@ -871,15 +904,16 @@
       }
     });
     chat.photo = el('button', { class: 'chat-extra hidden', text: '📷', attrs: { type: 'button', title: 'Ask for a photo', 'aria-label': 'Ask ' + person.name + ' for a photo' }, on: { click: function () { askPhoto(chat); } } });
+    chat.date = el('button', { class: 'chat-extra', text: '🌙', attrs: { type: 'button', disabled: true, title: 'Go on a date', 'aria-label': 'Go on a date with ' + person.name }, on: { click: function () { chooseDate(chat); } } });
     chat.form = el('form', { class: 'chat-form', on: { submit: function (event) { event.preventDefault(); submit(chat); } } }, [
-      el('button', { class: 'chat-extra', text: '🌙', attrs: { type: 'button', title: 'Go on a date', 'aria-label': 'Go on a date with ' + person.name }, on: { click: function () { chooseDate(chat); } } }),
-      chat.photo, chat.input,
+      chat.date, chat.photo, chat.input,
       el('button', { class: 'chat-send', text: '➤', attrs: { type: 'submit', 'aria-label': 'Send' } })
     ]);
     chat.simple = el('span', { class: 'hidden', text: 'Simple scripted replies for now' });
     chat.foot = el('p', { class: 'chat-foot' }, [chat.simple, chat.left]);
     shellFor(person, [head(person, chat), chat.log, chat.chips, chat.status, chat.form, chat.foot]);
-    chat.log.appendChild(ZC.ui.skeleton(3, 'skeleton-text'));
+    const blank = el('div', {}, [ZC.ui.skeleton(3, 'skeleton-text')]);
+    chat.log.appendChild(blank);
     open = chat;
     chat.input.value = was ? was.input.value : (unsent[uid] || { text: '' }).text;
     if (chat.input.value) grow(chat);
@@ -888,40 +922,62 @@
       chat.input.setSelectionRange(was.input.selectionStart, was.input.selectionEnd);
     }
 
+    // Photos are an extra: they are asked for at the same time, and a chat
+    // does not wait long for the list of them.
+    const photos = ZC.photos ? ZC.photos.list().catch(function () { return null; }) : Promise.resolve(null);
     const said = await ZC.api.ask('/open', { with: uid });
-    if (open !== chat) return;
-    chat.log.replaceChildren();
-    if (said.error === 'age') { closeForAge(chat, said.mayCorrect); return; }
+    // Nobody has to wait for this to say something, and what they said can be
+    // answered first. It stays on the page, under what was said before it.
+    if (open !== chat || chat.closed) return;
+    if (said.error === 'age') { closeForAge(chat, said); return; }
     if (said.error === 'who') { meet(person, text); return; }
     if (!said.ok) {
-      chat.form.classList.add('hidden');
-      chat.log.appendChild(el('div', { class: 'empty' }, trouble(ZC.api.why(said), function () { show(uid, text); })));
+      chat.form.classList.toggle('hidden', chat.log.lastChild === blank);
+      blank.replaceWith(el('div', { class: 'empty' }, trouble(ZC.api.why(said), function () { show(uid, text); })));
       return;
     }
+    const left = chat.me.left;
     chat.me = said.me;
+    if (left < chat.me.left) chat.me.left = left;
     chat.dates = said.dates;
-    chat.memories = said.thread.memories;
-    chat.turns = said.thread.turns;
+    chat.memories = chat.turns ? null : said.thread.memories;
+    chat.turns = Math.max(chat.turns, said.thread.turns);
     // The last reply that says who wrote it: the day's share of the language
     // model may be gone, which "is there one" does not tell.
     const spoke = said.thread.messages.filter(function (m) { return m.who === 'them' && m.meta && m.meta.mode; }).pop();
     drawMode(chat, spoke ? spoke.meta.mode : said.me.chat);
 
-    // Photos are asked for before the messages are drawn, because one of them
-    // may be a photo, and its place is named in the same list.
-    const catalogue = ZC.photos ? await ZC.photos.list().catch(function () { return null; }) : null;
-    if (open !== chat) return;
-    chat.scenes = catalogue ? catalogue.scenes : [];
-    chat.photos = Boolean(catalogue && catalogue.ready && (catalogue.companions || []).indexOf(uid) !== -1);
-    chat.photo.classList.toggle('hidden', !chat.photos);
+    // One of the messages may be a photo, and its place is named in the list.
+    const album = function (catalogue) {
+      if (!catalogue) return;
+      chat.scenes = catalogue.scenes;
+      chat.photos = Boolean(catalogue.ready && (catalogue.companions || []).indexOf(uid) !== -1);
+      chat.photo.classList.toggle('hidden', !chat.photos);
+    };
+    photos.then(album);
+    await Promise.race([photos, ZC.util.sleep(3000)]);
+    if (open !== chat || chat.closed) return;
 
+    chat.date.disabled = false;
+    const since = Array.from(chat.log.childNodes).filter(function (node) { return node !== blank; });
+    chat.log.replaceChildren();
+    chat.lastDay = '';
     earlier(chat, said.thread.messages);
     follow(chat, said.thread.messages, said.thread.scene);
     add(chat, said.thread.messages);
+    if (since.length) {
+      const today = new Date().toDateString();
+      if (chat.lastDay === today && since[0].classList.contains('chat-day')) since.shift();
+      chat.lastDay = today;
+      chat.log.append.apply(chat.log, since);
+      toEnd(chat);
+    }
     drawLeft(chat);
-    drawChips(chat);
+    if (!chat.busy) drawChips(chat);
     freshList();
-    if (text) { handed(); send(chat, text); }
+    if (!text) return;
+    if (chat.busy) chat.next = text;
+    else { handed(); send(chat, text); }
   }
 
   /** A button for older messages, when there may be some. */
@@ -1002,7 +1058,7 @@
     if (said.error === 'age' && !uid) {
       main.dataset.open = 'yes';
       pane.className = 'chat';
-      pane.replaceChildren(ageCard(said.mayCorrect));
+      pane.replaceChildren(ageCard(said));
     }
     if (!open || !said.ok) drawList(said.error === 'age' ? { ok: true, chats: [] } : said);
   }

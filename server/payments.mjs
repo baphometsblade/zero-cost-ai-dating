@@ -132,13 +132,15 @@ function chargeable(sub) {
 }
 
 /**
- * Whether its new period has begun and not been paid for yet. Stripe writes
- * the bill for a renewal and charges it about an hour later, and stopping at
- * the period's end does not stop that one. Only ending it now does.
+ * Whether its new period has begun and nothing has been taken for it yet.
+ * Stripe writes the bill for a renewal and charges it about an hour later, and
+ * stopping at the period's end does not stop that one. Only ending it now does.
+ * An open bill that has been tried is a payment on its way, which a bank can
+ * take days over: the money comes, so they keep the month.
  */
 function renewing(sub) {
   const bill = sub.latest_invoice || {};
-  return bill.billing_reason === 'subscription_cycle' && ['draft', 'open'].includes(bill.status);
+  return bill.billing_reason === 'subscription_cycle' && (bill.status === 'draft' || (bill.status === 'open' && !bill.attempted));
 }
 
 /**
@@ -330,6 +332,8 @@ export function createPayments(parts) {
     if (!of) return json(401, { error: 'who' });
     const session = await stripe('POST', 'checkout/sessions', {
       mode: 'subscription',
+      // A bank debit is known to have worked days later, or not to have.
+      'allowed_payment_method_types[0]': 'card',
       'line_items[0][price]': prices[plan],
       'line_items[0][quantity]': '1',
       client_reference_id: who.id,
@@ -373,7 +377,10 @@ export function createPayments(parts) {
     const signature = request.headers.get('stripe-signature');
     if (!await signedByStripe(raw, signature, webhookSecret, now())) {
       // Every payment goes unheard while this is wrong, so it has to be seen.
-      if (signature) log('a message signed for Stripe does not match STRIPE_WEBHOOK_SECRET. If they keep coming, the setting is wrong, and what people pay for is not being given to them');
+      // Test purchases go on renewing after the live key is in, and are not this.
+      let other = false;
+      try { other = JSON.parse(raw).livemode === !/_live_/.test(key); } catch (err) { /* not from Stripe at all */ }
+      if (signature && !other) log('a message signed for Stripe does not match STRIPE_WEBHOOK_SECRET. If they keep coming, the setting is wrong, and what people pay for is not being given to them');
       return json(400, { error: 'signature' });
     }
     const event = JSON.parse(raw);

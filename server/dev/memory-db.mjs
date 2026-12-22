@@ -376,6 +376,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
         ![...t.sessions.values()].some((x) => x.p === p.id && x.kind === 'backup')).forEach((p) => fn.delete_person({ p_person: p.id }));
       return true;
     },
+    still_charged() { return [...t.people.values()].filter((p) => p.ageStop && p.charging).sort((a, b) => (a.seen < b.seen ? 1 : -1)).slice(0, 20).map((p) => p.id); },
     get_setting({ p_key }) { return t.settings.has(p_key) ? copy(t.settings.get(p_key)) : null; },
     claim_owner({ p_person, p_code_hash }) {
       const code = t.settings.get('owner_code');

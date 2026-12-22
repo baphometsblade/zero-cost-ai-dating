@@ -64,9 +64,11 @@
   /**
    * Ask the server something.
    * @param {string} path starting with /api/
-   * @param {{method?: string, body?: Object, headers?: Object}} [options]
+   * @param {{method?: string, body?: Object, headers?: Object, signal?: AbortSignal, patience?: number}} [options]
+   *   `patience`: how many milliseconds to wait, when a minute is too few
    * @returns {Promise<Response|null>} null when there is no server to answer: no
-   *   connection, or a host that serves these pages and nothing else
+   *   connection, one that took the request and says nothing, or a host that
+   *   serves these pages and nothing else
    */
   async function call(path, options) {
     const how = options || {};
@@ -74,6 +76,12 @@
     const mine = token();
     if (mine) headers.authorization = 'Bearer ' + mine;
     if (how.body !== undefined) headers['content-type'] = 'application/json';
+    let signal = how.signal;
+    if (!signal) {
+      const limit = new AbortController();
+      setTimeout(function () { limit.abort(); }, how.patience || PATIENCE_MS);
+      signal = limit.signal;
+    }
     let res;
     try {
       res = await fetch(path, {
@@ -81,7 +89,7 @@
         headers: headers,
         body: how.body === undefined ? undefined : JSON.stringify(how.body),
         cache: 'no-store',
-        signal: how.signal
+        signal: signal
       });
     } catch (err) {
       return null;
