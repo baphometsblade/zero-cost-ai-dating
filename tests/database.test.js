@@ -136,8 +136,29 @@ function checks(label, open) {
     assert.equal(who.plan, 'plus');
     assert.equal(who.paying, true);
     assert.equal(await db.rpc('customer_of', { p_person: p.id }), 'cus_1');
-    await db.rpc('set_plan', { p_person: p.id, p_plan: 'plus', p_until: new Date(Date.now() - 1000).toISOString(), p_source: 'stripe' });
+    // News of a renewal can be hours late, so the day after its date still counts.
+    await db.rpc('set_plan', { p_person: p.id, p_plan: 'plus', p_until: new Date(Date.now() - DAY + 60000).toISOString(), p_source: 'stripe' });
+    assert.equal((await p.who()).plan, 'plus');
+    assert.equal((await db.rpc('cancel_plan', { p_person: p.id })).plan, 'plus');
+    await db.rpc('set_plan', { p_person: p.id, p_plan: 'plus', p_until: new Date(Date.now() - DAY - 1000).toISOString(), p_source: 'stripe' });
     assert.equal((await p.who()).plan, 'free');
+    assert.equal(await db.rpc('cancel_plan', { p_person: p.id }), null);
+  });
+
+  on('what the payment service says about renewing is what is kept', async function (db) {
+    const p = await newcomer(db);
+    const at = function (days) { return new Date(Date.now() + days * DAY).toISOString(); };
+    const set = async function (more) {
+      await db.rpc('set_plan', Object.assign({ p_person: p.id, p_plan: 'plus', p_until: at(30), p_source: 'stripe' }, more));
+      const who = await p.who();
+      return [who.plan, who.cancelled, who.owing];
+    };
+    assert.deepEqual(await set({ p_cancelled: false }), ['plus', false, false]);
+    assert.deepEqual(await set({ p_cancelled: true }), ['plus', true, false], 'cancelled on the payment service\'s own page');
+    assert.deepEqual(await set({ p_cancelled: true, p_until: at(60) }), ['plus', true, false]);
+    assert.deepEqual(await set({ p_cancelled: false }), ['plus', false, false], 'and taken back there');
+    assert.deepEqual(await set({ p_cancelled: false, p_owing: true }), ['plus', false, true]);
+    assert.deepEqual(await set({ p_cancelled: false }), ['plus', false, false], 'paid after all');
   });
 
   on('cancelling keeps the plan to its end, and a repeat report does not undo it', async function (db) {
@@ -216,6 +237,15 @@ function checks(label, open) {
     await keep('home', 'you live in Cork'); await keep('food', 'you like soup');
     facts = (await db.rpc('thread_view', { p_person: p.id, p_companion: 'a-b' })).memories;
     assert.deepEqual(facts.map(function (m) { return m.slot; }), ['food', 'home', 'job']);
+    // A plan that has ended keeps fewer. What is there stays, and a new one
+    // takes the place of one old one, not of all that are over the number.
+    const kept = async function () { return (await db.rpc('thread_view', { p_person: p.id, p_companion: 'a-b' })).memories.map(function (m) { return m.slot; }); };
+    const later = function (slot, cap) { return db.rpc('remember', { p_person: p.id, p_companion: 'a-b', p_slot: slot, p_fact: 'you said so', p_cap: cap }); };
+    await later('home', 1);
+    assert.deepEqual(await kept(), ['home', 'food', 'job']);
+    await later('trip', 1);
+    assert.deepEqual(await kept(), ['trip', 'home', 'food']);
+    facts = (await db.rpc('thread_view', { p_person: p.id, p_companion: 'a-b' })).memories;
     const other = await newcomer(db);
     assert.equal(await db.rpc('drop_memory', { p_person: other.id, p_id: facts[0].id }), false);
     assert.equal(await db.rpc('edit_memory', { p_person: other.id, p_id: facts[0].id, p_fact: 'not yours' }), null);
@@ -282,10 +312,59 @@ function checks(label, open) {
     assert.equal(held.messages.length, 1);
     assert.equal(held.waitlist[0].email, email);
     const before = (await db.rpc('owner_view', { p_days: 1 })).waiting.plus;
+    assert.equal(held.you.cameByInvitation, false);
+    ['cancelReasons', 'steps', 'usage', 'plan', 'memories', 'companionsYouMade', 'reports'].forEach(function (k) { assert.ok(k in held, k); });
     await db.rpc('delete_person', { p_person: p.id });
     assert.equal(await p.who(), null);
     assert.equal((await db.rpc('thread_view', { p_person: p.id, p_companion: 'a-b' })).messages.length, 0);
     assert.equal((await db.rpc('owner_view', { p_days: 1 })).waiting.plus || 0, before - 1);
+  });
+
+  on('joining the waiting list shows nobody that an address was there, and takes nothing over', async function (db) {
+    const a = await newcomer(db); const b = await newcomer(db);
+    const email = 'x' + hex().slice(0, 12) + '@example.com';
+    const count = async function () { return (await db.rpc('owner_waitlist')).filter(function (w) { return w.email === email; }); };
+    const join = function (more) { return db.rpc('join_waitlist', Object.assign({ p_email: email, p_plan: 'plus' }, more)); };
+    await join({ p_person: a.id });
+    await join({ p_person: b.id, p_plan: 'action' });
+    assert.equal((await count()).length, 1, 'the owner sees an address once');
+    await db.rpc('delete_person', { p_person: b.id });
+    assert.equal((await count()).length, 1, 'somebody else typing it did not make it theirs to delete');
+    await db.rpc('delete_person', { p_person: a.id });
+    assert.equal((await count()).length, 0);
+
+    // Joined before there was anybody to join as, and claimed by the same browser later.
+    const key = hex();
+    await join({ p_claim: key });
+    await join({ p_claim: key, p_plan: 'action' });
+    const c = await newcomer(db);
+    await join({ p_person: c.id, p_claim: hex(), p_plan: 'plus' });
+    await db.rpc('delete_person', { p_person: c.id });
+    assert.equal((await count()).length, 1, 'the wrong key claims nothing');
+    const d = await newcomer(db);
+    await join({ p_person: d.id, p_claim: key, p_plan: 'action' });
+    assert.deepEqual((await count()).map(function (w) { return w.plan; }), ['action']);
+    await db.rpc('delete_person', { p_person: d.id });
+    assert.equal((await count()).length, 0, 'and it goes with them');
+  });
+
+  on('a word that only hints at being under 18 can be put right every time', async function (db) {
+    const p = await newcomer(db);
+    const stop = function (sure) { return db.rpc('set_age_stop', { p_person: p.id, p_stop: true, p_sure: sure }); };
+    const back = function () { return db.rpc('set_age_stop', { p_person: p.id, p_stop: false }); };
+    for (let i = 0; i < 3; i += 1) {
+      await stop(false);
+      assert.deepEqual([(await p.who()).ageStop, (await p.who()).ageSure], [true, false]);
+      assert.equal(await back(), true);
+    }
+    await stop(true);
+    await stop(false);
+    assert.equal((await p.who()).ageSure, true, 'a hint afterwards does not soften it');
+    assert.equal(await back(), true);
+    await stop(true);
+    assert.equal(await back(), false);
+    await stop(false);
+    assert.equal(await back(), false);
   });
 
   on('saying you are under 18 can be taken back once', async function (db) {
@@ -308,7 +387,28 @@ function checks(label, open) {
     assert.equal(seen.steps[name], 3);
     assert.equal(seen.stepPeople[name], 1);
     assert.ok(seen.people >= 1);
-    ['activeToday', 'newPeople', 'paying', 'cancelled', 'waiting', 'days', 'companions', 'reasons', 'reports'].forEach(function (k) { assert.ok(k in seen, k); });
+    ['activeToday', 'newPeople', 'paying', 'cancelled', 'waiting', 'days', 'companions', 'reasons', 'reports', 'openReports'].forEach(function (k) { assert.ok(k in seen, k); });
+  });
+
+  on('the owner trying a plan is not somebody paying', async function (db) {
+    const before = (await db.rpc('owner_view', { p_days: 1 })).paying.action || 0;
+    const p = await newcomer(db);
+    const set = function (source) { return db.rpc('set_plan', { p_person: p.id, p_plan: 'action', p_until: new Date(Date.now() + DAY).toISOString(), p_source: source }); };
+    await set('owner');
+    assert.equal((await db.rpc('owner_view', { p_days: 1 })).paying.action || 0, before);
+    await set('stripe');
+    assert.equal((await db.rpc('owner_view', { p_days: 1 })).paying.action, before + 1);
+  });
+
+  on('a report about a child or danger is shown before the rest', async function (db) {
+    const p = await newcomer(db);
+    const report = function (reason) { return db.rpc('file_report', { p_person: p.id, p_companion: 'a-b', p_message: null, p_reason: reason, p_details: '' }); };
+    const first = await report('wrong'); const worst = await report('underage');
+    const seen = await db.rpc('owner_view', { p_days: 1 });
+    const at = function (id) { return seen.reports.findIndex(function (r) { return r.id === id; }); };
+    assert.ok(at(worst) !== -1 && (at(first) === -1 || at(worst) < at(first)));
+    assert.ok(seen.openReports >= 2);
+    await db.rpc('close_report', { p_id: first }); await db.rpc('close_report', { p_id: worst });
   });
 }
 
@@ -327,17 +427,18 @@ if (real) {
 
   test('in Postgres: the sweep takes only visitors who never spoke and will not be back', async function () {
     const all = [];
-    for (let i = 0; i < 5; i += 1) all.push(await newcomer(real));
+    for (let i = 0; i < 6; i += 1) all.push(await newcomer(real));
     await real.rpc('say', { p_person: all[1].id, p_companion: 'a-b', p_messages: [{ who: 'you', body: 'hi' }] });
     await real.rpc('set_backup', { p_person: all[2].id, p_token_hash: hex() });
     await real.rpc('make_companion', { p_person: all[3].id, p_uid: 'made-' + randomBytes(6).toString('hex'), p_spec: {}, p_cap: 1 });
-    const ids = all.slice(0, 4).map(function (p) { return "'" + p.id + "'"; }).join(',');
+    await real.rpc('join_waitlist', { p_email: 'x' + hex().slice(0, 12) + '@example.com', p_plan: 'plus', p_person: all[4].id });
+    const ids = all.slice(0, 5).map(function (p) { return "'" + p.id + "'"; }).join(',');
     await real.run("update public.people set seen_at = now() - interval '61 days' where id in (" + ids + "); delete from public.settings where key = 'swept_at'");
     assert.equal(await real.rpc('sweep'), true);
     assert.equal(await real.rpc('sweep'), false);
     const left = [];
     for (const p of all) left.push(Boolean(await p.who()));
-    assert.deepEqual(left, [false, true, true, true, true]);
+    assert.deepEqual(left, [false, true, true, true, true, true]);
   });
 
   test('in Postgres: the owner code works once', async function () {

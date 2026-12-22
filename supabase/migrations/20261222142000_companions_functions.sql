@@ -6,8 +6,37 @@
 -- run any of these: see the end.
 -- ==========================================================================
 
+-- What the tables turned out to need once the functions were tried hard.
+
+-- One entry for each address and whoever gave it, so typing somebody else's
+-- address neither shows that it was here already nor takes it over. `claim` is
+-- the hash of a random key kept by a browser that joined before it had a
+-- token, so the entry can be made theirs when they do start.
+alter table public.waitlist drop constraint waitlist_pkey;
+alter table public.waitlist add column id bigint generated always as identity primary key;
+alter table public.waitlist add column claim text check (claim ~ '^[0-9a-f]{64}$');
+create unique index waitlist_one on public.waitlist (email, person_id, claim) nulls not distinct;
+
+-- Whether the last age stop was for saying so outright ("I'm 15") or for a word
+-- a grown person can use too ("I'm in high school"). A slip of the second kind
+-- can always be put right.
+alter table public.people add column age_sure boolean not null default true;
+
+-- A card was declined and the payment service is still trying it.
+alter table public.plans add column owing boolean not null default false;
+
+revoke all on all sequences in schema public from anon, authenticated;
+grant usage, select on all sequences in schema public to service_role;
+
 create function public.utc_today() returns date
 language sql stable set search_path = '' as $$ select (now() at time zone 'utc')::date $$;
+
+/**
+ * Whether a plan is in force. A day longer than its date, so that a renewal
+ * the payment service is late to mention locks nobody out. Pages show the date.
+ */
+create function public.in_force(p_until timestamptz) returns boolean
+language sql stable set search_path = '' as $$ select coalesce(p_until + interval '1 day' > now(), false) $$;
 
 /** Count one act by an address today, and say whether it is within the cap. */
 create function public.address_ok(p_address text, p_what text, p_cap integer) returns boolean
@@ -65,11 +94,14 @@ begin
     'name', p.name,
     'ageStop', p.age_stop,
     'ageCleared', p.age_cleared,
+    'ageSure', p.age_sure,
     'owner', p.is_owner,
     'invite', p.invite_code,
-    'plan', case when l.until > now() then l.plan else 'free' end,
-    'until', case when l.until > now() then l.until end,
-    'cancelled', coalesce(l.until > now() and l.cancelled_at is not null, false),
+    'invited', p.invited_by is not null and p.bonus_until is null,
+    'plan', case when public.in_force(l.until) then l.plan else 'free' end,
+    'until', case when public.in_force(l.until) then l.until end,
+    'cancelled', public.in_force(l.until) and l.cancelled_at is not null,
+    'owing', public.in_force(l.until) and l.owing,
     'bonus', case when p.bonus_until > now() then p.bonus_units else 0 end,
     'bonusUntil', case when p.bonus_until > now() then p.bonus_until end,
     'paying', p.customer is not null,
@@ -157,12 +189,12 @@ end $$;
 
 /**
  * Put a person on a plan until a date. The same event applied twice is one.
- * A plan that was cancelled stays cancelled unless this moves its end date on
- * or changes what it is: a payment service reports a cancelled plan again and
- * again until it ends, and each report would otherwise un-cancel it.
+ * `p_cancelled` is what the payment service says about whether it will renew.
+ * Left null, a plan that was cancelled stays cancelled unless this moves its
+ * end date on or changes what it is.
  */
 create function public.set_plan(p_person uuid, p_plan text, p_until timestamptz, p_source text,
-  p_event text default null, p_customer text default null) returns boolean
+  p_event text default null, p_customer text default null, p_cancelled boolean default null, p_owing boolean default false) returns boolean
 language plpgsql set search_path = '' as $$
 begin
   -- Word about somebody who has since deleted everything. Answering calmly
@@ -180,10 +212,14 @@ begin
     delete from public.plans where person_id = p_person;
     return true;
   end if;
-  insert into public.plans as l (person_id, plan, until, source) values (p_person, p_plan, p_until, p_source)
+  insert into public.plans as l (person_id, plan, until, source, cancelled_at, owing)
+  values (p_person, p_plan, p_until, p_source, case when p_cancelled then now() end, coalesce(p_owing, false))
   on conflict (person_id) do update
-    set plan = excluded.plan, until = excluded.until, source = excluded.source, updated_at = now(),
-      cancelled_at = case when excluded.until > l.until or excluded.plan <> l.plan then null else l.cancelled_at end;
+    set plan = excluded.plan, until = excluded.until, source = excluded.source, owing = excluded.owing, updated_at = now(),
+      cancelled_at = case
+        when p_cancelled then coalesce(l.cancelled_at, now())
+        when p_cancelled is null and excluded.until <= l.until and excluded.plan = l.plan then l.cancelled_at
+      end;
   return true;
 end $$;
 
@@ -196,7 +232,7 @@ language plpgsql set search_path = '' as $$
 declare l public.plans;
 begin
   update public.plans set cancelled_at = coalesce(cancelled_at, now()), updated_at = now()
-  where person_id = p_person and until > now() returning * into l;
+  where person_id = p_person and public.in_force(until) returning * into l;
   if l.person_id is null then return null; end if;
   insert into public.cancel_notes (person_id, plan, reason) values (p_person, l.plan, nullif(left(btrim(p_reason), 300), ''));
   return jsonb_build_object('plan', l.plan, 'until', l.until, 'source', l.source);
@@ -205,7 +241,7 @@ end $$;
 create function public.resume_plan(p_person uuid) returns jsonb
 language sql set search_path = '' as $$
   update public.plans set cancelled_at = null, updated_at = now()
-  where person_id = p_person and until > now()
+  where person_id = p_person and public.in_force(until)
   returning jsonb_build_object('plan', plan, 'until', until, 'source', source)
 $$;
 
@@ -235,16 +271,22 @@ begin
   return coalesce(v_out, '[]'::jsonb);
 end $$;
 
-/** Keep a fact. A slot already filled is replaced; past the plan's cap the oldest goes. */
+/**
+ * Keep a fact. A slot already filled is replaced. A new one past the plan's cap
+ * takes the place of the oldest, and only of that one: somebody whose plan has
+ * ended keeps what they had, and the next fact does not wipe the rest.
+ */
 create function public.remember(p_person uuid, p_companion text, p_slot text, p_fact text, p_cap integer) returns jsonb
 language plpgsql set search_path = '' as $$
-declare v jsonb;
+declare v jsonb; v_id bigint; v_new boolean;
 begin
   insert into public.memories as m (person_id, companion, slot, fact) values (p_person, p_companion, p_slot, p_fact)
   on conflict (person_id, companion, slot) do update set fact = excluded.fact, updated_at = now()
-  returning jsonb_build_object('id', m.id, 'slot', m.slot, 'fact', m.fact) into v;
-  delete from public.memories where person_id = p_person and companion = p_companion and id in (
-    select id from public.memories where person_id = p_person and companion = p_companion order by updated_at desc, id desc offset least(greatest(p_cap, 1), 60));
+  returning jsonb_build_object('id', m.id, 'slot', m.slot, 'fact', m.fact), m.id, m.xmax = 0 into v, v_id, v_new;
+  if v_new and (select count(*) from public.memories where person_id = p_person and companion = p_companion) > least(greatest(p_cap, 1), 60) then
+    delete from public.memories where id = (
+      select id from public.memories where person_id = p_person and companion = p_companion and id <> v_id order by updated_at, id limit 1);
+  end if;
   return v;
 end $$;
 
@@ -296,9 +338,10 @@ language sql stable set search_path = '' as $$
     'people', (select count(*) from public.people),
     'activeToday', (select count(*) from public.people where seen_at >= (public.utc_today()::timestamp at time zone 'utc')),
     'newPeople', (select count(*) from public.people, span where created_at >= (span.from_day::timestamp at time zone 'utc')),
-    'paying', (select coalesce(jsonb_object_agg(plan, n), '{}'::jsonb) from (select plan, count(*) n from public.plans where until > now() group by plan) x),
-    'cancelled', (select count(*) from public.plans where until > now() and cancelled_at is not null),
-    'waiting', (select coalesce(jsonb_object_agg(plan, n), '{}'::jsonb) from (select plan, count(*) n from public.waitlist group by plan) x),
+    'paying', (select coalesce(jsonb_object_agg(plan, n), '{}'::jsonb) from (select plan, count(*) n from public.plans where public.in_force(until) and source <> 'owner' group by plan) x),
+    'cancelled', (select count(*) from public.plans where public.in_force(until) and source <> 'owner' and cancelled_at is not null),
+    'waiting', (select coalesce(jsonb_object_agg(plan, n), '{}'::jsonb)
+      from (select plan, count(*) n from (select distinct on (email) plan from public.waitlist order by email, created_at desc, id desc) w group by plan) x),
     'steps', (select coalesce(jsonb_object_agg(name, n), '{}'::jsonb) from (select e.name, sum(e.n) n from public.event_days e, span where e.day >= span.from_day group by e.name) x),
     'stepPeople', (select coalesce(jsonb_object_agg(name, n), '{}'::jsonb) from (select e.name, count(*) n from public.event_people e, span where e.day >= span.from_day group by e.name) x),
     'days', (select coalesce(jsonb_agg(jsonb_build_object('day', day, 'kind', kind, 'units', units, 'cost', cost) order by day desc, kind), '[]'::jsonb) from public.site_days, span where day >= span.from_day),
@@ -306,21 +349,27 @@ language sql stable set search_path = '' as $$
       from (select companion, count(*) n, sum(turns) t from public.threads where companion not like 'made-%' group by companion order by 3 desc limit 12) x),
     'reasons', (select coalesce(jsonb_agg(jsonb_build_object('plan', plan, 'reason', reason, 'at', created_at) order by created_at desc), '[]'::jsonb)
       from (select * from public.cancel_notes where reason is not null order by created_at desc limit 20) x),
-    'reports', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'companion', companion, 'body', body, 'reason', reason, 'details', details, 'at', created_at) order by created_at desc), '[]'::jsonb)
-      from (select * from public.reports where status = 'open' order by created_at desc limit 50) x))
+    'openReports', (select count(*) from public.reports where status = 'open'),
+    -- The worst first and then the oldest, so a pile of new ones hides nothing.
+    'reports', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'companion', companion, 'body', body, 'reason', reason, 'details', details, 'at', created_at)
+        order by reason in ('underage', 'dangerous') desc, id), '[]'::jsonb)
+      from (select * from public.reports where status = 'open' order by reason in ('underage', 'dangerous') desc, id limit 50) x))
 $$;
 
 /** Who asked to be told when plans open, for the owner to write to. */
 create function public.owner_waitlist() returns jsonb
 language sql stable set search_path = '' as $$
-  select coalesce(jsonb_agg(jsonb_build_object('email', email, 'plan', plan, 'at', created_at) order by created_at), '[]'::jsonb) from public.waitlist
+  select coalesce(jsonb_agg(jsonb_build_object('email', email, 'plan', plan, 'at', at) order by at, email), '[]'::jsonb)
+  from (select distinct on (email) email, plan, min(created_at) over (partition by email) as at
+        from public.waitlist order by email, created_at desc, id desc) x
 $$;
 
 /**
  * Throw away what is no longer needed, at most once in twenty hours: address
  * counts after two days, the use-by-use ledger after half a year (the day
  * totals stay), and visitors who never sent a message, have not been back for
- * sixty days and have no plan, code or made companion to come back to.
+ * sixty days and have no plan, code, made companion or place on the waiting
+ * list to come back to.
  */
 create function public.sweep() returns boolean
 language plpgsql set search_path = '' as $$
@@ -335,6 +384,7 @@ begin
     and not exists (select 1 from public.threads t where t.person_id = p.id and t.turns > 0)
     and not exists (select 1 from public.plans l where l.person_id = p.id)
     and not exists (select 1 from public.made_companions m where m.person_id = p.id)
+    and not exists (select 1 from public.waitlist w where w.person_id = p.id)
     and not exists (select 1 from public.sessions b where b.person_id = p.id and b.kind = 'backup');
   return true;
 end $$;
@@ -408,14 +458,20 @@ language sql set search_path = '' as $$
   update public.people set name = nullif(btrim(left(p_name, 40)), '') where id = p_person
 $$;
 
-create function public.set_age_stop(p_person uuid, p_stop boolean) returns boolean
+/**
+ * Close every chat to somebody who says they are under 18, or open them again.
+ * `p_sure` is whether they said it outright. That can be taken back once; a
+ * word that only hints at it can be taken back each time.
+ */
+create function public.set_age_stop(p_person uuid, p_stop boolean, p_sure boolean default true) returns boolean
 language plpgsql set search_path = '' as $$
 begin
   if p_stop then
-    update public.people set age_stop = true where id = p_person;
+    update public.people set age_stop = true, age_sure = coalesce(p_sure, true) or (age_stop and age_sure) where id = p_person;
     return true;
   end if;
-  update public.people set age_stop = false, age_cleared = true where id = p_person and age_stop and not age_cleared;
+  update public.people set age_stop = false, age_cleared = age_cleared or age_sure
+  where id = p_person and age_stop and not (age_sure and age_cleared);
   return found;
 end $$;
 
@@ -441,11 +497,21 @@ begin
   return found;
 end $$;
 
-create function public.join_waitlist(p_email text, p_plan text, p_person uuid default null) returns void
-language sql set search_path = '' as $$
-  insert into public.waitlist (email, plan, person_id) values (lower(btrim(p_email)), p_plan, p_person)
-  on conflict (email) do update set plan = excluded.plan, person_id = coalesce(excluded.person_id, public.waitlist.person_id)
-$$;
+/**
+ * Ask to be told when plans open. With a person and the key their browser kept
+ * from before it had a token, that earlier entry becomes theirs.
+ */
+create function public.join_waitlist(p_email text, p_plan text, p_person uuid default null, p_claim text default null) returns void
+language plpgsql set search_path = '' as $$
+declare v_email text := lower(btrim(p_email)); v_at timestamptz;
+begin
+  if p_person is not null and p_claim is not null then
+    delete from public.waitlist where email = v_email and person_id is null and claim = p_claim returning created_at into v_at;
+  end if;
+  insert into public.waitlist (email, plan, person_id, claim, created_at)
+  values (v_email, p_plan, p_person, case when p_person is null then p_claim end, coalesce(v_at, now()))
+  on conflict (email, person_id, claim) do update set plan = excluded.plan;
+end $$;
 
 /** Keep a companion somebody made, up to their plan's cap. Null when they are at it. */
 create function public.make_companion(p_person uuid, p_uid text, p_spec jsonb, p_cap integer) returns jsonb
@@ -476,8 +542,11 @@ end $$;
 create function public.export_person(p_person uuid) returns jsonb
 language sql stable set search_path = '' as $$
   select jsonb_build_object(
-    'you', (select jsonb_build_object('name', name, 'since', created_at, 'inviteCode', invite_code) from public.people where id = p_person),
+    'you', (select jsonb_build_object('name', name, 'since', created_at, 'lastSeen', seen_at, 'inviteCode', invite_code, 'cameByInvitation', invited_by is not null,
+      'extraMessages', bonus_units, 'extraMessagesUntil', bonus_until, 'saidUnder18', age_stop, 'tookThatBack', age_cleared, 'paymentCustomer', customer) from public.people where id = p_person),
     'plan', (select jsonb_build_object('plan', plan, 'until', until, 'cancelledAt', cancelled_at) from public.plans where person_id = p_person),
+    'cancelReasons', (select coalesce(jsonb_agg(jsonb_build_object('plan', plan, 'reason', reason, 'at', created_at) order by id), '[]'::jsonb) from public.cancel_notes where person_id = p_person),
+    'steps', (select coalesce(jsonb_agg(jsonb_build_object('step', name, 'firstOn', day) order by day, name), '[]'::jsonb) from public.event_people where person_id = p_person),
     'messages', (select coalesce(jsonb_agg(jsonb_build_object('with', companion, 'who', who, 'kind', kind, 'body', body, 'at', created_at) order by id), '[]'::jsonb) from public.messages where person_id = p_person),
     'memories', (select coalesce(jsonb_agg(jsonb_build_object('with', companion, 'fact', fact, 'at', updated_at) order by id), '[]'::jsonb) from public.memories where person_id = p_person),
     'companionsYouMade', (select coalesce(jsonb_agg(spec order by created_at), '[]'::jsonb) from public.made_companions where person_id = p_person),
