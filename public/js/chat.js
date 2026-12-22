@@ -8,7 +8,8 @@
    What it is careful about:
      - somebody new sees that this is an AI character before the first tap, and
        the badge stays beside the name for as long as the chat is open
-     - a message that could not be sent goes back in the box, never away
+     - a message that could not be sent goes back in the box, never away: in
+       this tab, until it is sent or deleted, if its chat is not the open one
      - when the day's messages are gone it says when more come, and the offer
        of a bigger plan is a link beside that and not a wall in front of it
    ========================================================================== */
@@ -24,6 +25,8 @@
   const ALOUD_KEY = 'zc.companion.aloud';
   /** What the landing page hands over: { uid, text } typed before arriving. */
   const SAY_KEY = 'zc.companion.say';
+  /** Messages that did not go, by companion: { uid: { text, sent } }. */
+  const UNSENT_KEY = 'zc.companion.unsent';
   const PAGE = 60;
   const REASONS = [
     ['hurtful', 'Hurtful or insulting'], ['sexual', 'Sexual'], ['dangerous', 'Dangerous advice'],
@@ -35,7 +38,10 @@
   const listEmpty = $('#chat-list-empty');
   const pane = $('#chat-pane');
 
-  /** The open conversation, or null. A reply that lands after another was opened is dropped. */
+  /** What the list says when it is empty because there are no chats. */
+  const noChats = Array.from(listEmpty.childNodes);
+
+  /** The open conversation, or null. An answer for a view that has gone is drawn by landed(). */
   let open = null;
   /** The ones this visitor made, by uid. */
   let made = null;
@@ -52,16 +58,31 @@
     };
   }
 
-  /** A companion by uid: one of ours, or one this visitor made. Null for neither. */
+  /**
+   * A companion by uid: one of ours, or one this visitor made. Null for
+   * neither, and only once the list of them has been read: a list that could
+   * not be is thrown, because "nobody by that name" reads as deleted.
+   */
   async function who(uid) {
     if (!/^made-/.test(uid)) return shell.person(uid);
-    if (!made) {
-      const said = ZC.api.known() ? await ZC.api.ask('/companions') : { ok: false };
-      if (!said.ok) return null;
+    if (!ZC.api.known()) return null;
+    if (!made || !made[uid]) {
+      const said = await ZC.api.ask('/companions');
+      if (!said.ok) throw Object.assign(new Error('companions'), { said: said });
       made = {};
       said.made.forEach(function (one) { made[one.uid] = fromSpec(one); });
     }
     return made[uid] || null;
+  }
+
+  /** Why who() threw. Our own companions come from a file, which has no answer to read. */
+  function whyNot(err) {
+    return err.said ? ZC.api.why(err.said) : 'The list of companions could not be loaded. Check your connection and try again.';
+  }
+
+  /** What an empty box says when something could not be read. */
+  function trouble(words, again) {
+    return [el('p', { text: words }), el('button', { class: 'btn btn-primary', text: 'Try again', attrs: { type: 'button' }, on: { click: again } })];
   }
 
   /** The class that carries a companion's own two colours (css/people.css). */
@@ -85,9 +106,14 @@
       return;
     }
     const rows = [];
+    let missing = '';
     for (const chat of said.chats) {
-      const person = await who(chat.with).catch(function () { return null; });
-      if (!person) continue;
+      let person = null;
+      try { person = await who(chat.with); } catch (err) { missing = whyNot(err); }
+      if (!person) {
+        missing = missing || 'A companion in one of them is no longer on this site.';
+        continue;
+      }
       const mine = open && open.person.uid === chat.with;
       const last = (chat.lastWho === 'you' ? 'You: ' : '') + String(chat.last || '').replace(/\s+/g, ' ');
       const row = el('a', {
@@ -113,7 +139,14 @@
       rows.push(el('li', {}, [row]));
     }
     listBox.replaceChildren.apply(listBox, rows);
-    listEmpty.classList.toggle('hidden', rows.length > 0);
+    listEmpty.replaceChildren.apply(listEmpty, missing
+      ? trouble('Not all of your chats are shown here. ' + missing, function () { shell.chats(true).then(drawList); }) : noChats);
+    listEmpty.classList.toggle('hidden', rows.length > 0 && !missing);
+  }
+
+  /** Ask for the list again. One that cannot be had leaves the one on the page. */
+  function freshList() {
+    return shell.chats(true).then(function (list) { if (list.ok) drawList(list); });
   }
 
   /* ------------------------------------------------------------------------
@@ -163,11 +196,14 @@
      One message
      ------------------------------------------------------------------------ */
 
-  /** The crisis lines, big enough to press. The words above them come from the server. */
-  function helpLinks() {
+  /** The cards that point to people who can help, and what the first button on each says. */
+  const HELP = { crisis: 'Find a crisis line near you', harmed: 'Find a helpline near you' };
+
+  /** Where to find help, big enough to press. The words above come from the server. */
+  function helpLinks(card) {
     return el('div', { class: 'row' }, [
-      el('a', { class: 'btn btn-secondary btn-sm', text: 'Find a crisis line near you', attrs: { href: 'https://findahelpline.com', target: '_blank', rel: 'noopener noreferrer' } }),
-      el('a', { class: 'btn btn-ghost btn-sm', text: 'How we handle this', attrs: { href: 'safety.html' } })
+      el('a', { class: 'btn btn-secondary btn-sm', text: HELP[card], attrs: { href: 'https://findahelpline.com', target: '_blank', rel: 'noopener noreferrer' } }),
+      el('a', { class: 'btn btn-ghost btn-sm', text: 'How we handle this', attrs: { href: 'safety.html#' + card } })
     ]);
   }
 
@@ -185,10 +221,10 @@
   function bubble(chat, m) {
     const name = chat.person.name;
     if (m.kind === 'note') {
-      const crisis = m.meta && m.meta.card === 'crisis';
-      return el('div', { class: crisis ? 'chat-help' : 'chat-note' }, [
+      const card = m.meta && HELP[m.meta.card] ? m.meta.card : null;
+      return el('div', { class: card ? 'chat-help' : 'chat-note' }, [
         el('p', { text: m.body }),
-        crisis ? helpLinks() : null
+        card ? helpLinks(card) : null
       ]);
     }
     if (m.kind === 'photo' && m.meta && ZC.photos) {
@@ -206,9 +242,15 @@
     ]);
   }
 
-  /** Put messages at the end, with a line where the day changes. */
+  /**
+   * Put messages at the end, with a line where the day changes. One that is
+   * there already is not drawn twice: a message sent again after its answer was
+   * lost is answered with the lines that were saved the first time.
+   */
   function add(chat, messages) {
     messages.forEach(function (m) {
+      if (m.id && chat.drawn.has(m.id)) return;
+      if (m.id) chat.drawn.add(m.id);
       const day = new Date(m.at).toDateString();
       if (day !== chat.lastDay) {
         chat.log.appendChild(el('span', { class: 'chat-day', text: day === new Date().toDateString() ? 'Today' : shell.day(m.at) }));
@@ -241,6 +283,8 @@
       return el('button', { class: 'icebreaker', text: item, attrs: { type: 'button' }, on: { click: function () { act(item, i); } } });
     }));
     chat.chips.classList.toggle('hidden', items.length === 0);
+    // The strip takes its height from the messages, and would cover the last one.
+    if (items.length) toEnd(chat);
   }
 
   /** Openers for a new chat, or the answers to a date's last line. */
@@ -269,6 +313,11 @@
     const n = chat.me.left;
     chat.left.textContent = n + (n === 1 ? ' message' : ' messages') + ' left today';
     chat.left.classList.toggle('is-low', n <= 5);
+  }
+
+  /** The one-line truth about who is writing the replies: 'simple' or 'ai', and a note is neither. */
+  function drawMode(chat, mode) {
+    if (mode === 'simple' || mode === 'ai') chat.simple.classList.toggle('hidden', mode === 'ai');
   }
 
   /** The day's messages are gone, or a plan does not have something. */
@@ -304,9 +353,67 @@
     ]);
   }
 
+  /** Messages that did not go. In memory as well, for a browser that keeps nothing. */
+  let unsent = {};
+  try { unsent = JSON.parse(window.sessionStorage.getItem(UNSENT_KEY)) || {}; } catch (err) { /* none kept */ }
+
+  function keep(uid, back) {
+    if (back) unsent[uid] = back;
+    else delete unsent[uid];
+    try { window.sessionStorage.setItem(UNSENT_KEY, JSON.stringify(unsent)); } catch (err) { /* `unsent` has it for this page */ }
+  }
+
+  /** The name the server knows one message by, so it can tell a second try from a second message. */
+  function newId() {
+    return Array.from(window.crypto.getRandomValues(new Uint8Array(24)), function (byte) { return (byte % 36).toString(36); }).join('');
+  }
+
+  /**
+   * Words that did not go, put where their writer will find them: in front of
+   * whatever is in the box of that chat, whichever view of it is open, or kept
+   * until it is opened. Alone they keep the id they went with. With something
+   * added they are a new message.
+   */
+  function giveBack(chat, words, id) {
+    const uid = chat.person.uid;
+    const view = viewOf(uid);
+    const had = view ? view.input.value : (unsent[uid] || { text: '' }).text;
+    const back = had.trim() ? { text: words + '\n' + had, sent: newId() } : { text: words, sent: id };
+    keep(uid, back);
+    if (view) {
+      view.input.value = back.text;
+      grow(view);
+    } else {
+      ZC.ui.toast('Your message to ' + chat.person.name + ' was not sent. It is waiting in the box of that chat.', 'warn', 8000);
+    }
+  }
+
+  /** The open chat, if it is with this companion. */
+  function viewOf(uid) { return open && open.person.uid === uid ? open : null; }
+
+  /** An answer whose own view has gone: it is drawn in the one that is open now, or in the list. */
+  function landed(chat, said) {
+    const view = viewOf(chat.person.uid);
+    if (said.error === 'age' || said.age) route();
+    // Read again and not added to: this view may have been read after the
+    // server saved the answer, and would show it twice.
+    else if (view && (said.ok || said.error === 'option')) show(chat.person.uid);
+    else if (view) refused(view, said);
+    else if (said.ok) freshList();
+  }
+
   async function send(chat, text) {
     const words = text.trim();
     if (!words || chat.busy || chat.closed) return;
+    const uid = chat.person.uid;
+    const back = unsent[uid];
+    const id = back && back.text.trim() === words ? back.sent : newId();
+    // An opener pressed again is also what is waiting in the box.
+    if (chat.input.value.trim() === words) {
+      chat.input.value = '';
+      grow(chat);
+    }
+    if (!chat.input.value) keep(uid, null);
     chat.busy = true;
     say(chat, '');
     chips(chat, []);
@@ -317,20 +424,22 @@
 
     // A reply that needs no model is back before the eye has moved. Half a
     // second leaves time to see your own message land first.
-    const both = await Promise.all([ZC.api.ask('/chat', { with: chat.person.uid, text: words }), ZC.util.sleep(500)]);
+    const both = await Promise.all([ZC.api.ask('/chat', { with: uid, text: words, sent: id }), ZC.util.sleep(500)]);
     const said = both[0];
     chat.busy = false;
-    if (open !== chat) return;
+    if (!said.ok) giveBack(chat, words, id);
+    if (open !== chat) { landed(chat, said); return; }
     pending.remove();
     dots.remove();
     if (!said.ok) {
-      if (!chat.input.value) { chat.input.value = words; grow(chat); }
       refused(chat, said);
       drawChips(chat);
       return;
     }
     chat.turns += 1;
     add(chat, said.messages);
+    if (said.age) { closeForAge(chat, said.age.mayCorrect, true); return; }
+    drawMode(chat, said.mode);
     drawLeft(chat, said.left === undefined && said.me ? said.me.left : said.left);
     drawChips(chat);
     const learned = said.remembered || [];
@@ -359,6 +468,7 @@
     chat.scene = scene || null;
     const last = chat.scene && messages.filter(function (m) { return m.kind === 'scene' && m.meta && m.meta.options; }).pop();
     chat.asked = last ? last.meta.options : null;
+    chat.step = last ? last.meta.step : null;
   }
 
   async function dateCall(chat, body) {
@@ -368,12 +478,17 @@
     chips(chat, []);
     const said = await ZC.api.ask('/date', Object.assign({ with: chat.person.uid }, body));
     chat.busy = false;
-    if (open !== chat) return;
+    // 'option': the date has moved on, in another tab or by an answer that was
+    // lost on the way here. What is on the page is out of date, and nothing is wrong.
+    if (open !== chat || said.error === 'option') { landed(chat, said); return; }
     if (said.ok) {
       follow(chat, said.messages, said.scene);
       add(chat, said.messages);
       if (said.left !== undefined) drawLeft(chat, said.left);
-      if (said.remembered && said.remembered.length) say(chat, chat.person.name + ' will remember that ' + said.remembered[0] + '.');
+      if (said.remembered && said.remembered.length) {
+        say(chat, chat.person.name + ' will remember that ' + said.remembered[0] + '.');
+        chat.memories = null;
+      }
       chat.turns += 1;
     } else {
       refused(chat, said);
@@ -381,7 +496,7 @@
     drawChips(chat);
   }
 
-  function step(chat, option) { return dateCall(chat, { option: option }); }
+  function step(chat, option) { return dateCall(chat, { option: option, step: chat.step }); }
   function endDate(chat) { return dateCall(chat, { stop: true }); }
 
   async function chooseDate(chat) {
@@ -443,9 +558,10 @@
     const wants = chat.photos ? ZC.photos.wants(text, chat.had) : null;
     chat.input.value = '';
     grow(chat);
-    if (wants && wants.refuse) say(chat, wants.refuse);
-    else if (wants) askPhoto(chat, wants.scene);
-    else send(chat, text);
+    if (!wants) { send(chat, text); return; }
+    keep(chat.person.uid, null);
+    if (wants.refuse) say(chat, wants.refuse);
+    else askPhoto(chat, wants.scene);
   }
 
   /* ------------------------------------------------------------------------
@@ -459,44 +575,73 @@
       chat.memories = said.thread.memories;
     }
     const name = chat.person.name;
-    const rows = el('ul', { class: 'plain-list memory-list' });
     const none = el('p', { class: 'text-muted', text: 'Nothing yet. Tell ' + name + ' something about yourself, or type "remember that" and the thing to keep.' });
+    const problem = el('p', { class: 'field-error', attrs: { role: 'alert' } });
 
-    function draw() {
-      rows.replaceChildren.apply(rows, chat.memories.map(function (m) {
-        const input = el('input', { class: 'input', attrs: { type: 'text', value: m.fact, maxlength: 200, 'aria-label': 'What ' + name + ' remembers' } });
-        const save = el('button', {
-          class: 'btn btn-secondary btn-sm', text: 'Save', attrs: { type: 'button', disabled: true },
-          on: { click: async function () {
-            const said = await ZC.api.ask('/memory', { with: chat.person.uid, id: m.id, fact: input.value });
-            if (!said.ok) { ZC.ui.toast(said.error === 'fact' ? 'That cannot be kept as a memory.' : ZC.api.why(said), 'error'); return; }
-            m.fact = said.memory.fact;
-            input.value = m.fact;
-            save.disabled = true;
-          } }
-        });
-        input.addEventListener('input', function () { save.disabled = input.value.trim() === m.fact; });
-        const forget = el('button', {
-          class: 'btn btn-ghost btn-sm', text: 'Forget', attrs: { type: 'button', 'aria-label': 'Forget: ' + m.fact },
-          on: { click: async function () {
-            const said = await ZC.api.ask('/memory', { with: chat.person.uid, id: m.id, fact: null });
-            if (!said.ok && said.status !== 404) { ZC.ui.toast(ZC.api.why(said), 'error'); return; }
-            chat.memories = chat.memories.filter(function (one) { return one !== m; });
-            draw();
-          } }
-        });
-        return el('li', { class: 'memory' }, [input, save, forget]);
-      }));
-      none.classList.toggle('hidden', chat.memories.length > 0);
+    /** One line of the panel: its box, and `save`, which answers '' or why it could not. */
+    function line(m) {
+      const input = el('input', { class: 'input', attrs: { type: 'text', value: m.fact, maxlength: 200, 'aria-label': 'What ' + name + ' remembers' } });
+      const one = { input: input, changed: function () { return input.value.trim() !== m.fact; } };
+      one.save = async function () {
+        const said = await ZC.api.ask('/memory', { with: chat.person.uid, id: m.id, fact: input.value });
+        if (!said.ok) return said.error === 'fact' ? 'That cannot be kept as a memory.' : ZC.api.why(said);
+        m.fact = said.memory.fact;
+        input.value = m.fact;
+        save.disabled = true;
+        forget.setAttribute('aria-label', 'Forget: ' + m.fact);
+        return '';
+      };
+      const save = el('button', {
+        class: 'btn btn-secondary btn-sm', text: 'Save', attrs: { type: 'button', disabled: true },
+        on: { click: async function () {
+          const why = await one.save();
+          if (why) ZC.ui.toast(why, 'error');
+        } }
+      });
+      input.addEventListener('input', function () { save.disabled = !one.changed(); });
+      const forget = el('button', {
+        class: 'btn btn-ghost btn-sm', text: 'Forget', attrs: { type: 'button', 'aria-label': 'Forget: ' + m.fact },
+        on: { click: async function () {
+          const said = await ZC.api.ask('/memory', { with: chat.person.uid, id: m.id, fact: null });
+          if (!said.ok && said.status !== 404) { ZC.ui.toast(ZC.api.why(said), 'error'); return; }
+          // A reply that landed meanwhile may have emptied this, to be read again.
+          if (chat.memories) chat.memories = chat.memories.filter(function (other) { return other !== m; });
+          lines = lines.filter(function (other) { return other !== one; });
+          none.classList.toggle('hidden', lines.length > 0);
+          // The focus goes with the button that had it, and Escape with the focus.
+          const near = one.row.nextElementSibling || one.row.previousElementSibling;
+          const dialog = one.row.closest('.modal');
+          const had = one.row.contains(document.activeElement);
+          one.row.remove();
+          if (had && dialog) $(near ? 'button:last-child' : '.modal-foot .btn-primary', near || dialog).focus();
+        } }
+      });
+      one.row = el('li', { class: 'memory' }, [input, save, forget]);
+      return one;
     }
-    draw();
-    await ZC.ui.modal({
-      title: 'What ' + name + ' remembers',
-      body: el('div', { class: 'stack' }, [
-        el('p', { class: 'field-hint', text: 'Only ' + name + ' uses these. Health, faith, politics, money and passwords are never kept.' }), none, rows
-      ]),
-      actions: [{ id: 'done', label: 'Done', variant: 'primary' }]
-    });
+
+    let lines = chat.memories.map(line);
+    none.classList.toggle('hidden', lines.length > 0);
+    const body = el('div', { class: 'stack' }, [
+      el('p', { class: 'field-hint', text: 'Only ' + name + ' uses these. ' + name + ' is written to skip health, faith, politics, money and passwords, but can miss some. You can delete anything here with Forget.' }),
+      problem, none, el('ul', { class: 'plain-list memory-list' }, lines.map(function (one) { return one.row; }))
+    ]);
+    // Done is the large button, so it keeps what was corrected. A line that
+    // cannot be saved brings the panel back as it was left.
+    let why = '';
+    let left = [];
+    do {
+      const closed = ZC.ui.modal({ title: 'What ' + name + ' remembers', body: body, actions: [{ id: 'done', label: 'Done', variant: 'primary' }] });
+      problem.textContent = left.length ? 'Not saved: ' + left.join(', ') + '. ' + why : '';
+      if (await closed !== 'done') return;
+      left = [];
+      for (const one of lines.filter(function (each) { return each.changed(); })) {
+        const not = await one.save();
+        if (!not) continue;
+        why = not;
+        left.push(one.input.value.trim() ? '"' + one.input.value.trim() + '"' : 'an empty line');
+      }
+    } while (left.length);
   }
 
   async function report(chat, m) {
@@ -504,19 +649,28 @@
       return el('option', { text: r[1], attrs: { value: r[0] } });
     }));
     const more = el('textarea', { class: 'textarea', attrs: { id: 'report-more', maxlength: 500, rows: 3 } });
-    const answer = await ZC.ui.modal({
-      title: m ? 'Report this message' : 'Report ' + chat.person.name,
-      body: el('div', { class: 'stack' }, [
-        m ? el('blockquote', { class: 'report-quote', text: m.body }) : null,
-        el('div', { class: 'field' }, [el('label', { class: 'field-label', text: 'What is wrong with it?', attrs: { for: 'report-reason' } }), pick]),
-        el('div', { class: 'field' }, [el('label', { class: 'field-label', text: 'Anything to add? (optional)', attrs: { for: 'report-more' } }), more]),
-        el('p', { class: 'field-hint', text: m ? 'The site owner is shown this message and what you write here, and nothing else from your chat.' : 'The site owner is shown what you write here, and nothing from your chat.' })
-      ]),
-      actions: [{ id: 'cancel', label: 'Cancel' }, { id: 'send', label: 'Send report', variant: 'primary' }]
-    });
-    if (answer !== 'send') return;
-    const said = await ZC.api.ask('/report', { with: chat.person.uid, message: m ? m.id : null, reason: pick.value, details: more.value });
-    ZC.ui.toast(said.ok ? 'Report sent. Thank you.' : said.error === 'report' ? 'That report could not be filed. You may have sent several today.' : ZC.api.why(said), said.ok ? 'success' : 'error');
+    const problem = el('p', { class: 'field-error', attrs: { role: 'alert' } });
+    const body = el('div', { class: 'stack' }, [
+      problem,
+      m ? el('blockquote', { class: 'report-quote', text: m.body }) : null,
+      el('div', { class: 'field' }, [el('label', { class: 'field-label', text: 'What is wrong with it?', attrs: { for: 'report-reason' } }), pick]),
+      el('div', { class: 'field' }, [el('label', { class: 'field-label', text: 'Anything to add? (optional)', attrs: { for: 'report-more' } }), more]),
+      el('p', { class: 'field-hint', text: m ? 'The site owner is shown this message and what you write here, and nothing else from your chat.' : 'The site owner is shown what you write here, and nothing from your chat.' })
+    ]);
+    // A report that did not go comes back as it was written, with the reason:
+    // nobody should have to write this twice.
+    let why = '';
+    for (;;) {
+      const closed = ZC.ui.modal({
+        title: m ? 'Report this message' : 'Report ' + chat.person.name, body: body,
+        actions: [{ id: 'cancel', label: 'Cancel' }, { id: 'send', label: 'Send report', variant: 'primary' }]
+      });
+      problem.textContent = why;
+      if (await closed !== 'send') return;
+      const said = await ZC.api.ask('/report', { with: chat.person.uid, message: m ? m.id : null, reason: pick.value, details: more.value });
+      if (said.ok) { ZC.ui.toast('Report sent. Thank you.', 'success'); return; }
+      why = said.error === 'report' ? 'That report could not be filed. You may have sent several today.' : 'This was not sent. ' + ZC.api.why(said);
+    }
   }
 
   async function clear(chat) {
@@ -525,6 +679,7 @@
     if (!sure) return;
     const said = await ZC.api.ask('/forget', { with: chat.person.uid });
     if (!said.ok) { ZC.ui.toast(ZC.api.why(said), 'error'); return; }
+    keep(chat.person.uid, null);
     window.history.replaceState(null, '', 'chat.html');
     route();
   }
@@ -581,13 +736,20 @@
     ]);
   }
 
-  /** Nobody may chat who has said they are under 18. One slip can be corrected. */
-  function closeForAge(chat, mayCorrect) {
+  /**
+   * Nobody may chat who has said they are under 18. One slip can be corrected.
+   * `helped`: the same message brought a card about where to find help, which
+   * stays, above this one.
+   */
+  function closeForAge(chat, mayCorrect, helped) {
+    const help = helped ? ZC.util.$$('.chat-help', chat.log).pop() : null;
     chat.closed = true;
     chat.form.classList.add('hidden');
+    chat.foot.classList.add('hidden');
     drawChips(chat);
     say(chat, '');
-    chat.log.replaceChildren(ageCard(mayCorrect));
+    chat.log.replaceChildren.apply(chat.log, (help ? [help] : []).concat(ageCard(mayCorrect)));
+    chat.log.scrollTop = 0;
   }
 
   function ageCard(mayCorrect) {
@@ -602,7 +764,11 @@
           else ZC.ui.toast(ZC.api.why(said), 'error');
         } }
       }) : null,
-      el('p', { class: 'field-hint', text: 'If you want somebody to talk to, findahelpline.com lists crisis lines by country.' })
+      el('p', {}, [
+        'If you want somebody to talk to, call or text 988 in the US and Canada, call 116 123 in the UK and Ireland, or call 13 11 14 in Australia. ' +
+          'Under-19s in the UK can call Childline on 0800 1111, and ',
+        el('a', { text: 'findahelpline.com', attrs: { href: 'https://findahelpline.com', target: '_blank', rel: 'noopener noreferrer' } }), ' lists helplines everywhere else.'
+      ])
     ]);
   }
 
@@ -628,18 +794,18 @@
     ]);
   }
 
-  /** The one-line truth about who is writing the replies today. */
-  function modeLine(me) {
-    return me.chat === 'ai' ? null : el('span', { text: 'Simple scripted replies for now' });
-  }
-
   async function show(uid, text) {
+    // The same chat drawn again keeps what is typed in it, and the caret.
+    const was = viewOf(uid);
+    const typing = Boolean(was) && document.activeElement === was.input;
     open = null;
     main.dataset.open = 'yes';
-    const person = await who(uid).catch(function () { return null; });
+    let person = null;
+    let problem = '';
+    try { person = await who(uid); } catch (err) { problem = whyNot(err); }
     if (!person) {
       pane.className = 'chat';
-      pane.replaceChildren(el('div', { class: 'empty' }, [
+      pane.replaceChildren(el('div', { class: 'empty' }, problem ? trouble(problem, function () { show(uid, text); }) : [
         el('h2', { text: 'Nobody here by that name' }),
         el('a', { class: 'btn btn-primary', text: 'See all the companions', attrs: { href: 'companions.html' } })
       ]));
@@ -648,7 +814,7 @@
     document.title = person.name + ' · Zero Cost AI Dating';
     if (!ZC.api.known()) { meet(person, text); return; }
 
-    const chat = { person: person, had: [], scenes: [], busy: false, closed: false, lastDay: '', turns: 0, scene: null, asked: null };
+    const chat = { person: person, me: {}, had: [], drawn: new Set(), scenes: [], busy: false, closed: false, lastDay: '', turns: 0, scene: null, asked: null, step: null };
     chat.log = el('div', { class: 'chat-log', attrs: { role: 'log', 'aria-label': 'Conversation with ' + person.name, tabindex: 0 } });
     chat.chips = el('div', { class: 'chat-chips hidden' });
     chat.status = el('p', { class: 'chat-status', attrs: { role: 'status' } });
@@ -656,7 +822,10 @@
     chat.input = el('textarea', {
       class: 'chat-input', attrs: { rows: 1, maxlength: 800, dir: 'auto', 'aria-label': 'Message ' + person.name, placeholder: 'Message ' + person.name },
       on: {
-        input: function () { grow(chat); },
+        input: function () {
+          grow(chat);
+          if (!chat.input.value) keep(uid, null);
+        },
         keydown: function (event) {
           if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
           event.preventDefault();
@@ -670,30 +839,36 @@
       chat.photo, chat.input,
       el('button', { class: 'chat-send', text: '➤', attrs: { type: 'submit', 'aria-label': 'Send' } })
     ]);
-    chat.foot = el('p', { class: 'chat-foot' }, [chat.left]);
+    chat.simple = el('span', { class: 'hidden', text: 'Simple scripted replies for now' });
+    chat.foot = el('p', { class: 'chat-foot' }, [chat.simple, chat.left]);
     shellFor(person, [head(person, chat), chat.log, chat.chips, chat.status, chat.form, chat.foot]);
     chat.log.appendChild(ZC.ui.skeleton(3, 'skeleton-text'));
     open = chat;
+    chat.input.value = was ? was.input.value : (unsent[uid] || { text: '' }).text;
+    if (chat.input.value) grow(chat);
+    if (typing) {
+      chat.input.focus();
+      chat.input.setSelectionRange(was.input.selectionStart, was.input.selectionEnd);
+    }
 
     const said = await ZC.api.ask('/open', { with: uid });
     if (open !== chat) return;
     chat.log.replaceChildren();
-    if (said.error === 'age') { chat.me = {}; closeForAge(chat, said.mayCorrect); return; }
+    if (said.error === 'age') { closeForAge(chat, said.mayCorrect); return; }
     if (said.error === 'who') { meet(person, text); return; }
     if (!said.ok) {
       chat.form.classList.add('hidden');
-      chat.log.appendChild(el('div', { class: 'empty' }, [
-        el('p', { text: ZC.api.why(said) }),
-        el('button', { class: 'btn btn-primary', text: 'Try again', attrs: { type: 'button' }, on: { click: function () { show(uid, text); } } })
-      ]));
+      chat.log.appendChild(el('div', { class: 'empty' }, trouble(ZC.api.why(said), function () { show(uid, text); })));
       return;
     }
     chat.me = said.me;
     chat.dates = said.dates;
     chat.memories = said.thread.memories;
     chat.turns = said.thread.turns;
-    const line = modeLine(said.me);
-    if (line) chat.foot.prepend(line);
+    // The last reply that says who wrote it: the day's share of the language
+    // model may be gone, which "is there one" does not tell.
+    const spoke = said.thread.messages.filter(function (m) { return m.who === 'them' && m.meta && m.meta.mode; }).pop();
+    drawMode(chat, spoke ? spoke.meta.mode : said.me.chat);
 
     // Photos are asked for before the messages are drawn, because one of them
     // may be a photo, and its place is named in the same list.
@@ -708,7 +883,7 @@
     add(chat, said.thread.messages);
     drawLeft(chat);
     drawChips(chat);
-    shell.chats(true).then(function (list) { if (list.ok) drawList(list); });
+    freshList();
     if (text) send(chat, text);
   }
 
