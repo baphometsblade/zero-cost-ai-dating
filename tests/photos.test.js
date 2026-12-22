@@ -23,6 +23,7 @@ let createPhotos, PER_DAY, SITE_NEURONS_PER_DAY, TAKES, SIZE, LABEL;
 let createMaker, neuronsFor, microDollars, typeOf, PhotoError;
 let TIERS, SHOTS, SCENES, sceneById, tierAllows, tierFor;
 let COMPANIONS, portraitPrompt, scenePrompt;
+let closedHere, refuseHere, CLOSED_FROM;
 let ONE_PHOTO;
 
 test.before(async function () {
@@ -31,6 +32,7 @@ test.before(async function () {
   ({ TIERS, SHOTS, SCENES, sceneById, tierAllows, tierFor } = await import('../server/shots.mjs'));
   ({ COMPANIONS } = await import('../server/companions.mjs'));
   ({ portraitPrompt, scenePrompt } = await import('../server/prompts.mjs'));
+  ({ closedHere, refuseHere, CLOSED_FROM } = await import('../server/where.mjs'));
   ONE_PHOTO = neuronsFor({ width: SIZE.width, height: SIZE.height, references: 1 });
 });
 
@@ -270,6 +272,76 @@ test('a photo is made once; every later ask for it costs nothing', async functio
   assert.deepEqual(app.parts.ledger.rows.map(function (r) { return r.micros; }), [microDollars(ONE_PHOTO), 0, 0]);
 });
 
+/** A maker that waits to be told how each photo went. */
+function slowMaker() {
+  const waiting = [];
+  return {
+    ready: true,
+    waiting,
+    make() { return new Promise(function (resolve, reject) { waiting.push({ resolve, reject }); }); }
+  };
+}
+
+/** Lets everything that can run without the maker do so. */
+const settle = function () { return new Promise(function (resolve) { setTimeout(resolve, 5); }); };
+
+test('people asking for the same new photo at once pay for it once', async function () {
+  const maker = slowMaker();
+  const store = memoryStore();
+  // A store that is slow to notice what it was just given.
+  store.has = async function () { return false; };
+  const app = service({ maker, store });
+  const asks = ['a', 'b', 'c'].map(function (id) { return app.ask(post(want('cafe'), { 'x-test-id': id })); });
+  const other = app.ask(post(want('beach'), { 'x-test-id': 'd', 'x-test-plan': 'action' }));
+  await settle();
+  assert.equal(maker.waiting.length, 2, 'one for the photo three people want, and one for the other');
+  maker.waiting.forEach(function (one) { one.resolve({ bytes: JPEG, type: 'image/jpeg' }); });
+  const answers = await Promise.all(asks.concat(other));
+  assert.deepEqual(answers.map(function (res) { return res.status; }), [200, 200, 200, 200]);
+  assert.equal(maker.waiting.length, 2);
+  // Each still has theirs counted, and only the first of the three cost anything.
+  const rows = app.parts.ledger.rows;
+  assert.deepEqual(['a', 'b', 'c', 'd'].map(function (id) {
+    return rows.filter(function (r) { return r.id === id; }).map(function (r) { return r.cost; });
+  }), [[ONE_PHOTO], [0], [0], [ONE_PHOTO]]);
+});
+
+test('when a photo others are waiting for cannot be made, they are told, and the next ask tries again', async function () {
+  const maker = slowMaker();
+  const app = service({ maker });
+  const asks = ['a', 'b'].map(function (id) { return app.ask(post(want('cafe'), { 'x-test-id': id })); });
+  await settle();
+  maker.waiting[0].reject(new PhotoError('used-up', 'no'));
+  for (const res of await Promise.all(asks)) {
+    assert.equal(res.status, 429);
+    assert.deepEqual(await res.json(), { error: 'site' });
+  }
+  assert.equal(maker.waiting.length, 1);
+  assert.equal(await app.parts.ledger.usedToday({ id: 'b', kind: 'photo' }), 0);
+
+  const later = app.ask(post(want('cafe'), { 'x-test-id': 'b' }));
+  await settle();
+  maker.waiting[1].resolve({ bytes: JPEG, type: 'image/jpeg' });
+  assert.equal((await later).status, 200);
+});
+
+test('somebody with none left, or a store that fails, does not hold up the next person', async function () {
+  const app = service();
+  for (let n = 0; n < PER_DAY.free; n += 1) await app.ask(post(want('cafe', n), { 'x-test-id': 'a' }));
+  const before = app.calls.length;
+  const fresh = want('cafe', PER_DAY.free);
+  const all = await Promise.all(['a', 'b', 'c'].map(function (id) { return app.ask(post(fresh, { 'x-test-id': id })); }));
+  assert.deepEqual(all.map(function (res) { return res.status; }), [429, 200, 200]);
+  assert.equal(app.calls.length - before, 1, 'and those behind them still share one');
+
+  const store = memoryStore();
+  const has = store.has;
+  store.has = async function () { store.has = has; throw new Error('down'); };
+  const shaky = service({ store });
+  assert.equal((await shaky.ask(post(want('cafe')))).status, 503);
+  assert.equal((await shaky.ask(post(want('cafe')))).status, 200);
+});
+
 test('the whole site stops inside the free allowance', async function () {
   assert.ok(SITE_NEURONS_PER_DAY < 10000);
   const app = service();
@@ -353,6 +425,36 @@ test('every photo comes labelled as AI-generated', async function () {
     assert.equal(photo.label, 'AI-generated', scene.id);
     assert.equal(photo.caption, scene.caption);
   }
+});
+
+/* ------------------------------------------------------------------------
+   Where companions are offered
+   ------------------------------------------------------------------------ */
+
+test('companions close in New York and California on 1 January 2027, and nowhere else', async function () {
+  const from = function (country, region) {
+    return new Headers(Object.assign({}, country && { 'x-vercel-ip-country': country }, region && { 'x-vercel-ip-country-region': region }));
+  };
+  const day = 86400000;
+  assert.equal(new Date(CLOSED_FROM).toISOString(), '2027-01-01T00:00:00.000Z');
+  [['US', 'NY'], ['US', 'CA']].forEach(function (place) {
+    assert.equal(closedHere(from(...place), CLOSED_FROM - 1), false, place + ' before');
+    assert.equal(closedHere(from(...place), CLOSED_FROM), true, place + ' from the day');
+    assert.equal(closedHere(from(...place), CLOSED_FROM + 400 * day), true, place + ' a year on');
+  });
+  // Canada is "CA", and other countries have a region called CA or NY too.
+  [['US', 'NJ'], ['US'], ['CA', 'ON'], ['CA'], ['IT', 'CA'], ['AU', 'QLD'], [null, 'CA'], []].forEach(function (place) {
+    assert.equal(closedHere(from(...place), CLOSED_FROM + day), false, String(place));
+  });
+
+  const ask = function (place) { return get('/api/chat', Object.fromEntries(from(...place))); };
+  assert.equal(refuseHere(ask(['US', 'NJ']), CLOSED_FROM), null);
+  const refused = refuseHere(ask(['US', 'NY']), CLOSED_FROM);
+  assert.equal(refused.status, 451);
+  assert.equal(refused.headers.get('cache-control'), 'no-store');
+  const body = await refused.json();
+  assert.equal(body.error, 'where');
+  assert.match(body.message, /New York or California/);
 });
 
 /* ------------------------------------------------------------------------

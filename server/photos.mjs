@@ -20,6 +20,9 @@
    Money can only leave through `maker.make`, and two things stand in front of
    it: the person's own daily number and the whole site's daily neurons, both
    taken by the ledger in one step before the call and given back if it fails.
+   People who ask for the same new photo at the same moment wait for the first
+   of them, so it is paid for once. That holds within one running copy of the
+   server. Two copies could each make it, and both would be counted.
 
    This file knows no host, no database and no vendor. They are passed in, and
    it uses nothing a browser does not have too, so it runs on any of them.
@@ -70,6 +73,8 @@ async function seedFor(key) {
 }
 
 /**
+ * Make one and keep it for as long as the server runs: it remembers which
+ * photos are being made.
  * @param {Object} parts
  * @param {Function} parts.whoIs     (request) -> {id, plan}, or null for nobody
  * @param {Object}   parts.ledger    {spend, refund, usedToday}
@@ -110,6 +115,27 @@ export function createPhotos(parts) {
     return { id: who.id, account: Boolean(who.account), plan: Object.hasOwn(PER_DAY, who.plan) ? who.plan : 'free' };
   }
 
+  /** Photos being made right now: key -> a promise of how it went. */
+  const making = new Map();
+
+  /**
+   * Waits for anybody already making this photo, then takes the turn.
+   * @param {string} key
+   * @returns {Promise<{made?: boolean, status?: number, error?: string, done?: Function}>}
+   *   the photo made meanwhile, or why it could not be, or `done`: it is this
+   *   request's turn, and it must call that once with how it went
+   */
+  async function turnAt(key) {
+    while (making.has(key)) {
+      const went = await making.get(key);
+      if (went.made || went.error) return went;
+      // The one before never got as far as making it. Somebody else's turn.
+    }
+    let tell;
+    making.set(key, new Promise(function (resolve) { tell = resolve; }));
+    return { done: function (went) { making.delete(key); tell(went); } };
+  }
+
   /** Runs one of the three, and answers for anything that goes wrong in it. */
   function guarded(name, handler) {
     return async function (request) {
@@ -148,6 +174,28 @@ export function createPhotos(parts) {
     });
   }
 
+  /**
+   * Make a photo that has been paid for, and keep it.
+   * @returns {Promise<{status: number, error: string}|null>} what went wrong
+   */
+  async function makeOne(key, prompt, reference, entryId) {
+    let made = false;
+    try {
+      const photo = await maker.make({
+        prompt, width: SIZE.width, height: SIZE.height, seed: await seedFor(key), reference
+      });
+      made = true;
+      await store.put(key, photo.bytes, photo.type);
+      return null;
+    } catch (err) {
+      log('making ' + key + ' failed: ' + (err.why || err.name) + ' ' + err.message);
+      // Once the model has answered, the neurons are gone whatever happens
+      // next: the person gets their photo back, the site does not.
+      await ledger.refund(entryId, { keepCost: made });
+      return err.why === 'used-up' ? { status: 429, error: 'site' } : { status: 503, error: 'failed' };
+    }
+  }
+
   /** POST /api/photo */
   async function ask(request) {
     let body;
@@ -175,30 +223,29 @@ export function createPhotos(parts) {
     if (!reference) return json(503, { error: 'off' });
 
     const key = companion + '/' + scene.id + '/' + take;
-    const kept = await store.has(key);
-    const neurons = kept ? 0 : neuronsFor({ width: SIZE.width, height: SIZE.height, references: 1 });
-    const entry = await ledger.spend({
-      id: who.id, kind: 'photo', units: 1, cost: neurons, micros: microDollars(neurons),
-      personCap: PER_DAY[who.plan], siteCap: SITE_NEURONS_PER_DAY
-    });
-    if (!entry.ok) return json(429, { error: entry.why === 'site' ? 'site' : 'day', perDay: PER_DAY[who.plan] });
-
-    if (!kept) {
-      let made = false;
-      try {
-        const photo = await maker.make({
-          prompt: scenePrompt(companion, scene), width: SIZE.width, height: SIZE.height,
-          seed: await seedFor(key), reference
-        });
-        made = true;
-        await store.put(key, photo.bytes, photo.type);
-      } catch (err) {
-        log('making ' + key + ' failed: ' + (err.why || err.name) + ' ' + err.message);
-        // Once the model has answered, the neurons are gone whatever happens
-        // next: the person gets their photo back, the site does not.
-        await ledger.refund(entry.entryId, { keepCost: made });
-        return err.why === 'used-up' ? json(429, { error: 'site' }) : json(503, { error: 'failed' });
+    const turn = await turnAt(key);
+    if (turn.error) return json(turn.status, { error: turn.error });
+    const went = { made: Boolean(turn.made) };
+    let entry;
+    try {
+      const kept = went.made || await store.has(key);
+      went.made = kept;
+      const neurons = kept ? 0 : neuronsFor({ width: SIZE.width, height: SIZE.height, references: 1 });
+      entry = await ledger.spend({
+        id: who.id, kind: 'photo', units: 1, cost: neurons, micros: microDollars(neurons),
+        personCap: PER_DAY[who.plan], siteCap: SITE_NEURONS_PER_DAY
+      });
+      if (!entry.ok) return json(429, { error: entry.why === 'site' ? 'site' : 'day', perDay: PER_DAY[who.plan] });
+      if (!kept) {
+        const problem = await makeOne(key, scenePrompt(companion, scene), reference, entry.entryId);
+        if (problem) {
+          Object.assign(went, problem);
+          return json(problem.status, { error: problem.error });
+        }
+        went.made = true;
       }
+    } finally {
+      if (turn.done) turn.done(went);
     }
 
     return json(200, {
