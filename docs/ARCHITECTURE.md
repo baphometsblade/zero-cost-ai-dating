@@ -89,6 +89,8 @@ Rules that keep the graph acyclic:
 | `theme-boot.js` | — | Reads the stored theme and sets `<html data-theme>` from `<head>`, before the first paint. Reads only; `app.js` owns the theme. |
 | `auth-boot.js` | — | `auth.html` only, under its heading. For a sign-up link, writes the sign-up heading and sets `<html data-auth-view="signup">` before the card is parsed. `auth.js` owns the view and clears the mark. |
 | `app.js` | `ZC.app` | Shared nav and tab bar, theme application, toast host, live unread badges, `onReady`. |
+| `photos.js` | `ZC.photos` | Asking a companion for a photo and showing it: the scene dialog, the request, the message bubble. Draws what the server answers and decides nothing. Needs `ZC.api.call`, and offers nothing without it. |
+| `plans.js` | — | The companion plans on `subscription.html`, from the same answer. Hidden with no server. |
 
 ---
 
@@ -117,7 +119,9 @@ for a sign-up link (`?mode=signup`) it writes the sign-up heading and marks
 the sign-in form moved aside. `auth.js` clears the mark once it has drawn the view.
 
 Every page then ends its `<body>` with one tag, which names the same block, in this order,
-plus at most one page script:
+then the features it shares with other pages, if it uses any (`photos.js` and `plans.js` on the
+plans page; `FEATURE_SCRIPTS` in `tests/static.test.js` lists them by page), then at most one
+page script:
 
 ```html
 <script src="js/loader.js" data-scripts="js/utils.js js/seed-data.js js/data-store.js js/matching-engine.js js/auth.js js/app.js js/<page>.js"></script>

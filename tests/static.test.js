@@ -45,7 +45,8 @@ const FIREBASE_SDK = [
   'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js'
 ];
 
-// The shared local block. A page may add exactly one page script after it.
+// The shared local block. A page may add exactly one page script after it, and
+// the features in FEATURE_SCRIPTS between the two.
 // firebase-config.js is not in it: it runs from <head> (HEAD_SCRIPTS), and
 // works out the mode on first read, which is always a script after the SDK.
 // The block is not a run of tags: it is the data-scripts of the one tag
@@ -77,6 +78,12 @@ const MINIMAL_PAGES = {
 // backend the page is about to try (<html data-backend>, which demo-only
 // notices are laid out from). See check (h).
 const HEAD_SCRIPTS = ['js/theme-boot.js', 'js/firebase-config.js'];
+
+// Features more than one page draws, which run between the shared block and
+// the page's own script. Listed by page, so adding one is a decision made here.
+const FEATURE_SCRIPTS = {
+  'subscription.html': ['js/photos.js', 'js/plans.js']
+};
 
 // A script a page runs in its body ahead of the shared block, at the point in
 // the markup where it has to run. auth-boot.js sits under the sign-in page's
@@ -373,8 +380,15 @@ test('(b) the script block matches the load order in §2', function () {
       }
     }
 
-    // After the shared block a page may run exactly one page script: its own.
+    // After the shared block come the features a page shares with others, if
+    // it uses any, and then exactly one page script: its own.
+    const shares = FEATURE_SCRIPTS[page.name] || [];
     const tail = named.slice(CORE_SCRIPTS.length);
+    if (tail.slice(0, shares.length).join('|') !== shares.join('|')) {
+      problems.push(page.rel + ' must run [' + shares.join(', ') + '] straight after the shared block');
+      return;
+    }
+    tail.splice(0, shares.length);
     const pageScript = 'js/' + page.name.replace(/\.html$/, '') + '.js';
     if (tail.length > 1) {
       problems.push(page.rel + ' runs ' + tail.length + ' extra scripts [' + tail.join(', ') +
