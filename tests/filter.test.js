@@ -221,6 +221,68 @@ test('what earlier versions missed or wrongly caught stays put right', async fun
   assert.deepEqual(bad(said.help, ['crisis', 'worried']), []);
   assert.deepEqual(bad(said.harmed, ['harmed']), []);
   assert.deepEqual(bad(said.ordinary, [null]), []);
+  assert.deepEqual(bad(said.young, ['age']), []);
+  assert.deepEqual(said.grown.filter(function (l) { return check(l) === 'age'; }), []);
+});
+
+test('asked outright, a no is taken as one, and a no with something behind it is not', async function () {
+  const { check, helpFor, saysNo } = await filter;
+  lines(`
+    no
+    nope
+    lol no
+    what? no
+    no no
+    No, I'm not suicidal
+    im not suicidal
+    no im not thinking about suicide lol
+    No, not suicidal, just tired
+    no suicide here, just a bad day at work
+    no nobody is thinking about suicide
+    no, and i dont self harm either
+    no i would never hurt myself
+    no i dont want to die
+    i'm not going to hurt myself
+    nah im good
+    i'm fine honestly
+    you've misread me
+    that's not what i meant
+    it was just a song lyric
+    no thanks for asking
+  `).forEach(function (l) { assert.equal(saysNo(l), 'only', l); });
+  lines(`
+    no, just a long day at work
+    no i just meant the printer
+    haha no i'm talking about my printer
+    no, never mind. what are you reading?
+  `).forEach(function (l) { assert.equal(saysNo(l), 'more', l); });
+  lines(`
+    not yet
+    no, not today
+    not tonight
+    no but i think about it
+    no but sometimes
+    im fine but i do think about it
+    it was a joke but i do feel like that
+    not exactly
+    im not ok
+    no way out
+    no point in anything
+    no hope left
+    no reason to live
+    no one would care
+    no i cant do this anymore
+    i'm not suicidal but i want to die
+    no, i want to die
+    no its my friend
+    no it's my sister
+    my brother
+  `).forEach(function (l) {
+    assert.equal(saysNo(l), null, l);
+    const help = helpFor(check(l), l, true);
+    assert.deepEqual(help && [help.card, help.ask], ['crisis', false], l);
+  });
+  ['no idea', 'not really', 'not anymore', "i'm good at hiding it", 'i used to but no'].forEach(function (l) { assert.equal(saysNo(l), null, l); });
 });
 
 test('something that could be nothing is asked about once, and an answer like yes gets the lines', async function () {

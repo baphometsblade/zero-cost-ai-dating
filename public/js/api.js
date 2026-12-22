@@ -103,13 +103,14 @@
    * The same, answered as plain data.
    * @param {string} path without the /api
    * @param {Object} [body] sent as a POST when given
+   * @param {number} [patience] how many milliseconds to wait, when a minute is too long
    * @returns {Promise<Object>} what the server said, with `ok` and `status`
    */
-  async function ask(path, body) {
+  async function ask(path, body, patience) {
     // Longer than the server ever waits for anything. One that has taken the
     // request and says nothing is as good as not reached.
     const limit = new AbortController();
-    const timer = setTimeout(function () { limit.abort(); }, PATIENCE_MS);
+    const timer = setTimeout(function () { limit.abort(); }, patience || PATIENCE_MS);
     const how = body === undefined ? {} : { method: 'POST', body: body };
     let res = null;
     let said = null;

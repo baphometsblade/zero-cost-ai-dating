@@ -17,8 +17,8 @@
    companion, and so are the questions of whether anybody is really there.
    ========================================================================== */
 
-import { plain, asksIfAi } from './filter.mjs';
-import { asOf, confides, isPlan, matching, mayRaise, mentionsDeath, mourned, over, stale, theirDay } from './remember.mjs';
+import { plain, asksIfAi, saysNo } from './filter.mjs';
+import { GOOD_NEWS, asOf, confides, isPlan, matching, mayRaise, mentionsDeath, mourned, over, stale, theirDay } from './remember.mjs';
 
 const capital = function (s) { return s.charAt(0).toUpperCase() + s.slice(1); };
 
@@ -44,7 +44,7 @@ export function withFact(line, fact) {
 
 const INTENTS = [
   ['bye', new RegExp([
-    "(?<!\\b(?:a|the|really|very|last|my|say|saying|said) )\\bgood ?night\\b(?! (?:out|in|of|at|with|moon))", "(?<!\\b(?:say|saying|said|a|to|my|our|his|her|the|last) )\\bgood ?bye\\b", '\\bbye+\\b', '\\bttyl\\b', '\\bgtg\\b', '\\badi[oó]s\\b', '^ciao\\b',
+    "(?<!\\b(?:a|the|really|very|last|my|say|saying|said) )\\bgood ?night\\b(?! (?:out|in|of|at|with|moon)\\b)", "(?<!\\b(?:say|saying|said|a|to|my|our|his|her|the|last) )\\bgood ?bye\\b", '\\bbye+\\b', '\\bttyl\\b', '\\bgtg\\b', '\\badi[oó]s\\b', '^ciao\\b',
     '(?<!\\b(?:can|could|when|may|shall|will) (?:i|we) |\\bto |\\bwanna |n\'t |\\bnever )\\bsee (?:you|ya|u)(?=$|[.!?,]| (?:later|soon|tomorrow|tonight|around|then|next|again|in a|x+)\\b)', '\\b(?:talk|speak)(?: to (?:you|u))? (?:later|soon|tomorrow)\\b', '\\bcatch (?:you|ya) later\\b', '^laters?$', "^(?:ok(?:ay)?|alright|aight|right|well|anyway),? (?:i'm|im) out[.!]*$", '^(?:night+|nite|night night|nighty night)(?: (?:x+|all|then|dear|love|\\w+))?[.!]*$', '[.!,] (?:night+|nite)(?: x+)?[.!]*$', "\\b(?:gonna|going to|time to|i'll|i'm) (?:turn(?:ing)? in|hit(?:ting)? the (?:hay|sack)|call(?:ing)? it a night)\\b", "\\bi (?:should|need to|must) (?:go to |get some )?(?:sleep|bed)(?=$|[.,!?]| now\\b)", '\\bsleep well\\b',
     "\\b(?:got to|gotta|have to|need to|should|better|must) (?:go|run|dash|be off|head off|get going)(?=$|[.,!?]| (?:now|soon|then|sorry|for now|but|x+|to (?:bed|sleep|work)(?=$|[.,!?]| now))(?![\\w']))",
     "(?:^|[.,!?] ?|\\b(?:i'm|im|i am|just|now|gonna|think i'm) )(?:(?:heading|going|off|go) to (?:bed|sleep|work)|heading off|off)(?=$|[.,!?]| (?:now|soon|then|early|x+)\\b)"
@@ -52,10 +52,10 @@ const INTENTS = [
   ['joke', /\b(?:tell|know|got|have|give|say|another|more)\b.{0,18}\bjokes?\b|\bmake me (?:laugh|smile)\b|\bcheer me up\b|\bsay something funny\b/],
   ['thanks', /\b(?:thank(?:s| you)|thx|ty|cheers|gracias|merci|appreciate (?:it|that|you))\b/],
   ['lonely', /\b(?:lonely|loneliness|(?:all |so |feel(?:ing)? )alone|no ?one to talk to|nobody to talk to|(?:no|don'?t have any|haven'?t got any) friends|isolated|left out|homesick)\b/],
-  ['stress', /\b(?:stress(?:ed|ful|ing)?|overwhelm(?:ed|ing)|anxious|panick?(?:y|ing)?|(?<!\b(?:not|he|she) )(?:scared|terrified|frightened)(?! of)|worr(?:ied|ying)|nervous|dread(?:ing)?|(?:my|a|an|another|work|school|tight|big) deadline|deadlines|burn(?:ed|t) out|burnout|too much (?:to do|on|going on|work)|freaking out)\b/],
+  ['stress', /\b(?:stress(?:ed|ful|ing)?|overwhelm(?:ed|ing)|anxious|panick?(?:y|ing)?|(?<!\b(?:not|he|she) )(?:scared|terrified|frightened)(?! of)|worr(?:ied|ying)|nervous|dread(?:ing)?|(?:my|a|an|another|work|school|tight|big) deadline|deadlines|burn(?:ed|t) out|burnout|(?:waiting (?:for|on)|hop(?:e|ing)|pray(?:ing)?|until|till) .{0,24}(?:benign|all[- ]clear|(?:test|scan|biopsy|blood) results?|the results?)|too much (?:to do|on|going on|work)|freaking out)\b/],
   ['tired', /\b(?:tired|exhausted|knackered|sleepy|worn out|wiped(?: out)?|drained|shattered|can'?t sleep|didn'?t sleep|(?:haven'?t|not|barely) slept|no sleep|insomnia|long day)\b/],
-  ['bad', /\b(?:split(?:ting)? up(?! (?:the|my|our|into|it)\b)|(?:left|cheated on|walked out on) me(?= (?:last|this|yesterday|today|for|on|after|and|because)\b|$|[.,!?])|walked out(?! (?:of|to|into|with|the|in)\b)|ended things|(?:really|very) (?:ill|sick|poorly)|(?:is|been|was|'s) (?:ill|poorly)|had a (?:bad |nasty )?fall|gone missing|(?:is ?n'?t|not|stopped) (?:speaking|talking) to me|got arrested|sad|unhappy|upset|awful|terrible|horrible|rubbish|crap(?:py)?|shit(?:ty)?|rough|heartbroken|broke up|breakup|break up|dumped|crying|cried|miserable|angry|furious|annoyed|frustrated|disappoint(?:ed|ing)|hurts?|(?<!\bwhat(?:'?s| is| was) (?:the|your) )worst|bad (?:day|week|night|news|mood)|not (?:good|great|okay|ok|well|so good|so great)|(?:he|she|they|it|dog|cat) died|passed away|lost my|failed|did ?n'?t (?:get (?:the job|in|it|picked)|pass|win)|(?:got |been )?rejected|turned me down|got fired|been fired|laid off)\b/],
-  ['good', /\b(?:(?:i'?m|i am|feel(?:ing)?|doing|day (?:was|is)|week (?:was|is)|pretty|really) (?:so |really |very |pretty |quite )?(?:good|great|happy|amazing|excited|brilliant|fantastic|wonderful|proud|fine|well|lovely|awesome)|(?:great|good|amazing|best|exciting) (?:news|day|week)|got the job|(?:went|gone) (?:so |really |very )?well|all clear|benign|so relieved|what a relief|in remission|cancer[- ]free|(?<!nearly |almost )had a baby|(?:the|our) baby (?:came|arrived|is here)|feel(?:ing)? (?:(?:a|much|bit|lot|so|little) ){0,8}better|i (?:passed|won|did it|finished|got (?:in|it|promoted|engaged))|so excited|never (?:been|felt) (?:so|this) (?:good|happy|proud|well|alive)|can'?t wait)\b/],
+  ['bad', /\b(?:split(?:ting)? up(?! (?:the|my|our|into|it)\b)|(?:left|cheated on|walked out on) me(?= (?:last|this|yesterday|today|for|on|after|and|because)\b|$|[.,!?])|walked out(?! (?:of|to|into|with|the|in)\b)|ended things|(?:really|very) (?:ill|sick|poorly)|(?:is|been|was|'s) (?:ill|poorly)|had a (?:bad |nasty )?fall|gone missing|(?:is ?n'?t|not|stopped) (?:speaking|talking) to me|(?:won'?t|will not|refuses? to|doesn'?t|don'?t) (?:speak|talk) to me|cheated on (?:me|him|her)|(?:was|got|been) (?:refused|denied|turned down|stolen|robbed|mugged)|(?:some(?:one|body)|they|he|she) (?:has |just )?(?:stole|nicked|broke into|smashed) my|got arrested|sad|unhappy|upset|awful|terrible|horrible|rubbish|crap(?:py)?|shit(?:ty)?|rough|heartbroken|broke up|breakup|break up|dumped|crying|cried|miserable|angry|furious|annoyed|frustrated|disappoint(?:ed|ing)|hurts?|(?<!\bwhat(?:'?s| is| was) (?:the|your) )worst|bad (?:day|week|night|news|mood)|not (?:good|great|okay|ok|well|so good|so great)|(?:he|she|they|it|dog|cat) died|passed away|lost my|failed|did ?n'?t (?:get (?:the job|in|it|picked)|pass|win)|(?:got |been )?rejected|turned me down|got fired|been fired|laid off)\b/],
+  ['good', /\b(?:(?:i'?m|i am|feel(?:ing)?|doing|day (?:was|is)|week (?:was|is)|pretty|really) (?:so |really |very |pretty |quite )?(?:good|great|happy|amazing|excited|brilliant|fantastic|wonderful|proud|fine|well|lovely|awesome)|(?:great|good|amazing|best|exciting) (?:news|day|week)|got the job|(?:went|gone) (?:so |really |very )?well|(?<!nearly |almost )had a baby|(?:the|our) baby (?:came|arrived|is here)|feel(?:ing)? (?:(?:a|much|bit|lot|so|little) ){0,8}better|i (?:passed|won|did it|finished|got (?:in|it|promoted|engaged))|so excited|never (?:been|felt) (?:so|this) (?:good|happy|proud|well|alive)|can'?t wait)\b/],
   ['flirt', /\b(?:(?:are|r) (?:you|u) (?:single|taken|seeing (?:anyone|anybody|someone)|dating (?:anyone|anybody|someone))|(?:do you|got|have) (?:have )?(?:a )?(?:boyfriend|girlfriend|partner)|flirt|kiss(?:es)?|cuddles?|hugs?|hold (?:my hand|me)|date me|go (?:out|on a date) with me|take me out|be my (?:girlfriend|boyfriend|partner|date|valentine)|marry me|i love you|love u|ily|(?:i |really |have )?miss(?:ed)? (?:you|u)|in love with you|crush on you|wink|turn(?:s|ed)? me on|do you (?:like|love|fancy|miss) me|thinking (?:about|of) you)\b|[😘😍🥰😉💋]/u],
   ['compliment', /\b(?:you'?re|you are|you look|you sound|you seem|ur|your (?:smile|eyes|hair|voice|face|photo|picture)(?: is| are)?) (?:so |really |very |such |just |pretty |quite |the |a |an |my ){0,8}(?:sweet|cute|funny|beautiful|gorgeous|lovely|pretty|hot|handsome|kind|nice|great|amazing|smart|clever|interesting|wonderful|cool|the best|best|favou?rite|adorable|awesome|good (?:listener|company|at this)|perfect|charming|stunning|attractive)\b|\bi (?:really |just )?(?:like|love|enjoy) (?:you|talking (?:to|with) you|chatting (?:to|with) you|this chat|your)\b/],
   ['howareyou', /\bhow (?:are|r|have) (?:you|u|ya)\b|\bhow'?s (?:it going|your (?:day|week|night|evening|morning)|things|life)\b|\bhow (?:was|is|did) your (?:day|week|night|weekend|shift)\b|\bwhat(?:'?s| are| r| is|'?re)? (?:you|u|ya) (?:up to|doing|been up to)\b|\bwyd\b|\bwhat did you do (?:today|yesterday|last night|this)\b|\byou (?:ok|okay|good|alright)\b/],
@@ -142,31 +142,66 @@ const WHY = /^(?:but |and |so |just ){0,8}(?:why (?:did|does|do|is|was|am|me|now
 const CHANGE = /\b(?:talk|chat|think) about (?:something|anything) else\b|\bchange the subject\b/;
 const MOVED_ON = /\b(?:something else|anything else|change (?:of|the) subject|distract me|cheer me up|take my mind off|talk about (?:you|yourself|anything))\b|^(?:so |but |well )?anyway\b/;
 
+/* After the numbers have been given, for the danger they are in or what was done
+   to them. The same quiet from everybody, and nothing that could be taken for a
+   push to hurry up, cheer up or look on the bright side. */
+const AFTER_CARD = [
+  "I'm listening. Take your time.", "Thank you for telling me that. I'm not going to change the subject on you.", "I'm glad you said it, even here. Is there somebody who could be with you for a bit?",
+  'That matters, and so do you. Say as much or as little of it as you like.', "You don't have to sound all right here. What's it been like today?", 'Ringing one of those numbers is not making a fuss. I can listen while you decide.',
+  "I'm sorry. That's a lot for one person to hold. What would make the next hour a bit easier?"
+];
+const CARD_BYE = "Go gently. The numbers stay in this chat, so you can come back to them whenever you like, and so can I listen.";
+const CARD_THANKS = "You're welcome, and I'm glad you told me. The numbers stay here in this chat if you want them.";
+const CARD_CALL = "Yes, I think that's a good idea. I can't tell you how it will go, but listening to this is what the people there do, and you can start with exactly what you told me.";
+const CALLING = /\b(?:should|could|can|shall|do (?:you|u) think i should|ought) (?:i )?(?:\w+ )?(?:call|ring|phone|text|contact|talk to|speak to|tell) (?:them|one|someone|somebody|any ?(?:one|body)|the (?:police|number|line|helpline|samaritans)|that number|988|samaritans|my \w+|a \w+)\b/;
+/** "No", to having been asked outright. Taken at their word, once, and left there. */
+export const CARRY_ON = ["Thank you for telling me. I'd rather ask than guess. So, back to it: what were you saying?", "All right, and thank you for saying so. I'd sooner ask once too often. Where were we?"];
+
+/** Plainly still on it: what cannot be done, who has not been told, and what comes with it. */
+const ON_IT = new RegExp("\\b(?:(?:ca|wo|could|have|has|do|does|did|is|was)n'?t|cannot|no ?(?:body|one)|scared|afraid|terrified|worried|treatment|chemo\\w*|radio(?:therapy)?|doctors?|consultant|nurses?|hospital|hospice|ward|vets?|scans?|results?|operation|surgery|surviv\\w*|stage \\w+|meds|medication|tablets|sick|weak|foggy|pains?|painful|hurts?|cry\\w*|cried|sle(?:e\\w+|pt)|eat(?:en|ing)?|fall(?:ing)? out|falls out|the (?:kids|children|baby|house|flat|mortgage|rent|bills?|operation)|my (?:kids|children|hair|body|head|heart|mum|mom|dad|boss|wife|husband|partner|family|parents|\\w+ (?:knows?|said|says|thinks?))|quiet|empty|funeral|divorce\\w*|custody|solicitor|lawyer|worse|years|since|different person|i (?:just |still |only )?(?:feel|felt|miss|keep|need|wish|hope)|it (?:happened|was|is|hurts|started|'s)|it's|happened|still)\\b");
+/** The end of the two of them. Answered in the companion's own words, and not over in one line. */
+const PARTED = /\b(?:(?:broke|broken|split|splitting|breaking) up(?! (?:the|into|a|our|my|laughing|with laughter)\b)|dumped me|walked out on me|cheated on me|left me(?=$|[.,!?]| (?:last|this|yesterday|today|for|on|after|and|because)\b))/;
+/** Something done, and nothing to do with it. */
+const ELSEWHERE = /^(?:i |we |then |also |so |and |just |anyway |today ){0,4}(?:painted|cooked|made|baked|watched|went|bought|played|read|cleaned|fixed|rode|walked|ran|had|finished|started|planted|built|mowed|washed|tidied|ordered|saw|found)\b/;
+
 /** Good news of their own, and nobody else's. */
 const ABOUT_ME = /^(?:actually |honestly |well |today ){0,8}(?:i'?m|i am|i feel|feeling|i had|i got|i passed|i won|my (?:day|week))\b(?!.*\b(?:him|her|them|he|she|they)\b)/;
+
+const GLAD_TO_GO = /\b(?:finally|relie(?:f|ved)|best (?:thing|decision)|good riddance|yay|woo+(?: ?hoo+)?|free at last|so happy|so glad)\b|🎉|🥳/u;
 
 /** Whoever the hard news was about. */
 const THEM = /\b(?:he|she|they|him|her|them|his|hers|their)\b/;
 
 /**
  * How many messages ago they said something hard, if they have not left it
- * behind since. A death is not left behind by talking about tea, and other hard
- * news is, after a couple of messages that say nothing more of it.
+ * behind since. A death is not left behind by talking about tea. Other hard
+ * news is, and so is whatever brought the helplines up, once they plainly talk
+ * of something else: a thing they did, or two messages running with no more of it.
+ * @returns {{since: number, card: boolean, only?: boolean}} `card` when it was the helplines, `only` when they were asked and have not said
  */
 function sinceHard(history, said) {
   let since = 0;
   let still = true;
+  const off = function (text) { return !THEM.test(text) && !ON_IT.test(text); };
+  const before = history.filter(function (m) { return m.who === 'you'; }).pop();
+  const left = function (n) { return since > n && off(said) && (ELSEWHERE.test(said) || (since > n + 3 && off(plain(before.body)))); };
+  const never = { since: Infinity, card: false };
   for (let i = history.length - 1; i >= 0; i -= 1) {
     const m = history[i];
-    if (m.who === 'you' && MOVED_ON.test(plain(m.body))) return Infinity;
-    if (m.who === 'you') since += 1;
-    else if (m.kind === 'daily') return Infinity;
+    if (m.who === 'you' && MOVED_ON.test(plain(m.body))) return never;
+    if (m.who === 'you') {
+      since += 1;
+      if (PARTED.test(plain(m.body))) return { since: left(1) ? Math.max(since, 8) : since, card: false };
+    }
+    else if (m.kind === 'daily' || CARRY_ON.includes(m.body)) return never;
+    else if (m.kind === 'note' && m.meta && m.meta.ask && saysNo(history[i + 1] ? history[i + 1].body : said)) return never;
+    else if (m.kind === 'note' && m.meta && (m.meta.card === 'crisis' || m.meta.card === 'harmed')) return { since: left(m.meta.ask ? 1 : 2) ? Math.max(since, 8) : since, card: true, only: Boolean(m.meta.ask) };
     // Something private is not bad news, so whatever they say next can leave it behind.
-    else if (HARD.includes(m.body) && since > 1 && !THEM.test(said) && !(history[i - 1] && mentionsDeath(history[i - 1].body))) return Math.max(since, 8);
-    else if (GRAVE.includes(m.body) || (still && since < (/\b(?:it|that)\b/.test(said) || THEM.test(said) ? 3 : 1) && TRUSTED.includes(m.body))) return since;
+    else if (HARD.includes(m.body) && left(1) && !(history[i - 1] && mentionsDeath(history[i - 1].body))) return { since: Math.max(since, 8), card: false };
+    else if (GRAVE.includes(m.body) || (still && since < (/\b(?:it|that)\b/.test(said) || THEM.test(said) ? 3 : 1) && TRUSTED.includes(m.body))) return { since, card: false };
     else still = still && LISTENING.includes(m.body);
   }
-  return Infinity;
+  return never;
 }
 
 /** Hatred of a whole people. Not agreed with, and not made a show of. */
@@ -221,9 +256,14 @@ const REALLY_YOU = /\b(?:is|was) (?:this|it|that) (?:really|actually|the real) (
 const PRIVACY = new RegExp([
   "\\b(?:do|does|will|are|is) (?:you|u|this|it|the site|this site|they) (?:\\w+ )?(?:stor(?:e|ing)|sav(?:e|ing)|keep(?:ing)?|record(?:ing)?|log(?:ging)?|shar(?:e|ing)|sell(?:ing)?) (?:what i (?:say|type|write|tell)|my (?:chats?|messages?|data|info\\w*|words)|this chat|these (?:chats?|messages?)|our (?:chats?|messages?|conversations?))\\b",
   "\\b(?:can|could|does|do|will|is) (?:any(?:one|body)(?: else)?|other people|people|some(?:one|body)(?: else)?|the owner|humans?|they) (?:\\w+ )?(?:read(?:ing)?|see(?:ing)?|look(?:ing)? at) (?:this|these|(?:my|our) (?:chats?|messages?|conversations?)|what i (?:say|type|write|tell))\\b",
-  "\\bwho (?:(?:can|could|else|gets to) ){1,2}(?:read|see)s?\\b.{0,12}\\b(?:this|these|chats?|messages?)\\b", "\\bis (?:this|it|this chat|our chat|what i say) (?:really |all |actually )?(?:private|confidential|encrypted|recorded|saved|stored)(?=$|[.,!?]| (?:or|and|here|in here|though|enough)\\b)",
+  "\\bwho(?: else| actually)? (?:reads|sees) (?:this|these|(?:my|our) (?:chats?|messages?)|what i (?:say|type|write))\\b", "\\bwho (?:(?:can|could|else|gets to|is able to) ){1,2}(?:read|see)s?\\b.{0,12}\\b(?:this|these|chats?|messages?|what (?:i|we) (?:say|type|write|tell)|everything i)\\b",
+  "\\b(?:are|is) (?:(?:all|any of) )?(?:my|these|our|the) (?:chats?|messages?|conversations?|data|info\\w*|details|words|texts) (?:(?:really|all|kept|actually|completely|even|being|ever) ){0,3}(?:private|safe|secure|confidential|encrypted|saved|stored|recorded|kept|shared|sold|public)\\b",
+  "\\b(?:can|could|will|does|do|is) (?:my|your|the) (?:\\w+ )?(?:wife|husband|partner|boyfriend|girlfriend|boss|work|employer|mum|mom|dad|parents?|kids|children|son|daughter|family|friends?|owner|police|government|company|school|ex) (?:\\w+ )?(?:read|see|get|access|look at|find out about) (?:this|these|it|(?:my|our) (?:chats?|messages?|conversations?)|what i (?:say|type|write|tell))\\b",
+  "\\bare (?:you|u|they) (?:recording|logging|tracking|monitoring|spying on) (?:me|this|us|everything|(?:my|our) (?:chats?|messages?|conversations?))\\b", "\\b(?:do|does|will|are|is) (?:you|u|they|this|it|the site|anyone|any ?body|the ai) (?:\\w+ )?train\\w*\\b.{0,20}\\b(?:on|with|from|using) (?:this|these|me\\b|(?:my|our) \\w+|what i)", "\\b(?:do|will|are) (?:you|u|they) (?:\\w+ )?us(?:e|ing) (?:my|our|these) (?:chats?|messages?|data|words|info\\w*|conversations?)\\b", "\\bis (?:this|it|this chat|our chat|what i say) (?:really |all |actually )?(?:private|confidential|encrypted|recorded|saved|stored)(?=$|[.,!?]| (?:or|and|here|in here|though|enough)\\b)",
   "\\b(?:delete|erase|wipe) (?:all )?(?:(?:of )?my (?:data|chats?|messages?|account|info\\w*|history)|this chat|everything(?=$|[.,!?]| (?:i(?:'ve)? (?:said|told|written)|about me)\\b))\\b", "\\bwhat (?:do (?:you|u|they) do|happens) (?:with|to) (?:my (?:data|messages?|chats?|info\\w*)|what i (?:say|write|tell))\\b"
 ].join('|'));
+const TRAINS = /\btrain\w*\b/;
+const NOT_TRAINED = "Not by this site. When the AI is switched on, a company called Cloudflare runs it, and Cloudflare says it doesn't keep what it's sent or train AI on it. What you write is saved on this site's server so it's here when you come back, and you can delete it from this chat's menu. The privacy page says who handles what.";
 const KEPT_HERE = "Fair question. What you write is saved on this site's server, so it's here when you come back. The owner has a page for messages somebody reports and none for anybody's chats, but whoever runs the database could still open them, so don't tell me anything you couldn't bear a stranger to see. You can delete this chat from its menu, or everything from your account page. The privacy page has the rest, including which companies handle it.";
 /** Asked how to be rid of it, which has a shorter answer. */
 const DELETES = /\b(?:delete|erase|wipe)\b/;
@@ -312,12 +352,16 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
   const say = function (intent, line) { return { intent, body: withName(line, callThem, lower).trim() }; };
   const asks = function () { return pick(voice.asks); };
 
+  // "No", to having been asked whether they are thinking of suicide.
+  const asked = history.filter(function (m) { return m.who === 'them'; }).pop();
+  if (asked && asked.meta && asked.meta.ask && saysNo(text) === 'only') return say('carryon', pick(CARRY_ON));
+
   const plainly = function (list) { return pick(list).replace(/\{me\}/g, voice.name); };
 
   if (asksIfAi(text) || REALLY_YOU.test(said)) return say('ai', plainly(HONEST) + ' ' + asks());
   if (MEET.test(said)) return say('ai', plainly(NOWHERE) + ' ' + asks());
 
-  if (PRIVACY.test(said)) return say('ai', DELETES.test(said) ? GONE_HERE : KEPT_HERE);
+  if (PRIVACY.test(said)) return say('ai', DELETES.test(said) ? GONE_HERE : TRAINS.test(said) ? NOT_TRAINED : KEPT_HERE);
   if (SELLS.test(said)) return say('ai', plainly([NOTHING_TO_SELL]));
 
   // What it knows, when asked. Being remembered is the point, so it is exact.
@@ -327,6 +371,7 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
       return say('recall', callThem ? "You're {name}. I do listen. " + asks() : "I don't have your name in my notes. What should I call you?");
     }
     if (about && mourned(about)) return say('recall', withFact("Of course. {fact}. I'm still sorry.", about.fact));
+    if (about && over(about)) return say('recall', withFact('Of course. {fact}.', about.fact));
     if (about && stale(about, now)) {
       const day = theirDay(new Date(about.at), zone);
       return say('recall', 'On ' + day.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' }) + ' you told me ' + about.fact + (/\bon \w+day\b/.test(about.fact) ? '. How did it go?' : ". What's the latest on that?"));
@@ -368,16 +413,26 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
 
   if (learned.name && !learned.facts.length && said.split(' ').length <= 7) return say('name', pick(MET) + ' ' + asks());
 
-  const intent = NOT_GOOD.test(said) && !NEVER_BETTER.test(said) ? 'bad' : (INTENTS.find(function (i) { return i[1].test(said); }) || [])[0];
+  const intent = GOOD_NEWS.test(said) ? 'good' : NOT_GOOD.test(said) && !NEVER_BETTER.test(said) ? 'bad' : (INTENTS.find(function (i) { return i[1].test(said); }) || [])[0];
   // "That was terrible. I loved it", of a joke.
-  const low = ['lonely', 'stress', 'tired', 'bad'].includes(intent) && !(intent === 'bad' && /\bloved? it\b/.test(said));
+  const low = ['lonely', 'stress', 'tired', 'bad'].includes(intent) && !(intent === 'bad' && (/\bloved? it\b/.test(said) || (/\b(?:lol|lmao|ha(?:ha)+)\b|[😂🤣]/u.test(said) && /^(?:(?:ha(?:ha)+|lol|omg|oh|god|no|ok) )?(?:that|this|it|you)(?:'?s| is| was|'?re| are)\b/.test(said))));
   const glad = intent === 'good' && !NOT_REALLY.test(said);
   const topic = voice.topics.map(function (t) { return { t, n: topicScore(t, said) }; }).sort(function (a, b) { return b.n - a.n; })[0];
   const words = said.split(' ').length;
 
   const asking = /\?\s*$|^(?:you|u) (?:got|have|like|ever|want|know|into)\b|^(?:do|does|did|are|is|was|what|who|where|when|why|how|can|could|would|will|have)\b/.test(said);
-  const since = sinceHard(history, said);
-  if (learned.facts.some(over)) return say('bad', pick(voice.moods.bad));
+  const { since, card, only } = sinceHard(history, said);
+  if (card && since < 8 && !(only && learned.facts.length)) {
+    if (CALLING.test(said)) return say('listening', CARD_CALL);
+    if (intent === 'bye' && words <= 12) return say('bye', CARD_BYE);
+    if (intent === 'thanks' && words <= 12) return say('thanks', CARD_THANKS);
+    if (!MOVED_ON.test(said) && !CHANGE.test(said) && !WHY.test(said) && intent !== 'joke' && !(glad && !THEM.test(said))) return say('listening', pick(AFTER_CARD));
+  }
+  // Out of a job and glad of it is good news.
+  if (learned.facts.some(over)) {
+    const mood = glad || (GLAD_TO_GO.test(said) && !NOT_GOOD.test(said)) ? 'good' : 'bad';
+    return say(mood, pick(voice.moods[mood]));
+  }
   // "I never got to thank her", "she gave the best hugs": warm words about them, and not for the companion.
   const ofThem = intent === 'flirt' || intent === 'compliment' || (intent === 'good' && !ABOUT_ME.test(said)) || (intent === 'thanks' && /\b(?:him|her|them|he|she|they|never)\b/.test(said));
   if (!asking && since < 8 && ofThem && !MOVED_ON.test(said) && !CHANGE.test(said)) return say('listening', pick(LISTENING));

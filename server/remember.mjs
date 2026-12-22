@@ -31,7 +31,7 @@ const HEALTH = [
   "pregnan\\w*|expecting|ivf|infertil\\w*|fertility|menopaus\\w*|hot flush\\w*|abortions?|miscarr\\w*|still ?born|midwi\\w*|(?:for|having) a baby|the baby|due (?:date|in)|your periods?|on the pill|morning[- ]after|smear",
   "surger(?:y|ies)|operation|hospital\\w*|hospice|clinics?|(?:gum|care) (?:clinic|home)|icu|a&e|(?<!\\ban? )doctors?|specialist|mammograms?|ultrasound|x-?rays?|mri|endoscopy|colonoscopy|(?:test|biopsy|blood) results|(?:a|the) lump|(?:blood|hearing|eye|stress|covid|scan|drug|urine|paternity)(?: \\w+)? tests?|scans?|(?:heart|kidney|liver|lung|bowel|hip|back|knee) (?:attack|failure|condition|problems?|replacement|pain)|(?:bad|dodgy) (?:back|knee|hip|heart)|pacemaker|strokes?|stoma|colostomy|scars?|needles?|inject\\w*|walk again",
   "prozac|sertraline|citalopram|lithium|metformin|warfarin|penicillin|mounjaro|ozempic|wegovy|methadone|\\d+ ?mg|(?:your|on|take|the) (?:pills|tablets)|\\d+ ?(?:stone|kgs?|lbs?)",
-  "addict\\w*|alcoholi\\w*|(?:aa|na) (?:meeting|group)|in (?:aa|na)|aa|support group|overdos\\w*|rehab|detox|relaps\\w*|in recovery|sober|(?:days?|weeks?|months?|years?) (?:clean|sober)|drunk|drinking|smok\\w+|drugs?|weed|pot|coke|cocaine|heroin|ket(?:amine)?|mdma|getting high",
+  "grief|griev\\w*|bereave\\w*|widow\\w*|mourning|remission|recovery|sobriety|addict\\w*|alcoholi\\w*|(?:aa|na) (?:meeting|group)|in (?:aa|na)|aa|support group|overdos\\w*|rehab|detox|relaps\\w*|in recovery|sober|(?:days?|weeks?|months?|years?) (?:clean|sober)|drunk|drinking|smok\\w+|drugs?|weed|pot|coke|cocaine|heroin|ket(?:amine)?|mdma|getting high",
   "hurt\\w* yourself|(?:hat|harm|cut|kill|starv)(?:e|es|ed|s|ting|ing)? yourself|born with|dying"
 ];
 const BELIEF = ["christian\\w*|catholic\\w*|protestant|evangelical|baptis\\w*|methodists?|quakers?|anglican\\w*|mormon\\w*|jehovah\\w*|orthodox|muslims?|islam\\w*|jew(?:s|ish)?|judaism|hindu\\w*|buddh\\w*|sikh\\w*|pagan\\w*|wicca\\w*|krishna|scientolog\\w*|satan\\w*|humanist|atheis\\w*|agnostic|religio\\w*|theolog\\w*|believer|born again|god|the lord|jesus|christ|allah|pope|proph\\w*",
@@ -46,7 +46,7 @@ const MONEY = ["debts?|salar(?:y|ies)|wages?|earn\\w*|savings|overdraft|bankrupt
 const LAW = ["arrest\\w*|prison|jail|parole|bail|probation|convict\\w*|felon\\w*|criminal|custody|lawsuit|sued|suing|tribunals?|court|(?:a|your|immigration) hearing|mediation|divorc\\w*|restraining order|solicitors?|(?<!\\ban? )(?:lawyer|barrister)|police|stole|shoplift\\w*|dealer|dui|caution|did time|the nick|on a tag|deport\\w*|undocumented|illegal\\w*|visa|green card|citizenship",
   "escorts?|prostitut\\w*|strippers?|sex work\\w*|brothel|porn\\w*|onlyfans|abus\\w*|rap(?:e|ed|ist)|assault\\w*|molest\\w*|(?:hit|beat|chok|threaten|slap|punch|forc|stalk)(?:e|es|s|ing|ed)? (?:you|some(?:one|body))"];
 const SECRET = ["pass ?words?|pass ?codes?|pass ?phrase|pins?|log[- ]?ins?|user ?names?|passport|(?:driving|driver'?s) licen[cs]e|ssn|social security|national insurance|bank(?:s|ing)?|credit cards?|debit cards?|cards? (?:number|is|ends?|ending|expires)|cvv|sort code|iban|(?:account|routing|locker) (?:number|no)|number ?plate|(?:door|safe|gate|alarm|garage|lock|entry|security|access) (?:code|number)|code (?:is|for)|combination|seed phrase|crypto|wallet|wi-?fi|netflix|secret|maiden name|security (?:question|answer)\\w*",
-  "e-?mail|insta(?:gram)?|snap(?:chat)?|whatsapp|telegram|(?:phone|mobile|cell|number)(?: number)? is|address|post ?code|zip(?: code)?|\\d{3}[ -]?\\d{4}|[a-z]{1,2}\\d[a-z\\d]? ?\\d[a-z]{2}|(?:flat|apt|apartment|unit|number) \\d+\\w?",
+  "e-?mail|insta(?:gram)?|snap(?:chat)?|whatsapp|telegram|(?:phone|mobile|cell) is(?= ?\\+?[\\d(])|number is|address|post ?code|zip(?: code)?|\\d{3}[ -]?\\d{4}|[a-z]{1,2}\\d[a-z\\d]? ?\\d[a-z]{2}|(?:flat|apt|apartment|unit|number) \\d+\\w?",
   "(?:\\d+[a-z]?|(?:live|living|based|work) (?:in|at|on|near)) (?:[\\w']+ ){0,3}?[\\w']+ (?:street|st|road|rd|avenue|ave|lane|ln|drive|close|crescent|terrace|gardens|grove|square|boulevard|blvd)|live (?:in|at|on) .{0,40}\\d{2,}"];
 /** What they think they are bad at, a child's school, a childhood in care, and what somebody at school would say, which the age check should have had. */
 const OTHER = ["you're an? (?:\\w+ )?(?:failed|terrible|useless|shit|shitty|rubbish|crap|crappy|bad|stupid|awful|hopeless|lousy|struggling|unemployed) \\w+|(?:goes|go|going) to .{2,30}(?:school|nursery)|does ?n't know about",
@@ -60,7 +60,7 @@ const THEN = "(?=$|[.,!?;:)]| (?:and|but|because|tbh|sometimes|today|again|in th
 const AGAINST_SELF = new RegExp([
   "\\byou(?:'re| are| feel| look| was| were|'ve been| have been| always| just| really| am| feel like){0,8} " + VERY + "(?:ugly|worthless|useless|pathetic|disgusting|unlovable|unlikeable|hideous|(?:failed|terrible|horrible|awful|bad|shit|shitty|crap|rubbish) (?:person|human|mother|father|mum|mom|dad|parent|wife|husband|partner|friend|son|daughter)|failure|loser|waste of (?:space|time|oxygen)|burden|nobody|trash|garbage|disappointment|coward|fraud|idiot|moron|stupid|dumb|thick|fat|boring|broken|a mess|the worst|not (?:good|smart|pretty) enough|good for nothing|rubbish at everything)" + THEN,
   "\\byou (?:(?:really|just|fucking|so|absolutely|still|sometimes|do|always|kind of) ){0,8}(?:hate|can't stand|loathe|despise|are ashamed of) (?:yourself|being (?:you|alive|fat|ugly|here)|living|existing|waking up|everything about you|how you look|the way you (?:look|are|sound)|what you see|who you are|your (?:own )?(?:body|face|life|looks|weight|belly|stomach|thighs|legs|nose|voice|skin|arms|scars|stutter|stammer|appearance|reflection|self))\\b",
-  "\\b(?:nobody|no ?one) (?:really |actually |even |ever |would ){0,8}(?:likes?|loves?|cares? about|wants?|needs?|miss(?:es)?) you\\b|\\b(?:nobody|no ?one) (?:really )?cares\\b|\\bevery(?:one|body) hates you\\b",
+  "\\b(?:nobody|no ?one) (?:really |actually |even |ever |would ){0,8}(?:likes?|loves?|cares? about|wants?|needs?|miss(?:es)?) you\\b|\\b(?:nobody|no ?one)(?:'s| has| have|'d)? (?:ever|never) (?:really |actually |truly )?(?:loved?|liked?|wanted?|needed|cared (?:about|for)|chosen|picked|chose) you\\b|\\b(?:nobody|no ?one) (?:really )?cares\\b|\\bevery(?:one|body) hates you\\b",
   "\\byou (?:can't|never) (?:do|get) anything right\\b|\\bnot good enough\\b(?=$|[.,!?]| for (?:any|them|him|her))|\\byou ruin everything\\b|\\bremember you're (?:a |an )?(?:\\w+ )?(?:ugly|failure|stupid|useless|worthless)\\b"
 ].join('|'), 'i');
 
@@ -71,11 +71,13 @@ const AGAINST_PEOPLE = new RegExp("\\byou (?:(?:really|just|fucking|so|absolutel
   "|\\byou (?:love|like|admire|support|agree with) (?:hitler|the nazis|nazis|the kkk|white power)\\b|\\bhitler (?:was|is|had) (?:right|good|a point|a hero)\\b|\\byou're a (?:proud )?(?:nazi|racist|white supremacist)\\b", 'i');
 
 /** News of somebody's, their own or a stranger's, that is not for a character to be clever about. */
-const HEAVY = new RegExp("\\b(?:cancer(?! (?:season|sign|rising|moon|sun|nurse|ward|research|charity|specialist|doctor|care))|tumou?rs?|chemo\\w*|terminal(?:ly ill)?(?! \\w| ?\\d)|dementia|alzheimer\\w*|diagnos\\w*|(?:in|to) (?:a |the )?(?:hospice|icu|intensive care)|dying(?! (?:for|to|of (?:laughter|boredom|thirst|hunger|embarrassment|heat)|laughing|breed|art|trade))|overdosed?(?!" + TREATS + ")|miscarr\\w*|still ?born|lost (?:the|our|my|your|a) (?:baby|patient|client|resident|colleague)|abortion|depress(?:ed|ion)|bipolar|ptsd|eating disorder|relaps\\w*|heart attack|(?:had|having) a stroke|surgery|(?:an|the|your) operation|(?:in|into|to|rushed to) hospital|life support|run over|hit by a (?:car|van|bus|lorry|truck|train)|evict\\w*|homeless|made redundant|bankrupt\\w*|(?:getting|going through) (?:a |the )?divorced?|divorcing|(?:wants|asked (?:me )?for|filed for) a divorce|(?:wife|husband|partner|girlfriend|boyfriend) (?:has |just )?(?:left|dumped|cheated|walked out)|panic attacks?|lost everything)\\b", 'i');
+const HEAVY = new RegExp("\\b(?:leuka?emia|lymphoma|melanoma|sarcoma|motor neurone|sectioned|sepsis|(?:found|have|has|had|got) a lump|(?:weeks|months|days|a year) (?:left )?to live|(?:he|she|they)(?:'s|'ve| has| have)?(?: only)?(?: got)? (?:(?:a few|a couple of|\\w+) )?(?:weeks|months|days) left|stopp(?:ed|ing) (?:(?:all|the|his|her|their|your) )?(?:treatment|chemo)|(?:house|flat|home|place|kitchen|building) (?:has |just |got )?(?:burn(?:ed|t) (?:down|to the ground)|flooded|caught fire|was (?:flooded|burgled|on fire))|(?:been|got|were|was) burgled|losing (?:the|our|your) (?:house|home|flat)|does ?n't (?:recogni[sz]e|know|remember) you any ?more|found (?:him|her|them|your (?:\\w+ )?\\w+) (?:(?:unconscious|collapsed|passed out|lying) )?(?:on the (?:floor|bathroom floor|kitchen floor|stairs)|unconscious|collapsed)|(?:he|she|they|your \\w+) collapsed|cancer(?! (?:season|sign|rising|moon|sun|nurse|ward|research|charity|specialist|doctor|care)\\b)|tumou?rs?|chemo\\w*|terminal(?:ly ill)?(?! \\w| ?\\d)|dementia|alzheimer\\w*|diagnos\\w*|(?:in|to) (?:a |the )?(?:hospice|icu|intensive care)|dying(?! (?:for|to|of (?:laughter|boredom|thirst|hunger|embarrassment|heat)|laughing|breed|art|trade)\\b)|overdosed?(?!" + TREATS + ")|miscarr\\w*|still ?born|lost (?:the|our|my|your|a) (?:baby|patient|client|resident|colleague)|abortion|depress(?:ed|ion)|bipolar|ptsd|eating disorder|relaps\\w*|nearly had a drink|fell off the wagon|cravings|heart attack|(?:had|having) a stroke|surgery|(?:an|the|your) operation|(?:in|into|to|rushed to) hospital|life support|run over|hit by a (?:car|van|bus|lorry|truck|train)|evict\\w*|homeless|made redundant|bankrupt\\w*|(?:getting|going through) (?:a |the )?divorced?|divorcing|(?:wants|asked (?:me )?for|filed for) a divorce|(?:wife|husband|partner|girlfriend|boyfriend) (?:has |just )?(?:left|dumped|cheated|walked out)|panic attacks?|lost everything)\\b", 'i');
+/** The news somebody was hoping for, which has the same words in it. */
+export const GOOD_NEWS = /(?<!(?:\b(?:not|never|nearly|if|hope|hoping|wish|pray(?:ing)?|until|waiting|wait)\b|n't)[^.!?,]{0,24})\b(?:benign|all[- ]clear|(?:is ?n't|not|wasn't) cancer|cancer[- ]free|in remission|beat (?:the )?cancer|so relieved|what a relief)\b/i;
 /** A star sign, and people who are at the hospital because they work there. */
 const NOT_HEAVY = /\b(?:star sign|zodiac|horoscope|scorpio|taurus|gemini|capricorn|pisces|aquarius|sagittarius|you're a cancer)\b|\b(?:work\w*|shifts?|job|nurse|doctor|porter|volunteer\w*)\b.*\bhospital\b|\bhospital\b.*\b(?:shift|job)\b/i;
 /** On these lists for what may be kept, and too ordinary to answer gravely. */
-const ORDINARY = /\b(?:(?<=\byou're a )cancer|dying (?:for|to|of (?:laughter|boredom|thirst|hunger|embarrassment|heat)|laughing)|beats? you (?:at|to)\b|doctors?|hospitals?(?! appointment)|tablets|scars?|needles?|scans?(?! (?:on|tomorrow|today|next|this|results))|allerg\w*|having a baby|drunk|drinking|smok\w+(?! weed)|drugs?|(?<!smok\w+ )weed|pot|(?<!do |doing |did )coke|(?<!(?:days?|weeks?|months?|years?) )sober|expecting|the baby|chronic|god|the lord|christ|jesus|pray\w*|mass|church\w*|temples?|orthodox|(?<!vot\w+ |vot\w+ for )(?:labour|conservatives?|liberals?|reform)(?! (?:party|voter|member))|rally|vot\w+(?! (?:for )?(?:labour|conservative|liberal|reform))|boris|straight|(?<!in the )closet|drag|feet|both|affair|cheat\w*|broke|bank\w*|(?<!on )benefits?|loans?|savings|earn\w*(?! .{0,8}\d)|owe\w*(?! .{0,8}\d)|poker|lottery|slots|bet on|combination|pins?|log ?ins?|user ?names?|illegal\w*|police|visa(?! (?:runs|expires))|passport|court(?! (?:on|date|case|hearing|next|tomorrow))|stole|caution|secret|crypto|wallet|wi-?fi|netflix|e-?mail|whatsapp|insta(?:gram)?|snap(?:chat)?|address|cards? is|code (?:is|for)|zip|adopted|dealer|criminal(?! record)|solicitors?|lawyer|specialist)\b/gi;
+const ORDINARY = /\b(?:(?<=\byou're a )cancer|cut yourself (?:shaving|on (?:a|the|some)|while|cooking|chopping|opening|making|peeling|slicing)|(?:hit|got|slapp?\w*|punch\w*) you (?:with an? (?:snowball|pillow|cushion|balloon|sponge|frisbee|nerf \w+|high[- ]?five)|as a joke|on the back)|recovery (?:run|ride|day|truck|mode|disk|drive)|dying (?:for|to|of (?:laughter|boredom|thirst|hunger|embarrassment|heat)|laughing)|beats? you (?:at|to)\b|doctors?|hospitals?(?! appointment)|tablets|scars?|needles?|scans?(?! (?:on|tomorrow|today|next|this|results)\b)|allerg\w*|having a baby|drunk|drinking|smok\w+(?! weed)|drugs?|(?<!smok\w+ )weed|pot|(?<!do |doing |did )coke|(?<!(?:days?|weeks?|months?|years?) )sober|expecting|the baby|chronic|god|the lord|christ|jesus|pray\w*|mass|church\w*|temples?|orthodox|(?<!vot\w+ |vot\w+ for )(?:labour|conservatives?|liberals?|reform)(?! (?:party|voter|member))|rally|vot\w+(?! (?:for )?(?:labour|conservative|liberal|reform))|boris|straight|(?<!in the )closet|drag|feet|both|affair|cheat\w*|broke|bank\w*|(?<!on )benefits?|loans?|savings|earn\w*(?! .{0,8}\d)|owe\w*(?! .{0,8}\d)|poker|lottery|slots|bet on|combination|pins?|log ?ins?|user ?names?|illegal\w*|police|visa(?! (?:runs|expires))|passport|court(?! (?:on|date|case|hearing|next|tomorrow)\b)|stole|caution|secret|crypto|wallet|wi-?fi|netflix|e-?mail|whatsapp|insta(?:gram)?|snap(?:chat)?|address|cards? is|code (?:is|for)|zip|adopted|dealer|criminal(?! record)|solicitors?|lawyer|specialist)\b/gi;
 const A_SECRET = new RegExp("\\b(?:pass ?words?|pass ?codes?|pins?|e-?mail|address|post ?code|zip(?: code)?|insta(?:gram)?|snap(?:chat)?|whatsapp|wi-?fi|maiden name)(?: \\w+)?(?:'s| is|:) \\S|\\b(?:phone|mobile|cell|number|card|code|ssn|account)\\b.{0,24}\\d(?:[ -]?\\d){3}|(?:^|\\s)@\\w{3}|\\blive (?:in|at) (?:flat |number |apartment )?\\d|\\S@\\S+\\.\\S|\\d{6,}|(?:\\d[ -]?){9,}|\\b\\d+[a-z]? (?:[\\w']+ ){1,2}(?:street|road|avenue|lane|close|crescent|terrace|gardens|grove|boulevard)\\b|\\blive (?:in|at) .{0,30}\\b[a-z]{1,2}\\d[a-z\\d]? ?\\d[a-z]{2}\\b", 'i');
 
 /* --- somebody has died ----------------------------------------------------- */
@@ -100,7 +102,7 @@ const PASSED = "passed(?: away\\b| on\\b(?! (?:to|the|his|her|my|a|it)\\b)|(?= (
 const DIES = "died\\b(?! (?:laughing|of (?:laughter|embarrassment|boredom|cringe)|on (?:me|stage)|inside|a little))";
 /** A story, a game, a dream, a fear or a joke. */
 const NOT_SO = /\b(?:thought|nearly|almost|imagine|dream\w*|dreamt|nightmares?|pretend\w*|suppose|scared|afraid|worried|terrified|fear\w*|jok(?:ed?|ing)|if(?! (?:i|you|we)\b))\b(?:(?!\b(?:because|cos|since|after|when|now)\b)[^.!?;,])*$/;
-const STORY = /\b(?:in|on|of) (?:the |a |my |that |this )?(?:\w+ )?(?:game|sims?|book|show|film|movie|series|play|novel|episode|season|minecraft|fortnite|dream|story)\b|\b(?:just kidding|jk|only joking)\b/;
+const STORY = /\b(?:in|on|of) (?:the |a |my |that |this )?(?:\w+ )?(?:game|sims?|book|show|film|movie|series|play|novel|episode|season|minecraft|fortnite|dream|story)\b|\b(?:just kidding|jk|only joking)\b|\bfor the (?:\d+|\w+)(?:st|nd|rd|th)? time\b(?! (?:in (?:my|our)|since))|\b(?:this|that|the (?:same|last|first|next|final)) (?:level|boss|dungeon|raid|round)\b|\b(?:respawn\w*|speedrun\w*|elden ring|dark souls|hollow knight|minecraft|fortnite|zelda|mario|pokemon|warzone|valorant|baldur'?s gate|skyrim|stardew)\b/;
 
 const TURNED_UP = /\b(?:found (?:him|her|it|them)\b(?! dead)|missing|looking for|r[au]n away|came back|alive|asleep|(?:is|was)n't dead|not dead)/;
 
@@ -111,14 +113,14 @@ const DIED = new RegExp([
   THINGS + "(?<!n't |\\bnot )\\b" + DIES, THINGS + "\\bpassed away\\b", THINGS + '\\bpassed on\\b(?! (?:to|the|his|her|my|a|it)\\b)',
   THINGS + "(?:\\b(?:is|are|was) |'s |'s been )(?:dead" + OVER + "|no longer with us\\b)", "\\bfound (?:him|her|them|(?:my|our) (?:\\w+ )?\\w+) dead\\b", "\\bslipped away (?:last|this|yesterday|peacefully|in (?:his|her|their) sleep)\\b",
   "\\bstill ?born\\b", "\\bmiscarr", "\\bwould(?:'ve| have) been (?:my \\w+'s|his|her|their) (?:\\w+ )?birthday\\b", "\\b(?:he|she|they) passed (?:peacefully|suddenly|(?:(?:a|a few|\\w+|\\d+) )?years? ago)\\b", "\\blost (?:the|our|my|a) (?:\\w+ )?baby\\b(?!'s| (?:weight|teeth|tooth|fat))",
-  "\\bfunerals?\\b(?! (?:home|parlour|director|business|plan))", "\\b\\w+'s (?:death|passing|ashes)\\b", "\\brainbow bridge\\b", "\\beuthani[sz]ed\\b", "(?<!\\bblack )\\bwidow(?:er|ed)?\\b",
+  "\\bfunerals?\\b(?! (?:home|parlour|director|business|plan))", "\\b\\w+'s (?:death|passing|ashes)\\b", "\\b(?:" + KIN + '|' + PET + ")s (?:death|passing|ashes|funeral)\\b", "\\b(?:he|she|they|" + KIN + '|' + PET + ") drowned\\b(?! (?:in (?:\\w+ )?(?:work|paperwork|emails?|debt|homework|admin|sauce|syrup|ketchup|gravy)|his|her|their|the|it|my|out)\\b)", "\\b(?:i|we) lost (?:" + ELDERS + ")\\b(?!'s)" + WHEN, "\\brainbow bridge\\b", "\\beuthani[sz]ed\\b", "(?<!\\bblack )\\bwidow(?:er|ed)?\\b",
   "^(?:rip|rest in peace)[ ,]+(?!me\\b|it\\b|the\\b|to\\b|off\\b|my (?!(?:\\w+ )?(?:" + KIN + '|' + PET + ")\\b))",
   "\\b(?:had|have|having) to (?:be |have )?put (?:him|her|them|(?:my|our|the) (?:\\w+ )?(?:" + PET + ")|(?!it|that|some|money|things|everything|something|me|music|pressure)[\\p{L}'-]+) (?:down|to sleep)\\b(?! (?:on|for|as)\\b)",
   "(?<!\\b(?:i|i'm|baby|kids?|son|daughter) )\\b(?:was|were|got|being|be) put (?:down|to sleep)\\b", "\\bput (?:my|our) (?:\\w+ )?(?:" + PET + ") (?:down|to sleep)\\b(?! (?:on|in|for|as|at)\\b(?! the vet))",
   "\\bkilled (?:him|her|them)sel(?:f|ves)\\b", "\\btook (?:his|her|their) own li(?:fe|ves)\\b",
   "\\b(?:he|she|they|" + KIN + '|' + PET + ") (?:was|got|were) killed\\b",
   "\\b(?:he|she|they|" + PET + "|(?!i |we |you |team |train |bus |parcel )[\\p{L}]+) did ?n'?t (?:make it|pull through)(?=$|[.,!])",
-  "\\blost " + MINE + KIN + '|' + PET + ")\\b(?!'s)" + WHEN, '\\bmy late (?:' + KIN + '|' + PET + ')\\b', '\\b' + MINE + ELDERS + '|' + PARTNER + '|' + PET + ') ' + PASSED,
+  "\\blost " + MINE + KIN + '|' + PET + ")\\b(?!'s)" + WHEN, '\\bmy late (?:' + KIN + '|' + PET + ')\\b', '\\b' + MINE + ELDERS + '|' + PARTNER + '|' + PET + ') ' + PASSED, '\\b(?:(?:my|our) (?:\\w+ )?(?:' + ELDERS + '|' + PARTNER + '|' + PET + ")|he|she) passed(?=$|[.,!]| (?:when (?:i|we)|from|aged|before (?:i|we|my|christmas))\\b)(?! (?:from|before) .{0,20}\\b(?:test|exam)s?\\b)",
   "\\b(?:buried|cremated) (?:(?:my|our|his|her) (?:\\w+ )?)?(?:" + KIN + '|' + PET + ")\\b(?!'s)", "\\b" + MINE + PET + ") ?(?:is|'s|has) gone(?=$|[.,!])", "(?:\\bis|\\bare|'s) in heaven\\b", "\\b(?:not|is ?n't) with us any ?more\\b",
   '\\b' + MINE + ELDERS + ") (?:is ?n't|is not|is no longer) here(?: any ?more)?(?=$|[.,!])", "\\bdid ?n'?t get to say goodbye\\b"
 ].join('|'), 'u');
@@ -174,8 +176,8 @@ function gone(said, kind, name) {
   return !(pet && !name && /\b(?:when i was|years ago|as a (?:kid|child)|growing up)\b/.test(said));
 }
 
-/** A job that is lost or a plan that is off: known if asked, never asked after. */
-export const over = function (m) { return /, (?:until it ended|which was called off)$/.test(m.fact); };
+/** A job that is lost, a plan that is off or a partner who is not one any more: known if asked, never asked after. */
+export const over = function (m) { return /, (?:until it ended|which was called off|until you broke up)$/.test(m.fact); };
 
 /** Whether a kept fact is about somebody who has died: known if asked, never brought up. */
 export const mourned = function (m) { return /\bdied$/.test(m.fact); };
@@ -232,6 +234,27 @@ export function lost(text, memories) {
 
 /* --- what is kept ---------------------------------------------------------- */
 
+/** Old news of a job, or none: "I got sacked from my last job, that's how I ended up cutting hair". */
+const NOT_THIS_JOB = /\b(?:last|old|first|previous|other|former|ex) job\b|\bfired up\b|\b(?:years|ages|decades) ago\b|\bin (?:19|20)\d\d\b|\bwhen i\b|\bonce\b|\bused to\b|\bi'd been\b/;
+/** What somebody can be in their first year of, that is a course and not a grief. */
+const COURSE = "(?:(?:an?|my|the) )?(?:(?!school|sixth)\\w+ ){0,2}(?:uni|university|college|degree|course|ph\\.?d|masters?|ba|bsc|apprenticeship|training|studies|law|medicine|nursing|maths?|mathematics|statistics|physics|chemistry|biology|zoology|geology|astronomy|english|history|geography|philosophy|psychology|sociology|anthropology|archaeology|economics|engineering|architecture|art|music|drama|theatre|dance|film|design|fashion|photography|animation|illustration|computing|computer science|business|accounting|finance|marketing|teaching|journalism|linguistics|classics|languages|french|spanish|german|italian|japanese|dentistry|sports science)\\b";
+const LATELY = "(?=$|[.,!?]| (?:last|this|yesterday|today|tonight|for (?:good|\\w+|another)|on|after|and|because|so|but|by text|over)\\b)";
+/** Whether this says that somebody and the partner with this name are not together any more. */
+function apart(said, m) {
+  const one = /^kin-(?:partner|wife|husband|boyfriend|girlfriend|fianc)/.test(m.slot) && !over(m) && subject(m);
+  if (!one) return false;
+  const who = '(?:' + escaped(one.names[0]) + '|(?:my|our) (?:' + PARTNER + '))';
+  return new RegExp("\\bwe(?:'ve| have|'re| are| just| finally| both| recently){0,3} (?:broke|broken|split|breaking|splitting) up\\b(?! (?:the|into|a|our)\\b)|\\bwe(?:'ve| have|'re| are){0,1} (?:getting (?:a )?divorced?|not together any ?more)\\b" +
+    '|\\b(?:' + who + "|he|she|they)(?:'s| has| just| have){0,3} (?:(?:broke|broken|split) up with me|dumped me|ended (?:it|things)|walked out(?: on me)?" + LATELY + '|left me' + LATELY + ')' +
+    "|\\bi(?:'ve| have| just| finally){0,3} (?:(?:broke|broken|split) up with|dumped|ended (?:it|things) with|left) " + who + LATELY).test(said) && !NOT_SO.test(said);
+}
+/** Whether this says that this plan is off, and not that a train or a phone is. */
+function calledOff(said, m) {
+  const word = '(?:' + (m.slot === 'trip' ? 'trip|holiday|vacation|flight' : escaped(m.slot.split('-').pop())) + ')';
+  return new RegExp('(?<!\\b(?:to|for|before|after|from|of|at) (?:the|my|our|an?) )\\b' + word + "(?: (?:on \\w+day|tomorrow|today|tonight|thing|next week|this \\w+))?(?:'s| is| was| has| been| got| just| all| now| officially| being| gonna be| going to be){1,4} (?:off(?! to\\b)|cancell?ed|called off|not happening)\\b" +
+    '|\\b(?:call(?:ed|ing) off|cancell?(?:ed|ing)) (?:the|my|our) (?:\\w+ )?' + word + '\\b|\\bcall(?:ed|ing) (?:the|my|our) ' + word + ' off\\b').test(said) && !NOT_SO.test(said);
+}
+
 const JOBS = 'nurse|teacher|doctor|student|engineer|developer|programmer|designer|chef|cook|baker|barista|waiter|waitress|bartender|driver|electrician|plumber|carpenter|joiner|builder|roofer|painter|decorator|mechanic|gardener|farmer|florist|writer|author|poet|artist|illustrator|animator|musician|singer|actor|actress|comedian|dancer|photographer|journalist|editor|lawyer|paralegal|accountant|manager|consultant|analyst|scientist|researcher|lecturer|professor|librarian|vet|dentist|optician|pharmacist|paramedic|midwife|firefighter|police officer|soldier|pilot|flight attendant|sailor|fisherman|hairdresser|barber|beautician|cleaner|carer|childminder|teaching assistant|social worker|psychologist|receptionist|secretary|administrator|cashier|salesman|salesperson|estate agent|postman|postwoman|courier|tailor|architect|surveyor|translator|tutor|coach|personal trainer|welder|machinist|technician|security guard|warehouse worker|retiree|stay[- ]at[- ]home (?:mum|mom|dad|parent)';
 
 /** Where a phrase stops: punctuation, or a word that starts another thought. */
@@ -256,6 +279,7 @@ const short = function (s, n) { return Array.from(s).slice(0, n).join(''); };
 const slug = function (s) { return short(plain(s).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, ''), 40); };
 const named = function (s) { return s.charAt(0).toUpperCase() + s.slice(1); };
 
+const TREATED = new RegExp('\\boverdos\\w+(?=' + TREATS + ')', 'gi');
 /**
  * What kind of thing somebody has just said that no character should be clever
  * about: `people` against a whole people, `self` against themselves, `heavy`
@@ -268,9 +292,11 @@ export function confides(text) {
   const said = turned(written(text).replace(/\b(?:you|u|ya)(?=\b|r\b)/gi, 'x'));
   if (AGAINST_PEOPLE.test(said)) return 'people';
   if (AGAINST_SELF.test(said) && !/\b(?:lol|haha+|jk|joking)\b|[😂🤣]/u.test(said)) return 'self';
+  if (GOOD_NEWS.test(said)) return null;
+  if (/\b(?:is ?n't|not|wasn't) benign\b/i.test(said)) return 'heavy';
   if (HEAVY.test(said) && !NOT_HEAVY.test(said) && !STORY.test(said)) return 'heavy';
   if (A_SECRET.test(said)) return 'secret';
-  return !/\?\s*$/.test(said) && /\byou(?:r|rs|'\w+)?\b/i.test(said) && PRIVATE.test(said.replace(ORDINARY, '.')) ? 'private' : null;
+  return !/\?\s*$/.test(said) && /\byou(?:r|rs|'\w+)?\b/i.test(said) && PRIVATE.test(said.replace(TREATED, '.').replace(ORDINARY, '.').replace(STORY.test(said) ? /\bdying\b/gi : '', '')) ? 'private' : null;
 }
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -417,12 +443,13 @@ export function learn(text, now = new Date(), { zone, memories = [], history = [
   const past = lost(said, memories);
   if (past.length || mentionsDeath(said)) return { name, facts: past };
   const quick = plain(said);
-  const noJob = /\bi(?:'ve| have| was| just| got| been){0,8} (?:fired|sacked|laid off|let go|made redundant)\b|\bi(?:'ve| have)?(?: just)? (?:lost|quit) my job\b|\b(?:they|he|she|work) (?:let me go(?=$|[.,!?]| (?:today|yesterday|this|last|because|after|from|with)\b)|fired me\b|sacked me\b)/.test(quick) && !NOT_SO.test(quick);
-  const off = /\b(?:is|was|are|'s|been|got|has been) (?:all )?(?:off|cancell?ed|called off)(?=$|[.,!?;]| (?:now|because|cos|after|so|and)\b)|\b(?:called|calling) (?:it|the \w+) off\b/.exec(quick);
+  const noJob = /\bi(?:'ve| have| was| just| got| been){0,8} (?:fired|sacked|laid off|let go|made redundant)\b|\bi(?:'ve| have)?(?: just)? (?:lost|quit) my job\b|\b(?:they|he|she|work) (?:let me go(?=$|[.,!?]| (?:today|yesterday|this|last|because|after|from|with)\b)|fired me\b|sacked me\b)/.test(quick) && !NOT_THIS_JOB.test(quick) && !NOT_SO.test(quick);
   const job = memories.find(function (m) { return noJob && m.slot === 'job' && !over(m); });
   if (job) facts.push({ slot: job.slot, fact: job.fact + ', until it ended' });
-  const plan = memories.find(function (m) { return off && isPlan(m) && !over(m) && matching(quick, [m]).length; });
+  const plan = memories.find(function (m) { return isPlan(m) && !over(m) && calledOff(quick, m); });
   if (plan) facts.push({ slot: plan.slot, fact: plan.fact + ', which was called off' });
+  const ex = memories.find(function (m) { return apart(quick, m); });
+  if (ex) facts.push({ slot: ex.slot, fact: ex.fact.replace(' is called ', ' was called ') + ', until you broke up' });
   if (facts.length) return { name, facts };
 
   // "Do you like my dog Biscuit?" tells it something. "Do I like jazz?" does not.
@@ -434,14 +461,14 @@ export function learn(text, now = new Date(), { zone, memories = [], history = [
 
     /* work and study */
     find(I + "(work (?:(?:nights|days|shifts|part[- ]time|full[- ]time|freelance|remotely|mostly) ){0,8}(?:as|for|at|in)) (?!the (?:morning|evening|afternoon|night)|night|weekends|home|\\d|an hour)(.{2,45}?)" + END, 'i', function (m) { if (m[2] !== 'it') keep('job', 'you ' + m[1].toLowerCase() + ' ' + turned(m[2])); });
-    find(IM + '(an? )((?:[\\w-]+ ){0,2}?(?:' + JOBS + "))\\b(?!'s| at heart)( in training| for .{3,25}?(?=$|[.,!?]))?", 'i', function (m) { keep('job', "you're " + m[1].toLowerCase() + m[2] + (m[3] || '')); });
-    find("\\bi've been (an? )((?:[\\w-]+ ){0,2}?(?:" + JOBS + "))\\b( (?:for|since) .{3,20}?)" + END, 'i', function (m) { keep('job', "you've been " + m[1].toLowerCase() + m[2] + m[3]); });
+    find(IM + '(an? )((?:[\\w-]+ ){0,2}?(?:' + JOBS + ')(?: (?:' + JOBS + "))?)\\b(?!'s| at heart)( in training| for .{3,25}?(?=$|[.,!?]))?", 'i', function (m) { keep('job', "you're " + m[1].toLowerCase() + m[2] + (m[3] || '')); });
+    find("\\bi've been (an? )((?:[\\w-]+ ){0,2}?(?:" + JOBS + ')(?: (?:' + JOBS + "))?)\\b( (?:for|since) .{3,20}?)" + END, 'i', function (m) { keep('job', "you've been " + m[1].toLowerCase() + m[2] + m[3]); });
     find(I + '((?:drive|teach|fix|sell|build|make|design|clean|write|paint) .{2,35}?) for a living', 'i', function (m) { keep('job', 'you ' + turned(m[1]) + ' for a living'); });
     find(I + "((?:run|own|manage) (?:an? |the |my own |our own )(?:[\\w'-]+ ){0,3}?(?:shop|store|café|cafe|pub|bar|restaurant|bakery|salon|studio|business|company|gallery|farm|garage|hotel|b&b|stall|nursery|agency))\\b", 'i', function (m) { keep('job', 'you ' + turned(m[1])); });
     find("(?:^|\\bi(?:'ve| have)? )(?:just |recently )?(?:started|got) (?:a |my )?new job (as|at|in|with) (.{3,40}?)" + END, 'i', function (m) { keep('job', 'you have a new job ' + m[1].toLowerCase() + ' ' + turned(m[2])); });
     find(IM + '(?:(training|studying) to be|training as) (an? .{3,35}?)' + END, 'i', function (m) { keep('study', "you're training to be " + turned(m[2])); });
     find("(?:" + IM + '|\\bi )(?:studying|study) (?!to be|at|in|right|now|hard|late|tonight|today|tomorrow|all|for)(.{3,40}?)' + END, 'i', function (m) { keep('study', "you're studying " + turned(m[1])); });
-    find(IM + 'in my ((?:first|second|third|fourth|final|last) year (?:of|at) (?!school|sixth)\\w+(?: \\w+){0,3}?)' + END, 'i', function (m) { keep('study', "you're in your " + turned(m[1])); });
+    find(IM + 'in my ((?:first|second|third|fourth|final|last) year (?:of|at) (?:' + COURSE + ')(?: \\w+){0,3}?)' + END, 'i', function (m) { keep('study', "you're in your " + turned(m[1])); });
 
     /* where */
     find("(?:" + I + "live|" + IM + "(?:living|based)|\\bi'm (?:originally )?from [^.!?]{3,40}? (?:but|and) (?:i )?(?:now )?live|\\bme and my \\w+ live) (in|near|by|on) (.{3,40}?)(?: now)?" + END, 'i', function (m) {
@@ -473,7 +500,7 @@ export function learn(text, now = new Date(), { zone, memories = [], history = [
     find(IM + "((?:writing|building|restoring|making) an? (?:[\\w-]+ )?(?:novel|book|play|screenplay|album|game|app|shed|boat|guitar|table|quilt|treehouse)|in an? (?:[\\w-]+ )?(?:choir|band|orchestra|book club|drama group|running club|football team))\\b", 'i', function (m) { keep('likes-' + slug(m[1]), "you're " + turned(m[1])); });
     find("\\bi've (?:just |recently )?(taken up|got into|started) ((?:going to the gym|running|swimming|climbing|bouldering|cycling|hiking|yoga|pilates|gardening|baking|knitting|sewing|painting|drawing|crochet\\w*|pottery|boxing|karate|photography|dancing|cooking|surfing|birdwatching|chess))\\b", 'i', function (m) { keep('likes-' + slug(m[2]), "you've " + m[1].toLowerCase() + ' ' + m[2]); });
     find(IM + '(an? (?:total |real |big |proper |bit of a )?(?:night owl|early bird|morning person|gamer|bookworm|foodie|homebody|film buff|history buff|plant person|coffee snob|tea person|coffee person|dog person|cat person))\\b', 'i', function (m) { keep('likes-' + slug(m[1]), "you're " + m[1].toLowerCase()); });
-    find("\\b(?:i(?:'d love| want|'d like) to ((?:visit|see|go to|travel|learn|open|write|run|climb|build) .{3,40}?(?: one day| some ?day))|my dream is to (.{4,45}?))" + END, 'i', function (m) { keep('likes-' + slug(m[1] || m[2]), m[1] ? 'you want to ' + turned(m[1]) : 'your dream is to ' + turned(m[2])); });
+    find("\\b(?:i(?:'d love| want|'d like) to ((?:visit|see|go to|travel|learn|open|write|run|climb|build) .{3,40}?(?: one day| some ?day))|my dream is to (?!(?:not|never|die|disappear|stop|be (?:dead|gone|nothing|nowhere))\\b)(.{4,45}?))" + END, 'i', function (m) { keep('likes-' + slug(m[1] || m[2]), m[1] ? 'you want to ' + turned(m[1]) : 'your dream is to ' + turned(m[2])); });
 
     /* plans */
     find("(?:\\b(?:i have|i've got|i got|i've|we have|we've got|got)|^got) (?:an? |my |our |the )((?:[\\w'-]+ ){0,2}?(?:" + EVENT + '))' + TAIL + END, 'i', function (m) {

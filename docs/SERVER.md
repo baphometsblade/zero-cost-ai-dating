@@ -174,7 +174,9 @@ ZC_PG="-h /tmp/pg -p 5499 -U postgres -d zc" node --test tests/database.test.js
 | Totals for the whole site, and counts of steps taken, with no words in them | Kept |
 
 `GET /api/daily` does the clearing out. `vercel.json` calls it once a day. Anybody can call it,
-and it does nothing if it already ran in the last 20 hours.
+and it does nothing if it already ran in the last 20 hours. It also tries again to stop the
+payments of anybody who said they are under 18, where the payment service did not answer the
+first time.
 
 ---
 

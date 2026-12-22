@@ -34,7 +34,7 @@
    ========================================================================== */
 
 import { sha256, randomCode, tokenOf, mayCorrect } from './base.mjs';
-import { typed, check, saysUnder18, asksIfAi, helpFor, DECLINES } from './filter.mjs';
+import { typed, check, saysUnder18, saysNo, asksIfAi, helpFor, DECLINES } from './filter.mjs';
 import { learn } from './remember.mjs';
 import { speak, opening, daily, asksIfThere } from './voice.mjs';
 import { messagesFor, estimate } from './brain.mjs';
@@ -337,8 +337,11 @@ export function createApp(parts) {
     let sent;
     // Too long, or not an object: the route says so.
     try { sent = await body(request.clone()); } catch (err) { return null; }
-    const verdict = check(typed(sent.text));
-    return helpFor(verdict, typed(sent.text), false) ? giveHelp(request, sent, verdict) : null;
+    const text = typed(sent.text);
+    // "No, I'm not suicidal" may be an answer, and only the chat it is in can say.
+    if (saysNo(text)) return null;
+    const verdict = check(text);
+    return helpFor(verdict, text, false) ? giveHelp(request, sent, verdict) : null;
   }
 
   /**
@@ -497,7 +500,7 @@ export function createApp(parts) {
       const text = typed(sent.text);
       if (!text || text.length > TEXT_MAX) throw new Stop(400, 'text', { max: TEXT_MAX });
       const voice = await companion(who, sent.with);
-      const verdict = check(text);
+      let verdict = check(text);
       if (verdict === 'age') throw new Stop(403, 'age', await closeForAge(who, saysUnder18(text)));
 
       const yours = typedLine(text, sent, Boolean(verdict));
@@ -505,8 +508,11 @@ export function createApp(parts) {
       if (before) return again(who, before);
       const first = needsReminder(thread.messages) ? [reminder(voice)] : [];
 
-      // "Yes", to having been asked outright whether they are thinking of suicide.
-      if (helpFor(verdict, text, askedOutright(thread))) return giveHelp(request, sent, verdict);
+      // "Yes" or "no", to having been asked outright whether they are thinking of suicide.
+      const asked = askedOutright(thread);
+      const fine = asked && saysNo(text);
+      if (fine) verdict = null;
+      else if (helpFor(verdict, text, asked)) return giveHelp(request, sent, verdict);
 
       if (!(await share(request, who, 'say'))) throw new Stop(429, 'slow');
 
@@ -525,7 +531,7 @@ export function createApp(parts) {
       const given = { voice, text, history: thread.messages, name: learned.name || who.name, memories: thread.memories, learned, random, plan: who.plan, now: now(), zone: sent.zone };
       let entry = null;
       // Whether it is a person, or could be met, is answered in words written for it, never by a model.
-      const plainly = brain.ready && (asksIfAi(text) || asksIfThere(text));
+      const plainly = brain.ready && (fine === 'only' || asksIfAi(text) || asksIfThere(text));
       if (brain.ready && !plainly && await share(request, who, 'ai')) {
         entry = await take(who, estimate(messagesFor(Object.assign({}, given, { memories }))), CHAT_NEURONS_PER_DAY);
       }

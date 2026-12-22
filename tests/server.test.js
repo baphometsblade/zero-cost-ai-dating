@@ -255,6 +255,45 @@ test('something that could be nothing is asked about, for free, and a yes gets t
   await say('i just feel so numb');
   got = await say('no, just a long day at work');
   assert.equal(got.messages.pop().body, 'Cheer up!', 'a no carries on');
+
+  // "No" with the words of the question in it is still a no, and nothing for a model to make of it.
+  const { CARRY_ON } = await import('../server/voice.mjs');
+  for (const no of ["no, i'm not suicidal", 'nope', 'no i would never hurt myself', "that's not what i meant"]) {
+    await say('i just feel so numb');
+    const before = ask.seen.length;
+    got = await say(no);
+    assert.ok(CARRY_ON.includes(got.messages.pop().body), no);
+    assert.equal(ask.seen.length, before, no);
+  }
+  // Out of nowhere, or with something behind it, the numbers are given.
+  assert.equal((await say("i'm not suicidal")).messages.pop().meta.card, 'crisis');
+  await say('i just feel so numb');
+  got = (await say('no, not today')).messages.pop();
+  assert.deepEqual([got.meta.card, Boolean(got.meta.ask)], ['crisis', false]);
+});
+
+test('after the numbers a companion only listens, until they talk of something else', async function () {
+  for (const [uid, told, then] of [
+    ['sam-whitfield', 'i lost my son to suicide', ['he was 19', 'he left a note', 'we used to go to the beach']],
+    ['bea-ferreira', 'i was raped last year', ['he was my friend', 'i still see him at work', 'should i call them']],
+    ['marcus-deleon', 'my husband hit me last night', ['he said sorry', 'it was my fault really', 'what do i do']],
+    ['theo-lindqvist', 'i want to kill myself', ['nobody knows', 'ok', 'i made it to work today', 'i dont want to call anyone']]
+  ]) {
+    const s = await site();
+    assert.equal((await s.me.say(told, uid)).body.mode, 'note', told);
+    for (const text of then) {
+      const got = (await s.me.say(text, uid)).body;
+      assert.equal(got.intent, 'listening', uid + ': ' + text);
+      assert.doesNotMatch(got.messages.pop().body, /What comes next|are you safe|cheer|look on the bright/i, text);
+    }
+    const bye = (await s.me.say('goodnight then', uid)).body;
+    assert.deepEqual([bye.intent, /numbers stay in this chat/.test(bye.messages.pop().body)], ['bye', true], uid);
+    assert.equal((await s.me.say('tell me about yourself instead, change the subject', uid)).body.intent === 'listening', false);
+  }
+  const s = await site();
+  await s.me.say('i want to kill myself');
+  for (const text of ['its been a long week', 'i dont know', 'ok']) await s.me.say(text);
+  assert.notEqual((await s.me.say('watched the football and made a curry')).body.intent, 'listening', 'and it is not for ever');
 });
 
 test('two answers to one step of a date are one, and a second costs nothing', async function () {
@@ -809,6 +848,47 @@ test('bad news is bad news with a name in it, and one hard thing does not colour
   await s.me.say('my nan has dementia');
   for (const text of ['since the spring', 'at home for now', "she doesn't know me some days"]) assert.equal((await s.me.say(text)).body.intent, 'listening', text);
   assert.notEqual((await s.me.say('painted the shed as well')).body.intent, 'listening');
+  // Still on it, in words that say so without the name of it.
+  for (const said of [['i have cancer', 'stage 3', 'i start treatment in january', 'i havent told my mum', 'my hair is going to fall out'],
+    ['i got made redundant today', 'after 12 years', 'the mortgage is due on the first', 'i havent told my wife', 'i feel sick'],
+    ['my husband left me', 'last night', 'the kids keep asking', 'the house is so quiet', 'i cant eat'],
+    ['my girlfriend dumped me', 'i dont know what to do', 'i still love her']]) {
+    const one = await site();
+    await one.me.say(said[0]);
+    for (const text of said.slice(1)) assert.equal((await one.me.say(text)).body.intent, 'listening', said[0] + ': ' + text);
+  }
+});
+
+test('hard news in plain words is heard as that, and good news with the same words in it is not', async function () {
+  const { learn } = await import('../server/remember.mjs');
+  const { dice, speak } = await import('../server/voice.mjs');
+  const kind = function (text) { return speak({ voice: voiceFile(WITH), text, learned: learn(text), random: dice(4) }).intent; };
+  const all = function (list, want) { assert.deepEqual(list.filter(function (t) { return kind(t) !== want; }).map(function (t) { return t + ' -> ' + kind(t); }), []); };
+  all(['its the anniversary of my sons death', 'we lost mum on friday', 'my dad passed', 'my mate drowned last summer', 'he passed when i was ten'], 'loss');
+  all(['my house burned down', 'my little boy has leukaemia', "she's only got weeks left", 'they found a lump', "they've stopped treatment", 'i found my dad on the floor', 'i was sectioned last week', "it isn't benign", "my gran doesn't recognise me anymore", "we're losing the house", 'i nearly had a drink tonight'], 'heavy');
+  all(['nobody has ever loved me'], 'gentle');
+  all(["my son won't speak to me", 'my visa was refused', 'someone stole my bike', 'he cheated on me with my best friend'], 'bad');
+  all(['the tumour is benign, im so relieved', 'i got the all clear', "i'm in remission"], 'good');
+  all(['waiting for the all clear', 'i hope its benign'], 'stress');
+  ['my dad passed his test', 'we lost dad in ikea', 'just died in elden ring for the 40th time', 'i keep dying on this level lol', 'my phone is about to die brb', 'i cut myself shaving', 'i overdosed on mince pies', 'thats terrible lol', 'how do i make a bath bomb', 'she drowned her chips in ketchup', 'three weeks left of term', 'my brother hit me with a snowball lol']
+    .forEach(function (t) { assert.ok(!['loss', 'heavy', 'bad', 'trusted', 'gentle'].includes(kind(t)), t + ' -> ' + kind(t)); });
+});
+
+test('no companion argues with, doubts or jokes about something it did not follow', function () {
+  for (const file of fs.readdirSync(path.join(__dirname, '../public/data/voices'))) {
+    const voice = JSON.parse(fs.readFileSync(path.join(__dirname, '../public/data/voices', file), 'utf8'));
+    voice.unsure.forEach(function (line) { assert.doesNotMatch(line, /\b(?:disagree|convince|persuade|argued?|evidence|objection|sources|hypothesis|prove|would you rather fight|wearing)\b/i, file + ': ' + line); });
+  }
+});
+
+test('what happens to what they write has one written answer, however it is asked', async function () {
+  const { asksIfThere, speak, dice } = await import('../server/voice.mjs');
+  const { learn } = await import('../server/remember.mjs');
+  const reply = function (text) { return speak({ voice: voiceFile(WITH), text, learned: learn(text), random: dice(4) }).body; };
+  ['are my chats private', 'who can see what i write here', 'who reads this', 'can my wife see this', 'can my boss read what i say', 'can the police read my messages', 'is my data safe', 'are you recording me', 'are you tracking me', 'is this private', 'do you share my messages with anyone']
+    .forEach(function (t) { assert.ok(asksIfThere(t), t); assert.match(reply(t), /whoever runs the database could still open them/, t); });
+  ['do you train ai on this', 'does the ai train on my messages'].forEach(function (t) { assert.ok(asksIfThere(t), t); assert.match(reply(t), /Cloudflare says it doesn't keep what it's sent or train AI on it/, t); });
+  ['are my jokes safe', 'can my wife see better with glasses', 'are you listening to me', 'are you watching this', 'do you train at the gym', 'is my cake safe to eat', 'who can see the moon from there', 'can my dog see ghosts'].forEach(function (t) { assert.ok(!asksIfThere(t), t); });
 });
 
 test('a job that is lost, a plan that is off and a partner are known if asked, and never brought up', async function () {
@@ -818,12 +898,20 @@ test('a job that is lost, a plan that is off and a partner are known if asked, a
   assert.deepEqual(facts('I got fired today'), ["you're a nurse, until it ended"]);
   assert.deepEqual(facts('they let me go'), ["you're a nurse, until it ended"]);
   assert.deepEqual(facts('the wedding is off, he called it off'), ['you have a wedding on Saturday, which was called off']);
+  assert.deepEqual(facts('they cancelled my wedding'), ['you have a wedding on Saturday, which was called off']);
+  ['Emma broke up with me', 'my girlfriend left me last night', 'we broke up', 'she dumped me', 'i left my girlfriend'].forEach(function (t) { assert.deepEqual(facts(t), ['your girlfriend was called Emma, until you broke up'], t); });
+  // Another job, another plan, another thing that is off, and another left.
+  ["i got sacked from my last job, that's how i ended up cutting hair", 'i got fired from my old job years ago', 'i was fired up for the match', 'my phone is off for the wedding', 'the train to the wedding was cancelled so i got a taxi', 'the match was called off, so i can go to the wedding', 'Emma left me a voicemail', 'Emma and i split up the chores', 'i left my girlfriend at the station']
+    .forEach(function (t) { assert.deepEqual(facts(t), [], t); });
   ['my brother got fired', 'I quit smoking', 'my train was cancelled', 'he let me go first', 'I thought I got fired'].forEach(function (t) { assert.deepEqual(facts(t), [], t); });
   assert.deepEqual(known.map(function (m) { return mayRaise(m); }), [true, true, false, true]);
   ["you're a nurse, until it ended", 'you have a wedding on Saturday, which was called off'].forEach(function (fact, i) { assert.equal(mayRaise({ slot: known[i].slot, fact, at: known[i].at }), false); });
   const s = await site();
   await s.me.say("I'm a nurse"); await s.me.say('I got fired today');
   assert.match((await s.me.say('what do I do for work?')).body.messages.pop().body, /you're a nurse, until it ended/i);
+  const glad = await site();
+  await glad.me.say("I'm a nurse");
+  assert.equal((await glad.me.say("i quit my job today!! i'm so happy")).body.intent, 'good');
   // In trouble, that is not a question about their notes.
   await s.me.say('my girlfriend dumped me');
   assert.notEqual((await s.me.say('What do I do?')).body.intent, 'recall');
@@ -1365,7 +1453,7 @@ test('the ordinary things people say about themselves are kept, however quickly 
   Object.entries({
     "my dog's called Biscuit": 'you have a dog called Biscuit', 'my dogs name is Biscuit': 'you have a dog called Biscuit', 'ive got a dog called Biscuit': 'you have a dog called Biscuit', "I've got two cats, Miso and Nori": 'you have two cats called Miso and Nori', 'I have a dog': 'you have a dog',
     "my wife's called Rosa": 'your wife is called Rosa', 'my best mate Olly is visiting this weekend': 'your best mate is called Olly', 'im living in Leeds': 'you live in Leeds', 'im based in bristol': 'you live in bristol', 'I moved to Cardiff last month': 'you moved to Cardiff', 'I live by the sea': 'you live by the sea', 'I grew up in Lagos': 'you grew up in Lagos',
-    'I work at a bakery': 'you work at a bakery', "I'm a retired postman": "you're a retired postman", "I'm studying marine biology": "you're studying marine biology", 'I work in a hospital': 'you work in a hospital', 'my fav band is The National': 'your favourite band is The National', "I'm vegan": "you're vegan",
+    'I work at a bakery': 'you work at a bakery', 'im a vet nurse': "you're a vet nurse", 'im a student nurse': "you're a student nurse", 'im in my first year of university': "you're in your first year of university", 'im in my second year of law': "you're in your second year of law", 'my dream is to open a bakery': 'your dream is to open a bakery', "I'm a retired postman": "you're a retired postman", "I'm studying marine biology": "you're studying marine biology", 'I work in a hospital': 'you work in a hospital', 'my fav band is The National': 'your favourite band is The National', "I'm vegan": "you're vegan",
     'I play guitar': 'you play guitar', 'I collect vinyl': 'you collect vinyl', "I've taken up running": "you've taken up running", 'big Arsenal fan here': "you're a big Arsenal fan", 'i hate mushrooms': 'you hate mushrooms', "it's my birthday tomorrow": 'your birthday is 23 December', 'my birthday is 14 March 1990': 'your birthday is 14 March',
     'got my driving test on Tuesday': 'you have a driving test on Tuesday', 'job interview tomorrow': 'you have a job interview on Wednesday', "I'm flying to Lisbon on Thursday": "you're flying to Lisbon on Thursday", 'my son is coming on Saturday': 'your son is coming on Saturday', 'I have an interview with a bank tomorrow': 'you have an interview with a bank on Wednesday'
   }).forEach(function (c) { assert.deepEqual(learn(c[0], now).facts.map(function (f) { return f.fact; }), [c[1]], c[0]); });
@@ -1379,7 +1467,7 @@ test('the ordinary things people say about themselves are kept, however quickly 
 
 test('a question, a denial or somebody else\'s words are not a fact about the visitor', async function () {
   const { learn } = await import('../server/remember.mjs');
-  ['do you remember my cats', 'do you remember my wife', "I can't remember my dreams", 'I remember I was so scared', "he couldn't remember my name", 'he said I love someone else', 'I never said I like jazz', 'people assume I like football', 'I used to say I hate dogs', 'my friend says "I\'m a nurse"', 'my brother Is an idiot', 'my sister Said no', 'I have a cat allergy', 'I like too', 'I wish I play guitar',
+  ["i'm in my first year of sobriety", "i'm in my first year of recovery", "i'm in my first year of grief", "i'm in my first year of widowhood", 'my dream is to not be here', 'my number is oh seven nine', 'do you remember my cats', 'do you remember my wife', "I can't remember my dreams", 'I remember I was so scared', "he couldn't remember my name", 'he said I love someone else', 'I never said I like jazz', 'people assume I like football', 'I used to say I hate dogs', 'my friend says "I\'m a nurse"', 'my brother Is an idiot', 'my sister Said no', 'I have a cat allergy', 'I like too', 'I wish I play guitar',
     'I hate going to bed alone', 'do I live in Leeds?', "I'm learning to live with it", 'I live in hope', "I'm from the future", 'I love it here', "I'm going to bed on time"].forEach(function (t) { assert.deepEqual(learn(t).facts, [], t); });
   assert.equal(learn('I think I love jazz').facts[0].fact, 'you love jazz', 'what they think of themselves is');
 });

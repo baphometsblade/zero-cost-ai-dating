@@ -231,9 +231,15 @@
    *   `join`: they pressed something that said it takes an email, so it starts there
    * @returns {Promise<void>}
    */
+  let offering = false;
   async function offer(options) {
-    const how = options || {};
-    const said = await ZC.api.ask('/health');
+    if (offering) return;
+    offering = true;
+    try { await offered(options || {}); } finally { offering = false; }
+  }
+  async function offered(how) {
+    // Somebody has pressed a button and is waiting to see something happen.
+    const said = await ZC.api.ask('/health', undefined, 10000);
     if (!said.ok) { ZC.ui.toast(ZC.api.why(said), 'error'); return; }
     ZC.api.count('offer');
     const mine = (ZC.api.me() || {}).plan || 'free';
