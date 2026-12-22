@@ -112,6 +112,9 @@
     ]);
   }
 
+  /** Whether anybody can be sent a photo: a key alone is not enough, somebody has to have a portrait to make it from. */
+  function photosOn(shop) { return shop.ready === true && Array.isArray(shop.companions) && shop.companions.length > 0; }
+
   function card(plan, shop) {
     const mine = plan.id === shop.plan;
     const nameId = 'companion-plan-' + plan.id;
@@ -121,9 +124,9 @@
       price(plan, shop),
       el('ul', { class: 'plan-features' }, (limits[plan.id] ? ZC.shell.planLines(limits[plan.id]) : []).map(function (line) {
         return el('li', { class: 'plan-feature', text: line });
-      }).concat(shop.shots.map(function (shot) {
+      }).concat(photosOn(shop) ? shop.shots.map(function (shot) {
         return el('li', { class: 'plan-feature' + (plan.shots.indexOf(shot.id) === -1 ? ' is-off' : ''), text: shot.label });
-      }), el('li', { class: 'plan-feature', text: plan.perDay + ' photos a day' }))),
+      }).concat(el('li', { class: 'plan-feature', text: plan.perDay + ' photos a day' })) : [])),
       el('div', { class: 'plan-cta' }, [action(plan, shop)])
     ]);
   }
@@ -162,6 +165,7 @@
         class: 'btn btn-secondary btn-sm', text: 'Tell me when they open', attrs: { type: 'button' }, on: { click: function () { ZC.shell.offer(); } }
       }));
     }
+    document.getElementById('companion-plans-photos').classList.toggle('hidden', !photosOn(shop));
     section.classList.remove('hidden');
     waiting.classList.add('hidden');
   }
