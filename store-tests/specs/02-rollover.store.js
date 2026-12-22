@@ -143,18 +143,47 @@ module.exports = {
       return { date: u.date, likes: u.likes, superLikes: u.superLikes, rewinds: u.rewinds };
     };
 
+    // A read that wrote the record back would store what was there already, so
+    // what is stored afterwards cannot show it; the store's Firestore is
+    // swapped for the counting stand-in 20-spend-cost uses, which can. With
+    // the read's own check put back to `date === today` and the bump's left as
+    // it is, each of the three questions below cost 2 reads and a transaction's
+    // write from the day behind, on every deck load and every pass, and the
+    // stored record still matched.
+    async function measure(fn) {
+      const real = k.ctx.ZC.firebase.db;
+      const tally = { reads: 0, calls: 0, writes: 0, wrote: [] };
+      k.ctx.ZC.firebase.db = k.h.countingDb(real, tally);
+      try {
+        const value = await fn();
+        return { value: value, reads: tally.reads, writes: tally.writes, wrote: tally.wrote };
+      } finally {
+        k.ctx.ZC.firebase.db = real;
+      }
+    }
+    const costOf = function (name, m) {
+      return name + ' ' + m.reads + ' read(s), ' + m.writes + ' write(s)' + (m.wrote.length ? ' ' + k.show(m.wrote) : '');
+    };
+
     const behindUid = 'rollover-behind';
     await k.admin.set('users', behindUid, k.h.userDoc(behindUid, { usage: Object.assign({}, spentAhead) }));
-    const meter = await onDay(today, function () { return k.store.getUsage(behindUid); });
-    const behindGate = await onDay(today, function () { return k.store.canSpend(behindUid, 'likes'); });
+    const meterRead = await onDay(today, function () { return measure(function () { return k.store.getUsage(behindUid); }); });
+    const deckRead = await onDay(today, function () { return measure(function () { return k.store.canSpendAll(behindUid); }); });
+    const gateRead = await onDay(today, function () { return measure(function () { return k.store.canSpend(behindUid, 'likes'); }); });
+    const meter = meterRead.value;
+    const behindGate = gateRead.value;
     k.ctx.drainWarnings();
     const behindStored = await usageOf(behindUid);
 
     t.check(
       'a device a day behind the stored record reads it as it stands, as the plans page meter does, and writes nothing back',
       k.same({ date: meter.date, likes: meter.likes, superLikes: meter.superLikes, rewinds: meter.rewinds }, spentAhead) &&
-        k.same(behindStored, spentAhead),
-      'read ' + k.show(meter) + ', stored ' + k.show(behindStored)
+        deckRead.value.likes.remaining === 0 && deckRead.value.superLikes.remaining === 0 &&
+        k.same(behindStored, spentAhead) &&
+        [meterRead, deckRead, gateRead].every(function (m) { return m.reads === 1 && m.writes === 0; }),
+      'read ' + k.show(meter) + ', stored ' + k.show(behindStored) + '; ' + costOf('getUsage', meterRead) + ', ' +
+        costOf('canSpendAll', deckRead) + ' (likes ' + deckRead.value.likes.remaining + ', super likes ' +
+        deckRead.value.superLikes.remaining + ' left), ' + costOf('canSpend', gateRead)
     );
     t.check(
       'and canSpend there refuses the like the account has already spent on the later day',

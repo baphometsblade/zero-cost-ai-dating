@@ -120,6 +120,29 @@ async function onDay(day, fn) {
   }
 }
 
+/**
+ * Run `fn` and count its writes to one storage key. A write of the record
+ * that was already there leaves storage exactly as it found it, so what is
+ * stored afterwards cannot say whether a read wrote; this count can.
+ * @param {string} key the localStorage key to watch
+ * @param {Function} fn async work
+ * @returns {Promise<{value:*, writes:number}>} what fn returned, and the count
+ */
+async function writesTo(key, fn) {
+  const real = localStorageShim.setItem;
+  let writes = 0;
+  localStorageShim.setItem = function (name, value) {
+    if (String(name) === key) writes += 1;
+    return real.call(localStorageShim, name, value);
+  };
+  try {
+    const value = await fn();
+    return { value: value, writes: writes };
+  } finally {
+    localStorageShim.setItem = real;
+  }
+}
+
 // Fixed days, so the pure tests never consult a clock. NEXT is the day after
 // DAY: the day a laptop on UTC is already on while a phone in New York is
 // still on DAY, from 19:00 to midnight there.
@@ -336,11 +359,17 @@ test('two devices a day apart spend one day\'s budget between them, and neither 
 
   // Back on A, still Friday. Before, this read zeroed Saturday under Friday's
   // date and handed A 25 more likes and a super like; B's next read did the same back.
-  const behind = await onDay(DAY, function () { return store.canSpendAll('alice'); });
+  const read = await writesTo(KEYS.users, function () {
+    return onDay(DAY, function () { return store.canSpendAll('alice'); });
+  });
+  const behind = read.value;
   assert.deepEqual([behind.likes.allowed, behind.likes.remaining, behind.superLikes.remaining], [false, 0, 0],
     'A spends against B\'s Saturday, which is spent');
   assert.deepEqual(storedUsage('alice'), { date: NEXT, likes: 25, superLikes: 1, rewinds: 0 },
     'and its read left that record as it was');
+  // The deck asks this after every swipe and on every load. Writing the same
+  // record back would leave it looking just as it was, so the writes are counted.
+  assert.equal(read.writes, 0, 'and wrote nothing to find that out');
   const again = await onDay(NEXT, function () { return store.canSpend('alice', 'likes'); });
   assert.equal(again.allowed, false, 'so B, reloaded on the same Saturday, finds it spent too');
 });
@@ -380,9 +409,17 @@ test('the plans page meter on the device a day behind reads the account\'s day a
     await store.bumpUsage('alice', 'superLikes');
   });
 
-  const meter = await onDay(DAY, function () { return store.getUsage('alice'); });
+  const read = await writesTo(KEYS.users, function () {
+    return onDay(DAY, function () { return store.getUsage('alice'); });
+  });
+  const meter = read.value;
   assert.deepEqual(meter, { date: NEXT, likes: 25, superLikes: 1, rewinds: 0 });
-  assert.deepEqual(storedUsage('alice'), meter, 'and reading it wrote nothing back');
+  assert.deepEqual(storedUsage('alice'), meter, 'and reading it left the record as it was');
+  // A read that wrote the record back would store exactly what was there, and
+  // the line above would pass all the same: with the read's own check put back
+  // to `date === today` and the bump's left as it is, every read from the day
+  // behind wrote the record back, and this file still passed 19 of 19.
+  assert.equal(read.writes, 0, 'and reading it wrote nothing back');
 });
 
 test('a record dated more than a day after the device\'s own is not spent against', async function () {
