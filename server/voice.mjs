@@ -13,7 +13,7 @@
    ========================================================================== */
 
 import { plain, asksIfAi } from './filter.mjs';
-import { matching } from './remember.mjs';
+import { matching, mentionsDeath, mourned } from './remember.mjs';
 
 const capital = function (s) { return s.charAt(0).toUpperCase() + s.slice(1); };
 
@@ -61,7 +61,7 @@ const ABOUT = [
   ['self', /\b(?:tell me|talk) (?:something |more |a bit |a little )?(?:about (?:yourself|you|your ?self|your life|your day))\b|\bwho are you\b|\bwhat(?:'?s| is) your (?:story|deal|name)\b|\bintroduce yourself\b|\btell me something\b|\bsurprise me\b|\btell me a (?:story|secret|fact)\b/]
 ];
 
-const REMEMBER = /\b(?:do|did|will|can) (?:you|u) (?:even |still |really )?remember\b|\bwhat (?:do|did) (?:you|u) (?:know|remember) about me\b|\bwhat(?:'?s| is| was| are)? my (?:name|\w+(?:'s name)?)\b.{0,30}\?*$|\bwhere do i (?:live|work)\b|\bwhat do i (?:do|like|love|hate|play|study)\b|\bhave (?:you|u) forgotten\b|\bwho(?:'?s| is| am) (?:my|i)\b/;
+const REMEMBER = /\b(?:do|did|will|can) (?:you|u) (?:even |still |really )?remember\b|\bwhat (?:do|did) (?:you|u) (?:know|remember) about me\b|\bwhat(?:'?s| is| was| are)? my (?:name|\w+(?:'s name)?)\b.{0,30}\?*$|\bwhere do i (?:live|work)\b|\bwhat do i (?:do|like|love|hate|play|study)\b|\bhave (?:you|u) forgotten\b|\bwho(?:'?s| is) my\b|\bwho am i\b[ ?!.]*$/;
 
 const SHORT = /^(?:ye+s+|ye+a+h*|yep|yup|ya|sure|ok(?:ay)?|k|kk|cool|nice|great|good|true|right|exactly|totally|maybe|perhaps|idk|i do ?n'?t know|dunno|not sure|no+|nah|nope|not really|same|me too|ha(?:ha)*h?|lol|lmao|hehe|hm+|mm+|oh|wow|really|why|how|what|and|so|fine|interesting|go on|tell me more|more|continue)[.!?…]*$/;
 
@@ -75,6 +75,14 @@ const MET = ["{name}. Good name, and I'll remember it.", "Nice to meet you prope
     or a sister's name is not going anywhere, so those are brought up with these. */
 const SETTLED = ["I haven't forgotten that {fact}.", 'Filed and not lost: {fact}.', 'I was thinking earlier: {fact}. I like knowing that.', '{fact}. See, it stuck.'];
 const still = function (m) { return /^(?:home|from|birthday|food)$|^(?:favourite|pet|kin|likes|hates|date)-/.test(m.slot); };
+
+/** Somebody has died. The same words from all of them: this is not where a character shows off. */
+const LOSS = [
+  "I'm so sorry. You don't have to put it neatly. What were they like?",
+  "I'm sorry. That's a hard thing to carry around in an ordinary day. Do you want to tell me about them?",
+  "Oh, I'm sorry. Take your time. We can talk about them, or about something else entirely, whichever is easier.",
+  "That's a real loss, and I'm sorry. Is there somebody near you who knew them too?"
+];
 
 /** What the truth sounds like. Said whenever somebody asks, by every companion. */
 const HONEST = [
@@ -140,7 +148,7 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
 
   // What it knows, when asked. Being remembered is the point, so it is exact.
   if (REMEMBER.test(said)) {
-    if (/\bmy name\b/.test(said) || /\bwho am i\b/.test(said)) {
+    if (/\bmy name\b/.test(said) || /\bwho am i\b[ ?!.]*$/.test(said)) {
       return say('recall', callThem ? "You're {name}. I do listen. " + asks() : "You haven't told me yet. What should I call you?");
     }
     const about = matching(text, memories);
@@ -154,6 +162,8 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
       return say('recall', "You haven't told me that yet, and I'd rather say so than guess. Tell me now and I'll keep it.");
     }
   }
+
+  if (mentionsDeath(text)) return say('loss', pick(LOSS));
 
   if (learned.name && !learned.facts.length && said.split(' ').length <= 7) return say('name', pick(MET) + ' ' + asks());
 
@@ -190,7 +200,7 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
   }
   if (going && left(going.says) && random() < 0.35) return say('topic', pick(going.says));
   const turn = history.filter(function (m) { return m.who === 'you'; }).length;
-  const kept = memories.filter(function (m) { return !seen.includes(m.fact); });
+  const kept = memories.filter(function (m) { return !seen.includes(m.fact) && !mourned(m); });
   if (kept.length && turn > 2 && turn % 4 === 3) {
     const m = kept[Math.floor(random() * kept.length)];
     return say('recall', withFact(pick(still(m) ? SETTLED : voice.recall), m.fact) + (still(m) ? ' ' + asks() : ''));

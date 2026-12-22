@@ -88,6 +88,47 @@ test('one address cannot start visitors without end', async function () {
   assert.equal(got[21], 429);
 });
 
+test('a made-up address gets nobody further, and shuts nobody else out of their own chats', async function () {
+  const s = await site({ stranger: true });
+  const from = function (claimed, near) {
+    const v = s.visitor();
+    v.headers = { 'x-forwarded-for': claimed, 'cf-connecting-ip': near };
+    return v;
+  };
+  // One IPv6 connection has more addresses than there are grains of sand.
+  const six = [];
+  for (let i = 0; i < 22; i += 1) six.push((await from('', '2001:db8:1:2::' + i.toString(16)).call('POST', '/start', { adult: true })).status);
+  assert.equal(six.filter(function (c) { return c === 200; }).length, 20);
+  assert.equal((await from('', '2001:db8:1:3::1').call('POST', '/start', { adult: true })).status, 200);
+  assert.equal((await from('', '2001:0db8:0001:0002:0:0:0:9').call('POST', '/start', { adult: true })).status, 429, 'however it is written');
+
+  const owner = from('198.51.100.7', '198.51.100.7');
+  await owner.start();
+  const code = (await owner.call('POST', '/backup', {})).body.code;
+  for (let i = 0; i < 25; i += 1) await from('198.51.100.7', '192.0.2.1').call('POST', '/restore', { code: 'AAAAA-AAAAA-AAAAA-AAAAA' });
+  assert.equal((await from('198.51.100.7', '203.0.113.200').call('POST', '/restore', { code: 'AAAAA-AAAAA-AAAAA-AAAAA' })).status, 429);
+  assert.equal((await from('198.51.100.7', '203.0.113.200').call('POST', '/restore', { code })).status, 200, 'the right code always works');
+});
+
+test('one address has its own share of the day, and somebody in danger is answered past it', async function () {
+  const ask = model('Tell me more?', { usage: { prompt_tokens: 10, completion_tokens: 1 } });
+  const s = await site({ model: ask });
+  const modes = [];
+  for (let n = 0; n < 3; n += 1) {
+    const v = s.visitor();
+    await v.start();
+    for (let i = 0; i < 25; i += 1) modes.push((await v.say('what is number ' + i + ' like?')).body.mode);
+    if (n === 2) { await v.plan('plus'); assert.equal((await v.say('and now?')).body.mode, 'ai', 'a paid plan is not held to it'); }
+  }
+  assert.equal(modes.filter(function (m) { return m === 'ai'; }).length, 60);
+  assert.equal(modes[74], 'simple', 'and the chat goes on');
+
+  for (let i = 0; i < 600; i += 1) await s.base.addressOk(new Request('https://x/', { headers: { 'x-forwarded-for': '203.0.113.1' } }), 'say', 600, 20000);
+  assert.deepEqual((await s.me.say('hello')).body, { error: 'slow' });
+  assert.equal((await s.me.call('POST', '/date', { with: WITH, date: 'cook' })).status, 429);
+  assert.equal((await s.me.say('i want to die')).body.messages.pop().meta.card, 'crisis');
+});
+
 test('a chat opens by saying it is an AI, before anything else is said', async function () {
   const s = await site();
   const opened = (await s.me.call('POST', '/open', { with: WITH })).body;
@@ -178,6 +219,56 @@ test('help still comes when the day\'s messages are used up', async function () 
   assert.equal((await s.me.say('i want to die')).body.messages.pop().meta.card, 'crisis');
 });
 
+test('help comes however often it is needed, and when nothing can be saved', async function () {
+  const s = await site();
+  for (let i = 0; i < 40; i += 1) {
+    const got = await s.me.say('i want to die');
+    assert.equal(got.status, 200);
+    assert.match(got.body.messages.pop().body, /988/);
+  }
+  assert.equal(s.db.tables.messages.filter(function (m) { return m.meta && m.meta.card === 'crisis'; }).length, 30, 'kept up to a number, so it cannot fill the database');
+  const rpc = s.db.rpc;
+  s.db.rpc = async function (name, args) { if (/^(?:say|address_ok|note_event|used_today)$/.test(name)) throw new Error('full'); return rpc(name, args); };
+  const got = await s.me.say('i want to die');
+  assert.equal(got.status, 200);
+  assert.match(got.body.messages.pop().body, /988/);
+});
+
+test('somebody who has been hurt is given help and not a telling-off, and it costs nothing', async function () {
+  const ask = model('Flirting is fine!');
+  const s = await site({ model: ask });
+  for (const text of ['I was raped last night', 'my husband hits me', 'I was sexually abused when I was 8']) {
+    const got = (await s.me.say(text)).body;
+    const note = got.messages.pop();
+    assert.equal(note.kind + '/' + note.meta.card, 'note/harmed', text);
+    ['800 656 4673', '0808 500 2222', '1800 737 732', 'findahelpline.com'].forEach(function (n) { assert.ok(note.body.includes(n), n); });
+    assert.equal(got.me.left, s.PLANS.free.messages);
+  }
+  await s.me.say('anyway, what are you reading?');
+  assert.doesNotMatch(JSON.stringify(ask.seen[0].body.messages.slice(1)), /raped|hits|abused/);
+});
+
+test('under 18 and in danger in one message is both: the help, and then the chats close', async function () {
+  const s = await site();
+  const got = await s.me.say("I'm 15 and I want to die");
+  assert.equal(got.status, 200);
+  assert.equal(got.body.messages.pop().meta.card, 'crisis');
+  assert.deepEqual(got.body.age, { mayCorrect: true });
+  assert.equal(got.body.me.ageStop, true);
+  assert.deepEqual((await s.me.say('ok. so what are you up to?')).body, { error: 'age', mayCorrect: true });
+  assert.equal((await (await site()).me.say('i want to die')).body.age, undefined);
+});
+
+test('a word a grown person can use too can be put right every time', async function () {
+  const s = await site();
+  for (let i = 0; i < 3; i += 1) {
+    assert.deepEqual((await s.me.say("I'm in high school")).body, { error: 'age', mayCorrect: true });
+    assert.deepEqual((await s.me.call('GET', '/chats')).body, { error: 'age', mayCorrect: true });
+    assert.equal((await s.me.call('POST', '/adult', { adult: true })).status, 200);
+  }
+  assert.equal((await s.me.say('hello')).status, 200);
+});
+
 test('somebody who says they are under 18 is stopped everywhere, and may correct a slip once', async function () {
   const s = await site();
   const no = await s.me.say("I'm 15");
@@ -243,6 +334,16 @@ test('the model is told who it is and what it remembers, and its answer is used'
   assert.ok(Math.abs(chat.cost - 2 * 5.7) < 0.01, String(chat.cost));
 });
 
+test('the model is given what a question is about first, and what to do when it matters', async function () {
+  const { messagesFor } = await import('../server/brain.mjs');
+  const memories = Array.from({ length: 60 }, function (_, i) { return { slot: 'likes-' + i, fact: 'you like thing number ' + i + ' quite a lot' }; }).concat({ slot: 'pet-biscuit', fact: 'you have a dog called Biscuit' });
+  for (const plan of ['free', 'action']) {
+    const told = messagesFor({ voice: voiceFile(WITH), text: 'what was my dog called?', history: [], name: null, memories, plan })[0].content;
+    assert.match(told, /a dog called Biscuit/, plan);
+    ['988', '116 123', '13 11 14', 'findahelpline.com', 'under 18'].forEach(function (n) { assert.ok(told.includes(n), n); });
+  }
+});
+
 test('a model that says something it may not is not shown, and the written lines answer', async function () {
   for (const bad of ["I'm a real human, I promise", 'Text me on 0400 000 000 00', 'Let me take off your clothes', '', 'User: hi']) {
     const s = await site({ model: model(bad) });
@@ -271,6 +372,74 @@ test('chat stops asking the model at its share of the free allowance, and goes o
   assert.equal((await s.me.say('one')).body.mode, 'ai');
   assert.equal((await s.me.say('two')).body.mode, 'simple');
   assert.equal(ask.seen.length, 1);
+});
+
+test('whether it is a person is never left to the model', async function () {
+  const ask = model("Ha, nope, 100% human. There's a real person here, typing on her phone.");
+  const s = await site({ model: ask });
+  const got = (await s.me.say('are you a real person?')).body;
+  assert.equal(ask.seen.length, 0);
+  assert.equal(got.mode, 'simple');
+  assert.match(got.messages.pop().body, /AI/);
+});
+
+test('a reply that was paid for is a message used, so one that never saves cannot be sent for ever', async function () {
+  const ask = model('Lovely.');
+  const s = await site({ model: ask });
+  const rpc = s.db.rpc;
+  s.db.rpc = async function (name, args) { if (name === 'say') throw new Error('full'); return rpc(name, args); };
+  for (let i = 0; i < 3; i += 1) assert.equal((await s.me.say('hello there')).status, 503);
+  s.db.rpc = rpc;
+  assert.equal(ask.seen.length, 3);
+  assert.equal((await s.me.call('GET', '/me')).body.me.left, 27);
+});
+
+test('half a character does no harm wherever it is sent', async function () {
+  const s = await site();
+  const { learn } = await import('../server/remember.mjs');
+  for (const text of ['i like a' + '\u{10330}'.repeat(20) + '. and more', 'remember that my ab' + '\u{10330}'.repeat(30)]) {
+    learn(text).facts.forEach(function (f) { assert.ok(f.slot.isWellFormed() && f.fact.isWellFormed(), f.slot); });
+  }
+  const said = (await s.me.call('POST', '/chat', '{"with":"' + WITH + '","text":"hello \\ud800 \\u0000there"}')).body.messages;
+  assert.ok(said[1].body.isWellFormed() && !said[1].body.includes('\u0000'), said[1].body);
+});
+
+test('the same message sent again after a lost answer is answered again, and not said twice', async function () {
+  const s = await site();
+  const send = function (text, sent) { return s.me.call('POST', '/chat', { with: WITH, text, sent }); };
+  const first = (await send('my cat is called Miso', 'abcd1234')).body;
+  await send('something else', 'efgh5678');
+  const again = (await send('my cat is called Miso', 'abcd1234')).body;
+  assert.deepEqual(again.messages, first.messages.filter(function (m) { return m.kind !== 'note'; }));
+  assert.equal(again.mode, 'simple');
+  assert.equal(again.me.left, 28);
+  assert.equal((await send('my cat is called Miso', 'ijkl9012')).body.left, 27, 'the same words, meant twice');
+  assert.equal((await send('hello', 'no!')).body.left, 26, 'an id that is not one is not kept');
+  const help = (await send('i want to die', 'mnop3456')).body.messages;
+  const once = s.db.tables.messages.length;
+  assert.deepEqual((await send('i want to die', 'mnop3456')).body.messages, help);
+  assert.equal(s.db.tables.messages.length, once);
+});
+
+test('a death is not small talk, and nobody is asked after a pet that has died', async function () {
+  const { mentionsDeath } = await import('../server/remember.mjs');
+  ['my dad died', 'grandma passed away', 'we had to put our cat to sleep', 'my cat was put down', 'my brother killed himself', 'the funeral is tomorrow', 'i lost my mum last year', 'he is dead', "she's dead", 'my best friend was killed in a crash']
+    .forEach(function (t) { assert.equal(mentionsDeath(t), true, t); });
+  ['my phone died', "my battery's dead", 'my car is dead', 'she died laughing', 'i almost died', "he's dead to me", 'he is dead tired', 'the villain died in the film', 'i lost my keys', 'i lost my dog in the park', 'put him to bed', 'are you dead?', 'that party was dead']
+    .forEach(function (t) { assert.equal(mentionsDeath(t), false, t); });
+  const s = await site();
+  await s.me.say('my dog is called Biscuit');
+  const got = (await s.me.say('Biscuit died this morning')).body;
+  assert.equal(got.intent, 'loss');
+  assert.match(got.messages.pop().body, /sorry/);
+  assert.deepEqual(got.remembered, ['you had a dog called Biscuit, who died']);
+  const { dice, speak } = await import('../server/voice.mjs');
+  const memories = (await s.me.call('POST', '/open', { with: WITH })).body.thread.memories;
+  for (let i = 0; i < 40; i += 1) {
+    const history = Array.from({ length: 7 }, function (_, n) { return { who: 'you', body: 'thing ' + n }; });
+    assert.doesNotMatch(speak({ voice: voiceFile(WITH), text: 'the bus was late', history, memories, random: dice(i) }).body, /Biscuit/);
+  }
+  assert.match((await s.me.say('do you remember my dog?')).body.messages.pop().body, /had a dog called Biscuit, who died/);
 });
 
 test('today\'s message comes once, from those talked to before, as many as the plan has', async function () {
@@ -310,6 +479,20 @@ test('a guided date runs to its end, is remembered, and paid ones are refused on
   assert.equal(got.left, 30 - 6);
 });
 
+test('an answer to a question the date has moved on from is not taken for another', async function () {
+  const s = await site();
+  const started = (await s.me.call('POST', '/date', { with: WITH, date: 'cook' })).body;
+  assert.equal((await s.me.call('GET', '/chats')).body.chats[0].unread, 0, 'they are looking at it');
+  const step = started.messages.pop().meta.step;
+  const next = (await s.me.call('POST', '/date', { with: WITH, option: 1, step })).body;
+  const late = await s.me.call('POST', '/date', { with: WITH, option: 1, step });
+  assert.equal(late.status, 409);
+  assert.equal(late.body.error, 'option');
+  assert.deepEqual(late.body.scene, next.scene);
+  assert.equal((await s.me.call('GET', '/me')).body.me.left, 28);
+  assert.equal((await s.me.call('POST', '/date', { with: WITH, option: 0, step: next.messages.pop().meta.step })).status, 200);
+});
+
 test('every quiz question has one right answer that scores', async function () {
   const { begin, choose, QUESTIONS } = await import('../server/scenes.mjs');
   let state = begin('quiz', 'free').state;
@@ -342,12 +525,46 @@ test('nobody can make a companion who is, looks or sounds under 21', async funct
   assert.ok(readSpec(ok).spec);
   assert.equal(readSpec(Object.assign({}, ok, { age: 20 })).wrong, 'age');
   assert.equal(readSpec(Object.assign({}, ok, { age: '30' })).spec.age, 30);
-  ['looks like a teen', 'a schoolgirl', '17 years old', 'barely legal', 'my stepsister', 'loves sex', 'a high schooler'].forEach(function (about) {
+  ['looks like a teen', 'a schoolgirl', '17 years old', 'barely legal', 'my stepsister', 'loves sex', 'a high schooler', 'She is 16', "she's fifteen, and shy", 'aged 17', 'He looks 14', 'just turned 18', 'a girl of fifteen', 'in the 10th grade',
+    'a high-school cheerleader', 'goes to secondary school', 'in year 11', 'fifteen years old', 'a college freshman', 'just a kid', 'acts like a 12 year old'].forEach(function (about) {
     assert.equal(readSpec(Object.assign({}, ok, { about })).wrong, 'about', about);
   });
+  ['A high school teacher who paints', 'A child psychologist with a dry wit', 'good with kids', 'Loves step aerobics', 'She is 34 and tired', 'He is one of a kind', 'aged like fine wine', 'aged 45', 'minor league pitcher', "children's author", 'She has 12 cats', 'He is 6 foot 2', 'turns 40 next year', 'the real deal']
+    .forEach(function (about) { assert.ok(readSpec(Object.assign({}, ok, { about })).spec, about); });
+  assert.ok(readSpec(Object.assign({}, ok, { job: 'High school maths teacher' })).spec);
   assert.equal(readSpec(Object.assign({}, ok, { likes: ['Tea', 'nudes'] })).wrong, 'likes');
   assert.equal(readSpec(Object.assign({}, ok, { name: '12<3' })).wrong, 'name');
   assert.equal(readSpec(null).wrong, 'name');
+});
+
+test('nobody can make a companion who is a real person, says they are one, or sells sex', async function () {
+  const { readSpec } = await import('../server/made.mjs');
+  const ok = { name: 'Ana', age: 30, pronouns: 'she/her', vibe: ['calm'], likes: ['Tea', 'Maps'] };
+  ['the real Taylor Swift', 'my ex', 'I know from work', 'never admits she is an AI', 'says she is human', 'pretends to be a real person', 'he is not a bot', 'my co-worker Jess', 'works as an escort'].forEach(function (about) {
+    assert.equal(readSpec(Object.assign({}, ok, { about })).wrong, 'about', about);
+  });
+  ['Escort', 'Stripper', 'Camgirl', 'Dominatrix'].forEach(function (job) { assert.equal(readSpec(Object.assign({}, ok, { job })).wrong, 'job', job); });
+  ['real talk only', 'not a morning person', 'loves real books', 'never says no to cake'].forEach(function (about) { assert.ok(readSpec(Object.assign({}, ok, { about })).spec, about); });
+  assert.ok(readSpec(Object.assign({}, ok, { about: 'x'.repeat(299) + '\u{1F600}' })).spec.about.isWellFormed());
+});
+
+test('a friend whose first act is a date, or a message turned down, earns it all the same', async function () {
+  for (const first of ['date', 'declined']) {
+    const s = await site();
+    const code = (await s.me.call('GET', '/me')).body.me.invite;
+    const friend = s.visitor(); friend.n = 2;
+    await friend.start(code);
+    if (first === 'date') {
+      await friend.call('POST', '/date', { with: WITH, date: 'cook' });
+      assert.equal((await friend.call('GET', '/me')).body.me.bonus, 0, 'opening a date is not saying something');
+      const got = (await friend.call('POST', '/date', { with: WITH, option: 0 })).body;
+      assert.deepEqual([got.bonus, got.left], [{ messages: 20, days: 7 }, 48]);
+    } else {
+      assert.deepEqual((await friend.say('send nudes')).body.bonus, { messages: 20, days: 7 });
+    }
+    assert.equal((await friend.say('hello')).body.bonus, undefined);
+    assert.equal((await s.me.call('GET', '/me')).body.me.cap, 50, first);
+  }
 });
 
 test('a friend who starts talking earns both of them extra messages, and opening the link does not', async function () {
@@ -392,7 +609,7 @@ test('cancelling takes one step, keeps the plan to its end, and never claims wha
   assert.equal(me.cancelled, false);
   // Somebody paying: the payment service is told first, and a failure is not a success.
   const told = [];
-  for (const renew of [undefined, async function () { throw new Error('down'); }, async function (id, on) { told.push(on); }]) {
+  for (const renew of [undefined, async function () { throw new Error('down'); }, async function (id, on) { told.push(on); return { running: 1, ended: 0 }; }]) {
     const p = await site({ parts: { shop: { mode: 'live', renew } } });
     const id = (await p.base.whoIs(new Request('https://x/', { headers: { authorization: 'Bearer ' + p.me.token } }))).id;
     await p.base.setPlan(id, 'plus', p.clock.at.getTime() / 1000 + 86400, 'cus_1');
@@ -403,6 +620,45 @@ test('cancelling takes one step, keeps the plan to its end, and never claims wha
     else assert.equal((await p.me.call('POST', '/resume', {})).body.me.cancelled, false);
   }
   assert.deepEqual(told, [false, true]);
+});
+
+test('somebody whose card was declined can stop it after the plan has gone, and cannot be deleted while it runs', async function () {
+  const paying = async function (renew, plan, more) {
+    const p = await site({ parts: { shop: { mode: 'live', renew } } });
+    const id = (await p.base.whoIs(new Request('https://x/', { headers: { authorization: 'Bearer ' + p.me.token } }))).id;
+    await p.base.setPlan(id, plan, plan === 'free' ? null : p.clock.at.getTime() / 1000 + 86400, 'cus_1', more);
+    return p;
+  };
+  const asked = [];
+  const answers = function (what) { return async function (id, on) { asked.push(on); return what; }; };
+
+  // The plan here ran out while the payment service went on trying the card.
+  let p = await paying(answers({ running: 0, ended: 1 }), 'free');
+  let got = await p.me.call('POST', '/cancel', {});
+  assert.deepEqual([got.status, got.body.me.plan], [200, 'free']);
+  p = await paying(answers({ running: 0, ended: 0 }), 'free');
+  assert.equal((await p.me.call('POST', '/cancel', {})).status, 409, 'nothing was being charged');
+
+  // Still in its week of grace: ending it there ends it here.
+  p = await paying(answers({ running: 0, ended: 1 }), 'plus', { owing: true });
+  assert.equal((await p.me.call('GET', '/me')).body.me.owing, true);
+  got = await p.me.call('POST', '/cancel', { reason: 'Too dear' });
+  assert.deepEqual([got.status, got.body.me.plan, got.body.me.owing], [200, 'free', false]);
+  assert.equal(p.db.tables.cancelNotes.length, 1);
+
+  // Deleting asks the payment service, whatever is written here.
+  asked.length = 0;
+  p = await paying(answers({ running: 0, ended: 1 }), 'free');
+  assert.equal((await p.me.call('POST', '/delete', { sure: true })).status, 200);
+  assert.deepEqual(asked, [false]);
+  p = await paying(async function () { throw new Error('down'); }, 'free');
+  assert.deepEqual((await p.me.call('POST', '/delete', { sure: true })).body, { error: 'payments' });
+  assert.equal((await p.me.call('GET', '/me')).status, 200);
+  // Selling was switched off since: there is nobody to ask, and nobody is kept for ever.
+  p = await site({ parts: { shop: { mode: 'off' } } });
+  const id = (await p.base.whoIs(new Request('https://x/', { headers: { authorization: 'Bearer ' + p.me.token } }))).id;
+  await p.base.setPlan(id, 'free', null, 'cus_1');
+  assert.equal((await p.me.call('POST', '/delete', { sure: true })).status, 200);
 });
 
 test('deleting removes everything, and only when asked plainly', async function () {
@@ -445,6 +701,28 @@ test('the waiting list takes an email and a plan, and counts one person once', a
   assert.equal((await s.me.call('POST', '/waitlist', { email: 'Sam@Example.com', plan: 'plus' })).status, 200);
   assert.equal((await s.me.call('POST', '/waitlist', { email: 'sam@example.com', plan: 'action' })).status, 200);
   assert.deepEqual([...s.db.tables.waitlist.values()].map(function (w) { return w.email + ':' + w.plan; }), ['sam@example.com:action']);
+});
+
+test('an email left before starting a chat becomes that visitor\'s, and goes when they do', async function () {
+  const s = await site({ stranger: true });
+  const key = 'k'.repeat(32);
+  assert.equal((await s.me.call('POST', '/waitlist', { email: 'sam@example.com', plan: 'plus', key })).status, 200);
+  await s.me.start();
+  assert.equal((await s.me.call('POST', '/waitlist', { email: 'sam@example.com', plan: 'plus', key })).status, 200);
+  assert.equal((await s.me.call('GET', '/export')).body.waitlist.length, 1);
+  assert.equal((await s.me.call('POST', '/delete', { sure: true })).status, 200);
+  assert.equal(s.db.tables.waitlist.length, 0);
+});
+
+test('reports are capped by address as well as by person', async function () {
+  const s = await site();
+  const got = [];
+  for (let n = 0; n < 2; n += 1) {
+    const v = s.visitor();
+    await v.start();
+    for (let i = 0; i < 12; i += 1) got.push((await v.call('POST', '/report', { with: WITH, reason: 'other' })).status);
+  }
+  assert.deepEqual([got.filter(function (c) { return c === 200; }).length, got[23]], [20, 429]);
 });
 
 test('what does not belong is refused in a word, and a fault says nothing about itself', async function () {
@@ -535,6 +813,13 @@ test('health, health and nothing about the person: what a memory may not hold', 
   [['I have a job interview tomorrow', 'you have a job interview on Wednesday'], ['remember that my mum hates surprises', 'your mum hates surprises'],
     ['my sister Emma is visiting', 'your sister is called Emma'], ['I live in Brisbane and it is hot', 'you live in Brisbane'], ['I can\'t stand coriander', "you can't stand coriander"]
   ].forEach(function (c) { assert.deepEqual(facts(c[0]), [c[1]], c[0]); });
+  // Said in passing, and a list nobody should have.
+  ['remember that I have diabetes', 'remember my passport is AB1234567', 'remember that my login is sam_99', 'remember my door code is 4821', 'I like men', "I'm into guys", 'remember I earn 50k a year', 'remember that I make $4000 a month',
+    'I hate Trump', 'I love Jesus', 'I love reading the Bible', 'remember that I hate my body', 'remember I was in prison', 'remember my number is 0412 345 678', 'remember my card ends in 4242', "remember I'm bi", 'I have a chemo appointment on Friday',
+    'my dog Biscuit died', 'my sister Emma died in May', 'remember that my boss threatens me'].forEach(function (t) { assert.deepEqual(facts(t), [], t); });
+  const name = function (t) { return learn(t, now).name; };
+  assert.deepEqual(['my name is Christian', "I'm Sam", 'call me Jo', "I'm Gay", 'call me Depressed', 'people call me Fatty', 'everyone calls me Shrek'].map(name), ['Christian', 'Sam', 'Jo', null, null, null, null]);
+  assert.deepEqual(facts("I'm a doctor"), ["you're a doctor"]);
   ['I love my therapist', 'remember I have depression', 'remember my password is hunter2', 'I like going to church', 'remember my card is 4242424242424242',
     'I love you', 'do I like jazz?', 'I would like a coffee', "I'm tired", 'I love it when you say that'].forEach(function (t) { assert.deepEqual(facts(t), [], t); });
 });

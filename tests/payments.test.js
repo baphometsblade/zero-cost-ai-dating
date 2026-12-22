@@ -38,12 +38,18 @@ function service(settings, changes) {
   const who = { id: 'person-1', plan: 'free', account: true };
   const app = createPayments(Object.assign({
     whoIs: async function () { return who; },
-    setPlan: async function (id, plan, until, source) { plansSet.push([id, plan, until, source]); },
+    setPlan: async function (id, plan, until, source, more) { plansSet.push([id, plan, until, source, more]); },
     customer: async function () { return null; },
     settings, site: 'https://app.example',
     now: function () { return NOW; },
     fetch: async function (url, init) {
       seen.push({ url, method: init.method, headers: init.headers, fields: new URLSearchParams(init.body || '') });
+      const one = /\/v1\/subscriptions\/(\w+)$/.exec(url);
+      if (one) {
+        if (init.method === 'DELETE') subs[one[1]].status = 'canceled';
+        else subs[one[1]].cancel_at_period_end = new URLSearchParams(init.body).get('cancel_at_period_end') === 'true';
+        return new Response(JSON.stringify(subs[one[1]]));
+      }
       if (!/\/v1\/subscriptions\?/.test(url)) return new Response(JSON.stringify({ url: 'https://stripe.example/page' }));
       const q = new URL(url).searchParams;
       if (q.get('customer') === 'cus_gone') return new Response(JSON.stringify({ error: { code: 'resource_missing' } }), { status: 404 });
@@ -127,6 +133,15 @@ test('nobody is sent to pay for a plan they would lose or already have', async f
   assert.equal((await s.app.checkout(post({ plan: 'action' }))).status, 409);
   assert.equal((await service(LIVE_KEYS, { whoIs: async function () { return null; } }).app.checkout(post({ plan: 'plus' }))).status, 401);
   assert.equal(s.seen.length, 0);
+
+  // Free here, and still being tried there: a second one would be paid for twice.
+  for (const status of ['active', 'trialing', 'past_due', 'unpaid', 'paused']) {
+    const t = service(LIVE_KEYS, { customer: async function () { return 'cus_1'; } });
+    t.subs.sub_1.status = status;
+    assert.equal((await t.app.checkout(post({ plan: 'plus' }))).status, 409, status);
+    t.subs.sub_1.status = 'canceled';
+    assert.equal((await t.app.checkout(post({ plan: 'plus' }))).status, 200);
+  }
 });
 
 test('Stripe\'s own page is where a card is changed or a plan cancelled', async function () {
@@ -140,7 +155,7 @@ test('Stripe\'s own page is where a card is changed or a plan cancelled', async 
 
 test('a signed message sets the plan to what the subscription is now, however often it comes', async function () {
   const s = service(LIVE_KEYS);
-  const paid = ['person-1', 'plus', NOW + 30 * DAY, 'cus_1'];
+  const paid = ['person-1', 'plus', NOW + 29 * DAY, 'cus_1', { cancelled: false, owing: false }];
   assert.equal((await s.app.webhook(event({ type: 'customer.subscription.created' }))).status, 200);
   assert.equal((await s.app.webhook(event())).status, 200);
   assert.deepEqual(s.plansSet, [paid, paid]);
@@ -160,10 +175,40 @@ test('of several subscriptions the best counts, and somebody else\'s never does'
   });
   s.subs.sub_3 = subscription({ id: 'sub_3' });
   await s.app.webhook(event({ type: 'customer.subscription.deleted' }));
-  assert.deepEqual(s.plansSet, [['person-1', 'action', NOW + 31 * DAY, 'cus_1']]);
+  assert.deepEqual(s.plansSet, [['person-1', 'action', NOW + 30 * DAY, 'cus_1', { cancelled: false, owing: false }]]);
   s.subs.sub_2.metadata = { person: 'person-2' };
   await s.app.webhook(event());
   assert.equal(s.plansSet[1][1], 'plus');
+});
+
+test('whether it will renew is what Stripe says, and only when every one of them is ending', async function () {
+  const s = service(LIVE_KEYS);
+  const said = async function () { await s.app.webhook(event()); return s.plansSet[s.plansSet.length - 1][4]; };
+  s.subs.sub_1.cancel_at_period_end = true;
+  assert.deepEqual(await said(), { cancelled: true, owing: false });
+  s.subs.sub_2 = subscription({ id: 'sub_2' });
+  assert.deepEqual(await said(), { cancelled: false, owing: false }, 'the other one goes on being charged');
+  s.subs.sub_2.status = 'canceled';
+  s.subs.sub_1.status = 'past_due';
+  assert.deepEqual(await said(), { cancelled: true, owing: true });
+});
+
+test('two messages at once end with what Stripe holds, whichever writes last', async function () {
+  let slow = true;
+  const written = [];
+  const s = service(LIVE_KEYS, {
+    setPlan: async function (id, plan) {
+      if (slow) { slow = false; await new Promise(function (go) { setTimeout(go, 40); }); }
+      written.push(plan);
+    }
+  });
+  s.subs.sub_1.status = 'incomplete';
+  const first = s.app.webhook(event({ type: 'customer.subscription.created' }));
+  await new Promise(function (go) { setTimeout(go, 10); });
+  s.subs.sub_1.status = 'active';
+  const second = s.app.webhook(event());
+  assert.deepEqual([(await first).status, (await second).status], [200, 200]);
+  assert.equal(written[written.length - 1], 'plus');
 });
 
 test('a message Stripe did not sign, or signed long ago, changes nothing', async function () {
@@ -205,11 +250,14 @@ test('a message that could not be acted on is refused, so Stripe sends it again'
 test('only a subscription in good standing is worth a plan, and a declined card has a week', function () {
   const plans = { price_plus: 'plus', price_action: 'action' };
   const worth = function (changes) { return planFor(subscription(changes), plans); };
-  assert.deepEqual(worth(), { plan: 'plus', until: NOW + 30 * DAY });
+  assert.deepEqual(worth(), { plan: 'plus', until: NOW + 29 * DAY, ending: false, owing: false }, 'the day it is charged, not the day after');
   assert.equal(worth({ status: 'trialing' }).plan, 'plus');
-  assert.deepEqual(worth({ status: 'past_due' }), { plan: 'plus', until: NOW + 6 * DAY });
+  assert.deepEqual(worth({ status: 'past_due' }), { plan: 'plus', until: NOW + 6 * DAY, ending: false, owing: true });
+  assert.equal(worth({ cancel_at_period_end: true, cancel_at: NOW + 29 * DAY }).ending, true);
+  assert.deepEqual(worth({ cancel_at: NOW + 3 * DAY }), { plan: 'plus', until: NOW + 3 * DAY, ending: true, owing: false });
+  assert.deepEqual(worth({ cancel_at: NOW + 90 * DAY }), worth(), 'it will be charged again before then');
   ['canceled', 'unpaid', 'incomplete', 'incomplete_expired', 'paused', 'something new'].forEach(function (status) {
-    assert.deepEqual(worth({ status }), { plan: 'free', until: null }, status);
+    assert.deepEqual(worth({ status }), { plan: 'free', until: null, ending: false, owing: false }, status);
   });
   const priced = function (id) { return { items: { data: [{ price: { id }, current_period_start: 1, current_period_end: 2 }] } }; };
   assert.equal(worth(priced('price_action')).plan, 'action');
@@ -264,13 +312,30 @@ test('the app\'s cancel button stops that person\'s live subscriptions renewing,
   const s = service(LIVE_KEYS, { customer: async function (id) { return id === 'person-1' ? 'cus_1' : null; } });
   s.subs.sub_old = subscription({ id: 'sub_old', status: 'canceled' });
   s.subs.sub_other = subscription({ id: 'sub_other', metadata: { person: 'person-2' } });
-  await s.app.renew('person-1', false);
-  await s.app.renew('person-1', true);
+  assert.deepEqual(await s.app.renew('person-1', false), { running: 1, ended: 0 });
+  assert.deepEqual(await s.app.renew('person-1', true), { running: 1, ended: 0 });
   const changes = s.seen.filter(function (r) { return r.method === 'POST'; });
   assert.deepEqual(changes.map(function (r) { return r.url.split('/v1/')[1] + ' ' + r.fields; }),
     ['subscriptions/sub_1 cancel_at_period_end=true', 'subscriptions/sub_1 cancel_at_period_end=false']);
-  await s.app.renew('somebody who never paid', false);
+  assert.deepEqual(await s.app.renew('somebody who never paid', false), { running: 0, ended: 0 });
   assert.equal(s.seen.length, 4);
+
+  // Bought at a price since taken off sale: it is still theirs to stop.
+  s.subs.sub_1.items.data[0].price.id = 'price_from_last_year';
+  assert.deepEqual(await s.app.renew('person-1', false), { running: 1, ended: 0 });
+  // A declined card would go on being tried to the end of the period, so that one ends now.
+  for (const status of ['past_due', 'unpaid', 'incomplete', 'paused']) {
+    s.subs.sub_1.status = status;
+    assert.deepEqual(await s.app.renew('person-1', true), { running: 0, ended: 0 }, status);
+    assert.deepEqual(await s.app.renew('person-1', false), { running: 0, ended: 1 }, status);
+    assert.equal(s.seen[s.seen.length - 1].method + ' ' + s.subs.sub_1.status, 'DELETE canceled');
+  }
+  // Stripe answering without having done it is a failure, not a success.
+  const deaf = service(LIVE_KEYS, {
+    customer: async function () { return 'cus_1'; },
+    fetch: async function (url) { return new Response(JSON.stringify(/\?/.test(url) ? { data: [subscription()] } : subscription({ cancel_at_period_end: false }))); }
+  });
+  await assert.rejects(deaf.app.renew('person-1', false));
   await assert.rejects(service(undefined).app.renew('person-1', false));
   await assert.rejects(service(LIVE_KEYS, { customer: async function () { return 'cus_gone'; } }).app.renew('person-1', false));
 });

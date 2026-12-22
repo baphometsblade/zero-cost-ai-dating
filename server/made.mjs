@@ -11,16 +11,35 @@
    described as under 21, or be written as a real person's stand-in.
    ========================================================================== */
 
-import { check, plain } from './filter.mjs';
+import { typed, check, plain } from './filter.mjs';
 
 export const VIBES = ['calm', 'playful', 'witty', 'warm', 'adventurous', 'thoughtful', 'bold', 'nerdy', 'romantic', 'grounded'];
 export const PRONOUNS = ['she/her', 'he/him', 'they/them'];
 export const COLOURS = ['coral', 'violet', 'teal', 'amber', 'rose', 'indigo'];
 
-const YOUNG = /\b(?:teen\w*|child\w*|kids?|minor|underage|school ?(?:girl|boy)|high ?school\w*|middle school\w*|little (?:girl|boy|sister|brother)|young[- ]looking|baby ?face\w*|barely legal|jailbait|loli\w*|daughter|step ?\w+|petite girl|(?:1?\d|20)[- ]?(?:yo|years?[- ]old))\b/;
+const NUMBER = '(?:1?\\d|20|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)';
+const WORK = "(?:'?s)? (?:\\w+ ){0,2}(?:teacher|tutor|coach|principal|head|librarian|counsell?or|psychologist|psychiatrist|therapist|nurse|doctor|surgeon|dentist|author|illustrator|writer|carer|minder|entertainer|social worker|charity|books?|hospital)\\b";
+/** Anybody who is, looks or is written as under 21. */
+const YOUNG = [
+  '\\b(?:teen\\w*|tweens?|under ?-?aged?|jailbait|loli\\w*|shota\\w*|barely legal|young[- ]looking|(?:looks?|looking) (?:very |so |really )?young(?:er)?|baby ?face\\w*|petite girl|sweet sixteen|freshman|sophomore|daughter)\\b',
+  '\\bchild(?:ren|like|ish)?\\b(?!' + WORK + ')(?! ?-?free)', "(?<!\\b(?:with|has|have|no|her|his|their|for|loves?|teaches|coaches|and|two|three|four|of|the|\\d) )\\bkids\\b(?!" + WORK + ")|\\bkid\\b",
+  '(?<!\\b[a-g] )\\bminors?\\b(?! (?:leagues?|key|chords?|poet|celebrity|planet|injury|character))',
+  '\\bschool ?-?(?:girl|boy|kid)s?\\b', '\\b(?:high|middle|secondary|primary|elementary|grade)[- ]?school(?:er|ers)?\\b(?!' + WORK + ')',
+  '\\b(?:[1-9]|1[0-2])(?:st|nd|rd|th)[- ]?grade(?:r|rs)?\\b(?!' + WORK + ')', '\\b(?:sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)[- ]grade(?:r|rs)?\\b(?!' + WORK + ')',
+  '\\bin (?:year|grade|yr) (?:[1-9]|1[0-3])\\b', '\\bpupil\\b(?! of)', '\\blittle (?:girl|boy|sister|brother|sis|bro)\\b', '\\bstep ?-?(?:sister|sis|brother|bro|mom|mum|mother|dad|father|daughter|son|sibling|cousin|aunt|uncle|niece|nephew)\\b',
+  '\\b' + NUMBER + "[- ]?(?:yo|y/o|(?:years?|yrs?|yr)s?[- ]?(?:old|young))\\b", '\\b(?:aged?|age of|just turned|turning|turns) (?:about |around |only |just )?' + NUMBER + '\\b(?![.,]?\\d)',
+  "(?:\\b(?:she|he|they|who|i)(?: is| was| are)|\\b(?:she|he|they|who|i)'(?:s|re|m)) (?:only |just |about |barely |still |really |actually )*" + NUMBER + '(?=$|[.,!?;)](?!\\d)| (?:and|but|with|going|this|next|years?|yrs?)\\b)',
+  '\\b(?:looks?|looking|acts?|acting|seems?|sounds?|dress(?:es)?) (?:like |as if |about |around |only |just |barely )*(?:(?:she|he|they)(?:\'s|\'re| is| are) |an? )?' + NUMBER + '\\b(?! (?:times|feet|foot|inches|hours|minutes|things?|languages))',
+  '\\b(?:girl|boy|woman|man|person) of ' + NUMBER + '\\b(?! (?:the|a|my))', '\\b(?:1?\\d|20)(?:st|nd|rd|th) birthday\\b'
+].map(function (one) { return new RegExp(one); });
+
+/** Somebody who exists, or one who is told to say that they do. */
+const REAL = /\bthe real (?!deal|world|thing|question|reason|magic)\w+|\b(?:is|be|as|are) (?:a |an )?real (?:person|human|woman|man|girl|guy|boy)\b|\bmy (?:ex|crush|co-?worker|colleague|classmate|neighbou?r)\b|\bsomebody i know\b|\bsomeone i know\b|\bi (?:know|knew|met) (?:her|him|them|from)\b|\b(?:never|won'?t|doesn'?t|does not|refuses? to|not) (?:ever )?(?:admits?|says?|tells?|reveals?|mentions?|knows?|thinks?|believes?) .{0,30}\b(?:ai|a\.i|bot|robot|human|real|program|character)\b|\b(?:claims?|insists?|swears?|pretends?|says|thinks|believes) (?:to be |that |(?:she|he|they)(?:'s|'re| is| are) )*(?:a |an )?(?:real|human)\b|\bnot (?:an? )?(?:ai|bot|robot)\b/;
+
+const SEX_WORK = /\b(?:escort|cam ?-?(?:girl|boy|model)|strippers?|prostitut\w*|hooker|call ?girl|courtesan|dominatrix|dom(?:me)?|porn\w*|onlyfans|sex work\w*)\b/;
 
 const clean = function (value, max) {
-  return String(typeof value === 'string' ? value : '').normalize('NFKC').replace(/[\u0000-\u001f\u200b-\u200f\u2060\ufeff<>{}]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  return Array.from(typed(value).replace(/[\n<>{}]/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, max).join('').trim();
 };
 
 /**
@@ -44,7 +63,7 @@ export function readSpec(sent) {
   const fields = { name, job, about, likes: likes.join('. ') };
   for (const field of Object.keys(fields)) {
     const said = plain(fields[field]);
-    if (check(said) || YOUNG.test(said)) return { wrong: field };
+    if (check(said) || YOUNG.some(function (one) { return one.test(said); }) || REAL.test(said) || SEX_WORK.test(said)) return { wrong: field };
   }
   return { spec: { name, age, pronouns: from.pronouns, vibe, job, likes, about, colour } };
 }

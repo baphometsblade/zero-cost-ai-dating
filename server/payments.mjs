@@ -25,6 +25,12 @@
    subscriptions to look at: they are then read from Stripe as they are now,
    and the best of them sets the plan. Doing it twice sets the same plan twice,
    and an old subscription ending does not take away a newer one.
+
+   What Stripe does with a subscription that is stopped was read in its docs on
+   22 December 2026: ended at once, nothing more is charged and Stripe stops
+   collecting the open invoices; ended at the period's end, an invoice already
+   being retried goes on being retried. So one whose card was declined is ended
+   at once, and one that is paid up runs to the end of what was paid for.
    ========================================================================== */
 
 const API = 'https://api.stripe.com/v1/';
@@ -42,10 +48,12 @@ const PRICE_RETRY_SECONDS = 60;
 const WORTH = ['free', 'plus', 'action'];
 
 const DAY = 86400;
-/** Kept past the paid period, so a late renewal message does not lock anyone out. */
-const SLACK = DAY;
 /** How long a plan lasts while Stripe retries a card that was declined. */
 const RETRY_DAYS = 7;
+/** Paid up, and will renew unless told not to. */
+const RUNNING = ['active', 'trialing'];
+/** Not paid up, and could still be charged for. */
+const STUCK = ['past_due', 'unpaid', 'incomplete', 'paused'];
 
 const text = new TextEncoder();
 
@@ -95,22 +103,25 @@ export async function signedByStripe(raw, header, secret, now) {
  * What a subscription is worth right now.
  * @param {Object} sub a Stripe subscription
  * @param {Object} plans price id -> plan id
- * @returns {{plan: string, until: number|null}} `until` in seconds
+ * @returns {{plan: string, until: number|null, ending: boolean, owing: boolean}}
+ *   `until` in seconds, the real end of what is paid for: the day's grace for a
+ *   late message is in the database's in_force(). `ending` when it will not
+ *   renew, `owing` while a declined card is tried again
  */
 export function planFor(sub, plans) {
-  const none = { plan: 'free', until: null };
+  const none = { plan: 'free', until: null, ending: false, owing: false };
   const item = sub && sub.items && sub.items.data && sub.items.data[0];
   const price = item && item.price && item.price.id;
   if (!price || !Object.hasOwn(plans, price)) return none;
   if (!Number.isInteger(item.current_period_start) || !Number.isInteger(item.current_period_end)) {
     throw new Error('Stripe sent a subscription with no dates');
   }
-  if (sub.status === 'active' || sub.status === 'trialing') {
-    return { plan: plans[price], until: item.current_period_end + SLACK };
-  }
-  if (sub.status === 'past_due') {
-    return { plan: plans[price], until: item.current_period_start + RETRY_DAYS * DAY };
-  }
+  const end = item.current_period_end;
+  // A date to stop on that is after the next charge is not the end of charging.
+  const stops = Number.isInteger(sub.cancel_at) && sub.cancel_at <= end ? sub.cancel_at : null;
+  const ending = sub.cancel_at_period_end === true || stops !== null;
+  if (RUNNING.includes(sub.status)) return { plan: plans[price], until: stops || end, ending, owing: false };
+  if (sub.status === 'past_due') return { plan: plans[price], until: item.current_period_start + RETRY_DAYS * DAY, ending, owing: true };
   return none;
 }
 
@@ -136,7 +147,7 @@ export function offerFor(price) {
 /**
  * @param {Object} parts
  * @param {Function} parts.whoIs    (request) -> {id, plan, account}, or null for nobody
- * @param {Function} parts.setPlan  (id, plan, until, their Stripe customer id) -> void
+ * @param {Function} parts.setPlan  (id, plan, until, their Stripe customer id, {cancelled, owing}) -> void
  * @param {Function} parts.customer (id) -> their Stripe customer id, or null
  * @param {Object}   parts.settings {key, webhookSecret, plus, action, live, testCode}
  * @param {string}   parts.site     this site's own address, no slash at the end
@@ -176,6 +187,13 @@ export function createPayments(parts) {
     if (!res.ok) throw new Error('Stripe answered ' + res.status + ' ' + ((body.error && body.error.code) || ''));
     return body;
   }
+
+  /** Every subscription a Stripe customer has had. */
+  async function subscriptions(of) {
+    return (await stripe('GET', 'subscriptions?' + new URLSearchParams({ customer: of, status: 'all', limit: '100' }))).data;
+  }
+
+  const belongs = function (sub, person) { return Boolean(sub.metadata) && sub.metadata.person === person; };
 
   let read = { until: 0, offers: {} };
 
@@ -233,7 +251,12 @@ export function createPayments(parts) {
     // A second subscription would charge twice. Changing plan is on Stripe's page.
     if (who.plan !== 'free') return json(409, { error: 'subscribed' });
 
+    // What Stripe holds counts too: a plan here can be over while a declined
+    // card is still being tried there.
     const known = await customer(who.id);
+    if (known && (await subscriptions(known)).some(function (sub) { return RUNNING.includes(sub.status) || (STUCK.includes(sub.status) && sub.status !== 'incomplete'); })) {
+      return json(409, { error: 'subscribed' });
+    }
     const session = await stripe('POST', 'checkout/sessions', {
       mode: 'subscription',
       'line_items[0][price]': prices[plan],
@@ -274,36 +297,65 @@ export function createPayments(parts) {
     const about = event.data.object;
     const person = about.metadata && about.metadata.person;
     if (!person) return json(200, { ignored: 'person' });
-    const list = await stripe('GET', 'subscriptions?' + new URLSearchParams({
-      customer: about.customer, status: 'all', limit: '100'
-    }));
-    let best = { plan: 'free', until: null };
-    list.data.forEach(function (sub) {
-      if (!sub.metadata || sub.metadata.person !== person) return;
-      const worth = planFor(sub, plans);
-      if (WORTH.indexOf(worth.plan) > WORTH.indexOf(best.plan)) best = worth;
-    });
-    await setPlan(person, best.plan, best.until, about.customer);
+    // Two messages can arrive together, and the one that read first can write
+    // last. Reading again after writing means the last to write is right.
+    let wrote = null;
+    for (let i = 0; i < 4; i += 1) {
+      const is = standing(await subscriptions(about.customer), person);
+      if (wrote && JSON.stringify(is) === JSON.stringify(wrote)) break;
+      await setPlan(person, is.plan, is.until, about.customer, { cancelled: is.ending, owing: is.owing });
+      wrote = is;
+    }
     return json(200, { ok: true });
   }
 
+  /** What all of one person's subscriptions come to: the best plan among them. */
+  function standing(list, person) {
+    let best = planFor(null, plans);
+    let renewing = false;
+    list.forEach(function (sub) {
+      if (!belongs(sub, person)) return;
+      const worth = planFor(sub, plans);
+      if (worth.plan === 'free') return;
+      if (!worth.ending) renewing = true;
+      const more = WORTH.indexOf(worth.plan) - WORTH.indexOf(best.plan);
+      if (more > 0 || (more === 0 && worth.until > best.until)) best = worth;
+    });
+    // "Nothing more will be charged" has to be true of every one of them.
+    return Object.assign({}, best, { ending: best.ending && !renewing });
+  }
+
   /**
-   * Stop a person's subscription renewing, or let it carry on. For the app's
-   * own cancel button. It throws rather than fail quietly: nobody may be told
-   * they have cancelled while they are still going to be charged.
+   * Stop a person's subscriptions being charged for, or let them carry on. For
+   * the app's own cancel button. It throws rather than fail quietly: nobody may
+   * be told they have cancelled while they are still going to be charged.
+   *
+   * Which ones is decided by who they belong to and not by their price, so one
+   * bought at a price since taken off sale is stopped like any other.
    * @param {string} person
    * @param {boolean} on
-   * @returns {Promise<void>}
+   * @returns {Promise<{running: number, ended: number}>} how many run on to the
+   *   end of what was paid for, and how many are over now
    */
   async function renew(person, on) {
     if (mode === 'off') throw new Error('payments are off');
+    const done = { running: 0, ended: 0 };
     const known = await customer(person);
-    if (!known) return;
-    const list = await stripe('GET', 'subscriptions?' + new URLSearchParams({ customer: known, status: 'all', limit: '100' }));
-    for (const sub of list.data) {
-      if (!sub.metadata || sub.metadata.person !== person || planFor(sub, plans).plan === 'free') continue;
-      await stripe('POST', 'subscriptions/' + encodeURIComponent(sub.id), { cancel_at_period_end: on ? 'false' : 'true' });
+    if (!known) return done;
+    for (const sub of await subscriptions(known)) {
+      if (!belongs(sub, person)) continue;
+      const at = 'subscriptions/' + encodeURIComponent(sub.id);
+      if (RUNNING.includes(sub.status)) {
+        const now = await stripe('POST', at, { cancel_at_period_end: on ? 'false' : 'true' });
+        if (now.cancel_at_period_end !== !on) throw new Error('Stripe did not change ' + (on ? 'on' : 'off'));
+        done.running += 1;
+      } else if (!on && STUCK.includes(sub.status)) {
+        const now = await stripe('DELETE', at);
+        if (now.status !== 'canceled') throw new Error('Stripe did not end it');
+        done.ended += 1;
+      }
     }
+    return done;
   }
 
   return {

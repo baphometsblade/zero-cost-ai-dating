@@ -89,13 +89,31 @@ export function tokenOf(request) {
 }
 
 /**
+ * One IPv6 connection is given at least a /64 to itself and can use a new
+ * address in it for every request, so only that part of one is counted.
+ */
+function home(address) {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+  if (mapped) return mapped[1];
+  if (!/^[0-9a-f:]+$/i.test(address) || !address.includes(':')) return address.slice(0, 100);
+  const [front, back] = address.toLowerCase().split('::');
+  const groups = front ? front.split(':') : [];
+  if (back !== undefined) {
+    const rest = back ? back.split(':') : [];
+    while (groups.length + rest.length < 8) groups.push('0');
+    groups.push(...rest);
+  }
+  return groups.slice(0, 4).map(function (g) { return g.replace(/^0+(?=.)/, ''); }).join(':') + '::/64';
+}
+
+/**
  * The addresses a request came through. The first is the visitor as the host
  * reports them, which somebody calling this server directly can make up; the
  * second is who actually connected, which they cannot. Both are counted.
  */
 export function addressesOf(request) {
-  const first = (request.headers.get('x-vercel-forwarded-for') || request.headers.get('x-forwarded-for') || '').split(',')[0].trim();
-  const near = (request.headers.get('cf-connecting-ip') || '').trim();
+  const first = home((request.headers.get('x-vercel-forwarded-for') || request.headers.get('x-forwarded-for') || '').split(',')[0].trim());
+  const near = home((request.headers.get('cf-connecting-ip') || '').trim());
   return { visitor: first || near || 'unknown', near: near || first || 'unknown' };
 }
 
@@ -109,9 +127,13 @@ export function makeBase({ db }) {
     const day = new Date().toISOString().slice(0, 10);
     // Salted with the day, so the same address is a different row tomorrow and
     // the table never becomes a list of who came back.
-    if (!(await db.rpc('address_ok', { p_address: await sha256('v:' + day + ':' + visitor), p_what: what, p_cap: cap }))) return false;
-    if (near === visitor) return true;
-    return !!(await db.rpc('address_ok', { p_address: await sha256('n:' + day + ':' + near), p_what: what, p_cap: nearCap }));
+    const under = async function (kind, address, most) {
+      return !!(await db.rpc('address_ok', { p_address: await sha256(kind + ':' + day + ':' + address), p_what: what, p_cap: most }));
+    };
+    // The one that cannot be made up goes first: past its cap, a made-up one
+    // is not even written down.
+    if (near !== visitor && !(await under('n', near, nearCap))) return false;
+    return under('v', visitor, cap);
   }
 
   return {
@@ -153,12 +175,14 @@ export function makeBase({ db }) {
      * @param {string} plan 'free', 'plus' or 'action'
      * @param {number|null} until when it ends, in seconds since 1970; null ends it now
      * @param {string|null} [customer] the payment service's own id for them
-     * @param {string|null} [event] applied once for each id
+     * @param {{cancelled?: boolean|null, owing?: boolean, event?: string|null}} [more] whether
+     *   it will not renew (null when nobody said), whether a payment is
+     *   overdue, and the message's own id, which is then applied once
      */
-    async setPlan(id, plan, until, customer = null, event = null) {
+    async setPlan(id, plan, until, customer = null, { cancelled = null, owing = false, event = null } = {}) {
       return db.rpc('set_plan', {
         p_person: id, p_plan: plan, p_until: until === null ? null : new Date(until * 1000).toISOString(),
-        p_source: 'stripe', p_event: event, p_customer: customer
+        p_source: 'stripe', p_event: event, p_customer: customer, p_cancelled: cancelled, p_owing: owing
       });
     },
     /** The payment service's id for them, or null if they have never paid. */

@@ -12,17 +12,18 @@
      GET  /chats             every conversation; today's messages arrive here
      POST /open              { with } -> the conversation, started if it is new
      GET  /chat              ?with=&before= -> older messages
-     POST /chat              { with, text } -> the reply
-     POST /date              { with, date } starts one, { with, option } answers
+     POST /chat              { with, text, sent } -> the reply. The same `sent`
+                             again is answered with what was said the first time
+     POST /date              { with, date } starts one, { with, option, step } answers
      POST /memory            { with, id, fact } changes one, fact null forgets it
      POST /forget            { with } forgets the whole conversation
      POST /report            { with, message, reason, details }
-     POST /adult             "I typed that wrong, I am 18 or over", once
+     POST /adult             "I typed that wrong, I am 18 or over"
      GET  /companions        the ones they made; POST makes one
      POST /companions/delete { uid }
      POST /cancel, /resume   the plan stops at its end date, or carries on
      POST /backup            a private code; POST /restore { code } uses one
-     POST /waitlist          { email, plan }
+     POST /waitlist          { email, plan, key }
      POST /event             { name } off a closed list
      GET  /export            everything held about them; POST /delete removes it
      GET  /owner             totals; also /owner/waitlist, /owner/claim, /owner/report, /owner/plan
@@ -30,8 +31,8 @@
    ========================================================================== */
 
 import { sha256, randomCode } from './base.mjs';
-import { check, CRISIS_NOTE, DECLINES } from './filter.mjs';
-import { learn } from './remember.mjs';
+import { typed, check, saysUnder18, asksIfAi, CRISIS_NOTE, HARMED_NOTE, DECLINES } from './filter.mjs';
+import { learn, lost } from './remember.mjs';
 import { speak, opening, daily } from './voice.mjs';
 import { messagesFor, estimate } from './brain.mjs';
 import { readSpec, voiceOf } from './made.mjs';
@@ -51,6 +52,14 @@ export const PLANS = {
 export const INVITE = { messages: 20, days: 7 };
 /** Neurons all chat together may use in a day. Photos have 6,000 of the 10,000. */
 export const CHAT_NEURONS_PER_DAY = 3000;
+/**
+ * What one address may do in a day on the free plan, whoever it says it is,
+ * and what everybody arriving through the same machine may. Starting again as
+ * somebody new costs nothing, so a cap for each person is not one by itself.
+ */
+const SHARES = { say: [600, 20000], ai: [60, 2000] };
+/** Answers to somebody in danger that are kept in a day. They are given however many there are. */
+const HELP_KEPT = 30;
 
 const TEXT_MAX = 800;
 const BODY_MAX = 8192;
@@ -58,6 +67,7 @@ const REMIND_MS = 3 * 60 * 60 * 1000;
 const UID = /^[a-z0-9-]{2,60}$/;
 const REASONS = ['sexual', 'hurtful', 'underage', 'dangerous', 'wrong', 'other'];
 /** Steps the page may count. The rest are counted here, where they happen. */
+const SENT = /^[A-Za-z0-9]{8,40}$/;
 const PAGE_EVENTS = ['landing', 'browse', 'profile', 'plans', 'offer'];
 
 const json = function (status, body) {
@@ -103,7 +113,9 @@ export function createApp(parts) {
     const sent = await request.text();
     if (sent.length > BODY_MAX) throw new Stop(413, 'size');
     try {
-      const read = JSON.parse(sent || '{}');
+      // Half a character, or the one Postgres cannot hold, is legal JSON and
+      // would fail much later, when a reply had been paid for.
+      const read = JSON.parse(sent || '{}', function (k, v) { return typeof v === 'string' ? v.toWellFormed().replace(/\u0000/g, '') : v; });
       if (read && typeof read === 'object' && !Array.isArray(read)) return read;
     } catch (err) { /* answered below */ }
     throw new Stop(400, 'body');
@@ -115,16 +127,32 @@ export function createApp(parts) {
     return who;
   }
 
+  /** Saying it outright can be taken back once. A word that only hints at it, every time. */
+  const mayCorrect = function (who) { return !(who.ageSure && who.ageCleared); };
+
+  /** Close the chats, and say whether that can be put right. `said` is what saysUnder18 made of it. */
+  async function closeForAge(who, said) {
+    const sure = said === 'stated';
+    await db.rpc('set_age_stop', { p_person: who.id, p_stop: true, p_sure: sure });
+    await count('age_stop', who.id);
+    return { mayCorrect: mayCorrect({ ageSure: sure, ageCleared: who.ageCleared }) };
+  }
+
   /** A person who may chat: known, and not somebody who said they are under 18. */
   async function adult(request) {
     const who = await person(request);
-    if (who.ageStop) throw new Stop(403, 'age', { mayCorrect: !who.ageCleared });
+    if (who.ageStop) throw new Stop(403, 'age', { mayCorrect: mayCorrect(who) });
     return who;
   }
 
   /** Cheap things are still counted, so one browser cannot fill the tables. */
   async function within(id, what, cap) {
     if (!(await db.rpc('address_ok', { p_address: await sha256('p:' + today() + ':' + id), p_what: what, p_cap: cap }))) throw new Stop(429, 'slow');
+  }
+
+  /** The free plan's share for one address. Paid plans have their own numbers and no other. */
+  async function share(request, who, what) {
+    return who.plan !== 'free' || base.addressOk(request, what, SHARES[what][0], SHARES[what][1]);
   }
 
   /** The companion a page named: one of ours, or one this person made. */
@@ -146,14 +174,14 @@ export function createApp(parts) {
     const used = await base.usedToday({ id: who.id, kind: 'chat' });
     const cap = capOf(who);
     return {
-      name: who.name, plan: who.plan, until: who.until, cancelled: who.cancelled, paying: who.paying, owner: who.owner, account: who.account,
+      name: who.name, plan: who.plan, until: who.until, cancelled: who.cancelled, owing: who.owing, paying: who.paying, owner: who.owner, account: who.account,
       invite: who.invite, bonus: who.bonus, bonusUntil: who.bonusUntil, ageStop: who.ageStop,
       cap, left: Math.max(0, cap - used), limits: PLANS[who.plan], plans: PLANS, inviteGives: INVITE, selling, chat: brain.ready ? 'ai' : 'simple'
     };
   }
 
   async function renew(who, on) {
-    try { await shop.renew(who.id, on); } catch (err) {
+    try { return await shop.renew(who.id, on); } catch (err) {
       log('[renew] ' + err.message);
       throw new Stop(503, 'payments');
     }
@@ -187,6 +215,31 @@ export function createApp(parts) {
       throw new Stop(429, 'day', { cap: capOf(who), plan: who.plan, resets: midnight.toISOString(), selling, plans: PLANS });
     }
     return entry;
+  }
+
+  /**
+   * Something was said to a companion: a message or a date's answer. Counts the
+   * first in each chat, and thanks whoever invited this person if nobody has.
+   * It is said and saved by now, so a thank-you that fails takes nothing back.
+   * @returns {Promise<boolean>} whether both were given their extra messages
+   */
+  async function spoke(who, thread) {
+    if (!thread.turns) await count('first_message', who.id);
+    if (!who.invited) return false;
+    return db.rpc('thank_inviter', { p_person: who.id, p_units: INVITE.messages, p_days: INVITE.days })
+      .catch(function (err) { log('[invite] ' + err.message); return false; });
+  }
+
+  /**
+   * What was answered to a message that has been here before, or null. A
+   * connection that drops after the work is done leaves the page not knowing,
+   * and it sends the same thing again; so, by itself, does a browser.
+   */
+  function saidBefore(thread, id) {
+    const at = id ? thread.messages.findIndex(function (m) { return m.who === 'you' && m.meta && m.meta.sent === id; }) : -1;
+    if (at === -1) return null;
+    const next = thread.messages.findIndex(function (m, i) { return i > at && m.who === 'you'; });
+    return thread.messages.slice(at, next === -1 ? undefined : next);
   }
 
   const routes = {
@@ -268,58 +321,78 @@ export function createApp(parts) {
     'POST /chat': async function (request) {
       const who = await adult(request);
       const sent = await body(request);
-      const text = typeof sent.text === 'string' ? sent.text.normalize('NFKC').replace(/[\u0000-\u0009\u000b-\u001f\u200b-\u200f\u2060\ufeff]/g, '').trim() : '';
+      const text = typed(sent.text);
       if (!text || text.length > TEXT_MAX) throw new Stop(400, 'text', { max: TEXT_MAX });
       const voice = await companion(who, sent.with);
-      const yours = { who: 'you', kind: 'chat', body: text, meta: null };
+      const id = typeof sent.sent === 'string' && SENT.test(sent.sent) ? sent.sent : null;
+      const yours = { who: 'you', kind: 'chat', body: text, meta: id ? { sent: id } : null };
       // Kept in the chat, and never part of what a model is given later either.
-      const held = Object.assign({}, yours, { meta: { held: true } });
+      const held = Object.assign({}, yours, { meta: Object.assign({ held: true }, yours.meta) });
       const verdict = check(text);
 
-      if (verdict === 'age') {
-        await db.rpc('set_age_stop', { p_person: who.id, p_stop: true });
-        await count('age_stop', who.id);
-        throw new Stop(403, 'age', { mayCorrect: !who.ageCleared });
-      }
+      if (verdict === 'age') throw new Stop(403, 'age', await closeForAge(who, saysUnder18(text)));
 
       const thread = await view(who, voice.uid);
+      const before = saidBefore(thread, id);
+      if (before) {
+        const reply = before[before.length - 1];
+        return json(200, { messages: before, me: await meOf(who), mode: reply.kind === 'note' ? 'note' : (reply.meta && reply.meta.mode) || 'simple' });
+      }
       const first = thread.messages.some(function (m) { return m.kind === 'note'; }) && !needsReminder(thread.messages) ? [] : [reminder(voice)];
 
-      if (verdict === 'crisis') {
-        // Never counted against the day's messages, and never sent to a model.
-        await within(who.id, 'crisis', 300);
-        const saved = await say(who, voice, first.concat([held, { who: 'them', kind: 'note', body: CRISIS_NOTE, meta: { card: 'crisis' } }]));
-        await count('crisis');
-        return json(200, { messages: saved, me: await meOf(who), mode: 'note' });
+      if (verdict === 'crisis' || verdict === 'harmed') {
+        // Never counted against the day's messages, never sent to a model, and
+        // never refused: not for how many times, and not because saving failed.
+        const lines = first.concat([held, { who: 'them', kind: 'note', body: verdict === 'crisis' ? CRISIS_NOTE : HARMED_NOTE, meta: { card: verdict } }]);
+        let saved = null;
+        try {
+          if (await db.rpc('address_ok', { p_address: await sha256('p:' + today() + ':' + who.id), p_what: 'help', p_cap: HELP_KEPT })) saved = await say(who, voice, lines);
+        } catch (err) { log('[help] ' + err.message); }
+        const answer = { messages: saved || lines.map(function (m) { return Object.assign({ id: null, at: now().toISOString() }, m); }), mode: 'note' };
+        try {
+          await count(verdict);
+          // "I'm 15 and I want to die" is both. The help comes first and stays.
+          const young = saysUnder18(text);
+          if (young) answer.age = await closeForAge(who, young);
+          answer.me = await meOf(Object.assign({}, who, { ageStop: Boolean(young) }));
+        } catch (err) { log('[help] ' + err.message); }
+        return json(200, answer);
       }
+
+      // Counted here and not at the top, so that nobody who needs the lines
+      // above is refused them for sharing an address with somebody busy.
+      if (!(await share(request, who, 'say'))) throw new Stop(429, 'slow');
 
       if (verdict) {
         const entry = await take(who, 0, null);
         const lines = DECLINES[verdict];
         const saved = await say(who, voice, first.concat([held, { who: 'them', kind: 'chat', body: lines[Math.floor(random() * lines.length)], meta: { declined: verdict } }]));
         await count('declined');
-        return json(200, { messages: saved, left: entry.left, mode: 'simple' });
+        const thanked = await spoke(who, thread);
+        return json(200, { messages: saved, left: entry.left + (thanked ? INVITE.messages : 0), mode: 'simple', bonus: thanked ? INVITE : undefined });
       }
 
       const learned = learn(text, now());
+      learned.facts = lost(text, thread.memories).concat(learned.facts).slice(0, 3);
       const memories = learned.facts.concat(thread.memories.filter(function (m) { return !learned.facts.some(function (f) { return f.slot === m.slot; }); }));
       const given = { voice, text, history: thread.messages, name: learned.name || who.name, memories: thread.memories, learned, random, plan: who.plan };
       let entry = null;
-      let cost = 0;
-      if (brain.ready) {
-        cost = estimate(messagesFor(Object.assign({}, given, { memories })));
-        entry = await take(who, cost, CHAT_NEURONS_PER_DAY);
+      // Whether it is a person is answered in words written for it, never by a model.
+      if (brain.ready && !asksIfAi(text) && await share(request, who, 'ai')) {
+        entry = await take(who, estimate(messagesFor(Object.assign({}, given, { memories }))), CHAT_NEURONS_PER_DAY);
       }
-      // No key, or the site's free allowance for today is gone: the simpler replies.
+      // No key, or a free allowance for today is gone: the simpler replies.
       const thinking = Boolean(entry && entry.ok);
       if (!thinking) entry = await take(who, 0, null);
+      let paid = 0;
 
       try {
         let line = null;
         let intent = null;
         if (thinking) {
           const answer = await brain.reply(Object.assign({}, given, { memories }));
-          await base.settle(entry.entryId, answer.neurons);
+          paid = answer.neurons;
+          await base.settle(entry.entryId, paid);
           line = answer.body;
         }
         const mode = line ? 'ai' : 'simple';
@@ -328,20 +401,15 @@ export function createApp(parts) {
         for (const f of learned.facts) await db.rpc('remember', { p_person: who.id, p_companion: voice.uid, p_slot: f.slot, p_fact: f.fact, p_cap: cap });
         if (learned.name && learned.name !== who.name) await db.rpc('set_name', { p_person: who.id, p_name: learned.name });
         const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'chat', body: line, meta: { mode } }]));
-        let thanked = false;
-        if (!thread.turns) {
-          await count('first_message', who.id);
-          // The message is said and saved by now. A thank-you that fails must
-          // not take it back.
-          thanked = await db.rpc('thank_inviter', { p_person: who.id, p_units: INVITE.messages, p_days: INVITE.days })
-            .catch(function (err) { log('[invite] ' + err.message); return false; });
-        }
+        const thanked = await spoke(who, thread);
         return json(200, {
           messages: saved, left: entry.left + (thanked ? INVITE.messages : 0), mode, intent, bonus: thanked ? INVITE : undefined,
           remembered: learned.facts.map(function (f) { return f.fact; }).concat(learned.name && learned.name !== who.name ? ['you go by ' + learned.name] : [])
         });
       } catch (err) {
-        await base.refund(entry.entryId, { keepCost: thinking });
+        // A reply that was paid for is a message used, or something that never
+        // saves could be sent until the whole day's allowance was gone.
+        if (!paid) await base.refund(entry.entryId);
         throw err;
       }
     },
@@ -353,12 +421,15 @@ export function createApp(parts) {
       const thread = await view(who, voice.uid);
       const first = needsReminder(thread.messages) ? [reminder(voice)] : [];
       if (typeof sent.date === 'string') {
+        if (!(await share(request, who, 'say'))) throw new Stop(429, 'slow');
         const started = begin(sent.date, who.plan, random);
         if (started.refused === 'unknown') throw new Stop(400, 'date');
         if (started.refused) { await count('limit', who.id); throw new Stop(403, 'plan', { needs: started.refused, selling }); }
         const entry = await take(who, 0, null);
         const saved = await say(who, voice, first.concat(started.says.map(function (s) { return { who: 'them', kind: 'scene', body: s.body, meta: s.meta }; })));
         await db.rpc('set_scene', { p_person: who.id, p_companion: voice.uid, p_scene: started.state });
+        // They are looking at it: the line that starts a date is not an unread one.
+        await view(who, voice.uid, null, 1);
         await count('date', who.id);
         return json(200, { messages: saved, scene: started.state, left: entry.left });
       }
@@ -366,14 +437,19 @@ export function createApp(parts) {
         await db.rpc('set_scene', { p_person: who.id, p_companion: voice.uid, p_scene: null });
         return json(200, { messages: [], scene: null });
       }
-      const took = choose(thread.scene, sent.option);
+      // The step the page is showing. In another tab, or after an answer that
+      // was lost on the way, the date can be further on than the page is.
+      const behind = sent.step !== undefined && !(thread.scene && sent.step === thread.scene.at + 1);
+      const took = behind ? null : choose(thread.scene, sent.option);
       if (!took) throw new Stop(409, 'option', { scene: thread.scene });
+      if (!(await share(request, who, 'say'))) throw new Stop(429, 'slow');
       const entry = await take(who, 0, null);
       await db.rpc('set_scene', { p_person: who.id, p_companion: voice.uid, p_scene: took.state });
       const saved = await say(who, voice, first.concat([{ who: 'you', kind: 'scene', body: took.you, meta: null }],
         took.says.map(function (s) { return { who: 'them', kind: 'scene', body: s.body, meta: s.meta }; })));
       if (took.fact) await db.rpc('remember', { p_person: who.id, p_companion: voice.uid, p_slot: 'date-' + thread.scene.id, p_fact: took.fact, p_cap: PLANS[who.plan].memories });
-      return json(200, { messages: saved, scene: took.state, left: entry.left, remembered: took.fact ? [took.fact] : [] });
+      const thanked = await spoke(who, thread);
+      return json(200, { messages: saved, scene: took.state, left: entry.left + (thanked ? INVITE.messages : 0), remembered: took.fact ? [took.fact] : [], bonus: thanked ? INVITE : undefined });
     },
 
     'POST /memory': async function (request) {
@@ -404,6 +480,7 @@ export function createApp(parts) {
       const sent = await body(request);
       if (typeof sent.with !== 'string' || !UID.test(sent.with)) throw new Stop(400, 'with');
       if (!REASONS.includes(sent.reason)) throw new Stop(400, 'reason');
+      if (!(await base.addressOk(request, 'report', 20, 500))) throw new Stop(429, 'slow');
       const id = await db.rpc('file_report', {
         p_person: who.id, p_companion: sent.with, p_message: Number.isSafeInteger(sent.message) ? sent.message : null,
         p_reason: sent.reason, p_details: typeof sent.details === 'string' ? sent.details : ''
@@ -445,14 +522,16 @@ export function createApp(parts) {
     'POST /cancel': async function (request) {
       const who = await person(request);
       const sent = await body(request);
-      if (who.plan === 'free') throw new Stop(409, 'free');
       // The payment service first: "cancelled" must never be shown to somebody
-      // who is still going to be charged.
-      if (who.paying) await renew(who, false);
+      // who is still going to be charged. It is asked even when no plan is in
+      // force here, because a declined card is tried for longer than that.
+      const there = who.paying ? await renew(who, false) : { running: 0, ended: 0 };
       const plan = await db.rpc('cancel_plan', { p_person: who.id, p_reason: typeof sent.reason === 'string' ? sent.reason : null });
-      if (!plan) throw new Stop(409, 'free');
+      if (!plan && !there.running && !there.ended) throw new Stop(409, 'free');
+      // Ended there and not only told to stop: there is nothing left to run to its date.
+      if (there.ended && !there.running) await base.setPlan(who.id, 'free', null);
       await count('cancel', who.id);
-      return json(200, { me: await meOf(Object.assign({}, who, { cancelled: true })) });
+      return json(200, { me: await meOf(await person(request)) });
     },
 
     'POST /resume': async function (request) {
@@ -474,11 +553,12 @@ export function createApp(parts) {
 
     'POST /restore': async function (request) {
       const sent = await body(request);
-      if (!(await base.addressOk(request, 'restore', 20, 2000))) throw new Stop(429, 'slow');
       const code = String(sent.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
       const token = randomCode(40);
       const id = code.length === 20 ? await db.rpc('use_backup', { p_backup_hash: await sha256('backup:' + code), p_token_hash: await sha256(token) }) : null;
-      if (!id) throw new Stop(404, 'code');
+      // Only wrong ones are counted: the right one must work however many
+      // others were tried from the same address, and is far too long to guess.
+      if (!id) throw (await base.addressOk(request, 'restore', 20, 2000)) ? new Stop(404, 'code') : new Stop(429, 'slow');
       return json(200, { token, me: await meOf(await db.rpc('who_is', { p_token_hash: await sha256(token) })) });
     },
 
@@ -489,7 +569,9 @@ export function createApp(parts) {
       if (sent.plan !== 'plus' && sent.plan !== 'action') throw new Stop(400, 'plan');
       if (!(await base.addressOk(request, 'waitlist', 10, 1000))) throw new Stop(429, 'slow');
       const who = await base.whoIs(request);
-      await db.rpc('join_waitlist', { p_email: email, p_plan: sent.plan, p_person: who ? who.id : null });
+      // Made up by a browser that has no token yet, and sent again when it does.
+      const key = typeof sent.key === 'string' && /^[A-Za-z0-9]{20,64}$/.test(sent.key) ? await sha256('waitlist:' + sent.key) : null;
+      await db.rpc('join_waitlist', { p_email: email, p_plan: sent.plan, p_person: who ? who.id : null, p_claim: key });
       await count('waitlist', who && who.id);
       return json(200, { ok: true });
     },
@@ -513,6 +595,8 @@ export function createApp(parts) {
       if ((await body(request)).sure !== true) throw new Stop(400, 'sure');
       // Deleting somebody who is still being charged would leave them unable to stop it.
       if (who.paying && who.plan !== 'free' && !who.cancelled) throw new Stop(409, 'cancel');
+      // And what is written here is not proof that nobody is.
+      if (who.paying && shop.mode !== 'off') await renew(who, false);
       await db.rpc('delete_person', { p_person: who.id });
       return json(200, { ok: true });
     },
