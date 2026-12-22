@@ -77,6 +77,13 @@
   const bannerStatusEl = document.getElementById('limit-status');
   /** The local day the budgets on screen were read for; see `watchDay`. */
   let budgetDay = null;
+  /**
+   * The day the counters behind those budgets are filed under, as the store
+   * answered it: `budgetDay`, or the day after it when another device of the
+   * account is already spending that one. The banner counts down to its end;
+   * see `msToMidnight`.
+   */
+  let countedDay = null;
   /** The wake-up `watchDay` set for the next local midnight. */
   let dayTimer = null;
   const detailsEl = document.getElementById('deck-details');
@@ -662,10 +669,23 @@
     usageEl.textContent = parts.join(' · ');
   }
 
-  /** Milliseconds until the next local midnight, when the counters reset. */
-  function msToMidnight() {
+  /**
+   * Milliseconds until the next local midnight, or, given the day the
+   * counters are filed under and that day is later than this device's own,
+   * until the local midnight that ends it. That is when they reset: a record
+   * up to a day ahead is spent against until this device's own day passes
+   * its date (data-store.js USAGE_DAYS_AHEAD). Counted to the next midnight
+   * instead, a deck put back to 22:31 with the next day's likes spent said
+   * they came back in 1h 28m, and three minutes past that midnight, with
+   * still none, said 23h 56m.
+   * @param {string} [day] the YYYY-MM-DD day the counters are filed under
+   * @returns {number}
+   */
+  function msToMidnight(day) {
     const now = new Date();
-    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+    const later = typeof day === 'string' && day > ZC.util.todayKey(now) ? ZC.util.toDate(day) : null;
+    const from = later || now;
+    const midnight = new Date(from.getFullYear(), from.getMonth(), from.getDate() + 1, 0, 0, 0, 0);
     return Math.max(0, midnight.getTime() - now.getTime());
   }
 
@@ -694,8 +714,8 @@
 
     // Midnight is detected by the date CHANGING, not by a countdown reaching
     // zero: `msToMidnight` rebuilds its target from `new Date()` on every tick,
-    // so it is always tomorrow relative to now and can never reach zero — 1ms at
-    // 23:59:59.999, then 86,400,000 one second later. `if (remaining <= 0)` was
+    // so it is always a midnight still to come and can never reach zero — 1ms
+    // at 23:59:59.999, then 86,400,000 one second later. `if (remaining <= 0)` was
     // therefore dead code, and with it the only thing that re-read the daily
     // budget while the limit banner was up: someone who hit their limit and
     // left the tab open watched the countdown run down, wrap around, and keep
@@ -709,7 +729,7 @@
       return;
     }
 
-    const remaining = msToMidnight();
+    const remaining = msToMidnight(countedDay);
     bannerTextEl.textContent = likesUsedSentence(budget) + ' They come back in ' +
       formatCountdown(remaining) + ', at midnight.';
   }
@@ -811,10 +831,11 @@
     // One call, not three. `canSpendAll` answers every field from a single read
     // of `users/{uid}`; three `checkBudget` calls in a Promise.all read the same
     // document six times, which on a Spark project's 50,000 reads a day was the
-    // most expensive thing the deck did — and it ran after every swipe.
+    // most expensive thing the deck did — and it ran after every swipe. The
+    // same read says which day its answers are for, for the banner's countdown.
     let all = null;
     try {
-      all = await ZC.store.canSpendAll(state.me.uid, options && options.learning ? { learning: true } : undefined);
+      all = await ZC.store.canSpendAll(state.me.uid, { learning: !!(options && options.learning), day: true });
     } catch (err) {
       console.warn('[zc] Could not read the daily limits:', err);
     }
@@ -829,6 +850,7 @@
       state.budget[field] = isBudget(answer) ? answer : estimatedBudget();
       if (isBudget(answer)) giveBackIncluded(field, included);
     });
+    countedDay = all && typeof all.day === 'string' ? all.day : null;
     paintBudgets();
     watchDay();
     return learning;

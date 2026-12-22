@@ -422,6 +422,27 @@ test('the plans page meter on the device a day behind reads the account\'s day a
   assert.equal(read.writes, 0, 'and reading it wrote nothing back');
 });
 
+test('canSpendAll says which day its answers are for when asked: the later day, from the device behind', async function () {
+  // The deck's limit banner counts down to the end of that day. Counted to the
+  // device's own midnight, a deck put back to 22:31 with the next day's likes
+  // spent said they came back in 1h 28m, and three minutes past that midnight,
+  // with still none, said 23h 56m.
+  await freshUser('alice', {});
+  await onDay(NEXT, function () { return store.bumpUsage('alice', 'likes', 25); });
+
+  const plain = await onDay(DAY, function () { return store.canSpendAll('alice'); });
+  assert.equal('day' in plain, false, 'not asked for, not there, so the answer keeps its shape');
+  const behind = await onDay(DAY, function () { return store.canSpendAll('alice', { day: true }); });
+  assert.deepEqual([behind.day, behind.likes.remaining], [NEXT, 0], 'the device behind is told the later day it spends against');
+  assert.deepEqual(behind.likes, plain.likes, 'beside the same budgets');
+  const own = await onDay(NEXT, function () { return store.canSpendAll('alice', { day: true, learning: true }); });
+  assert.equal(own.day, NEXT, 'the device on that day is told its own');
+  assert.equal(typeof own.learning, 'object', 'and the day comes with the learning when both are asked for');
+  const after = await onDay('2026-03-03', function () { return store.canSpendAll('alice', { day: true }); });
+  assert.deepEqual([after.day, after.likes.remaining], ['2026-03-03', 25], 'the day after it is the new day the read rolled over to');
+  assert.equal((await store.canSpendAll('nobody', { day: true })).day, util.todayKey(), 'no account: the device\'s own day');
+});
+
 test('a record dated more than a day after the device\'s own is not spent against', async function () {
   // Not another time zone's day: a clock that ran days fast wrote it. Spending
   // against it would hold the account to it until real time caught up, so it

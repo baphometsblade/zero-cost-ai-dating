@@ -1785,14 +1785,22 @@ module.exports = {
     const stillSpent = await becomes(page, function () {
       return /^0 of \d+ likes left today/.test((document.getElementById('usage-hint').textContent || '').trim());
     });
-    const deckBack = await page.evaluate(async function () {
+    // Each read below also measures, by the page's clock, how long is left
+    // until the local midnight that ends the day the likes were spent on.
+    const deckBack = await page.evaluate(async function (spentDay) {
+      const start = window.ZC.util.toDate(spentDay);
+      const ends = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1).getTime();
+      const banner = document.getElementById('limit-banner');
       return {
         day: window.ZC.util.todayKey(),
         hint: (document.getElementById('usage-hint').textContent || '').trim(),
         likeDisabled: document.getElementById('btn-like').disabled,
+        banner: banner && !banner.classList.contains('hidden')
+          ? (document.getElementById('limit-text').textContent || '').trim() : null,
+        toEnd: ends - Date.now(),
         stored: (await window.ZC.store.getUser(window.ZC.auth.current.uid)).usage
       };
-    });
+    }, spentAt.day);
     await page.goto(ctx.base + '/subscription.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#usage-list[aria-busy="false"] .usage-row');
     const meter = await page.evaluate(function () {
@@ -1800,6 +1808,11 @@ module.exports = {
         return row.textContent.replace(/\s+/g, ' ').trim();
       });
     });
+    const resetLine = await page.evaluate(function (spentDay) {
+      const start = window.ZC.util.toDate(spentDay);
+      const ends = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1).getTime();
+      return { text: (document.getElementById('usage-reset').textContent || '').trim(), toEnd: ends - Date.now() };
+    }, spentAt.day);
     const usedAll = new RegExp('^Likes ?' + spentAt.limit + ' of ' + spentAt.limit + ' used');
     t.check('and a clock put back across midnight, with that day spent, finds it spent: the deck\'s hint and Like button, and the plans page meter',
       stillSpent && deckBack.likeDisabled && deckBack.day < spentAt.day && deckBack.stored.date === spentAt.day &&
@@ -1807,5 +1820,23 @@ module.exports = {
       'spent on ' + spentAt.day + ', put back to ' + deckBack.day + ': ' + JSON.stringify(deckBack.hint) +
         (deckBack.likeDisabled ? ', Like disabled' : ', Like enabled') + ', stored ' + JSON.stringify(deckBack.stored) +
         '; plans ' + JSON.stringify(meter));
+
+    // And both say when the likes come back, which is when the day they were
+    // spent on ends: the device rolls over only once its own day is later than
+    // the record's. Round 31 measured the two counting to the midnight the
+    // clock now comes to first instead: at 22:31 the deck's banner said "They
+    // come back in 1h 28m" and the plans page "in about 1 hour", and three
+    // minutes past that midnight the likes were still spent and the banner
+    // said "23h 56m".
+    const countdown = /They come back in (\d+)h (\d+)m, at midnight\./.exec(deckBack.banner || '');
+    const bannerMinutes = countdown ? Number(countdown[1]) * 60 + Number(countdown[2]) : NaN;
+    t.check('and the deck\'s limit banner counts down to the end of the day the likes were spent on, not to the midnight the clock comes to first',
+      stillSpent && Math.abs(bannerMinutes - deckBack.toEnd / 60000) <= 2,
+      JSON.stringify(deckBack.banner) + ' on ' + deckBack.day + ', ' + Math.round(deckBack.toEnd / 60000) +
+        ' minutes before ' + spentAt.day + ' ends');
+    const resetHours = /, in about (\d+) hours?\./.exec(resetLine.text);
+    t.check('and so does the plans page\'s line saying when the counters reset',
+      !!resetHours && Math.abs(Number(resetHours[1]) - resetLine.toEnd / 3600000) < 0.6,
+      JSON.stringify(resetLine.text) + ', ' + (resetLine.toEnd / 3600000).toFixed(2) + ' hours before ' + spentAt.day + ' ends');
   }
 };

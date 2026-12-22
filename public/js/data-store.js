@@ -5573,10 +5573,20 @@
      * With `learning`, the same read also hands back the account's stored
      * affinity table, for the deck to build a swipe's learning on: the copy
      * it loaded with is behind whatever another tab or device has saved since.
+     *
+     * With `day`, it also says which day the answers are for: the device's
+     * own, or the later day of a record another device of the account is
+     * spending (USAGE_DAYS_AHEAD). The counters come back at the end of that
+     * day, so that is the midnight the deck's limit banner counts down to.
+     * Counted to the device's own midnight, a device a day behind promised
+     * the likes back in 1h 28m at 22:31, and three minutes past that midnight
+     * still had none and promised them in 23h 56m.
      * @param {string} uid user id
-     * @param {{learning?:boolean}} [options] also return the stored table
+     * @param {{learning?:boolean, day?:boolean}} [options] also return the
+     *   stored table, or the answers' day
      * @returns {Promise<Object>} `{likes, superLikes, rewinds}`, each a canSpend
-     *   answer, and `learning` (the table, or null without an account) when asked
+     *   answer, `learning` (the table, or null without an account) when asked,
+     *   and `day` (YYYY-MM-DD) when asked
      */
     async canSpendAll(uid, options) {
       await ready;
@@ -5587,6 +5597,7 @@
         out[field] = spendAnswer(user, usage, field);
       });
       if (options && options.learning) out.learning = user && user.learning ? cloneDeep(user.learning) : null;
+      if (options && options.day) out.day = usage.date;
       return out;
     },
 
