@@ -343,8 +343,9 @@ export function createApp(parts) {
       const first = thread.messages.some(function (m) { return m.kind === 'note'; }) && !needsReminder(thread.messages) ? [] : [reminder(voice)];
 
       const last = thread.messages.filter(function (m) { return m.who === 'them'; }).pop();
-      const help = helpFor(verdict, text, Boolean(last && last.meta && last.meta.ask));
-      if (help) {
+      const asked = Boolean(last && last.meta && last.meta.ask);
+      const help = helpFor(verdict, text, asked);
+      const giveHelp = async function (help) {
         // Never counted against the day's messages, never sent to a model, and
         // never refused: not for how many times, and not because saving failed.
         const lines = first.concat([held, { who: 'them', kind: 'note', body: help.body, meta: help.ask ? { card: help.card, ask: true } : { card: help.card } }]);
@@ -361,7 +362,8 @@ export function createApp(parts) {
           answer.me = await meOf(Object.assign({}, who, { ageStop: Boolean(young) }));
         } catch (err) { log('[help] ' + err.message); }
         return json(200, answer);
-      }
+      };
+      if (help) return giveHelp(help);
 
       // Counted here and not at the top, so that nobody who needs the lines
       // above is refused them for sharing an address with somebody busy.
@@ -398,6 +400,11 @@ export function createApp(parts) {
           paid = answer.neurons;
           await base.settle(entry.entryId, paid);
           line = answer.body;
+          // The lists let it through and the model did not. It is answered as if they had not.
+          if (answer.flag) {
+            await base.refund(entry.entryId, { keepCost: true });
+            return giveHelp(helpFor(answer.flag, text, asked));
+          }
         }
         const mode = line ? 'ai' : 'simple';
         if (!line) { const spoken = speak(given); line = spoken.body; intent = spoken.intent; }

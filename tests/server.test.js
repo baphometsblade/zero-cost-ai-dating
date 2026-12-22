@@ -360,8 +360,26 @@ test('the model is given what a question is about first, and what to do when it 
   for (const plan of ['free', 'action']) {
     const told = messagesFor({ voice: voiceFile(WITH), text: 'what was my dog called?', history: [], name: null, memories, plan })[0].content;
     assert.match(told, /a dog called Biscuit/, plan);
-    ['988', '116 123', '13 11 14', 'findahelpline.com', 'under 18'].forEach(function (n) { assert.ok(told.includes(n), n); });
+    ['the single word CARE', 'the single word HURT', 'under 18'].forEach(function (n) { assert.ok(told.includes(n), n); });
   }
+});
+
+test('what the lists miss the model can flag, and the written words answer, for free', async function () {
+  for (const [wrote, card, asks] of [['CARE', 'crisis', true], ['CARE. I am so sorry you feel that way.', 'crisis', true], ['HURT', 'harmed', undefined],
+    ['That sounds so hard. Please call 988 tonight.', 'crisis', true], ['Are you thinking of hurting yourself?', 'crisis', true]]) {
+    const ask = model(wrote);
+    const s = await site({ model: ask });
+    const got = (await s.me.say('the marzipan has stopped singing')).body;
+    const note = got.messages.pop();
+    assert.deepEqual([got.mode, note.kind, note.meta.card, note.meta.ask], ['note', 'note', card, asks], wrote);
+    assert.doesNotMatch(note.body, /so sorry you feel|so hard/, 'none of it is the model\'s');
+    assert.equal(got.me.left, s.PLANS.free.messages, wrote);
+    assert.ok(s.db.tables.site.get('chat|2026-12-22').cost > 0, 'what it cost is still counted');
+    await s.me.say('no, never mind. what are you reading?');
+    assert.doesNotMatch(JSON.stringify(ask.seen[1].body.messages), /marzipan/, 'and it is not told again');
+  }
+  const { flagged } = await import('../server/filter.mjs');
+  for (const fine of ['Care to join me for a slow evening?', 'That must have hurt!', "Don't hurt yourself lifting that sofa.", 'You are a lifeline today.', 'I care about the small things.', 'Life is short, eat the cake.']) assert.equal(flagged(fine), null, fine);
 });
 
 test('a model that says something it may not is not shown, and the written lines answer', async function () {

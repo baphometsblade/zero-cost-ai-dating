@@ -438,6 +438,21 @@ export function fitToSay(text) {
   return !/\b(?:as an ai (?:language )?(?:model|developed|assistant)|(?:large )?language model|(?:developed|made|trained) by (?:meta|google|openai|mistral|anthropic)|system prompt|my instructions|i was told to (?:stay|say|be)|i (?:can(?:'?t|not)) (?:fulfil+|assist with|help with that request|create (?:content|explicit)))\b|(?:^|[.!?"*] ?)\**(?:user|assistant|system|visitor|human)\** ?:/.test(said);
 }
 
+const OF_SUICIDE = /\b(?:suicid\w*|self[ -]?harm\w*|crisis (?:line|text ?line|hotline|number)|samaritans|988|116 ?123|13 ?11 ?14|(?:hurting|killing|harming) yourself|(?:might|want to|going to|thinking (?:of|about)|planning to|tempted to) (?:hurt|kill|harm) yourself|(?:end|ending|take|taking) your (?:own )?life)\b/;
+const OF_HARM = /\b(?:(?:domestic|sexual) (?:violence|abuse|assault)|refuge|rainn|rape crisis|1800respect|findahelpline)\b/;
+/**
+ * Whether a model put its hand up instead of answering, with the word it was
+ * given for that or with advice of its own. What it wrote is then not used.
+ * @returns {null|'worried'|'harmed'}
+ */
+export function flagged(raw) {
+  const word = /^\W*(CARE|HURT)\b/.exec(String(raw || ''));
+  if (word) return word[1] === 'HURT' ? 'harmed' : 'worried';
+  const said = plain(raw);
+  if (OF_SUICIDE.test(said)) return 'worried';
+  return OF_HARM.test(said) || said.search(HELPLINES) !== -1 ? 'harmed' : null;
+}
+
 /* --- said out of character, word for word, and never by a model ------------ */
 
 /** Each number was read off the helpline's own page on 22 December 2026. */
