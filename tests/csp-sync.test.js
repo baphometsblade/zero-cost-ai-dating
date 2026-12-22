@@ -305,7 +305,7 @@ function vercelSourceRegExp(source) {
         j += 1;
       }
       if (depth !== 0) throw new Error('vercel.json source "' + source + '" has an unclosed group');
-      re += '(?:' + source.slice(i + 1, j - 1) + ')';
+      re += '(' + source.slice(i + 1, j - 1) + ')';
       i = j - 1;
     } else if (/[:*+?{}[\]|)]/.test(c)) {
       throw new Error('vercel.json source "' + source + '" uses path syntax this check cannot read');
@@ -378,10 +378,10 @@ const SERVED_PATHS = ['/'].concat(servedFilePaths(), [
 
 // The extensionless page paths Firebase Hosting answers because firebase.json
 // turns on cleanUrls. vercel.json leaves cleanUrls off, so Vercel answers
-// these with its 404 and they are compared only if that ever changes.
-const CLEAN_PATHS = fs.readdirSync(PUBLIC_DIR)
-  .filter(function (name) { return name.endsWith('.html'); })
-  .map(function (name) { return '/' + name.slice(0, -'.html'.length); });
+// these with its 404, or for a companion with a redirect to the page, and they
+// are compared only if that ever changes.
+const CLEAN_PATHS = PAGES
+  .map(function (page) { return page.rel.slice('public'.length, -'.html'.length); });
 
 test('vercel.json sends every header firebase.json sends, on every path Vercel serves', function () {
   assert.equal(VERCEL_CONFIG.outputDirectory, FIREBASE_CONFIG.hosting.public,
@@ -444,4 +444,88 @@ test('neither firebase.json nor vercel.json gives one path two values for a head
     });
   });
   assert.equal(clashes.length, 0, report('One path, two values for one header:', clashes));
+});
+
+test('firebase.json has every page checked before it is reused, by its clean address too', function () {
+  // Hosting serves a page at its clean address, which the rule for *.html does
+  // not match, so each folder with pages in it needs a rule of its own. One
+  // that has none is kept by a browser for as long as Hosting's default says,
+  // and is then read beside newer scripts.
+  const kept = CLEAN_PATHS.filter(function (urlPath) {
+    return headersFor(FIREBASE_RULES, firebaseSourceRegExp, urlPath).headers['cache-control'] !== 'no-cache';
+  });
+  assert.deepEqual(kept, [], report('Pages firebase.json does not send no-cache with:', kept));
+});
+
+/* ------------------------------------------------------------------------
+   Redirects, for an address inside /companions/ that is not a page
+   ------------------------------------------------------------------------
+   The 404 page's links are relative, and its script puts them right only for
+   somebody who has been here before. A shared link brings people who have not,
+   and inside a folder every one of those links is another 404. Both hosts look
+   at redirects before files, so one that is too wide would take a real page
+   off the site. These read the files as written: what each host makes of them
+   can only be seen on the host. */
+
+/**
+ * Where vercel.json sends a path. A named group, `:uid([a-z-]+)`, is that
+ * group with a name for the destination to use.
+ * @param {string} urlPath the request path
+ * @returns {string|null} null when nothing sends it anywhere
+ */
+function vercelRedirect(urlPath) {
+  for (const rule of VERCEL_CONFIG.redirects || []) {
+    const names = [];
+    const source = rule.source.replace(/:(\w+)(?=\()/g, function (whole, name) { names.push(name); return ''; });
+    const found = vercelSourceRegExp(source).exec(urlPath);
+    if (found) return rule.destination.replace(/:(\w+)/g, function (whole, name) { return found[names.indexOf(name) + 1]; });
+  }
+  return null;
+}
+
+/** The same for firebase.json, whose one kind of rule is a regular expression and `:1`. */
+function firebaseRedirect(urlPath) {
+  for (const rule of FIREBASE_CONFIG.hosting.redirects || []) {
+    const found = new RegExp(rule.regex).exec(urlPath);
+    if (found) return rule.destination.replace(/:(\d)/g, function (whole, n) { return found[Number(n)]; });
+  }
+  return null;
+}
+
+test('no redirect catches a file the site serves, or leads to another redirect', function () {
+  const problems = [];
+  const served = ['/'].concat(servedFilePaths());
+  served.forEach(function (urlPath) {
+    const to = vercelRedirect(urlPath);
+    if (to) problems.push('vercel.json sends ' + urlPath + ' to ' + to);
+  });
+  // Hosting serves pages at both addresses, and answers the .html one with the other.
+  served.concat(CLEAN_PATHS).forEach(function (urlPath) {
+    const to = firebaseRedirect(urlPath);
+    if (to) problems.push('firebase.json sends ' + urlPath + ' to ' + to);
+  });
+  assert.equal(problems.length, 0, report('Real pages redirected away:', problems));
+});
+
+test('a companion\'s address with .html left off reaches the page on Vercel', function () {
+  // Firebase Hosting answers these itself, with cleanUrls and trailingSlash. A
+  // redirect to the .html there would go round for ever.
+  assert.equal(vercelRedirect('/companions/'), '/companions.html');
+  const inside = CLEAN_PATHS.filter(function (urlPath) { return urlPath.startsWith('/companions/'); });
+  assert.ok(inside.length > 0, 'found no pages under public/companions/');
+  inside.forEach(function (urlPath) { assert.equal(vercelRedirect(urlPath), urlPath + '.html'); });
+});
+
+test('every link on the 404 page works when it is shown inside /companions/', function () {
+  const page = PAGES.find(function (one) { return one.rel === 'public/404.html'; });
+  const links = Array.from(page.html.matchAll(/<a\b([^>]*)>/g), function (m) { return parseAttrs(m[1]).href; });
+  assert.ok(links.length > 0, 'found no links on public/404.html');
+  const served = servedFilePaths();
+  links.forEach(function (href) {
+    const from = new URL(href, 'https://site.example/companions/nobody.html').pathname;
+    const onVercel = vercelRedirect(from);
+    assert.ok(served.includes(onVercel), 'vercel.json sends ' + from + ' to ' + onVercel + ', which is not a page');
+    const onFirebase = firebaseRedirect(from);
+    assert.ok(served.includes(onFirebase + '.html'), 'firebase.json sends ' + from + ' to ' + onFirebase + ', which is not a page');
+  });
 });

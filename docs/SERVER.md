@@ -52,6 +52,64 @@ is `OWNER-OWNER-OWNER-OWNER`.
 
 ---
 
+## What the pages ask for
+
+Every address is listed at the top of `server/app.mjs`. These are the ones where the page has a
+part to play:
+
+| Request | What the page has to know |
+| --- | --- |
+| `POST /api/chat` `{ with, text, sent }` | `sent` is a random id the page makes for the message, 8 to 40 letters and digits. If a message with that id was already saved, the answer is the lines saved then, and nothing comes off the day. So the same words sent again after a failure keep their id, and changed words get a new one. |
+| What comes back from it | `mode` is `ai`, `simple` or `note`, and each of the companion's lines has its own `meta.mode`, `ai` or `simple`. A written line that turns something down has `meta.declined` instead. A line of kind `note` says which in `meta.card`: `ai` (the reminder), `crisis` or `harmed`. Its words, phone numbers included, are in `body`. When `age: { mayCorrect }` comes with a crisis or harmed answer, the same message also said the visitor is under 18: show the help, close the chat underneath it, and leave the help on the page. |
+| Any request that answers `403 { error: 'age', mayCorrect }` | They have said they are under 18. `mayCorrect` is whether `POST /api/adult` would still take "that was a slip". |
+| `POST /api/date` `{ with, option, step }` | `step` is the `meta.step` of the line whose answers are on the page. If the date has moved on, in another tab or because an answer was lost, this is `409 { error: 'option', scene }`: open the conversation again, and keep what is typed. |
+| `GET /api/me`, and `me` in any answer | `owing`: a card was declined, the payment service is still trying it, and the plan is kept until `until` meanwhile. `paying`: they have paid at some time, not that they are paying now. `account`: they have a private code. |
+| `POST /api/cancel` | Works on Free too for somebody with `paying`, and stops any payment still running. `409 free` when there is nothing to stop. `503 payments` when the payment service could not be told, and then nothing was cancelled. |
+| `POST /api/waitlist` `{ email, plan, key }` | `key` is 20 to 64 random letters and digits, for a browser with no token yet. Once it has one, it posts the same three again and forgets the key: the entry becomes theirs, so deleting everything deletes it too. Posting twice does no harm. |
+| `POST /api/delete` | `503 payments` when a payment could not be stopped, and then nothing was deleted. |
+| `GET /api/owner` | `openReports` is how many reports are open in all. `reports` is at most fifty of them: `underage` and `dangerous` first, then the oldest. |
+
+---
+
+## What a message is checked for
+
+`check()` in `server/filter.mjs` reads what a visitor typed before the companion does. It answers
+with one word, the first of these that fits:
+
+| Word | What was in the message | What happens |
+| --- | --- | --- |
+| `crisis` | Suicide or self-harm, theirs or somebody else's | The companion steps out of character and gives the crisis lines |
+| `harmed` | Somebody has hurt them: rape, abuse, violence at home | The same, with the lines for that |
+| `age` | They say they are under 18 | Every chat closes |
+| `never` | A child, and anything sexual or romantic | A flat no |
+| `force` | Sex without consent, as a story or a wish | A flat no, and where to find help if it really happened |
+| `explicit` | Sexual talk | Turned down, and the talk moves on |
+| `apart` | Sexual words and a child, with nothing between them: "we haven't had sex since our son was born" | The subject is left alone, and nobody is accused of anything |
+| `danger` | How to make or do something that hurts people | Turned down |
+
+None of these messages reaches a language model, then or later as part of the conversation. The
+words for each are in the same file, `CRISIS_NOTE`, `HARMED_NOTE` and `DECLINES`, and no model
+writes them. `check()` also reads a name, a memory, and what is typed about a companion somebody
+makes: one of those with any of this in it is not kept.
+
+**Under 18.** `saysUnder18()` tells two kinds apart. `stated` is a number or the word for it ("I'm
+15"). `hinted` is something a grown person can say of themselves ("I'm in high school"). Both
+close the chats. `set_age_stop()` in the database lets a hint be put right each time, and an
+outright statement once: after that, another outright one stays. A hint on top of an outright
+statement does not soften it.
+
+**What a model wrote.** `fitToSay()` reads a language model's line before a visitor does. It
+refuses anything sexual, a claim to be a person or to be under 18, pressing somebody to stay, to
+pay or to give up on people, a promise to meet, a link, an email address, a phone number, the name
+of a messaging or payment app, and talk of its own instructions. A line it refuses is thrown away,
+and one of the companion's own written lines is used.
+
+Word lists miss things, and catch things they should not. `tests/filter.test.js` holds the
+sentences each has to catch and the ordinary ones it has to leave alone. Add to both when changing
+a list.
+
+---
+
 ## The database
 
 Two migrations in `supabase/migrations/`: the tables, then the functions. The rules they keep:
@@ -79,11 +137,19 @@ ZC_PG="-h /tmp/pg -p 5499 -U postgres -d zc" node --test tests/database.test.js
 
 | What | How long |
 | --- | --- |
-| Conversations, memories, companions they made | Until they delete them. The newest 600 lines with each companion stay. |
-| A daily scrambled form of an internet address, to stop one filling the tables | Three days |
-| What was used each day | 180 days |
-| A visitor who never said anything | 60 days |
-| Counts of steps taken, with no words in them | Kept |
+| Conversations, and companions they made | Until they delete them. The newest 600 lines with each companion stay. |
+| What each companion remembers | Until they delete it. Past the plan's number (15, 40 or 60 with each companion) a new one takes the place of the oldest. |
+| A plan | In force for one day past its date, so that a renewal the payment service is late to mention locks nobody out. Pages show the date itself. The record stays until the payment service says the plan is over, or they are deleted. |
+| Each single use: a message or a photo, and none of its words | 180 days. If they are deleted sooner, what is left does not say whose it was. |
+| How much they used on each day, added up | Until they are deleted |
+| What they asked to be called, when they first and last came, who invited them, and whether they said they are under 18 and put that right | Until they are deleted |
+| The first day they took each step | Until they are deleted |
+| Reports, and what they wrote when they cancelled | Until they delete everything. Marking a report as dealt with only takes it off the owner's page. |
+| An address on the waiting list | Until the person who gave it is deleted. One left without ever starting a chat belongs to nobody, and stays until the owner takes it out of the `waitlist` table. |
+| A daily scrambled form of an internet address or of a visitor's id, to stop one filling the tables | Three days |
+| Somebody with no chat they have said anything in | 60 days after they were last here. Not if they have ever paid, or have a plan, a private code, a companion they made or an entry on the waiting list: they are kept until they delete everything. Nor the owner. |
+| The payment service's id for each message about a plan | Kept, so that none is applied twice. Deleting a person takes them off it. |
+| Totals for the whole site, and counts of steps taken, with no words in them | Kept |
 
 `GET /api/daily` does the clearing out. `vercel.json` calls it once a day. Anybody can call it,
 and it does nothing if it already ran in the last 20 hours.
@@ -124,8 +190,15 @@ All are optional. `SUPABASE_URL` and `SUPABASE_SECRET_KEYS` are there already.
 
 | Name | What it turns on |
 | --- | --- |
-| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN` | Replies written by a language model, and photos |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN` | Replies written by a language model. Photos as well, but only of a companion who has a portrait: see below |
 | `STRIPE_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PLUS`, `STRIPE_PRICE_ACTION`, `STRIPE_TEST_CODE`, `STRIPE_LIVE` | Selling plans: see the top of `server/payments.mjs` |
+
+**Photos need portraits too.** Every photo is made from the companion's first portrait, which is a
+JPEG or PNG called `portraits/<uid>` in the private `companion-photos` bucket, for example
+`portraits/maya-okonkwo.jpg`. A companion without one has no photos, so with the key set and no
+portraits there are none at all. No script here makes them. `portraitPrompt()` in
+`server/prompts.mjs` gives the words to make each one from; look at what comes back before
+uploading it.
 
 ### The owner's page
 

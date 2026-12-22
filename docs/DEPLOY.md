@@ -34,7 +34,9 @@ Five things to know about it:
 - **There are no clean URLs.** `vercel.json` leaves `cleanUrls` off, so a page is served at
   its file name (`/matches.html`), as on Pages, and `/matches` is a 404. Every link in the app
   already uses the file names, and none of the redirects Firebase Hosting answers `.html`
-  requests with happen here.
+  requests with happen here. The exception is `/companions/`, whose addresses people share:
+  `vercel.json` sends one with the `.html` left off to its page, and sends the links of a 404
+  page shown inside that folder back up to the pages they name.
 - **Preview deployments are private.** The project uses Vercel's default Standard Protection,
   which puts every URL except the production domain behind a Vercel login, so only members
   of the Vercel team can open a branch's preview or a deployment's own generated URL. On a
@@ -378,7 +380,8 @@ firebase hosting:channel:deploy preview   # a temporary preview URL, free
 The deployed site still boots in demo mode until it has a real config. Two ways to fix that,
 and you can use either:
 
-**Option A — from the app, no code change.** Open the deployed site → **Settings** → *Connect
+**Option A — from the app, no code change.** Open `https://your-project.web.app/swipe.html`,
+where the matching demo starts, and sign in with the demo account → **Settings** → *Connect
 your own Firebase project* → paste the config object from step 2 → Save. It is validated,
 stored in `localStorage['zc.firebaseConfig']`, and applies on reload. This is per-browser: it
 is the right choice for trying things out, and the wrong choice for a site other people will
@@ -398,7 +401,8 @@ the way out when that config cannot sign anyone in (Settings needs an account).
 
 ## 8. Verify
 
-1. Open `https://your-project.web.app`.
+1. Open `https://your-project.web.app/swipe.html`. The address without `/swipe.html` is the
+   companions, who need [the server](SERVER.md) and cannot chat on Firebase Hosting alone.
 2. Open devtools. You should see exactly one line like
    `[zero-cost-ai-dating v1.0.0] Firebase mode — project "your-project"`. If it says
    `Demo mode`, the config did not take — see Troubleshooting.
