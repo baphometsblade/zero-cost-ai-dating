@@ -935,8 +935,9 @@
   }
 
   /**
-   * Build the shell. Runs automatically on DOMContentLoaded and is idempotent,
-   * so a page script may call it early without side effects.
+   * Build the shell. Runs automatically once the DOM is parsed (at once, as
+   * loader.js runs this file after DOMContentLoaded) and is idempotent, so a
+   * page script may call it early without side effects.
    * @returns {Promise<Object|null>} resolves with the signed-in UserDoc or null
    */
   function init() {
@@ -987,10 +988,10 @@
   // report a death; the badge beside it never did, because nothing called this
   // a second time.
   //
-  // Registered OUTSIDE the readyState branch below, deliberately: this file
-  // loads at the end of the body, so on nearly every page that branch is the
-  // `else`, and listeners added inside the `loading` half would have been added
-  // on almost no page at all.
+  // Registered OUTSIDE the readyState branch below, deliberately: loader.js
+  // runs this file once the document is parsed, so on every page that branch
+  // is the `else`, and listeners added inside the `loading` half would be
+  // added on no page at all.
   window.addEventListener('focus', syncBadgeListeners);
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') syncBadgeListeners();
@@ -999,8 +1000,9 @@
   // And what another tab of this browser changed (see accountChanged).
   window.addEventListener('storage', onAccountChanged);
 
-  // Boot as soon as the document is usable — this file loads at the end of
-  // the body, so on most pages that is immediately.
+  // Boot as soon as the document is usable: loader.js runs this file once the
+  // document is parsed, so that is at once. The `loading` half stands for a
+  // page that names this file in a tag of its own.
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () { init(); }, { once: true });
   } else {

@@ -1,0 +1,575 @@
+/* ==========================================================================
+   Zero Cost AI Dating — companion photo checks
+
+   The photo service decides three things a browser must not: which plan gets
+   which kind of photo, how many a person may ask for in a day, and how much
+   the whole site may spend. Each is checked here from the outside, through the
+   same three requests a page makes, with the parts that cost money or keep
+   data standing in: no key, no network and no database is needed.
+   ========================================================================== */
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const seed = require('../seed/profiles.json');
+
+const HOST = 'app.example';
+const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0].concat(Array(64).fill(7)));
+
+// The service is written as ES modules, which is what the server it runs on
+// takes, and these suites are not, so it is loaded once here.
+let createPhotos, PER_DAY, SITE_NEURONS_PER_DAY, TAKES, SIZE, LABEL;
+let createMaker, neuronsFor, microDollars, typeOf, PhotoError;
+let TIERS, SHOTS, SCENES, sceneById, tierAllows, tierFor;
+let COMPANIONS, portraitPrompt, scenePrompt;
+let closedHere, refuseHere, CLOSED_FROM;
+let ONE_PHOTO;
+
+test.before(async function () {
+  ({ createPhotos, PER_DAY, SITE_NEURONS_PER_DAY, TAKES, SIZE, LABEL } = await import('../server/photos.mjs'));
+  ({ createMaker, neuronsFor, microDollars, typeOf, PhotoError } = await import('../server/cloudflare.mjs'));
+  ({ TIERS, SHOTS, SCENES, sceneById, tierAllows, tierFor } = await import('../server/shots.mjs'));
+  ({ COMPANIONS } = await import('../server/companions.mjs'));
+  ({ portraitPrompt, scenePrompt } = await import('../server/prompts.mjs'));
+  ({ closedHere, refuseHere, CLOSED_FROM } = await import('../server/where.mjs'));
+  ONE_PHOTO = neuronsFor({ width: SIZE.width, height: SIZE.height, references: 1 });
+});
+
+/* ------------------------------------------------------------------------
+   Stand-ins
+   ------------------------------------------------------------------------ */
+
+/** A ledger that keeps the real one's promises: it checks and records in one step. */
+function memoryLedger() {
+  const rows = [];
+  const live = function (kind) { return rows.filter(function (r) { return r.kind === kind && !r.back; }); };
+  return {
+    rows,
+    async usedToday(q) { return live(q.kind).filter(function (r) { return r.id === q.id; }).length; },
+    async spend(q) {
+      const used = live(q.kind).filter(function (r) { return r.id === q.id; }).length;
+      const site = rows.filter(function (r) { return r.kind === q.kind; }).reduce(function (n, r) { return n + r.cost; }, 0);
+      if (used + q.units > q.personCap) return { ok: false, why: 'person', used, left: 0 };
+      if (site + q.cost > q.siteCap) return { ok: false, why: 'site', used, left: q.personCap - used };
+      rows.push({ id: q.id, kind: q.kind, cost: q.cost, micros: q.micros, back: false });
+      return { ok: true, used: used + 1, left: q.personCap - used - 1, entryId: rows.length - 1 };
+    },
+    async refund(entryId, how) {
+      rows[entryId].back = true;
+      if (!how.keepCost) { rows[entryId].cost = 0; rows[entryId].micros = 0; }
+    }
+  };
+}
+
+function memoryStore() {
+  const kept = new Map();
+  return {
+    ready: true,
+    kept,
+    async has(key) { return kept.has(key); },
+    async get(key) { return kept.get(key) || null; },
+    async put(key, bytes, type) { kept.set(key, { bytes, type }); }
+  };
+}
+
+/** The whole service, with whichever part a test wants to change. */
+function service(changes) {
+  const calls = [];
+  const parts = Object.assign({
+    whoIs: async function (request) {
+      return {
+        id: request.headers.get('x-test-id') || 'visitor-1',
+        plan: request.headers.get('x-test-plan') || 'free'
+      };
+    },
+    ledger: memoryLedger(),
+    store: memoryStore(),
+    maker: { ready: true, make: async function (ask) { calls.push(ask); return { bytes: JPEG, type: 'image/jpeg' }; } },
+    portraits: { async list() { return Object.keys(COMPANIONS); }, async get() { return JPEG; } },
+    secret: 'a test secret',
+    shop: { mode: 'off' }
+  }, changes);
+  return Object.assign(createPhotos(parts), { parts, calls });
+}
+
+function post(body, more) {
+  const headers = Object.assign({ 'content-type': 'application/json' }, more);
+  return new Request('https://' + HOST + '/api/photo', {
+    method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body)
+  });
+}
+
+function get(url, more) {
+  return new Request('https://' + HOST + url, { headers: more || {} });
+}
+
+const firstOf = function (shot) { return SCENES.find(function (s) { return s.shot === shot; }).id; };
+const want = function (scene, n) { return { companion: 'maya-okonkwo', scene, n: n || 0 }; };
+
+/* ------------------------------------------------------------------------
+   The lists
+   ------------------------------------------------------------------------ */
+
+test('every seeded companion has a description, and every one is an adult', function () {
+  const cast = seed.profiles.map(function (p) { return p.uid; }).filter(function (id) { return id !== 'demo-you'; });
+  assert.deepEqual(Object.keys(COMPANIONS).sort(), cast.sort());
+  Object.keys(COMPANIONS).forEach(function (id) {
+    const age = Number(/^(\d+)-year-old /.exec(COMPANIONS[id].look)[1]);
+    assert.ok(age >= 25, id + ' looks ' + age + ' in photos');
+  });
+});
+
+test('the plans are free headshots, then full-body, then action, each with the ones before', function () {
+  assert.deepEqual(TIERS.map(function (t) { return [t.id, t.shots]; }), [
+    ['free', ['head']], ['plus', ['head', 'full']], ['action', ['head', 'full', 'action']]
+  ]);
+  assert.deepEqual(SHOTS.map(function (s) { return tierFor(s.id); }), ['free', 'plus', 'action']);
+  assert.deepEqual(Object.keys(PER_DAY), ['free', 'plus', 'action']);
+  assert.ok(PER_DAY.free < PER_DAY.plus && PER_DAY.plus < PER_DAY.action);
+});
+
+test('a plan nobody sells is worth what Free is', function () {
+  ['premium', 'owner', '', undefined, null, 'constructor', '__proto__'].forEach(function (plan) {
+    assert.equal(tierAllows(plan, 'head'), true, String(plan));
+    assert.equal(tierAllows(plan, 'full'), false, String(plan));
+    assert.equal(tierAllows(plan, 'action'), false, String(plan));
+  });
+});
+
+test('every scene says what is worn, and a prompt is built from the two lists alone', function () {
+  SCENES.forEach(function (scene) {
+    assert.match(scene.scene, /wearing|dressed/, scene.id);
+    const prompt = scenePrompt('maya-okonkwo', scene);
+    assert.ok(prompt.includes(COMPANIONS['maya-okonkwo'].look), scene.id);
+    assert.ok(prompt.includes(scene.scene), scene.id);
+  });
+  assert.ok(portraitPrompt('maya-okonkwo').includes(COMPANIONS['maya-okonkwo'].look));
+  assert.throws(function () { portraitPrompt('nobody'); });
+  assert.equal(new Set(SCENES.map(function (s) { return s.id; })).size, SCENES.length);
+  assert.equal(sceneById('constructor'), null);
+});
+
+/* ------------------------------------------------------------------------
+   Plans
+   ------------------------------------------------------------------------ */
+
+test('each plan gets its own shots and is refused the rest, before anything is made', async function () {
+  const expected = { free: [200, 403, 403], plus: [200, 200, 403], action: [200, 200, 200] };
+  for (const plan of Object.keys(expected)) {
+    const app = service();
+    const got = [];
+    for (const shot of ['head', 'full', 'action']) {
+      const res = await app.ask(post(want(firstOf(shot)), { 'x-test-plan': plan }));
+      got.push(res.status);
+      if (res.status === 403) assert.deepEqual(await res.json(), { error: 'plan', needs: tierFor(shot), selling: false });
+    }
+    assert.deepEqual(got, expected[plan], plan);
+    assert.equal(app.calls.length, expected[plan].filter(function (s) { return s === 200; }).length);
+    assert.equal(app.parts.ledger.rows.length, app.calls.length, plan + ' was charged for a refusal');
+  }
+});
+
+test('a plan claimed in the body, the address or an unknown name changes nothing', async function () {
+  const app = service();
+  const body = Object.assign(want(firstOf('full')), { plan: 'action', tier: 'action', user: { plan: 'premium' } });
+  assert.equal((await app.ask(post(body))).status, 403);
+  const premium = { 'x-test-plan': 'premium' };
+  assert.equal((await app.ask(post(want(firstOf('full')), premium))).status, 403);
+  assert.equal(app.calls.length, 0);
+  // It has Free's daily number too, not one of its own or none at all.
+  const head = await (await app.ask(post(want(firstOf('head')), premium))).json();
+  assert.equal(head.left, PER_DAY.free - 1);
+  assert.equal((await (await app.catalogue(get('/api/photos', premium))).json()).plan, 'free');
+});
+
+test('a photo is shown only to the person it was made for, and only while their plan has it', async function () {
+  const app = service();
+  const plus = { 'x-test-plan': 'plus' };
+  const photo = await (await app.ask(post(want(firstOf('full')), plus))).json();
+
+  const shown = await app.picture(get(photo.url, plus));
+  assert.equal(shown.status, 200);
+  assert.equal(shown.headers.get('content-type'), 'image/jpeg');
+  assert.match(shown.headers.get('cache-control'), /^private/);
+  assert.deepEqual(new Uint8Array(await shown.arrayBuffer()), JPEG);
+
+  assert.equal((await app.picture(get(photo.url))).status, 403, 'the plan ended');
+  assert.equal((await app.picture(get(photo.url, { 'x-test-plan': 'plus', 'x-test-id': 'someone-else' }))).status, 404);
+  assert.equal((await app.picture(get(photo.url.replace(/&t=.*/, ''), plus))).status, 404);
+  assert.equal((await app.picture(get(photo.url.replace('n=0', 'n=1'), plus))).status, 404);
+});
+
+test('when the plan cannot be read, or there is nobody to read it for, no photo is made', async function () {
+  const down = service({ whoIs: async function () { throw new Error('database down'); } });
+  assert.equal((await down.ask(post(want(firstOf('head'))))).status, 503);
+  assert.equal((await down.catalogue(get('/api/photos'))).status, 503);
+  const nobody = service({ whoIs: async function () { return null; } });
+  assert.equal((await nobody.ask(post(want(firstOf('head'))))).status, 401);
+  const list = await (await nobody.catalogue(get('/api/photos'))).json();
+  assert.deepEqual([list.plan, list.left], ['free', PER_DAY.free]);
+  assert.equal(down.calls.length + nobody.calls.length, 0);
+});
+
+/* ------------------------------------------------------------------------
+   What may be asked for
+   ------------------------------------------------------------------------ */
+
+test('nothing a visitor writes reaches the image model', async function () {
+  const app = service();
+  const body = Object.assign(want('cafe'), { prompt: 'SENTINEL', scene_text: 'SENTINEL', caption: 'SENTINEL' });
+  const res = await app.ask(post(body));
+  assert.equal(res.status, 200);
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.calls[0].prompt, scenePrompt('maya-okonkwo', sceneById('cafe')));
+  assert.ok(!JSON.stringify(await res.json()).includes('SENTINEL'));
+});
+
+test('anything off the lists is refused without being counted', async function () {
+  const app = service();
+  const bad = [
+    { companion: 'maya-okonkwo', scene: 'a scene I wrote', n: 0 }, { companion: 'somebody real', scene: 'cafe', n: 0 },
+    { companion: 'constructor', scene: 'cafe', n: 0 }, { companion: '__proto__', scene: 'cafe', n: 0 },
+    { companion: 'maya-okonkwo', scene: ['cafe'], n: 0 }, { companion: 'maya-okonkwo', scene: 'cafe' },
+    want('cafe', TAKES), want('cafe', -1), want('cafe', 0.5), { companion: 'maya-okonkwo', scene: 'cafe', n: '0' },
+    null, [], 'text', 7
+  ];
+  for (const body of bad) {
+    const res = await app.ask(post(JSON.stringify(body)));
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+  assert.equal((await app.ask(post('{not json'))).status, 400);
+  assert.equal((await app.ask(post(Object.assign(want('cafe'), { pad: 'x'.repeat(2000) })))).status, 413);
+  assert.equal(app.calls.length, 0);
+  assert.equal(app.parts.ledger.rows.length, 0);
+});
+
+/* ------------------------------------------------------------------------
+   Caps and cost
+   ------------------------------------------------------------------------ */
+
+test('each plan stops at its own number of photos a day', async function () {
+  for (const plan of Object.keys(PER_DAY)) {
+    const app = service();
+    for (let i = 0; i < PER_DAY[plan]; i += 1) {
+      const res = await app.ask(post(want('cafe', i % TAKES), { 'x-test-plan': plan }));
+      assert.equal(res.status, 200, plan + ' photo ' + (i + 1));
+      assert.equal((await res.json()).left, PER_DAY[plan] - i - 1);
+    }
+    const over = await app.ask(post(want('cafe'), { 'x-test-plan': plan }));
+    assert.equal(over.status, 429, plan);
+    assert.deepEqual(await over.json(), { error: 'day', perDay: PER_DAY[plan] });
+    // Somebody else still has theirs.
+    assert.equal((await app.ask(post(want('cafe'), { 'x-test-id': 'visitor-2' }))).status, 200);
+  }
+});
+
+test('a photo is made once; every later ask for it costs nothing', async function () {
+  const app = service();
+  for (const id of ['a', 'b', 'c']) await app.ask(post(want('cafe'), { 'x-test-id': id }));
+  assert.equal(app.calls.length, 1);
+  assert.deepEqual(app.parts.ledger.rows.map(function (r) { return r.cost; }), [ONE_PHOTO, 0, 0]);
+  assert.deepEqual(app.parts.ledger.rows.map(function (r) { return r.micros; }), [microDollars(ONE_PHOTO), 0, 0]);
+});
+
+/** A maker that waits to be told how each photo went. */
+function slowMaker() {
+  const waiting = [];
+  return {
+    ready: true,
+    waiting,
+    make() { return new Promise(function (resolve, reject) { waiting.push({ resolve, reject }); }); }
+  };
+}
+
+/** Lets everything that can run without the maker do so. */
+const settle = function () { return new Promise(function (resolve) { setTimeout(resolve, 5); }); };
+
+test('people asking for the same new photo at once pay for it once', async function () {
+  const maker = slowMaker();
+  const store = memoryStore();
+  // A store that is slow to notice what it was just given.
+  store.has = async function () { return false; };
+  const app = service({ maker, store });
+  const asks = ['a', 'b', 'c'].map(function (id) { return app.ask(post(want('cafe'), { 'x-test-id': id })); });
+  const other = app.ask(post(want('beach'), { 'x-test-id': 'd', 'x-test-plan': 'action' }));
+  await settle();
+  assert.equal(maker.waiting.length, 2, 'one for the photo three people want, and one for the other');
+  maker.waiting.forEach(function (one) { one.resolve({ bytes: JPEG, type: 'image/jpeg' }); });
+  const answers = await Promise.all(asks.concat(other));
+  assert.deepEqual(answers.map(function (res) { return res.status; }), [200, 200, 200, 200]);
+  assert.equal(maker.waiting.length, 2);
+  // Each still has theirs counted, and only the first of the three cost anything.
+  const rows = app.parts.ledger.rows;
+  assert.deepEqual(['a', 'b', 'c', 'd'].map(function (id) {
+    return rows.filter(function (r) { return r.id === id; }).map(function (r) { return r.cost; });
+  }), [[ONE_PHOTO], [0], [0], [ONE_PHOTO]]);
+});
+
+test('when a photo others are waiting for cannot be made, they are told, and the next ask tries again', async function () {
+  const maker = slowMaker();
+  const app = service({ maker });
+  const asks = ['a', 'b'].map(function (id) { return app.ask(post(want('cafe'), { 'x-test-id': id })); });
+  await settle();
+  maker.waiting[0].reject(new PhotoError('used-up', 'no'));
+  for (const res of await Promise.all(asks)) {
+    assert.equal(res.status, 429);
+    assert.deepEqual(await res.json(), { error: 'site' });
+  }
+  assert.equal(maker.waiting.length, 1);
+  assert.equal(await app.parts.ledger.usedToday({ id: 'b', kind: 'photo' }), 0);
+
+  const later = app.ask(post(want('cafe'), { 'x-test-id': 'b' }));
+  await settle();
+  maker.waiting[1].resolve({ bytes: JPEG, type: 'image/jpeg' });
+  assert.equal((await later).status, 200);
+});
+
+test('somebody with none left, or a store that fails, does not hold up the next person', async function () {
+  const app = service();
+  for (let n = 0; n < PER_DAY.free; n += 1) await app.ask(post(want('cafe', n), { 'x-test-id': 'a' }));
+  const before = app.calls.length;
+  const fresh = want('cafe', PER_DAY.free);
+  const all = await Promise.all(['a', 'b', 'c'].map(function (id) { return app.ask(post(fresh, { 'x-test-id': id })); }));
+  assert.deepEqual(all.map(function (res) { return res.status; }), [429, 200, 200]);
+  assert.equal(app.calls.length - before, 1, 'and those behind them still share one');
+
+  // Nor does somebody with none left wait for a photo they could not have.
+  const maker = slowMaker();
+  const busy = service({ maker, ledger: app.parts.ledger });
+  const first = busy.ask(post(want('park'), { 'x-test-id': 'z' }));
+  await settle();
+  const none = await Promise.race([busy.ask(post(want('park'), { 'x-test-id': 'a' })), settle()]);
+  assert.ok(none, 'told at once, while the photo is still being made');
+  assert.deepEqual(await none.json(), { error: 'day', perDay: PER_DAY.free });
+  maker.waiting[0].resolve({ bytes: JPEG, type: 'image/jpeg' });
+  assert.equal((await first).status, 200);
+
+  const store = memoryStore();
+  const has = store.has;
+  store.has = async function () { store.has = has; throw new Error('down'); };
+  const shaky = service({ store });
+  assert.equal((await shaky.ask(post(want('cafe')))).status, 503);
+  assert.equal((await shaky.ask(post(want('cafe')))).status, 200);
+});
+
+test('a call that never answers holds a photo up for a minute or so, not for good', async function (t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const breathe = async function () { for (let i = 0; i < 50; i += 1) await new Promise(setImmediate); };
+  const store = memoryStore();
+  const put = store.put;
+  store.put = function () { store.put = put; return new Promise(function () {}); };
+  const app = service({ store });
+  app.ask(post(want('cafe'), { 'x-test-id': 'a' }));
+  await breathe();
+  let answer = null;
+  const second = app.ask(post(want('cafe'), { 'x-test-id': 'b' })).then(function (res) { answer = res; });
+  t.mock.timers.tick(60000);
+  await breathe();
+  assert.equal(answer, null, 'the first could still be making it');
+  t.mock.timers.tick(10000);
+  await second;
+  assert.equal(answer.status, 200);
+
+  // And one that is already made waits for nobody.
+  const ledger = memoryLedger();
+  const spend = ledger.spend;
+  const kept = service({ store, ledger });
+  ledger.spend = function () { ledger.spend = spend; return new Promise(function () {}); };
+  kept.ask(post(want('cafe'), { 'x-test-id': 'a' }));
+  await breathe();
+  assert.equal((await kept.ask(post(want('cafe'), { 'x-test-id': 'b' }))).status, 200);
+});
+
+test('a photo that can be neither kept nor given back is not made over again for those waiting', async function () {
+  const ledger = memoryLedger();
+  ledger.refund = async function () { throw new Error('down'); };
+  const store = memoryStore();
+  store.put = async function () { throw new Error('full'); };
+  const app = service({ store, ledger });
+  const asks = ['a', 'b', 'c'].map(function (id) { return app.ask(post(want('cafe'), { 'x-test-id': id })); });
+  for (const res of await Promise.all(asks)) assert.deepEqual([res.status, await res.json()], [503, { error: 'failed' }]);
+  assert.equal(app.calls.length, 1);
+});
+
+test('the whole site stops inside the free allowance', async function () {
+  assert.ok(SITE_NEURONS_PER_DAY < 10000);
+  const app = service();
+  let made = 0;
+  let last;
+  for (const companion of Object.keys(COMPANIONS)) {
+    for (let n = 0; n < TAKES; n += 1) {
+      last = await app.ask(post({ companion, scene: 'cafe', n }, { 'x-test-id': companion + n }));
+      if (last.status === 200) made += 1;
+    }
+  }
+  assert.equal(last.status, 429);
+  assert.equal((await last.json()).error, 'site');
+  assert.equal(made, Math.floor(SITE_NEURONS_PER_DAY / ONE_PHOTO));
+  assert.equal(app.calls.length, made);
+});
+
+test('a photo that could not be made is given back', async function () {
+  const app = service({
+    maker: { ready: true, make: async function () { throw new PhotoError('failed', 'no'); } }
+  });
+  const res = await app.ask(post(want('cafe')));
+  assert.equal(res.status, 503);
+  assert.deepEqual(await res.json(), { error: 'failed' });
+  assert.equal(await app.parts.ledger.usedToday({ id: 'visitor-1', kind: 'photo' }), 0);
+  assert.equal(app.parts.ledger.rows[0].cost, 0);
+});
+
+test('a photo that was made but not kept is given back to the person, and still costs the site', async function () {
+  const store = memoryStore();
+  store.put = async function () { throw new Error('full'); };
+  const app = service({ store });
+  assert.equal((await app.ask(post(want('cafe')))).status, 503);
+  assert.equal(await app.parts.ledger.usedToday({ id: 'visitor-1', kind: 'photo' }), 0);
+  assert.equal(app.parts.ledger.rows[0].cost, ONE_PHOTO);
+});
+
+test('with no key, no store, no secret or no portrait, photos are off and nothing is counted', async function () {
+  const off = [
+    { maker: { ready: false, make: function () { throw new Error('called'); } } },
+    { store: Object.assign(memoryStore(), { ready: false }) }, { secret: '' },
+    { portraits: { async list() { return []; }, async get() { return null; } } }
+  ];
+  for (const change of off) {
+    const app = service(change);
+    const res = await app.ask(post(want('cafe')));
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), { error: 'off' });
+    assert.equal(app.parts.ledger.rows.length, 0);
+  }
+});
+
+test('the list says what is open, what is locked and what is left', async function () {
+  const app = service();
+  await app.ask(post(want('cafe')));
+  const list = await (await app.catalogue(get('/api/photos'))).json();
+  assert.equal(list.ready, true);
+  assert.equal(list.selling, false);
+  assert.equal(list.label, LABEL);
+  assert.equal(list.left, PER_DAY.free - 1);
+  assert.deepEqual(list.shots.map(function (s) { return [s.id, s.plan, s.open]; }),
+    [['head', 'free', true], ['full', 'plus', false], ['action', 'action', false]]);
+  assert.equal(list.scenes.length, SCENES.length);
+  assert.ok(!('scene' in list.scenes[0]), 'the model\'s words are not the page\'s business');
+  assert.deepEqual([list.testing, list.plans[1].offer], [false, null]);
+
+  const offer = { price: 'A$9.99', every: 'month', plusTax: false };
+  const open = async function (mode) {
+    const shop = { mode, offers: async function () { return { plus: offer }; } };
+    const body = await (await service({ shop }).catalogue(get('/api/photos'))).json();
+    return [body.selling, body.testing, body.plans.map(function (p) { return p.offer; })];
+  };
+  assert.deepEqual(await open('live'), [true, false, [null, offer, null]]);
+  assert.deepEqual(await open('test'), [false, true, [null, offer, null]]);
+});
+
+test('every photo comes labelled as AI-generated', async function () {
+  const app = service({ whoIs: async function () { return { id: 'v', plan: 'action' }; } });
+  for (const scene of SCENES) {
+    const photo = await (await app.ask(post(want(scene.id)))).json();
+    assert.equal(photo.label, 'AI-generated', scene.id);
+    assert.equal(photo.caption, scene.caption);
+  }
+});
+
+/* ------------------------------------------------------------------------
+   Where companions are offered
+   ------------------------------------------------------------------------ */
+
+test('companions close in New York and California on 1 January 2027, and nowhere else', async function () {
+  const from = function (country, region) {
+    return new Headers(Object.assign({}, country && { 'x-vercel-ip-country': country }, region && { 'x-vercel-ip-country-region': region }));
+  };
+  const day = 86400000;
+  assert.equal(new Date(CLOSED_FROM).toISOString(), '2027-01-01T00:00:00.000Z');
+  [['US', 'NY'], ['US', 'CA']].forEach(function (place) {
+    assert.equal(closedHere(from(...place), CLOSED_FROM - 1), false, place + ' before');
+    assert.equal(closedHere(from(...place), CLOSED_FROM), true, place + ' from the day');
+    assert.equal(closedHere(from(...place), CLOSED_FROM + 400 * day), true, place + ' a year on');
+  });
+  // Canada is "CA", and other countries have a region called CA or NY too.
+  [['US', 'NJ'], ['US'], ['CA', 'ON'], ['CA'], ['IT', 'CA'], ['AU', 'QLD'], [null, 'CA'], []].forEach(function (place) {
+    assert.equal(closedHere(from(...place), CLOSED_FROM + day), false, String(place));
+  });
+
+  const ask = function (place) { return get('/api/chat', Object.fromEntries(from(...place))); };
+  assert.equal(refuseHere(ask(['US', 'NJ']), CLOSED_FROM), null);
+  const refused = refuseHere(ask(['US', 'NY']), CLOSED_FROM);
+  assert.equal(refused.status, 451);
+  assert.equal(refused.headers.get('cache-control'), 'no-store');
+  const body = await refused.json();
+  assert.equal(body.error, 'where');
+  assert.match(body.message, /New York or California/);
+});
+
+/* ------------------------------------------------------------------------
+   Cloudflare
+   ------------------------------------------------------------------------ */
+
+const ACCOUNT = '0123456789abcdef0123456789abcdef';
+
+function reply(status, body) {
+  return async function () { return new Response(JSON.stringify(body), { status }); };
+}
+
+test('a photo costs what Cloudflare\'s price list says', function () {
+  assert.equal(neuronsFor({ width: 512, height: 512 }), 27);
+  assert.equal(neuronsFor({ width: 768, height: 1024 }), 105);
+  assert.equal(neuronsFor({ width: 768, height: 1024, references: 1 }), 110);
+  assert.equal(microDollars(10000), 110000);
+});
+
+test('the model is sent the words, the size, the seed and the portrait, and the key only as a header', async function () {
+  const seen = [];
+  const maker = createMaker({
+    account: ACCOUNT, token: 'tok',
+    fetch: async function (url, init) {
+      seen.push({ url, init });
+      return new Response(JSON.stringify({ success: true, errors: [], result: { image: Buffer.from(JPEG).toString('base64') } }));
+    }
+  });
+  const photo = await maker.make({ prompt: 'words', width: 768, height: 1024, seed: 5, reference: JPEG });
+  assert.equal(photo.type, 'image/jpeg');
+  assert.deepEqual(photo.bytes, JPEG);
+  const form = seen[0].init.body;
+  assert.deepEqual([form.get('prompt'), form.get('width'), form.get('height'), form.get('seed')], ['words', '768', '1024', '5']);
+  assert.equal(form.get('input_image_0').size, JPEG.length);
+  assert.equal(form.get('input_image_0').type, 'image/jpeg');
+  assert.equal(seen[0].init.headers.authorization, 'Bearer tok');
+  assert.ok(!seen[0].url.includes('tok'));
+});
+
+test('each way Cloudflare can refuse is told apart, and its words are not repeated', async function () {
+  const cases = [
+    [429, { success: false, errors: [{ code: 3036, message: 'daily SENTINEL' }] }, 'used-up'],
+    [429, { success: false, errors: [{ code: 3040, message: 'capacity SENTINEL' }] }, 'busy'],
+    [401, { success: false, errors: [{ code: 10000, message: 'auth SENTINEL' }] }, 'failed'],
+    [200, { success: true, result: { image: Buffer.from('<html>').toString('base64') } }, 'failed'],
+    [200, { success: true, result: {} }, 'failed'], [200, null, 'failed']
+  ];
+  for (const [status, body, why] of cases) {
+    const maker = createMaker({ account: ACCOUNT, token: 'tok', fetch: reply(status, body) });
+    await assert.rejects(maker.make({ prompt: 'p', width: 512, height: 512 }), function (err) {
+      assert.equal(err.why, why, status + ' ' + JSON.stringify(body));
+      assert.ok(!/SENTINEL|tok/.test(err.message));
+      return true;
+    });
+  }
+  const down = createMaker({ account: ACCOUNT, token: 'tok', fetch: async function () { throw new TypeError('no'); } });
+  await assert.rejects(down.make({ prompt: 'p', width: 512, height: 512 }), { why: 'failed' });
+});
+
+test('without a token and a well-formed account id nothing is called', async function () {
+  const never = function () { throw new Error('called'); };
+  for (const keys of [{}, { token: 'tok' }, { account: ACCOUNT }, { account: '../../x', token: 'tok' }]) {
+    const maker = createMaker(Object.assign({ fetch: never }, keys));
+    assert.equal(maker.ready, false);
+    await assert.rejects(maker.make({ prompt: 'p', width: 512, height: 512 }), { why: 'off' });
+  }
+  assert.equal(typeOf(Uint8Array.from(Buffer.from('GIF89a'))), '');
+});
