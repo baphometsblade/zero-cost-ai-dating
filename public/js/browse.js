@@ -63,7 +63,10 @@
 
   if (ZC.api.known()) {
     ZC.api.ask('/companions').then(function (said) {
-      if (!said.ok || !said.made.length) return;
+      if (said.error === 'who' || (said.ok && !said.made.length)) return;
+      $('#mine').classList.remove('hidden');
+      // Leaving them out would look like they had been deleted.
+      if (!said.ok) { $('#mine-list').replaceWith(el('p', { text: 'Any you made are not shown just now. ' + ZC.api.why(said) })); return; }
       $('#mine-list').replaceChildren.apply($('#mine-list'), said.made.map(function (one) {
         return el('li', {}, [el('a', { class: 'person of-' + one.spec.colour, attrs: { href: 'chat.html?with=' + one.uid } }, [
           ZC.shell.face({ uid: one.uid, name: one.spec.name, made: true }, { class: 'portrait' }),
@@ -71,7 +74,6 @@
           el('span', { class: 'person-line', text: one.spec.about || 'Loves ' + one.spec.likes.join(', ') })
         ])]);
       }));
-      $('#mine').classList.remove('hidden');
     });
   }
   ZC.api.count('browse');

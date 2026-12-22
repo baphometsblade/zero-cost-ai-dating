@@ -21,7 +21,8 @@
   ];
   const ALSO = [
     ['date', 'Went on a date'], ['made', 'Made a companion'], ['invited', 'Came from an invite'], ['backup', 'Made a private code'], ['cancel', 'Cancelled a plan'],
-    ['declined', 'Messages the filter turned away'], ['crisis', 'Times the crisis lines were shown'], ['age_stop', 'Closed for being under 18']
+    ['declined', 'Messages the filter turned away'], ['crisis', 'Times the crisis lines were shown'],
+    ['harmed', 'Times the lines for somebody who was hurt were shown'], ['age_stop', 'Closed for being under 18']
   ];
   const WHY = { sexual: 'Sexual', hurtful: 'Hurtful', underage: 'Seemed under 18', dangerous: 'Dangerous advice', wrong: 'Pretended to be real', other: 'Something else' };
 
@@ -38,7 +39,28 @@
     }));
   }
 
-  function report(r) {
+  /**
+   * The reports, and how many there are in all when that is more than the
+   * server sends at once.
+   * @param {Object} said what the server answered
+   * @param {Function} again fetches the page, for the next ones
+   */
+  function reports(said, again) {
+    if (!said.reports.length) return [el('p', { text: 'None open.' })];
+    let shown = said.reports.length;
+    const rest = said.openReports - shown;
+    const count = rest > 0 ? el('p', { class: 'text-muted', attrs: { role: 'status' } }) : null;
+    const tell = function () { if (count) count.textContent = 'Showing ' + num(shown) + ' of ' + num(shown + rest) + ' open reports.'; };
+    tell();
+    return [count].concat(said.reports.map(function (r) {
+      return report(r, function () {
+        shown -= 1;
+        if (count && !shown) again(); else tell();
+      });
+    }));
+  }
+
+  function report(r, done) {
     const row = el('article', { class: 'own-report' }, [
       el('p', {}, [el('strong', { text: WHY[r.reason] || r.reason }), ', about ' + r.companion + ', ' + ZC.shell.day(r.at)]),
       r.body ? el('blockquote', { class: 'report-quote', text: r.body }) : null,
@@ -47,7 +69,7 @@
         class: 'btn btn-secondary btn-sm', text: 'Mark as dealt with', attrs: { type: 'button' },
         on: { click: async function () {
           const said = await ZC.api.ask('/owner/report', { id: r.id });
-          if (said.ok) row.remove(); else ZC.ui.toast(ZC.api.why(said), 'error');
+          if (said.ok) { row.remove(); done(); } else ZC.ui.toast(ZC.api.why(said), 'error');
         } }
       })])
     ]);
@@ -99,7 +121,7 @@
         part('What else they did', [bars(ALSO, said.steps)]),
         part('Who gets talked to', [said.companions.length ? bars(said.companions.map(function (c) { return [c.uid, c.uid + ', ' + num(c.people) + (Number(c.people) === 1 ? ' person' : ' people')]; }),
           Object.fromEntries(said.companions.map(function (c) { return [c.uid, Number(c.turns)]; }))) : el('p', { text: 'Nobody has chatted yet.' })]),
-        part('Reports to look at', said.reports.length ? said.reports.map(report) : [el('p', { text: 'None open.' })]),
+        part('Reports to look at', reports(said, function () { draw(days); })),
         part('Why people cancelled', said.reasons.length ? [el('ul', { class: 'plain-list' }, said.reasons.map(function (r) { return el('li', { text: r.plan + ': ' + r.reason }); }))] : [el('p', { text: 'Nobody has said.' })]),
         part('Waiting list', [el('p', { text: num(said.waiting.plus) + ' for Plus, ' + num(said.waiting.action) + ' for Action. They were promised one email when plans open.' }),
           el('div', { class: 'row' }, [el('button', { class: 'btn btn-secondary', text: 'Show the addresses', attrs: { type: 'button' }, on: { click: function (e) { waiting(e.currentTarget); } } })])]),

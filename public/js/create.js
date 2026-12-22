@@ -92,7 +92,13 @@
   async function list() {
     if (!ZC.api.known()) { go.textContent = 'I\'m 18 or over. Start talking'; return; }
     const said = await ZC.api.ask('/companions');
-    if (!said.ok) return;
+    if (said.error === 'who') return;
+    // Leaving the list out would look like they had been deleted.
+    if (!said.ok) {
+      $('#mine').classList.remove('hidden');
+      $('#mine-list').replaceChildren(el('li', { text: 'Any you made are not shown just now. ' + ZC.api.why(said) }));
+      return;
+    }
     $('#mine').classList.toggle('hidden', !said.made.length);
     $('#mine-title').textContent = 'Made by you: ' + said.made.length + ' of ' + said.cap;
     $('#mine-list').replaceChildren.apply($('#mine-list'), said.made.map(function (one) {

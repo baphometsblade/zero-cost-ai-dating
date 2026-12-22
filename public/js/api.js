@@ -18,6 +18,7 @@
      leave()               forget the token on this browser
      known()               whether this browser has a token
      me()                  the last thing the server said about this visitor
+     join(email, plan)     onto the waiting list. Answers as `ask` does
      count(name)           a step of the funnel, once a day from this browser
    ========================================================================== */
 (function () {
@@ -30,6 +31,7 @@
   const TOKEN_KEY = 'zc.companion.token';
   const INVITE_KEY = 'zc.companion.invite';
   const COUNTED_KEY = 'zc.companion.counted';
+  const WAITING_KEY = 'zc.companion.waiting';
   const TOKEN = /^[A-Z0-9]{40}$/;
   const INVITE = /^[A-Z0-9]{8}$/;
 
@@ -125,8 +127,50 @@
     if (said.ok && TOKEN.test(said.token || '')) {
       write(TOKEN_KEY, said.token);
       write(INVITE_KEY, null);
+      claim();
     }
     return said;
+  }
+
+  function take(value) {
+    if (!TOKEN.test(value)) return;
+    write(TOKEN_KEY, value);
+    claim();
+  }
+
+  /* An email can join the waiting list before there is anybody here for it to
+     belong to, and deleting everything would then leave it behind. So what was
+     sent is kept, with a key only this browser and the server have seen, and
+     sent once more when there is a token: that makes the entry theirs. */
+
+  /** One for the page, so pressing again after a lost answer joins once. */
+  let joinKey = null;
+
+  /** What joined with no token and has not been claimed: { email, plan, key }, oldest first. */
+  function early() {
+    try {
+      const list = JSON.parse(read(WAITING_KEY) || '[]');
+      return Array.isArray(list) ? list : [];
+    } catch (err) { return []; }
+  }
+  function keepEarly(list) { write(WAITING_KEY, list.length ? JSON.stringify(list) : null); }
+
+  async function join(email, plan) {
+    if (token()) return ask('/waitlist', { email: email, plan: plan });
+    joinKey = joinKey || Array.from(window.crypto.getRandomValues(new Uint8Array(20)), function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+    const entry = { email: email, plan: plan, key: joinKey };
+    const said = await ask('/waitlist', entry);
+    if (said.ok) keepEarly(early().concat(entry));
+    return said;
+  }
+
+  async function claim() {
+    while (token() && early().length) {
+      const said = await ask('/waitlist', early()[0]);
+      // Nobody answered, so it is kept for the next page to send.
+      if (!said.status) return;
+      keepEarly(early().slice(1));
+    }
   }
 
   /**
@@ -149,10 +193,14 @@
     ask: ask,
     why: why,
     start: start,
-    take: function (value) { if (TOKEN.test(value)) write(TOKEN_KEY, value); },
+    take: take,
+    join: join,
     leave: function () { write(TOKEN_KEY, null); me = null; },
     known: function () { return token() !== null; },
     me: function () { return me; },
     count: count
   };
+
+  // Left from a page that was closed, or had no connection, before it was done.
+  claim();
 })();

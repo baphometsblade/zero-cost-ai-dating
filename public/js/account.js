@@ -19,12 +19,26 @@
     return node;
   }
 
+  /**
+   * Why it was refused.
+   * @param {Object} said what the server answered
+   * @param {boolean} [stopping] whether it was asked to stop a payment, when what
+   *   matters is whether they can still be charged
+   * @returns {string}
+   */
+  function because(said, stopping) {
+    if (stopping && said.error === 'free') return 'Nothing is being charged.';
+    if (said.error !== 'payments') return ZC.api.why(said);
+    return stopping ? 'The payment could not be stopped, and nothing was changed. Try again in a minute.'
+      : 'The payment service did not answer, so nothing was changed. Try again in a minute.';
+  }
+
   /** Ask, with the button busy meanwhile, and say so if it was refused. */
   async function press(node, path, body, busy) {
     ZC.ui.setBusy(node, true, busy);
     const said = await ZC.api.ask(path, body);
     ZC.ui.setBusy(node, false);
-    if (!said.ok) ZC.ui.toast(said.error === 'payments' ? 'The payment service did not answer, so nothing was changed. Try again in a minute.' : ZC.api.why(said), 'error');
+    if (!said.ok) ZC.ui.toast(because(said, path === '/cancel' && !body.reason), 'error');
     return said;
   }
 
@@ -43,7 +57,10 @@
     const parts = [el('p', { class: 'plan-now', text: name })];
 
     if (me.plan === 'free') {
+      // Cancelled with nothing left to run: there is no last day to name.
+      if (justCancelled) parts.push(el('p', { attrs: { role: 'status' } }, [el('strong', { text: 'Cancelled.' }), ' You are on Free, and nothing more will be charged.']));
       parts.push(used, lines, el('div', { class: 'row' }, [button('See the bigger plans', 'secondary', function () { ZC.shell.offer(); })]));
+      if (me.paying && !justCancelled) parts.push(stillCharged());
     } else if (me.cancelled) {
       parts.push(
         el('p', {}, [el('strong', { text: 'Cancelled.' }), ' ' + name + ' stays on until ' + ZC.shell.day(me.until) + ', and nothing more will be charged. After that you are on Free, and your chats stay.']),
@@ -56,7 +73,10 @@
       if (justCancelled) parts.push(reason());
     } else {
       parts.push(
-        el('p', { text: me.paying ? 'It renews on ' + ZC.shell.day(me.until) + '.' : 'It runs until ' + ZC.shell.day(me.until) + '.' }), used, lines,
+        me.owing
+          ? el('p', { class: 'notice notice-warn', text: 'Your last payment did not go through. You keep ' + name + ' until ' + ZC.shell.day(me.until) + ' while it is tried again. To use another card, press "Card and receipts".' })
+          : el('p', { text: me.paying ? 'It renews on ' + ZC.shell.day(me.until) + '.' : 'It runs until ' + ZC.shell.day(me.until) + '.' }),
+        used, lines,
         el('div', { class: 'row' }, [
           button('Cancel ' + name, 'secondary', async function (node) {
             const said = await press(node, '/cancel', {}, 'Cancelling…');
@@ -67,10 +87,24 @@
             if (said.ok && said.url) window.location.assign(said.url);
           }) : null
         ]),
-        el('p', { class: 'field-hint', text: 'One press cancels it. You keep ' + name + ' until ' + ZC.shell.day(me.until) + ' and are not charged again.' })
+        el('p', { class: 'field-hint', text: me.owing ? 'One press cancels it, and you are not charged again.' : 'One press cancels it. You keep ' + name + ' until ' + ZC.shell.day(me.until) + ' and are not charged again.' })
       );
     }
     $('#plan-body').replaceChildren.apply($('#plan-body'), parts);
+  }
+
+  /** Their plan has ended here, but a card that was declined may still be tried. */
+  function stillCharged() {
+    const says = el('p', { attrs: { role: 'status' }, text: 'You have paid for a plan before. If you are still being charged, this stops it.' });
+    const stop = button('Stop any payments', 'secondary', async function () {
+      ZC.ui.setBusy(stop, true, 'Stopping…');
+      const said = await ZC.api.ask('/cancel', {});
+      ZC.ui.setBusy(stop, false);
+      if (said.ok) { drawPlan(said.me, true); return; }
+      says.textContent = because(said, true);
+      if (said.error === 'free') stop.remove();
+    });
+    return el('div', { class: 'stack stack-sm' }, [says, el('div', { class: 'row' }, [stop])]);
   }
 
   /** After it is done, never before: nobody has to explain themselves to leave. */
@@ -115,12 +149,21 @@
     if (said.ok) $('#name-text').value = said.me.name || '';
   });
 
+  let coded = false;
+  function drawCode(has) {
+    coded = has;
+    $('#code-had').classList.toggle('hidden', !has);
+    $('#code-new').textContent = has ? 'Make a new one' : 'Make a code';
+  }
+
   $('#code-new').addEventListener('click', async function () {
+    if (coded && !(await ZC.ui.confirm('The code you have now stops working straight away. If you wrote it down anywhere, you will need to write down the new one.',
+      { title: 'Make a new code?', confirmLabel: 'Make a new one' }))) return;
     const said = await press($('#code-new'), '/backup', {}, 'Making it…');
     if (!said.ok) return;
     $('#code-text').textContent = said.code;
     $('#code-shown').classList.remove('hidden');
-    $('#code-new').textContent = 'Make a new one';
+    drawCode(true);
   });
   $('#code-copy').addEventListener('click', function () { copy($('#code-text').textContent, 'Code copied. Keep it somewhere safe.'); });
 
@@ -163,7 +206,11 @@
       { title: 'Delete everything?', confirmLabel: 'Delete everything', variant: 'danger' });
     if (!sure) return;
     const said = await ZC.api.ask('/delete', { sure: true });
-    if (!said.ok) { ZC.ui.toast(said.error === 'cancel' ? 'Cancel your plan first, so you are not charged again. It is one press, at the top of this page.' : ZC.api.why(said), 'error'); return; }
+    if (!said.ok) {
+      ZC.ui.toast(said.error === 'cancel' ? 'Cancel your plan first, so you are not charged again. It is one press, at the top of this page.'
+        : said.error === 'payments' ? 'Nothing was deleted, because a payment could not be stopped. Try again in a minute.' : ZC.api.why(said), 'error');
+      return;
+    }
     ZC.api.leave();
     window.location.href = 'index.html';
   });
@@ -179,6 +226,7 @@
     $('#name-text').value = me.name || '';
     drawPlan(me);
     drawInvite(me);
+    drawCode(me.account);
     // The part named in the address was not there when the browser looked.
     const part = window.location.hash && document.getElementById(window.location.hash.slice(1));
     if (part) part.scrollIntoView();

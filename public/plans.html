@@ -6,12 +6,12 @@
   <!-- The firebase.json CSP header, repeated here minus frame-ancestors (ignored in meta delivery) because GitHub Pages cannot set headers. tests/csp-sync.test.js keeps the two copies in lockstep. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-hLOYNm57xAg2n/Z01Pi9qiT3MSokGFN3uN7cWS3V/AE=' https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://*.firebaseapp.com https://accounts.google.com; base-uri 'self'; form-action 'self'; object-src 'none'">
   <title>Plans · Zero Cost AI Dating</title>
-  <meta name="description" content="What Free, Plus and Action include on Zero Cost AI Dating: messages, memory, photos and companions of your own. Free needs no sign-up.">
+  <meta name="description" content="What Free, Plus and Action include on Zero Cost AI Dating: messages, memory and companions of your own. Free needs no sign-up.">
   <link rel="canonical" href="https://zero-cost-ai-dating.vercel.app/plans.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Zero Cost AI Dating">
   <meta property="og:title" content="Plans · Zero Cost AI Dating">
-  <meta property="og:description" content="What Free, Plus and Action include on Zero Cost AI Dating: messages, memory, photos and companions of your own. Free needs no sign-up.">
+  <meta property="og:description" content="What Free, Plus and Action include on Zero Cost AI Dating: messages, memory and companions of your own. Free needs no sign-up.">
   <meta property="og:url" content="https://zero-cost-ai-dating.vercel.app/plans.html">
   <meta property="og:image" content="https://zero-cost-ai-dating.vercel.app/img/share/companions.jpg">
   <meta property="og:image:type" content="image/jpeg">
@@ -20,7 +20,7 @@
   <meta property="og:image:alt" content="A row of drawn faces above the words: None of them are real. They'll still ask how your day went.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Plans · Zero Cost AI Dating">
-  <meta name="twitter:description" content="What Free, Plus and Action include on Zero Cost AI Dating: messages, memory, photos and companions of your own. Free needs no sign-up.">
+  <meta name="twitter:description" content="What Free, Plus and Action include on Zero Cost AI Dating: messages, memory and companions of your own. Free needs no sign-up.">
   <meta name="twitter:image" content="https://zero-cost-ai-dating.vercel.app/img/share/companions.jpg">
   <meta name="twitter:image:alt" content="A row of drawn faces above the words: None of them are real. They'll still ask how your day went.">
   <meta name="color-scheme" content="light dark">
@@ -37,7 +37,7 @@
   <main class="container page-col" id="main">
     <header class="browse-head">
       <h1>Plans</h1>
-      <p>Every plan has every companion. The bigger ones have more messages, longer memories and more photos.</p>
+      <p>Every plan has every companion. The bigger ones have more messages, longer memories and more companions of your own.</p>
     </header>
 
     <noscript><p class="notice notice-warn">The plans come from the server, which needs JavaScript.</p></noscript>
@@ -48,8 +48,8 @@
       <div class="plans" id="companion-plan-cards"></div>
       <p class="field-hint" id="companion-plans-status" role="status"></p>
       <p class="text-muted">
-        Photos are made by AI, of people who don't exist, and each one says so. Cancelling takes one press on your
-        <a href="account.html#plan">account page</a>. <a href="refunds.html">Refunds and cancelling</a>.
+        <span class="hidden" id="companion-plans-photos">Photos are made by AI, of people who don't exist, and each one says so.</span>
+        Cancelling takes one press on your <a href="account.html#plan">account page</a>. <a href="refunds.html">Refunds and cancelling</a>.
       </p>
     </section>
     <p class="notice" id="companion-plans-wait" role="status">Asking the server what each plan includes.</p>

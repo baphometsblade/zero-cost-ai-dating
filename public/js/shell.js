@@ -241,7 +241,9 @@
     const plans = shown.length ? shown : ['action'];
 
     const email = el('input', { class: 'input', attrs: { type: 'email', id: 'offer-email', autocomplete: 'email', placeholder: 'you@example.com', maxlength: 200 } });
-    const note = el('p', { class: 'field-hint', attrs: { role: 'status' }, text: 'One email when the plans open, and nothing else. It is deleted with the rest if you delete your chats.' });
+    const note = el('p', { class: 'field-hint', attrs: { role: 'status' }, text: 'One email when the plans open, and nothing else. ' + (ZC.api.known()
+      ? 'It is deleted with the rest if you delete your chats.'
+      : 'Nothing here can delete it yet. Once you start a chat in this browser, deleting your chats deletes it too.') });
     const pick = el('select', { class: 'select', attrs: { id: 'offer-plan' } }, plans.map(function (plan) {
       return el('option', { text: PLAN_NAMES[plan], attrs: { value: plan } });
     }));
@@ -250,7 +252,7 @@
       on: {
         click: async function () {
           ZC.ui.setBusy(join, true, 'Saving…');
-          const answer = await ZC.api.ask('/waitlist', { email: email.value, plan: pick.value });
+          const answer = await ZC.api.join(email.value, pick.value);
           ZC.ui.setBusy(join, false);
           if (answer.ok) {
             join.disabled = true;
