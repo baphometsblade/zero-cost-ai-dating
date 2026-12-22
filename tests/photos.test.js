@@ -486,30 +486,42 @@ test('every photo comes labelled as AI-generated', async function () {
    Where companions are offered
    ------------------------------------------------------------------------ */
 
-test('companions close in New York and California on 1 January 2027, and nowhere else', async function () {
-  const from = function (country, region) {
-    return new Headers(Object.assign({}, country && { 'x-vercel-ip-country': country }, region && { 'x-vercel-ip-country-region': region }));
+test('companions close in New York, California and Colorado on 1 January 2027, and nowhere else', async function () {
+  const headers = function (country, region) {
+    return Object.assign({}, country && { 'x-vercel-ip-country': country }, region && { 'x-vercel-ip-country-region': region });
+  };
+  const from = function (country, region) { return get('/api/chat', headers(country, region)); };
+  // As vercel.json writes it into the address, with none of the headers.
+  const written = function (country, region) {
+    const q = new URLSearchParams(Object.assign({}, country && { country }, region && { region }));
+    return get('/api/chat?forceFunctionRegion=us-east-1&' + q, {});
   };
   const day = 86400000;
   assert.equal(new Date(CLOSED_FROM).toISOString(), '2027-01-01T00:00:00.000Z');
-  [['US', 'NY'], ['US', 'CA']].forEach(function (place) {
+  [['US', 'NY'], ['US', 'CA'], ['US', 'CO']].forEach(function (place) {
     assert.equal(closedHere(from(...place), CLOSED_FROM - 1), false, place + ' before');
     assert.equal(closedHere(from(...place), CLOSED_FROM), true, place + ' from the day');
+    assert.equal(closedHere(written(...place), CLOSED_FROM - 1), false, place + ' before, in the address');
+    assert.equal(closedHere(written(...place), CLOSED_FROM), true, place + ' from the day, in the address');
     assert.equal(closedHere(from(...place), CLOSED_FROM + 400 * day), true, place + ' a year on');
   });
   // Canada is "CA", and other countries have a region called CA or NY too.
   [['US', 'NJ'], ['US'], ['CA', 'ON'], ['CA'], ['IT', 'CA'], ['AU', 'QLD'], [null, 'CA'], []].forEach(function (place) {
     assert.equal(closedHere(from(...place), CLOSED_FROM + day), false, String(place));
+    assert.equal(closedHere(written(...place), CLOSED_FROM + day), false, place + ' in the address');
   });
 
-  const ask = function (place) { return get('/api/chat', Object.fromEntries(from(...place))); };
+  // A place added by hand does not hide the one Vercel wrote.
+  assert.equal(closedHere(get('/api/chat?country=AU&region=QLD&country=US&region=NY', {}), CLOSED_FROM), true);
+
+  const ask = function (place) { return from(...place); };
   assert.equal(refuseHere(ask(['US', 'NJ']), CLOSED_FROM), null);
   const refused = refuseHere(ask(['US', 'NY']), CLOSED_FROM);
   assert.equal(refused.status, 451);
   assert.equal(refused.headers.get('cache-control'), 'no-store');
   const body = await refused.json();
   assert.equal(body.error, 'where');
-  assert.match(body.message, /New York or California/);
+  assert.match(body.message, /New York, California or Colorado/);
 });
 
 /* ------------------------------------------------------------------------

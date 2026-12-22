@@ -40,7 +40,7 @@ import { speak, opening, daily, asksIfThere } from './voice.mjs';
 import { messagesFor, estimate } from './brain.mjs';
 import { readSpec, voiceOf } from './made.mjs';
 import { dates, begin, choose } from './scenes.mjs';
-import { closedHere, refuseHere } from './where.mjs';
+import { closedHere, refuseHere, saysWhere } from './where.mjs';
 
 /** Not offered where companions are closed (where.mjs). Everything else is: leaving, deleting and taking a copy are for everybody. */
 const COMPANY = ['POST /start', 'POST /open', 'POST /chat', 'POST /date', 'POST /companions', 'POST /photo', 'POST /checkout', 'POST /resume'];
@@ -380,7 +380,7 @@ export function createApp(parts) {
     const who = await quietly(function () { return asked; });
     const before = who && await quietly(function () { return saidBefore(who, String(sent.with), mine); });
     // Nothing is added to a chat that is closed.
-    const open = who && !before && !who.ageStop && !closedHere(request.headers, now().getTime()) && text.length <= TEXT_MAX;
+    const open = who && !before && !who.ageStop && !closedHere(request, now().getTime()) && text.length <= TEXT_MAX;
     const voice = open && await quietly(function () { return companion(who, sent.with); });
     const thread = voice && await quietly(function () { return view(who, voice.uid); });
     const what = helpFor(verdict, text, Boolean(thread) && askedOutright(thread));
@@ -413,7 +413,7 @@ export function createApp(parts) {
     'GET /health': async function (request) {
       // `place`: whether Vercel's word on where a visitor is got this far, which
       // where.mjs depends on. Never what it said.
-      return json(200, { ok: true, build: parts.build || 'dev', chat: brain.ready ? 'ai' : 'simple', selling, place: request.headers.has('x-vercel-ip-country'), plans: PLANS });
+      return json(200, { ok: true, build: parts.build || 'dev', chat: brain.ready ? 'ai' : 'simple', selling, place: saysWhere(request), plans: PLANS });
     },
 
     // Asked for once a day by vercel.json: it proves the database answers,
@@ -456,7 +456,7 @@ export function createApp(parts) {
       const who = await adult(request);
       let chats = await db.rpc('chats_view', { p_person: who.id });
       const had = chats.filter(function (c) { return c.dailyOn === today(); }).length;
-      const due = closedHere(request.headers, now().getTime()) ? [] : chats.filter(function (c) { return c.dailyOn !== today() && String(c.at).slice(0, 10) < today(); }).slice(0, Math.max(0, PLANS[who.plan].daily - had));
+      const due = closedHere(request, now().getTime()) ? [] : chats.filter(function (c) { return c.dailyOn !== today() && String(c.at).slice(0, 10) < today(); }).slice(0, Math.max(0, PLANS[who.plan].daily - had));
       for (const c of due) {
         try {
           const voice = await companion(who, c.with);

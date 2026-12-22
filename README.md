@@ -668,9 +668,9 @@ own Git integration, outside CI, and does not wait for it.
 These are real, and worth knowing before you show this to anyone:
 
 - **The companions are for adults on their word.** One tick says somebody is 18 or over. That is
-  not an age check, and New York and California ask AI companions for one from 1 January 2027, so
-  they are not offered there from that day (`server/where.mjs`), going by where Vercel says a
-  visitor is.
+  not an age check, and New York, California and Colorado ask AI companions for one from
+  1 January 2027, so they are not offered there from that day (`server/where.mjs`), going by
+  where Vercel says a visitor is.
 - **The companions' word lists miss things.** `server/filter.mjs` looks for talk of suicide, for
   people under 18 and for sexual or dangerous requests by their words. It is a first net. Reports
   go to the owner's page and nobody is paid to read them.
