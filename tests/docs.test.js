@@ -188,7 +188,8 @@ test('the docs describe as many unit suites as tests/ actually holds', function 
 
   // The README writes this one in words, so the words are what gets checked.
   const WORDS = ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven',
-    'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen'];
+    'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen',
+    'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen', 'Twenty'];
   const expected = WORDS[claims.UNIT_SUITE_FILES];
   assert.ok(expected, 'no word for ' + claims.UNIT_SUITE_FILES + ' — extend WORDS');
   assert.match(read('README.md'), new RegExp(expected + ' suites on Node'),

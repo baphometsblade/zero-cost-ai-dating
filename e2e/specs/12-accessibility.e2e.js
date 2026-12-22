@@ -152,73 +152,87 @@ module.exports = {
 
     const structural = [];
     const unnamed = [];
-    for (const name of PAGES) {
-      await page.goto(ctx.base + '/' + name, { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('main, [role="main"]', { timeout: 5000 }).catch(function () {});
-      const report = await page.evaluate(function () {
-        const out = { main: document.querySelectorAll('main, [role="main"]').length, h1: document.querySelectorAll('h1').length, unnamed: [] };
+    // Each page once its scripts have run: loader.js runs them after
+    // DOMContentLoaded (docs/ARCHITECTURE.md §2), and the window's `load`
+    // waits for them. The sign-in page sends a signed-in visitor on to the
+    // deck, so it is read in a session of its own, signed out, as the person
+    // it is for sees it: read in this one, it was whichever page was there
+    // when the read came, and a read that came as it went failed outright.
+    const guest = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      for (const name of PAGES) {
+        const tab = name === 'auth.html' ? guest.page : page;
+        await tab.goto(ctx.base + '/' + name, { waitUntil: 'load' });
+        await tab.waitForSelector('main, [role="main"]', { timeout: 5000 }).catch(function () {});
+        const report = await tab.evaluate(function () {
+          const out = { main: document.querySelectorAll('main, [role="main"]').length, h1: document.querySelectorAll('h1').length, unnamed: [] };
 
-        /* What a screen reader would end up announcing, near enough.
-           Deliberately not the full accname algorithm — no generated content,
-           no <legend>, no placeholder fallback, no recursion into referenced
-           subtrees — and it is worth being plain about that rather than
-           implying this spec implements the specification. It is the set of
-           sources this app actually uses, in the order the platform tries
-           them, and it resolves aria-labelledby instead of merely noticing the
-           attribute: a reference to an id that does not exist, or to an empty
-           element, names nothing at all, and an earlier version of this check
-           accepted exactly that as a name. */
-        function accessibleName(node) {
-          const ref = node.getAttribute('aria-labelledby');
-          if (ref) {
-            const text = ref.split(/\s+/).map(function (id) {
-              const target = document.getElementById(id);
-              return target ? (target.textContent || '').trim() : '';
-            }).filter(Boolean).join(' ').trim();
+          /* What a screen reader would end up announcing, near enough.
+             Deliberately not the full accname algorithm — no generated content,
+             no <legend>, no placeholder fallback, no recursion into referenced
+             subtrees — and it is worth being plain about that rather than
+             implying this spec implements the specification. It is the set of
+             sources this app actually uses, in the order the platform tries
+             them, and it resolves aria-labelledby instead of merely noticing the
+             attribute: a reference to an id that does not exist, or to an empty
+             element, names nothing at all, and an earlier version of this check
+             accepted exactly that as a name. */
+          function accessibleName(node) {
+            const ref = node.getAttribute('aria-labelledby');
+            if (ref) {
+              const text = ref.split(/\s+/).map(function (id) {
+                const target = document.getElementById(id);
+                return target ? (target.textContent || '').trim() : '';
+              }).filter(Boolean).join(' ').trim();
+              if (text) return text;
+            }
+            const label = (node.getAttribute('aria-label') || '').trim();
+            if (label) return label;
+            if (node.labels && node.labels.length) {
+              const own = Array.prototype.map.call(node.labels, function (l) {
+                return (l.textContent || '').trim();
+              }).filter(Boolean).join(' ').trim();
+              if (own) return own;
+            }
+            const text = (node.textContent || '').trim();
             if (text) return text;
+            return (node.getAttribute('title') || '').trim();
           }
-          const label = (node.getAttribute('aria-label') || '').trim();
-          if (label) return label;
-          if (node.labels && node.labels.length) {
-            const own = Array.prototype.map.call(node.labels, function (l) {
-              return (l.textContent || '').trim();
-            }).filter(Boolean).join(' ').trim();
-            if (own) return own;
-          }
-          const text = (node.textContent || '').trim();
-          if (text) return text;
-          return (node.getAttribute('title') || '').trim();
+
+          // A control nobody can name is a control a screen reader announces as
+          // "button". Only visible ones: the pages keep panels in the DOM.
+          document.querySelectorAll('button, a[href]').forEach(function (node) {
+            if (node.offsetParent === null) return;
+            if (!accessibleName(node)) out.unnamed.push((node.tagName + '.' + node.className).slice(0, 40));
+          });
+          document.querySelectorAll('input, select, textarea').forEach(function (node) {
+            if (node.type === 'hidden' || node.offsetParent === null) return;
+            if (!accessibleName(node)) out.unnamed.push((node.tagName + '#' + (node.id || node.name)).slice(0, 40));
+          });
+
+          // An <img> with no alt attribute at all is announced by its filename;
+          // alt="" is the correct way to say "decorative" and passes.
+          //
+          // Every image, visible or not — unlike the controls above, and on
+          // purpose. An image in a panel that has not been shown yet is not
+          // exempt from needing alt text; it is the one most likely to be
+          // forgotten, because nobody looking at the page can see it is missing.
+          // There are none on any page today, so the strictness costs nothing
+          // and holds the line for the panel somebody adds later.
+          document.querySelectorAll('img').forEach(function (img) {
+            if (img.getAttribute('alt') === null) out.unnamed.push('img[no alt] ' + img.src.slice(-24));
+          });
+          return out;
+        });
+        if (report.main !== 1 || report.h1 !== 1) {
+          structural.push(name + ' has ' + report.main + ' main / ' + report.h1 + ' h1');
         }
-
-        // A control nobody can name is a control a screen reader announces as
-        // "button". Only visible ones: the pages keep panels in the DOM.
-        document.querySelectorAll('button, a[href]').forEach(function (node) {
-          if (node.offsetParent === null) return;
-          if (!accessibleName(node)) out.unnamed.push((node.tagName + '.' + node.className).slice(0, 40));
-        });
-        document.querySelectorAll('input, select, textarea').forEach(function (node) {
-          if (node.type === 'hidden' || node.offsetParent === null) return;
-          if (!accessibleName(node)) out.unnamed.push((node.tagName + '#' + (node.id || node.name)).slice(0, 40));
-        });
-
-        // An <img> with no alt attribute at all is announced by its filename;
-        // alt="" is the correct way to say "decorative" and passes.
-        //
-        // Every image, visible or not — unlike the controls above, and on
-        // purpose. An image in a panel that has not been shown yet is not
-        // exempt from needing alt text; it is the one most likely to be
-        // forgotten, because nobody looking at the page can see it is missing.
-        // There are none on any page today, so the strictness costs nothing
-        // and holds the line for the panel somebody adds later.
-        document.querySelectorAll('img').forEach(function (img) {
-          if (img.getAttribute('alt') === null) out.unnamed.push('img[no alt] ' + img.src.slice(-24));
-        });
-        return out;
-      });
-      if (report.main !== 1 || report.h1 !== 1) {
-        structural.push(name + ' has ' + report.main + ' main / ' + report.h1 + ' h1');
+        if (!h.pageUrl(name.replace(/\.html$/, '')).test(tab.url())) structural.push(name + ' was read at ' + tab.url().replace(ctx.base, ''));
+        report.unnamed.forEach(function (item) { unnamed.push(name + ' → ' + item); });
       }
-      report.unnamed.forEach(function (item) { unnamed.push(name + ' → ' + item); });
+      structural.push.apply(structural, guest.errors.map(function (error) { return 'signed out: ' + error; }));
+    } finally {
+      await guest.context.close();
     }
 
     t.check('every page has exactly one main landmark and one h1',
@@ -693,7 +707,14 @@ module.exports = {
     // runs and only when the address asks for it, so nothing else here sees it.
     await page.addInitScript(function () {
       if (!/[?&]zcdeckfail=1(&|$)/.test(window.location.search)) return;
-      document.addEventListener('DOMContentLoaded', function () {
+      // Once auth.js, the last shared script before app.js, has run: ZC.store,
+      // ZC.matching and ZC.auth exist, and neither app.js nor the page's own
+      // script has started anything. A script's load event comes straight after
+      // it runs, as a tag in the HTML or added by loader.js. DOMContentLoaded no
+      // longer waits for the page's scripts (docs/ARCHITECTURE.md §2).
+      document.addEventListener('load', function shared(event) {
+        if (!event.target || !/\/js\/auth\.js$/.test(event.target.src || '')) return;
+        document.removeEventListener('load', shared, true);
         const store = window.ZC && window.ZC.store;
         if (!store) return;
         const real = store.listCandidates;
@@ -703,7 +724,7 @@ module.exports = {
           failed = true;
           return Promise.reject(new Error('e2e: the first deck read is made to fail'));
         };
-      });
+      }, true);
     });
     ctx.session.expectConsoleError(/The deck failed to load/);
     await page.goto(ctx.base + '/dashboard.html?zcdeckfail=1', { waitUntil: 'domcontentloaded' });
@@ -926,6 +947,7 @@ module.exports = {
     try {
       const p = signedOut.page;
       await p.goto(ctx.base + '/auth.html', { waitUntil: 'domcontentloaded' });
+      await h.formReady(p, '#auth-form');
       await p.click('#forgot-btn');
       await p.waitForSelector('#reset-form:not(.hidden)');
       await p.fill('#input-reset-email', 'reset@example.com');

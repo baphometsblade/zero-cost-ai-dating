@@ -1623,8 +1623,14 @@ module.exports = {
       const left = Number(store.getItem('zc.e2e.guardFaults')) || 0;
       if (left < 1) return;
       store.setItem('zc.e2e.guardFaults', String(left - 1));
-      // Before app.js runs the page's boot: this listener was added first.
-      document.addEventListener('DOMContentLoaded', function () {
+      // Once auth.js, the last shared script before app.js, has run: ZC.store,
+      // ZC.matching and ZC.auth exist, and neither app.js nor the page's own
+      // script has started anything. A script's load event comes straight after
+      // it runs, as a tag in the HTML or added by loader.js. DOMContentLoaded no
+      // longer waits for the page's scripts (docs/ARCHITECTURE.md §2).
+      document.addEventListener('load', function shared(event) {
+        if (!event.target || !/\/js\/auth\.js$/.test(event.target.src || '')) return;
+        document.removeEventListener('load', shared, true);
         if (fault === 'missing') {
           delete window.ZC.auth.requireProfile;
           return;
@@ -1632,7 +1638,7 @@ module.exports = {
         window.ZC.auth.requireProfile = function () {
           return Promise.reject(new Error('Your profile could not be read just now.'));
         };
-      });
+      }, true);
     });
     /**
      * Load the deck with one fault, press what its error offers, and report.

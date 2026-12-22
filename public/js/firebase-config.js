@@ -10,9 +10,15 @@
    lays out demo-only notices from that, instead of waiting for a script at
    the end of the body to reveal them and push the page down (§3).
 
+   It is also what fetches the Firebase SDK, and only for a page with a real
+   config (§3b): three files from gstatic, about 150 KB compressed, that demo
+   mode never uses. They are added from here with async = false, so they run
+   in the order added and ahead of the page's own scripts, which loader.js
+   adds the same way at the end of the body.
+
    Exposes: ZC.config, ZC.firebase. Their mode and SDK handles are worked out
-   on first read (§4): this file runs before the SDK's tags at the end of the
-   body, and every reader is a script after them.
+   on first read (§4): this file runs before the SDK has run, and every
+   reader is a script that runs after it.
    ========================================================================== */
 (function () {
   'use strict';
@@ -46,6 +52,17 @@
     messagingSenderId: '000000000000',
     appId: '1:000000000000:web:0000000000000000000000'
   };
+
+  /**
+   * The compat SDK, in the order it has to run: the app first, then the two
+   * services that register themselves on it. tests/static.test.js holds this
+   * list to the version CI tests the store against.
+   */
+  var SDK = [
+    'https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js',
+    'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js',
+    'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js'
+  ];
 
   var OVERRIDE_KEY = 'zc.firebaseConfig';
   var CONFIG_FIELDS = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId'];
@@ -139,6 +156,38 @@
   markBackend(wantsFirebase ? 'firebase' : 'demo');
 
   /* ------------------------------------------------------------------------
+     3b. Fetch the SDK, only for a page that will use it
+     ------------------------------------------------------------------------ */
+
+  /**
+   * Add the SDK's script tags, for a page with a real config. A tag written
+   * into the HTML is fetched whatever the mode, and the only way to make one
+   * conditional before the parser reaches it is document.write, which
+   * tests/injection.test.js bans. Added from a script, a tag neither blocks
+   * the parser nor holds up the first paint; with async = false it runs in
+   * the order it was added, after everything added before it and before
+   * everything added after it. loader.js adds the page's own scripts the same
+   * way, at the end of the body, so they run after the SDK: by the first
+   * read of the mode (§4), the SDK has run, or failed to load and left
+   * `firebase` undefined, which lands the page in demo mode as before.
+   * @returns {void}
+   */
+  function fetchSdk() {
+    if (typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function') return;
+    for (var i = 0; i < SDK.length; i += 1) {
+      var tag = document.createElement('script');
+      tag.src = SDK[i];
+      tag.async = false;
+      // As the tags in the HTML had it: errors in a cross-origin script are
+      // reported in full only to a page that fetched it with CORS.
+      tag.crossOrigin = 'anonymous';
+      document.head.appendChild(tag);
+    }
+  }
+
+  if (wantsFirebase) fetchSdk();
+
+  /* ------------------------------------------------------------------------
      4. Initialise the SDK, on first read
      ------------------------------------------------------------------------ */
 
@@ -147,9 +196,9 @@
   /**
    * Decide the mode and open the SDK handles, once. Runs the first time
    * anything reads ZC.config.mode, ZC.config.isConfigured or ZC.firebase.
-   * This file runs in <head>, before the SDK's tags at the end of the body,
-   * and every reader is a script after them, so by the first read the SDK
-   * has run or failed.
+   * This file runs in <head>, before the SDK it adds (§3b) has run, and
+   * every reader is a script that runs after the SDK, so by the first read
+   * the SDK has run or failed.
    * @returns {{mode: string, isConfigured: boolean, handles: Object|null}}
    */
   function boot() {

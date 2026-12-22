@@ -1335,21 +1335,42 @@ module.exports = {
     /* ---- what Back brings back is what is stored, and what Save writes ---- */
 
     // After Back, Chromium puts the form's controls back the way they were left
-    // (all but those marked autocomplete=off), after the `load` event and
-    // before `pageshow`, and fires no input event. In demo mode the editor has painted from the stored document by
-    // then, so the boxes showed the abandoned edit while the editor still held
-    // the stored text: "Everything here is saved.", Discard off, and a Save that
+    // (all but those marked autocomplete=off), and fires no input event. In
+    // demo mode the editor had painted from the stored document by then, so
+    // the boxes showed the abandoned edit while the editor still held the
+    // stored text: "Everything here is saved.", Discard off, and a Save that
     // wrote the stored text and said "Saved just now." over the one on screen.
-    // What the control held at `pageshow`, before any page script's own
-    // listener runs, is recorded so the check can tell the browser restored
-    // something: without that, a browser that restores nothing passes it.
+    //
+    // When it puts them back depends on when the page's scripts run. With
+    // them in the HTML, it was after the `load` event and before `pageshow`;
+    // with loader.js running them after DOMContentLoaded (docs/ARCHITECTURE.md
+    // §2), it is before the first of them has run, and the editor paints over
+    // what came back. So the check records, for each control, what it held
+    // when a page script first wrote its value and what it held at
+    // `pageshow`, before any page script's own listener runs, and tells from
+    // those that the browser restored something: without that, a browser
+    // that restores nothing passes it. Writes go through the value setter,
+    // which the browser's own restore does not.
     await page.addInitScript(function () {
+      const firstWritten = {};
+      [window.HTMLInputElement.prototype, window.HTMLTextAreaElement.prototype].forEach(function (proto) {
+        const own = Object.getOwnPropertyDescriptor(proto, 'value');
+        Object.defineProperty(proto, 'value', {
+          configurable: true,
+          enumerable: own.enumerable,
+          get: own.get,
+          set: function (to) {
+            if (this.id && !Object.prototype.hasOwnProperty.call(firstWritten, this.id)) firstWritten[this.id] = own.get.call(this);
+            own.set.call(this, to);
+          }
+        });
+      });
       window.addEventListener('pageshow', function () {
-        const value = function (name) {
+        const seen = function (name) {
           const node = document.getElementById(name);
-          return node ? node.value : null;
+          return [firstWritten[name], node ? node.value : null].filter(function (value) { return typeof value === 'string'; });
         };
-        window.__e2eAtPageshow = { bio: value('input-bio'), ageMin: value('age-min'), distance: value('distance') };
+        window.__e2eAtPageshow = { bio: seen('input-bio'), ageMin: seen('age-min'), distance: seen('distance') };
       });
     });
     const leftBehind = ' Typed, then left behind.';
@@ -1370,7 +1391,7 @@ module.exports = {
       const doc = await window.ZC.store.getUser(window.ZC.auth.current.uid);
       const box = document.getElementById('input-bio').value;
       return {
-        restored: (window.__e2eAtPageshow.bio || '').indexOf(mark) !== -1,
+        restored: window.__e2eAtPageshow.bio.some(function (value) { return value.indexOf(mark) !== -1; }),
         boxHasEdit: box.indexOf(mark) !== -1,
         boxIsStored: box.trim() === doc.profile.bio,
         countAgrees: document.getElementById('bio-count').textContent === box.length + ' / 500',
@@ -1724,7 +1745,7 @@ module.exports = {
     // The same restore on this page: the discovery sliders came back from Back
     // where they had been left, unsaved, while their read-outs had been painted
     // from the stored preferences — "25 to 44" beside a handle at 40, and a
-    // Save that wrote the handles. The page-show recorder above is still armed.
+    // Save that wrote the handles. The recorder above is still armed.
     await page.waitForFunction(function () { return document.getElementById('input-name').value !== ''; });
     await page.locator('#age-min').fill('40');
     await page.locator('#distance').fill('20');
@@ -1744,7 +1765,7 @@ module.exports = {
       const max = Number(document.getElementById('age-max').value);
       const km = Number(document.getElementById('distance').value);
       return {
-        restored: window.__e2eAtPageshow.ageMin === '40' && window.__e2eAtPageshow.distance === '20' &&
+        restored: window.__e2eAtPageshow.ageMin.indexOf('40') !== -1 && window.__e2eAtPageshow.distance.indexOf('20') !== -1 &&
           prefs.ageMin !== 40 && prefs.maxDistanceKm !== 20,
         handles: min + '-' + max + ', ' + km + ' km',
         stored: prefs.ageMin + '-' + prefs.ageMax + ', ' + prefs.maxDistanceKm + ' km',
