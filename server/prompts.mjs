@@ -2,14 +2,13 @@
    Zero Cost AI Dating — the words the image model is given
 
    Built from two lists in this folder and nothing else: how the companion
-   looks (companions.json) and the scene (shots.js). The first portrait is made
+   looks (companions.mjs) and the scene (shots.mjs). The first portrait is made
    from words alone. Every later photo is made from that portrait, passed to
    the model as a picture, with the same description beside it, which is what
    keeps the face the same.
    ========================================================================== */
-'use strict';
 
-const COMPANIONS = require('./companions.json').companions;
+import { COMPANIONS } from './companions.mjs';
 
 const REAL = 'Photorealistic candid photograph, natural skin texture with pores and small imperfections, natural colours, no text, no watermark, one person only.';
 
@@ -19,17 +18,20 @@ const FRAMING = {
   action: 'Wide action photo with the whole body in frame, fast shutter, 35mm lens, face in focus, turned towards the camera and clearly visible.'
 };
 
+function who(uid) {
+  if (!Object.hasOwn(COMPANIONS, uid)) throw new Error('No companion called ' + uid);
+  return COMPANIONS[uid];
+}
+
 /** The first portrait of a companion, from words alone. */
-function portraitPrompt(uid) {
-  const c = COMPANIONS[uid];
-  if (!c) throw new Error('No companion called ' + uid);
+export function portraitPrompt(uid) {
+  const c = who(uid);
   return [FRAMING.head, 'A ' + c.look + ', ' + c.face + ', wearing ' + c.wears + ', ' + c.at + '.', REAL].join(' ');
 }
 
 /** Every later photo, made from the first portrait. */
-function scenePrompt(uid, scene) {
-  const c = COMPANIONS[uid];
-  if (!c) throw new Error('No companion called ' + uid);
+export function scenePrompt(uid, scene) {
+  const c = who(uid);
   return [
     'The exact same person as in the reference photo: a ' + c.look + '.',
     'Keep the face, bone structure, eyes, nose, mouth, skin tone, hair, facial hair, glasses and body build identical to the reference. Change only the clothes, the pose and the place.',
@@ -37,5 +39,3 @@ function scenePrompt(uid, scene) {
     FRAMING[scene.shot], REAL
   ].join(' ');
 }
-
-module.exports = { COMPANIONS, portraitPrompt, scenePrompt };

@@ -14,17 +14,15 @@
 
    Every scene is an everyday one and every person in it is dressed for it.
    ========================================================================== */
-'use strict';
-
 /** The photo plans, lowest first. Each one includes every shot before it. */
-const TIERS = [
+export const TIERS = [
   { id: 'free', label: 'Free', shots: ['head'] },
   { id: 'plus', label: 'Plus', shots: ['head', 'full'] },
   { id: 'action', label: 'Action', shots: ['head', 'full', 'action'] }
 ];
 
 /** The kinds of shot, in plan order, as the app names them. */
-const SHOTS = [
+export const SHOTS = [
   { id: 'head', label: 'Headshots', about: 'Face and shoulders' },
   { id: 'full', label: 'Full-body photos', about: 'Head to toe, out and about' },
   { id: 'action', label: 'Action shots', about: 'Doing something they love' }
@@ -34,7 +32,7 @@ const SHOTS = [
  * `words` are what somebody might type to ask for the scene; the app matches
  * them on the device. `scene` is the only text about it the model is given.
  */
-const SCENES = [
+export const SCENES = [
   { id: 'cafe', shot: 'head', label: 'At a café', words: ['cafe', 'coffee', 'latte'], caption: 'Saved you the seat by the window.',
     scene: 'sitting at a small cafe table with a cup of coffee, wearing a soft knitted sweater, warm window light' },
   { id: 'park', shot: 'head', label: 'In the park', words: ['park', 'outside', 'outdoors', 'nature'], caption: 'Fresh air was a good idea.',
@@ -63,16 +61,12 @@ const SCENES = [
     scene: 'cooking at a home stove, tossing vegetables in a pan with steam rising, wearing an apron over a long-sleeved shirt with the sleeves pushed up' }
 ];
 
-const RANK = {};
-TIERS.forEach(function (tier, i) { RANK[tier.id] = i; });
-
 /**
  * @param {string} id a scene id
  * @returns {Object|null} the scene, or null for anything not on the list
  */
-function sceneById(id) {
-  for (let i = 0; i < SCENES.length; i += 1) if (SCENES[i].id === id) return SCENES[i];
-  return null;
+export function sceneById(id) {
+  return SCENES.find(function (scene) { return scene.id === id; }) || null;
 }
 
 /**
@@ -82,9 +76,9 @@ function sceneById(id) {
  * @param {string} shot a shot id
  * @returns {boolean}
  */
-function tierAllows(tier, shot) {
-  const row = TIERS[Object.prototype.hasOwnProperty.call(RANK, tier) ? RANK[tier] : 0];
-  return row.shots.indexOf(shot) !== -1;
+export function tierAllows(tier, shot) {
+  const plan = TIERS.find(function (row) { return row.id === tier; }) || TIERS[0];
+  return plan.shots.includes(shot);
 }
 
 /**
@@ -92,9 +86,7 @@ function tierAllows(tier, shot) {
  * @param {string} shot a shot id
  * @returns {string|null} a plan id
  */
-function tierFor(shot) {
-  for (let i = 0; i < TIERS.length; i += 1) if (TIERS[i].shots.indexOf(shot) !== -1) return TIERS[i].id;
-  return null;
+export function tierFor(shot) {
+  const plan = TIERS.find(function (row) { return row.shots.includes(shot); });
+  return plan ? plan.id : null;
 }
-
-module.exports = { TIERS, SHOTS, SCENES, sceneById, tierAllows, tierFor };
