@@ -2592,7 +2592,7 @@ module.exports = {
         window.ZC.store.getUser = function () { return new Promise(function () {}); };
       });
       const switcher = solo.watch(await solo.context.newPage());
-      await switcher.goto(ctx.base + '/index.html', { waitUntil: 'domcontentloaded' });
+      await switcher.goto(ctx.base + '/swipe.html', { waitUntil: 'domcontentloaded' });
       await switcher.evaluate(function () {
         localStorage.setItem('zc.demo.session', JSON.stringify({ uid: 'e2e-someone-else' }));
       });
@@ -2659,7 +2659,7 @@ module.exports = {
     await page.goto(ctx.base + '/settings.html', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('main [data-signout]');
     await page.click('main [data-signout]');
-    await page.waitForURL(h.pageUrl('index'));
+    await page.waitForURL(h.pageUrl('swipe'));
     await other.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () {});
     await editing.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () {});
     const otherTab = other.url();
@@ -2694,13 +2694,13 @@ module.exports = {
     page.on('dialog', recordOwn);
     try {
       await page.locator('[data-zc-nav] [data-signout]').dispatchEvent('click');
-      await page.waitForURL(h.pageUrl('index'), { timeout: 10000 }).catch(function () {});
+      await page.waitForURL(h.pageUrl('swipe'), { timeout: 10000 }).catch(function () {});
     } finally {
       page.off('dialog', recordOwn);
     }
     const signedOutTo = page.url();
     t.check('and the profile page\'s own Sign out, with an edit unsaved, goes to the landing page without asking',
-      ownAsked.length === 0 && h.pageUrl('index').test(signedOutTo),
+      ownAsked.length === 0 && h.pageUrl('swipe').test(signedOutTo),
       JSON.stringify({ asked: ownAsked, at: signedOutTo.replace(ctx.base, '') }));
 
     /* ---- a demo reset reaches the tabs already open ---- */

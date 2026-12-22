@@ -328,12 +328,16 @@ export function createApp(parts) {
         for (const f of learned.facts) await db.rpc('remember', { p_person: who.id, p_companion: voice.uid, p_slot: f.slot, p_fact: f.fact, p_cap: cap });
         if (learned.name && learned.name !== who.name) await db.rpc('set_name', { p_person: who.id, p_name: learned.name });
         const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'chat', body: line, meta: { mode } }]));
+        let thanked = false;
         if (!thread.turns) {
           await count('first_message', who.id);
-          await db.rpc('thank_inviter', { p_person: who.id, p_units: INVITE.messages, p_days: INVITE.days });
+          // The message is said and saved by now. A thank-you that fails must
+          // not take it back.
+          thanked = await db.rpc('thank_inviter', { p_person: who.id, p_units: INVITE.messages, p_days: INVITE.days })
+            .catch(function (err) { log('[invite] ' + err.message); return false; });
         }
         return json(200, {
-          messages: saved, left: entry.left, mode, intent,
+          messages: saved, left: entry.left + (thanked ? INVITE.messages : 0), mode, intent, bonus: thanked ? INVITE : undefined,
           remembered: learned.facts.map(function (f) { return f.fact; }).concat(learned.name && learned.name !== who.name ? ['you go by ' + learned.name] : [])
         });
       } catch (err) {

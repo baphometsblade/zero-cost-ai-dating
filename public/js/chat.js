@@ -338,6 +338,9 @@
       say(chat, chat.person.name + ' will remember: ' + learned.join('; ') + '.');
       chat.memories = null;
     }
+    if (said.bonus) {
+      ZC.ui.toast('Your friend\'s invitation gave you both ' + said.bonus.messages + ' extra messages a day for ' + said.bonus.days + ' days.', 'success');
+    }
     const reply = said.messages[said.messages.length - 1];
     if (aloud() && reply.kind === 'chat') readAloud(chat.person, reply.body);
   }

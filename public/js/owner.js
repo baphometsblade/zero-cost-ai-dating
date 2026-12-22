@@ -128,5 +128,10 @@
     else $('#own-problem').textContent = said.error === 'code' ? 'That is not the code, or it has been used.' : ZC.api.why(said);
   });
 
-  draw(30);
+  // Anybody else is not refused, only asked for the code.
+  (async function () {
+    const said = ZC.api.known() ? await ZC.api.ask('/me') : null;
+    if (said && (said.status === 0 || (said.ok && said.me.owner))) draw(30);
+    else $('#own-form').classList.remove('hidden');
+  })();
 })();

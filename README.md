@@ -1,5 +1,40 @@
 # Zero Cost AI Dating
 
+Two things share this repository, this design and this address,
+**<https://zero-cost-ai-dating.vercel.app/>**:
+
+- **The companions**, at the front door. 31 AI characters, each with a job, opinions and a memory
+  for what you tell them, to chat with, go on guided dates with, or make one of your own. None of
+  them is a real person, and every page says so. They need a small server, which runs on free
+  plans: [docs/SERVER.md](docs/SERVER.md) explains it.
+- **The matching demo**, at [`/swipe.html`](https://zero-cost-ai-dating.vercel.app/swipe.html): a
+  Tinder-style dating app that explains itself, with made-up profiles. It needs no server at all,
+  and **everything below down to [Tests](#tests) is about it** unless it says otherwise.
+
+## The companions
+
+| Page | What it does |
+| --- | --- |
+| **Front page** (`index.html`) | Whoever is talking, already saying hello. Write back and the chat has started. |
+| **Companions** (`companions.html`, `companions/<uid>.html`) | All 31, by mood or by a word; and a page each, whole without JavaScript, for search engines and shared links. |
+| **Chat** (`chat.html`) | One tap to start, no sign-up. What each companion remembers, which you can change or remove. The day's messages left. Guided dates, reading aloud, photos, reporting a message. |
+| **Create** (`create.html`) | A companion of your own: name, age from 21 up, a way of talking, interests. |
+| **Account** (`account.html`) | The plan and stopping it, a private code that opens the same chats on another device, an invitation, a copy of everything, and deleting everything. |
+| **Plans** (`plans.html`) | What Free, Plus and Action come with. Nothing is on sale until the owner turns payments on. |
+| **Terms, Privacy, Refunds, Safety** (`terms.html`, `privacy.html`, `refunds.html`, `safety.html`) | What is kept, what it costs to leave, and where to find a real person to talk to. |
+| **Owner** (`owner.html`) | Where people stop, what makes them look at a plan, reports, and the waiting list. |
+
+Each companion has about 300 lines written for them and nobody else in `public/data/voices/`, and
+that is what answers until the owner adds a free Cloudflare key; after that a language model does,
+and the written lines take over when the day's free allowance is gone. The chat says which of the
+two is talking. Plans, allowances and memories are decided on the server, never in the page.
+
+`npm run dev` runs all of it on your own computer, with nothing to install.
+
+---
+
+## The matching demo
+
 **Dating that actually explains itself.**
 
 A Tinder-style dating app where the matching is done by a real, inspectable ranking engine
@@ -13,16 +48,17 @@ Authentication. No Cloud Functions, no Cloud Storage, no server of any kind. And
 no Firebase project at all, it still runs — the whole app falls back to `localStorage` with a
 bundled cast of 32 profiles, so you can try it in about thirty seconds.
 
-**A hosted demo** runs at **<https://zero-cost-ai-dating.vercel.app/>**, which Vercel deploys
-from `main` on every push ([docs/DEPLOY.md](docs/DEPLOY.md#vercel-the-live-demo) explains the setup).
-It is exactly that demo mode, so everything you do there stays in your own browser's
+**The hosted copy** is at **<https://zero-cost-ai-dating.vercel.app/swipe.html>**, which Vercel
+deploys from `main` on every push ([docs/DEPLOY.md](docs/DEPLOY.md#vercel-the-live-site) explains
+the setup). It is exactly that demo mode, so everything you do in it stays in your own browser's
 `localStorage`: no account, no server, nothing uploaded anywhere. A second copy is set up to
 publish to **<https://baphometsblade.github.io/zero-cost-ai-dating/>** by
 [`.github/workflows/pages.yml`](.github/workflows/pages.yml), once CI has passed on the commit.
 *(That one is not live yet. GitHub Pages has to be switched on once for the repository before
 the first deploy can land, and until then the URL returns 404.
 [docs/DEPLOY.md](docs/DEPLOY.md#github-pages-a-second-demo--and-why-it-is-not-this-guide)
-has the one setting.)*
+has the one setting. Pages cannot reach the companions' server, so only the matching demo works
+there.)*
 
 ---
 
@@ -54,12 +90,13 @@ cd zero-cost-ai-dating
 npm run serve            # static server on http://localhost:5000
 ```
 
-Then open <http://localhost:5000> and click **“Try the demo — no signup.”**
+Then open <http://localhost:5000/swipe.html> and click **“Try the demo — no signup.”**
 
 There is nothing to install. The project has **zero runtime dependencies and zero dev
 dependencies** — `npm install` is not part of the workflow, and `npm run serve` is just
 `python3 -m http.server 5000 --directory public`. Any static file server works just as well;
-`public/` is the whole site.
+`public/` is the whole site. For the companions as well, use `npm run dev` instead, which needs
+only Node.
 
 With no Firebase config present the app boots in **demo mode**: 32 seeded profiles across
 eleven US cities, a real swipe deck, real matching, real matches and chat — all persisted in
@@ -72,7 +109,7 @@ all work. Nothing is sent anywhere.
 
 | Screen | What it does |
 | --- | --- |
-| **Landing** (`index.html`) | The pitch, a feature grid, a 3-step explainer, an FAQ, and a one-click demo entry. |
+| **Landing** (`swipe.html`) | The pitch, a feature grid, a 3-step explainer, an FAQ, and a one-click demo entry. |
 | **Auth** (`auth.html`) | Email/password sign-in and sign-up with inline validation and a password strength meter, Google sign-in when Firebase is live, password reset, demo account entry. |
 | **Discover** (`dashboard.html`) | The deck. Pointer-driven swiping with rotation, stamps and velocity commit — plus a complete keyboard equivalent (`←` pass, `→` like, `↑` super like, `z` rewind, `i` details, `?` shortcuts). Compatibility ring, up to three reasons per card, daily limits with a countdown, match celebration with generated icebreakers. |
 | **Profile** (`profile.html`) | Bio with counter, 48 interest chips grouped by category, five personality sliders, 18+ birthdate guard, city picker or `navigator.geolocation`, up to six photo URLs, a live preview of your own card, and a completeness meter. |
@@ -275,15 +312,17 @@ npm run check:seed # fails if public/js/seed-data.js drifted from seed/profiles.
 
 ### Unit suites
 
-Seventeen suites on Node's built-in runner — **441 checks**, no install, no browser, seconds:
+Twenty suites on Node's built-in runner — **503 checks**, no install, no browser, seconds:
 
 | Suite | What it pins down |
 | --- | --- |
 | `tests/auth.test.js` | The real `public/js/auth.js`, nothing mocked but the browser globals it reaches for, on the demo backend. Its firebase-backend checks also stand in for `onAuthStateChanged`, over the demo store, and where a connection must be gone they make that store's reads fail the way Firestore's do. Covered: the salted credential vault (including the documented weak fallback when `crypto.subtle` is absent), sign-up and sign-in, the session record, `onChange`, and the three route guards, including a guarded page the back-forward cache hands back after its own Sign out, which leaves for the sign-in page and goes on following the session after that. The guards' `?next=` is held to this site against every trick it has met: protocol-relative, absolute, `javascript:`, backslashes, and a tab, newline or carriage return after the first slash, which the URL parser deletes and which once turned `/\t/evil.example` into `//evil.example` — an open redirect that fired on opening the link. Addresses on internationalised domains sign up as typed (Indic top-level domains, whose vowel signs are combining marks, included) and as a browser's email field punycodes them. A profile that could not be read is never sent to onboarding: `requireProfile` waits for the read that replaces it (one already out, or, offline, the one coming back online starts), and otherwise rejects for the page to show its own error, as it does when that second read fails too with the browser still online. A session for an account deleted on another device writes no profile back when it reads the profile afresh (on a page load, or coming back online), and the question the store asks before a save would build a missing profile (`accountState`) ends that session too, which sends a guarded page to the sign-in page. Asked through `leaveIfGone`, as Settings asks it when a deletion prompt is refused for an account that may have gone, a "gone" answer leaves once, for a sign-in page told by a word which sentence to say, and only a word it has a sentence for is carried (`constructor` is not); an account still there leaves the page where it is, and a sign-out made in another tab while the question was out is followed then, while the page's own Sign out made meanwhile is never taken for one, whatever Firebase answers. A name from the sign-in provider, or the one a sign-up left on the Firebase record, comes without the controls that set a direction, and one made of nothing but them is not saved again on every page load: taken as it was, it went back each time into the name the store had kept empty. |
 | `tests/csp-sync.test.js` | The `<meta http-equiv>` copy of the Content-Security-Policy on every page equals the `firebase.json` header minus `frame-ancestors`, and sits before the first `<link>` and `<script>` — two copies of a policy drift apart unless something forces them together. And `connect-src`, the directive an injected script would send your data out through, may hold only the page's own origin and hosts under `googleapis.com`, where the three Firebase SDKs the pages load were measured to connect and nowhere else, each source listed in the test with its reason, so widening it is a deliberate edit rather than a quiet one. And `vercel.json`, a third copy that Vercel serves the site with because it never reads `firebase.json`, has to send the same headers as `firebase.json` on every path the site serves (the CSP with its `frame-ancestors`, the other three security headers and the `Cache-Control` tiers), with neither file giving one path two values for a header. |
 | `tests/boot.test.js` | What the pages decide before their first paint, run in a bare VM with just enough of a document to watch it. `firebase-config.js`, which runs from `<head>`: it marks `<html data-backend>` with the backend the page is about to try, adds the Firebase SDK's three tags only for a real config (none in demo mode, which never uses it), in the order they run and with `async = false` so the page's scripts run after them, leaves the mode undecided until a later script reads it (in `<head>` the SDK has not run), initialises the SDK once however often it is read, survives being loaded twice without fetching the SDK twice, and corrects the mark to demo when a saved config's SDK never arrives, so demo-only notices are not left hidden. And `auth-boot.js`, under the sign-in page's heading: a sign-up link gets the sign-up mark and exactly `auth.js`'s sign-up heading before the card is parsed, any other link leaves the page as it ships, and `auth.js` clears the mark once it has drawn the view, so the tabs are never overruled by it. And `loader.js`, the one tag at the end of every page's body: it adds the scripts its `data-scripts` names, in that order, the same way, reads nothing of the app, refuses (and reports) anything that is not a file in `js/`, and holds every form's submit, so a form sent before its script has run never goes to the browser's own GET, password in the address. |
+| `tests/companions.test.js` | The 31 companions. Every voice file is whole, each of them is an adult, and no line of theirs is one the server's own filter would refuse. The pages made from those files by `npm run build:companions` are up to date, and each carries its AI label and the picture a shared link shows. The numbers on the plans, refunds and create pages are the ones `server/app.mjs` keeps to, and the create form offers what `server/made.mjs` accepts. `vercel.json` passes `/api/` on and calls the daily clear-out, and the service worker leaves `/api/` alone. |
 | `tests/contrast.test.js` | Reads the three palette blocks out of `style.css` and holds the flat fill/ink pairs — and body text on each neutral surface — to WCAG AA in light and in both darks, and the deck's four action glyphs to the threshold their size calls for, at rest and on hover. A label on a two-stop gradient — the primary and send buttons, your own chat bubbles, the "how it works" numerals, the plan ribbon, the premium badge — has no single background but does have a worst one, so every rule in either stylesheet that declares such a fill as its background and a text colour beside it is found and held to AA at the lowest point along the whole line, not just at its two stops, because the darkest point of a gradient need not be a stop. Those six must keep being found, so a sweep that stopped finding rules fails rather than passing, and the heart in the wordmark is exempt by name, as WCAG exempts a logo; the lowest label today is 5.07:1. Glass over photos, `color-mix` and text clipped to its own gradient have no second flat colour to measure against, so they are left out and said so rather than measured badly. It found white text on dark's `--danger` at 2.85:1, on the button that deletes your account. |
 | `tests/data-store.test.js` | The demo storage adapter, loaded for real in Node against a `localStorage` shim: seeding (32 profiles, inbound likes, both conversations, idempotency, force re-seed), user create/update deep-merge semantics with wholesale `interestAffinity` replacement, swipe/match/undo idempotency, the places at the candidate limit going to people in reach before people out of it (who still come back while there is room, for the engine to drop), messaging with unread counters and the 1000-char cap, daily usage limits per plan, the reports lifecycle (file, list, retract, purge on account deletion), a pass aimed at a deleted account staying with its author as it must in firebase mode, a paused profile's face shown only to the accounts the rules show it to, a reset that keeps the accounts made in this browser, and export/import/reset round-trips. A store that cannot be read is a failure rather than an empty answer wherever a page would show the empty answer as a fact: your filed reports, retracting one (which would otherwise say it had already been removed), and the swipes, matches and messages the data export writes out as your whole record. And `getMatches` and `getMatch` hand over the same public projection of the other person that the live list does, as the Firestore adapter's do — never their address, birthdate or block list. A birthdate the profile page saved with a two-digit year is read as it was saved, 1900 to 1999, so its age still follows its birthdays, except where that would be past 120 and the stored age stands. A name, pronouns and a place are saved without the controls that set a direction (a name holding U+2069 then U+202E turned the lines of ours that quote it backwards), and the cut to 60 comes after, so 60 letters with controls among them keep every letter. Stored with them by another client, they are read without them by the account itself, in the face other accounts are shown and in a conversation, while what is stored stays as it was. A bio and a message keep them, as written. A character that ends a paragraph is kept in a name, pronouns and a place only as a space, saved or read, while a bio keeps its line breaks. |
+| `tests/database.test.js` | One set of checks run over two databases: the stand-in in memory that every other server test leans on, always, and the real SQL in `supabase/migrations/` when `ZC_PG` names a Postgres that has it loaded, so the stand-in cannot quietly behave better than the thing it stands in for. Requests arriving together cannot take more than the day's cap between them, a payment message counts once, an invitation thanks both sides once, a private code replaces the last one, and deleting somebody leaves nothing of theirs. On Postgres it also checks that the two roles a browser can use may read and run nothing. The totals here are without Postgres. |
 | `tests/docs.test.js` | The claims this README makes about itself: that every `**N checks**` total is one `scripts/claims.js` stands behind, that every path and `npm run` incantation in the docs resolves, and that no spec exists without a line describing it. And two that the configuration makes: that CI's `verify` job runs the unit suite on the oldest Node `package.json` admits — it said 18 while nothing ran 18, and four tests fail there — and that `npm run check:claims` can read the summary of the runner it starts, which from Node 23 it could not until it named the TAP reporter. Documentation is the one part of this project that fails silently; this is the cheapest check there is, so it runs on every push. |
 | `tests/injection.test.js` | No shipped script can hand a browser a string to parse as markup or run as code — `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `srcdoc`, `eval`, `new Function`, string-bodied timers, `javascript:` URLs — with comments and string literals blanked first, so a sink named in prose is not mistaken for one in use. Shipped means every `.js` file under `public/`, the service worker included, and the body of every inline `<script>` in a page — today only `404.html`'s, which the CSP lets run by its hash, and a hash pins the bytes, not what they do. In a dating app almost every string on screen was typed by somebody else. |
 | `tests/limits.test.js` | Every bound in this app is written down twice — once in `public/js/profile.js`, which enforces it while you type and names it in the message, and once in `firestore.rules`, because a client-side limit is a courtesy. This reads both files and refuses to let them drift: no limit the form accepts may be one the rules refuse, the private document and the public projection must state each bound identically, and the rules' photo-link allowance must be exactly six of what the editor permits per link. Plus the two rules that made those caps necessary: every key a `hasOnly` allowlist admits must be one something in the same validator looks at, and a list whose *length* is bounded must have its *contents* bounded too, counted per occurrence, because one element can be a megabyte. And every closed vocabulary the rules pin — report reasons, genders, themes, plans, interest slugs — must be exactly the list the client offers, because the client validates against its own copy and cannot see the rules refuse a slug it added: a report reason added to the dialog alone would be an abuse report that cannot be filed, refused with nothing named. The first of the two rules above found `discovery/{uid}.personality` accepting anything at all, three lines from the `location` field that had the same defect and was caught by eye rounds earlier; it reads code with the comments stripped, because deleting a rule and leaving `// TODO: validate 'personality' here.` behind is the likeliest shape a real edit takes and the first version of the check passed against exactly that. |
@@ -293,6 +332,7 @@ Seventeen suites on Node's built-in runner — **441 checks**, no install, no br
 | `tests/projection.test.js` | What is public about an account, agreed in one place. The key set `projectDiscovery()` emits must equal the closed `hasOnly` lists in `firestore.rules`, and drift either way is named. So must the keys a private user document is written with, against `userDocOk`'s list and each nested validator's: the document the shipped store creates for a new account, at the top level and in each of its maps but `learning.interestAffinity`, whose keys are interest tags and so an open set, and the location the profile editor writes, which a new account does not have — a key the client writes and the rules do not allow is a refused sign-up or profile save in Firebase mode only, where no demo-mode test would see it. And, separately, a fully populated private account is projected and searched for sentinels, so `email`, `birthdate`, `blocked`, `learning` or `usage` cannot reach the public half even if somebody widens the rules to let them. And what is published must be what the projection's own, tighter rules accept: only interests from the vocabulary, and no `lastActiveAt` later than now, whatever the private document holds — the projection is written in the same transaction as the profile, so a refused value would fail the whole save (a refused activity stamp instead costs a second attempt that leaves the published one as stored). |
 | `tests/pwa.test.js` | The manifest and the service worker carry no root-anchored assumptions, so the same `public/` installs and serves offline under a GitHub Pages project subpath as well as at a site root. And a new worker's install asks the server for the shell rather than the browser's HTTP cache, so the offline copy it stores is one deploy, not files from either side of one; has every file in hand before it stores any, so an install that fails partway leaves the cache its predecessor serves offline as it was; and reads each file as it arrives, because holding two dozen responses unread against the six connections a browser opens to a host left the new worker installing for good. And offline, a page is the copy its last online visit stored, whatever URL that visit asked for: a clean URL as Firebase Hosting answers (`/matches`, `/`), a query string, or a Pages project's bare subpath. The worker used to store each visit under that URL and look pages up offline by file name, so on Hosting the offline page stayed the one it installed with while every visit refreshed the page's scripts. And a visit stores what it fetched the way the install does, rebuilt from its decoded bytes whether it was redirected or not: on Hosting a visit used to write the page, its scripts and its stylesheets back with the headers of their compressed bytes ("gzip, 3238 bytes" over 10,014 for the matches page), over the install's clean copies. And the manifest's icons are read as images: a 192 and a 512 PNG for any purpose and a maskable 512, each the size it declares, the maskable one opaque to its corners with the heart inside the central circle a launcher may cut it to — it used to be the favicon SVG again, rounded corners and all. |
 | `tests/seed.test.js` | The shape of all 32 seeded profiles against the data model, unique uids and emails, valid interest slugs, ages consistent with birthdates, and `seed-data.js` being in sync with `seed/profiles.json`. |
+| `tests/server.test.js` | The companions' server in `server/`, asked for things the way a page asks, with its database in memory. A chat starts in one tap and remembers; a plan or an allowance claimed by a page is worth nothing; the day's messages run out where the plan says. A message about suicide or self-harm is answered out of character with where to find help, somebody who says they are under 18 is stopped, and a companion asked whether it is real says it is an AI. The language model, played by a stand-in, is given its share of the day and no more, and a line of its that fails the filter is never shown. Private codes, invitations, cancelling, made companions, dates, daily messages, reports, the waiting list, the owner's page, and the states companions are not offered in. |
 | `tests/static.test.js` | Parses every HTML page: no dead local `src`/`href`, correct script load order (the scripts the one `loader.js` tag at the end of the body names, every one of them a file that exists, no page naming the Firebase SDK in a tag, and `firebase-config.js` fetching exactly the SDK CI tests against; plus the two scripts every page but 404's loads in its `<head>` — the stored theme, held to the key and themes `app.js` uses, and the Firebase bootstrap — and the sign-up view script the sign-in page runs under its heading), no inline script whose hash the CSP does not list and no `style=` attribute or `on*=` handler (the CSP would block them), no class token that the CSS does not define, and `lang` + `title` + viewport + description on every page. Then two things the pages depend on without naming them. The service worker's precache list names every file Hosting deploys, in any folder — the worker itself and the three files only crawlers read (the share image, `robots.txt`, `sitemap.xml`) aside — and nothing that does not exist, so a file added in a folder of its own cannot ship uncached and missing offline. And every glyph the stylesheets generate carries alternative text, because generated content is read aloud: a decorative one is given `''`, and the plan rows' ✓ and ✕, the only thing separating an included feature from a missing one, are announced as *Included:* and *Not included:*. Last, the plans page's placeholder usage rows are the rows `subscription.js` draws, label for label: they hold the plan cards where they will stay while today's counters load, and one short would move the cards by its height on every visit. And the matches page ships its conversation card visible, leaving the loading state to the stylesheet: a page and its scripts can come from two deploys, and a card shipped hidden for this deploy's `matches.js` to reveal stayed hidden, conversations and all, under the previous deploy's. And three promises the two workflows make: CI's `emulator` job drives the store suite through the compat SDK the pages load, CI's `emulators:exec` run of the browser suite fails the Firebase spec rather than letting it skip, and the Pages deploy waits for CI and publishes only a commit CI passed. And what the pages tell everything but a visitor: the landing page's Open Graph and Twitter tags repeat its own title and description and name a 1200x630 image that exists, on the canonical host; every page but 404's links an opaque 180x180 `apple-touch-icon`; exactly the pages behind sign-in carry `noindex`, read from which page scripts run the auth guards; and `robots.txt` shuts nothing out and names a sitemap holding the landing page alone. |
 | `tests/usage.test.js` | The daily counter's decision, `nextUsage(current, field, amount, today)`, as a pure function: same-day increment, a stale day resetting to zeros *before* the amount lands, an unknown field, a missing or corrupt record, the clamp at zero. Then the same decision through the demo adapter, so it is proven to persist and `canSpend` is proven to agree with it. |
 | `tests/utils.test.js` | The pure half of `ZC.util` — numbers, timing on a hand-rolled fake clock, dates (a year below 100 kept as written, where the Date constructor made it 19xx, so a birthdate typed with a two-digit year has no age rather than 118), geo, hashing, avatars, URL parsing. Also holds the demo cast's portraits to the seed: every profile but the visitor's own has one in both shapes, nothing else ships in `img/people/`, each file is a self-contained SVG that fetches nothing, and a photo the person linked still beats the illustration. And `isolate`, which sets a name apart from a line of ours that quotes it, takes the name's own controls that set a direction out first, each of the nine wherever it sits, and turns each of the seven characters that end a paragraph, and the three that separate segments of a line, into a space, so neither a U+2069 nor the end of a paragraph in a name can end the quote early, nor a tab, U+000B or U+001F split it, while the three marks right-to-left text uses stay inside it. The DOM half needs a live document and belongs to the browser suite. |
@@ -304,8 +344,8 @@ store and its daily counter, the auth backend, the pure half of the utilities, t
 schema, the static HTML. It cannot reach the flows that only exist in a DOM — signing in,
 the deck and its keyboard, the match burst, chat that persists, reporting someone, deleting
 your account, and the service worker serving the app with the network gone. Those live in
-`e2e/`: **903 checks** across the thirteen specs that need nothing installed but a browser, each
-run at 390x844 and most of them at 1280x800 as well — plus a fourteenth, `10-firebase.e2e.js`,
+`e2e/`: **958 checks** across the fourteen specs that need nothing installed but a browser, each
+run at 390x844 and most of them at 1280x800 as well — plus a fifteenth, `10-firebase.e2e.js`,
 which needs the Firebase emulators and skips, by name and reason, when they are not running.
 
 Playwright drives them, and it is deliberately **not** a dependency: the promise that this
@@ -322,12 +362,12 @@ With no Playwright at all the runner exits 3 with a one-line install hint, so "n
 here" never reads as a failing test. See [`e2e/README.md`](e2e/README.md) for the spec
 layout and for running one flow or one viewport.
 
-That fourteenth spec, `e2e/specs/10-firebase.e2e.js`, is the only one that runs the app against
+That fifteenth spec, `e2e/specs/10-firebase.e2e.js`, is the only one that runs the app against
 Firebase rather than `localStorage`: the real SDK, real Auth, real Firestore, and every result
 read back out of the emulator instead of off the page. It drives the pages **with their real
 CSP meta tag** — the emulators are reached through the page's own origin rather than by
 relaxing the policy, which is the whole reason it can exist; the Limitations section explains
-the constraint it is working around. With both emulators up the run is **1026 checks**, all
+the constraint it is working around. With both emulators up the run is **1081 checks**, all
 passing.
 
 It did not start that way. On its first run one check was red, and it had found a real bug:
@@ -339,7 +379,7 @@ fixture in `rules-tests/` ever used a null there. The rule now accepts null, and
 checks pin the shape.
 
 Without an emulator the runner prints `SKIP` and records nothing, so `npm run test:e2e` on a
-bare machine is still 903/903 — and CI runs it both ways, so the skip path and the emulator
+bare machine is still 958/958 — and CI runs it both ways, so the skip path and the emulator
 path are each exercised on every push.
 
 ### Security rules tests
@@ -466,7 +506,7 @@ the browser suite twice: once bare, which is what a contributor with nothing ins
 and which proves the Firebase spec skips rather than silently passing, and once inside
 `emulators:exec` with `--require=firebase`, which turns a skip of the Firebase spec into a
 failing check. That makes it the only run in which every spec must execute, and therefore the
-only one that can hold the 1026-check total to account. The `emulator` job drives the store
+only one that can hold the 1081-check total to account. The `emulator` job drives the store
 suite through the compat SDK the pages load (firebase@10.12.2, installed apart from the
 testing library and passed in as `ZC_STORE_SDK`), and `npm test` fails if that pin and the
 pages' script tags disagree. There are no secrets and no deploy step — deploying stays a
@@ -481,7 +521,18 @@ own Git integration, outside CI, and does not wait for it.
 ```
 .
 ├── public/                  # the entire deployed site
-│   ├── index.html           # landing
+│   ├── index.html           # the companions' front page
+│   ├── companions.html      # all 31 of them
+│   ├── companions/<uid>.html  # generated: a page each
+│   ├── chat.html            # talking to one
+│   ├── create.html          # making one
+│   ├── account.html         # plan, private code, invitation, a copy, deleting
+│   ├── plans.html           # Free, Plus and Action
+│   ├── terms.html, privacy.html, refunds.html, safety.html
+│   ├── owner.html           # for the owner: the funnel, reports, waiting list
+│   ├── data/companions.json # generated: the short version of all 31
+│   ├── data/voices/         # everything each of them can say
+│   ├── swipe.html           # the matching demo's landing page
 │   ├── auth.html            # sign in / create account
 │   ├── dashboard.html       # the swipe deck
 │   ├── profile.html         # profile editor + live preview
@@ -491,11 +542,14 @@ own Git integration, outside CI, and does not wait for it.
 │   ├── 404.html
 │   ├── img/people/          # generated: the demo cast's illustrated portraits
 │   ├── img/icons/           # generated: install icons (PNG, from favicon.svg)
-│   ├── img/og-image.png     # generated: the link-preview card
-│   ├── robots.txt           # crawl everything; sitemap.xml lists the landing page
+│   ├── img/share/           # generated: the companions' link-preview cards
+│   ├── img/og-image.png     # generated: the matching demo's link-preview card
+│   ├── robots.txt           # crawl everything; sitemap.xml lists the public pages
 │   ├── css/
 │   │   ├── style.css        # design tokens, layout, forms, buttons
-│   │   └── components.css   # deck, chat, plans, overlays
+│   │   ├── components.css   # deck, chat, plans, overlays
+│   │   ├── companions.css   # the companions' pages
+│   │   └── people.css       # generated: each companion's colours
 │   └── js/
 │       ├── theme-boot.js        # the stored theme, set from <head> before the first paint
 │       ├── firebase-config.js   # ZC.config / ZC.firebase — decides demo vs firebase, from <head>; fetches the SDK only for firebase
@@ -507,10 +561,22 @@ own Git integration, outside CI, and does not wait for it.
 │       ├── matching-engine.js   # ZC.matching — the ranking engine (also a Node module)
 │       ├── auth.js              # ZC.auth — sessions, guards, humanised errors
 │       ├── app.js               # ZC.app — nav, theme, toasts, badges
+│       ├── api.js               # ZC.api — the one place that talks to the server
+│       ├── shell.js             # ZC.shell — header, footer and offers on the companions' pages
 │       └── <page>.js            # one controller per page
 ├── seed/profiles.json       # source of truth for the demo cast
 ├── seed/portraits.json      # how each of them is drawn
-├── server/                  # companion photos: plans, caps and cost, decided off the page
+├── server/                  # everything a page may not decide for itself: docs/SERVER.md
+│   ├── main.mjs             # the real parts, put together
+│   ├── app.mjs              # every address under /api/, and what each plan comes with
+│   ├── base.mjs             # who is asking, and the calls to the database
+│   ├── filter.mjs           # what a message, and a reply, is checked for
+│   ├── remember.mjs         # which facts are kept
+│   ├── voice.mjs            # a reply from a companion's written lines
+│   ├── brain.mjs            # a reply from a language model
+│   ├── made.mjs             # companions people make
+│   ├── scenes.mjs           # guided dates
+│   ├── dev/                 # the whole site on this computer (npm run dev)
 │   ├── companions.mjs       # how each companion looks, in words
 │   ├── shots.mjs            # the photo plans, and the closed list of scenes
 │   ├── prompts.mjs          # the words the image model is given, built from those two
@@ -518,7 +584,11 @@ own Git integration, outside CI, and does not wait for it.
 │   ├── photos.mjs           # who may ask for what, how often, and who is shown it
 │   ├── payments.mjs         # selling the plans through Stripe: off until the owner turns it on
 │   └── where.mjs            # the US states companions are not offered in from 1 January 2027
+├── supabase/                # the server's database, and the few lines Supabase runs
 ├── scripts/
+│   ├── build-companions.js  # regenerates the companions' pages from their voices
+│   ├── build-share-images.js  # regenerates public/img/share/ (Playwright, not a dep)
+│   ├── check-voices.js      # is every companion's voice complete?
 │   ├── build-seed.js        # regenerates public/js/seed-data.js
 │   ├── build-portraits.js   # regenerates public/img/people/ (DiceBear, not a dep)
 │   ├── build-og-image.js    # regenerates the share image and app icons (Playwright, not a dep)
@@ -528,11 +598,11 @@ own Git integration, outside CI, and does not wait for it.
 ├── tests/                   # node:test suites
 ├── e2e/                     # browser suite (npm run test:e2e — Playwright, not a dep)
 │   ├── run.js               # the runner
-│   ├── harness.js           # Playwright lookup, static server, browser session
+│   ├── harness.js           # Playwright lookup, static server with the real server/ behind /api, browser session
 │   └── specs/*.e2e.js       # one flow each
 ├── rules-tests/             # firestore.rules against the emulator (npm run test:rules)
 ├── store-tests/             # the shipped data-store.js against the emulator (test:store)
-├── docs/                    # architecture + deployment
+├── docs/                    # architecture, deployment, the companions' server
 ├── firebase.json            # hosting, headers, CSP
 ├── firestore.rules          # the actual security boundary
 └── firestore.indexes.json
@@ -595,6 +665,20 @@ own Git integration, outside CI, and does not wait for it.
 ## Limitations
 
 These are real, and worth knowing before you show this to anyone:
+
+- **The companions are for adults on their word.** One tick says somebody is 18 or over. That is
+  not an age check, and New York and California ask AI companions for one from 1 January 2027, so
+  they are not offered there from that day (`server/where.mjs`), going by where Vercel says a
+  visitor is.
+- **The companions' word lists miss things.** `server/filter.mjs` looks for talk of suicide, for
+  people under 18 and for sexual or dangerous requests by their words. It is a first net. Reports
+  go to the owner's page and nobody is paid to read them.
+- **Without a language model the companions are simpler.** They pick from written lines by what
+  kind of thing was said, so a long or unusual message gets a general answer. The chat says so.
+- **The companions' pages have not been read by a lawyer**, and the business name and contact on
+  the terms, privacy and refunds pages are still to be filled in. Both come before charging.
+
+The rest are about the matching demo:
 
 - **Offline mode did not work on the host this app ships to, until it was tested there.**
   `firebase.json` turns on `cleanUrls`, and Firebase Hosting answers every request for
@@ -1068,7 +1152,7 @@ visitor's cache. Rename the files, and the path `portraitOf` builds, if a redraw
 
 `public/img/og-image.png`, the card a shared link shows, and the install icons in
 `public/img/icons/` are committed PNGs drawn by `scripts/build-og-image.js`: the icons from
-`public/favicon.svg`, the card from an HTML template in the script, in the landing page's
+`public/favicon.svg`, the card from an HTML template in the script, in the matching demo's
 colours, with Priya's illustrated portrait. To redraw them, borrow Playwright as the browser
 suite does:
 
@@ -1076,6 +1160,6 @@ suite does:
 E2E_PLAYWRIGHT=/path/to/node_modules/playwright node scripts/build-og-image.js
 ```
 
-The preview tags in `index.html` name the image by its absolute production URL, because
+The preview tags in `swipe.html` name the image by its absolute production URL, because
 crawlers need one; everything else stays relative. Like the portraits, a redrawn PNG needs a
 new file name to reach a returning visitor.

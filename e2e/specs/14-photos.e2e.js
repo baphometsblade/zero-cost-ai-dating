@@ -22,20 +22,8 @@ const STRIPE = {
 };
 const PRICES = { price_plus: 999, price_action: 1999 };
 
-/** What the page has once the server is there: a way to call it, with a token. */
-function connect() {
-  window.ZC = window.ZC || {};
-  window.ZC.api = {
-    call: function (address, options) {
-      const how = options || {};
-      return fetch(address, {
-        method: how.method || 'GET',
-        headers: Object.assign({ authorization: 'Bearer visitor' }, how.headers),
-        body: how.body ? JSON.stringify(how.body) : undefined
-      });
-    }
-  };
-}
+/** What a visitor's browser holds once they have started: js/api.js sends it. */
+const TOKEN = 'VISITOR0'.repeat(5);
 
 /**
  * The server, in memory.
@@ -47,6 +35,7 @@ async function startApi(base) {
   const { createPhotos } = await load('photos.mjs');
   const { createPayments } = await load('payments.mjs');
   const { refuseHere, CLOSED_FROM } = await load('where.mjs');
+  const { PLANS } = await load('app.mjs');
 
   const who = { id: 'visitor', plan: 'free', account: true };
   const spent = [];
@@ -55,7 +44,7 @@ async function startApi(base) {
   const api = { who: who, made: made, settings: {}, refused: [], state: '' };
 
   const whoIs = async function (request) {
-    return request.headers.get('authorization') === 'Bearer visitor' ? Object.assign({}, who) : null;
+    return request.headers.get('authorization') === 'Bearer ' + TOKEN ? Object.assign({}, who) : null;
   };
   /** Stripe: names a price, and sends whoever comes to pay straight back, paid. */
   const stripe = async function (url, init) {
@@ -105,7 +94,10 @@ async function startApi(base) {
       maker: { ready: true, make: async function (ask) { made.push(ask); return { bytes: PICTURE, type: 'image/png' }; } },
       portraits: { list: async function () { return ['maya-okonkwo']; }, get: async function () { return PICTURE; } }
     });
+    // The rest of the server is for spec 15. The page asks it these three.
+    const say = function (said) { return async function () { return new Response(JSON.stringify(said), { headers: { 'content-type': 'application/json' } }); }; };
     const route = {
+      'GET /api/health': say({ ok: true, plans: PLANS }), 'GET /api/chats': say({ ok: true, chats: [] }), 'POST /api/event': say({ ok: true }),
       'GET /api/photos': photos.catalogue, 'POST /api/photo': photos.ask, 'GET /api/photo': photos.picture,
       'POST /api/checkout': payments.checkout, 'POST /api/billing': payments.billing
     }[request.method() + ' ' + url.pathname];
@@ -137,15 +129,22 @@ module.exports = {
 
     /* ---- no server ---- */
 
-    await h.signIn(page, ctx.base);
+    ctx.session.expectNetworkErrors(true);
+    const gone = function (route) { return route.abort(); };
+    await ctx.session.context.route('**/api/**', gone);
     await page.goto(ctx.base + '/plans.html', { waitUntil: 'load' });
-    await page.waitForSelector('#usage-list[aria-busy="false"]');
+    await page.waitForFunction(function () { return /could not be reached/.test(document.getElementById('companion-plans-wait').textContent); });
     const alone = await page.evaluate(async function () {
       const answer = await window.ZC.photos.list();
-      return { answer: answer, shown: document.getElementById('companion-plans').getClientRects().length > 0 };
+      return {
+        answer: answer, shown: document.getElementById('companion-plan-cards').childElementCount,
+        says: document.getElementById('companion-plans-wait').textContent
+      };
     });
-    t.check('with no server to ask, no companion plan is offered',
-      alone.answer === null && alone.shown === false, JSON.stringify(alone));
+    t.check('with no server to ask, no plan is offered and the page says why',
+      alone.answer === null && alone.shown === 0 && alone.says.length > 0, JSON.stringify(alone));
+    await ctx.session.context.unroute('**/api/**', gone);
+    ctx.session.expectNetworkErrors(false);
 
     /* ---- a server, and nothing on sale ---- */
 
@@ -153,7 +152,7 @@ module.exports = {
     await ctx.session.context.route('**/api/**', async function (route) {
       await route.fulfill(await api.answer(route.request()));
     });
-    await page.addInitScript(connect);
+    await page.evaluate(function (token) { localStorage.setItem('zc.companion.token', token); }, TOKEN);
     await openPlans();
     const closed = {
       names: await text('#companion-plan-cards .plan-name'),
@@ -281,10 +280,11 @@ module.exports = {
     ctx.session.expectNetworkErrors(true);
     api.who.account = false;
     await cta('plus').click();
-    await page.waitForSelector('.toast');
-    const told = (await text('.toast')).join(' ');
-    t.check('somebody who could not sign back in is told to, not sent to pay',
-      /Sign in first/.test(told) && api.who.plan === 'free' && !/paid=1/.test(page.url()), told);
+    await page.waitForSelector('.modal .modal-body');
+    const told = (await text('.modal .modal-body')).join(' ');
+    t.check('somebody with no code to come back with is offered one, not sent to pay',
+      /what you paid for could be lost/.test(told) && api.who.plan === 'free' && !/paid=1/.test(page.url()), told);
+    await h.clickModalAction(page, 'Not now');
     api.who.account = true;
     api.state = 'CA';
     await cta('plus').click();

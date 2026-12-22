@@ -356,7 +356,10 @@ test('a friend who starts talking earns both of them extra messages, and opening
   const friend = s.visitor(); friend.n = 2;
   await friend.start(code);
   assert.equal((await s.me.call('GET', '/me')).body.me.cap, 30);
-  await friend.say('hello');
+  const thanked = (await friend.say('hello')).body;
+  assert.equal(thanked.left, 49, 'what is left already has the gift in it');
+  assert.deepEqual(thanked.bonus, { messages: 20, days: 7 });
+  assert.equal((await friend.say('and again')).body.bonus, undefined);
   assert.equal((await friend.call('GET', '/me')).body.me.cap, 50);
   assert.equal((await s.me.call('GET', '/me')).body.me.cap, 50);
   s.clock.at = new Date('2026-12-30T10:00:00Z');

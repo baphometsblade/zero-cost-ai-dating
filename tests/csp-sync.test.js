@@ -112,7 +112,9 @@ function cspMetas(html) {
  * @returns {Array<{rel:string,html:string}>} pages, comments blanked
  */
 function loadPages() {
-  return fs.readdirSync(PUBLIC_DIR)
+  const nested = fs.readdirSync(path.join(PUBLIC_DIR, 'companions'))
+    .map(function (name) { return 'companions/' + name; });
+  return fs.readdirSync(PUBLIC_DIR).concat(nested)
     .filter(function (name) { return name.endsWith('.html'); })
     .sort()
     .map(function (name) {

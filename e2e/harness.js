@@ -13,6 +13,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
@@ -257,6 +258,9 @@ function globToRegExp(glob) {
  *   being looked up on disk. This is what lets a page talk to the Firestore
  *   and Auth emulators without leaving its own origin, and so without the
  *   shipped `connect-src 'self'` having to be relaxed for the tests.
+ * @param {{dev: Object, handle: Function}} [opts.api] answer /api with this
+ *   instead of a server of its own, for a spec that has to move its clock or
+ *   look in its database: server/dev/serve.mjs and what its devApi() gave
  * @param {boolean} [opts.cacheHeaders] answer with the Cache-Control
  *   firebase.json gives each path instead of `no-store`, so the browser's own
  *   HTTP cache behaves as it does in production
@@ -275,6 +279,7 @@ async function startServer(root, opts) {
   // "pathname starts with '/'", which is always true, so every existing caller
   // sees exactly the behaviour this server has always had.
   const mount = (opts && opts.mountPath) ? String(opts.mountPath).replace(/\/+$/, '') : '';
+  let api = opts && opts.api ? Promise.resolve(opts.api) : null;
   const server = http.createServer(function (req, res) {
     let pathname = '/';
     try {
@@ -287,6 +292,18 @@ async function startServer(root, opts) {
     const route = routes.find(function (candidate) { return pathname.indexOf(candidate.prefix) === 0; });
     if (route) {
       forward(req, res, route.target, live);
+      return;
+    }
+    // The companions' server, which vercel.json puts at /api on the production
+    // site: the same code, with its database in memory. A project's subpath on
+    // GitHub Pages has none, so a mounted server does not either.
+    if (!mount && /^\/api(\/|$)/.test(pathname)) {
+      api = api || import(pathToFileURL(path.join(__dirname, '..', 'server', 'dev', 'serve.mjs')).href)
+        .then(async function (dev) { return { dev: dev, handle: (await dev.devApi()).handle }; });
+      api.then(function (it) { return it.dev.answer(it.handle, req, res); }).catch(function (err) {
+        res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('e2e server: ' + (err && err.message));
+      });
       return;
     }
     // Pages answers the slashless project URL with a redirect to the slash
