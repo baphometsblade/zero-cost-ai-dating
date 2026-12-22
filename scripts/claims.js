@@ -41,19 +41,19 @@
  */
 const CLAIMS = {
   unit: {
-    total: 394,
+    total: 441,
     how: 'npm test',
     note: 'Node\'s built-in runner, no install'
   },
   e2e: {
-    total: 859,
+    total: 903,
     how: 'npm run test:e2e',
-    note: 'the twelve browser-only specs, both viewports, Firebase spec skipped'
+    note: 'the thirteen browser-only specs, both viewports, Firebase spec skipped'
   },
   e2eFirebase: {
-    total: 982,
+    total: 1026,
     how: 'npm run test:e2e, with the Firestore and Auth emulators up',
-    note: 'the same twelve specs plus the thirteenth, which drives the real SDK'
+    note: 'the same thirteen specs plus the fourteenth, which drives the real SDK'
   },
   rules: {
     total: 279,
@@ -68,7 +68,7 @@ const CLAIMS = {
 };
 
 /** How many files `tests/` holds, which the README describes in words. */
-const UNIT_SUITE_FILES = 15;
+const UNIT_SUITE_FILES = 17;
 
 /**
  * Compare a finished run's count against what this project claims, and phrase

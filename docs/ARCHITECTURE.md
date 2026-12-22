@@ -79,7 +79,8 @@ Rules that keep the graph acyclic:
 
 | File | Attaches | Responsibility |
 | --- | --- | --- |
-| `firebase-config.js` | `ZC.config`, `ZC.firebase` | Runs in `<head>`. Read config (baked-in or `localStorage`), detect placeholders, mark `<html data-backend>`, publish plan limits; on first read of the mode, initialise the SDK inside try/catch and decide `mode`. |
+| `firebase-config.js` | `ZC.config`, `ZC.firebase` | Runs in `<head>`. Read config (baked-in or `localStorage`), detect placeholders, mark `<html data-backend>`, fetch the SDK only for a real config, publish plan limits; on first read of the mode, initialise the SDK inside try/catch and decide `mode`. |
+| `loader.js` | — | The one tag at the end of every page's body but 404's. Adds the page's scripts, named in its `data-scripts`, so they run in that order after the SDK. Runs nothing outside `js/`, and holds every form's `submit`, as none is the browser's to send (§2). |
 | `utils.js` | `ZC.util`, `ZC.ui` | DOM helpers (`$`, `$$`, `el`), formatting (`timeAgo`, `fmtDate`), geo (`haversineKm`), deterministic SVG avatars, toasts, modals, focus-trapping, skeletons. |
 | `seed-data.js` | `ZC.SEED_PROFILES`, `ZC.INTEREST_TAGS`, `ZC.INTEREST_BY_SLUG` | Generated from `seed/profiles.json`. Never hand-edited. |
 | `data-store.js` | `ZC.store` | The one data API. Both adapters live here. |
@@ -88,6 +89,8 @@ Rules that keep the graph acyclic:
 | `theme-boot.js` | — | Reads the stored theme and sets `<html data-theme>` from `<head>`, before the first paint. Reads only; `app.js` owns the theme. |
 | `auth-boot.js` | — | `auth.html` only, under its heading. For a sign-up link, writes the sign-up heading and sets `<html data-auth-view="signup">` before the card is parsed. `auth.js` owns the view and clears the mark. |
 | `app.js` | `ZC.app` | Shared nav and tab bar, theme application, toast host, live unread badges, `onReady`. |
+| `photos.js` | `ZC.photos` | Asking a companion for a photo and showing it: the scene dialog, the request, the message bubble. Draws what the server answers and decides nothing. Needs `ZC.api.call`, and offers nothing without it. |
+| `plans.js` | — | The companion plans on `subscription.html`, from the same answer. Hidden with no server. |
 
 ---
 
@@ -103,9 +106,11 @@ on `<html>` before the body is painted:
 
 `firebase-config.js` resolves the config there, so the stylesheet can lay out demo-only notices
 (`[data-demo-only]`) from the first paint instead of having a script reveal them and push the
-page down. It leaves the mode itself undecided until something reads `ZC.config.mode`,
-`ZC.config.isConfigured` or `ZC.firebase`: in `<head>` the SDK below has not loaded yet, and
-every reader is a script after it. That first read also corrects `data-backend` if the SDK
+page down. With a real config it also adds the Firebase SDK's three tags, there and then (see
+below); without one, which is demo mode and the live site, the SDK is never downloaded. It
+leaves the mode itself undecided until something reads `ZC.config.mode`,
+`ZC.config.isConfigured` or `ZC.firebase`: in `<head>` the SDK has not run yet, and every
+reader is a script that runs after it. That first read also corrects `data-backend` if the SDK
 never arrived.
 
 `auth.html` runs one more, `js/auth-boot.js`, straight under its heading and before the card:
@@ -113,37 +118,60 @@ for a sign-up link (`?mode=signup`) it writes the sign-up heading and marks
 `<html data-auth-view="signup">`, so the sign-up form is drawn from the first paint rather than
 the sign-in form moved aside. `auth.js` clears the mark once it has drawn the view.
 
-Every page then ends its `<body>` with the same block, in this order, plus at most one page
-script:
+Every page then ends its `<body>` with one tag, which names the same block, in this order,
+then the features it shares with other pages, if it uses any (`photos.js` and `plans.js` on the
+plans page; `FEATURE_SCRIPTS` in `tests/static.test.js` lists them by page), then at most one
+page script:
 
 ```html
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" crossorigin="anonymous"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js" crossorigin="anonymous"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js" crossorigin="anonymous"></script>
-<script src="js/utils.js"></script>
-<script src="js/seed-data.js"></script>
-<script src="js/data-store.js"></script>
-<script src="js/matching-engine.js"></script>
-<script src="js/auth.js"></script>
-<script src="js/app.js"></script>
-<script src="js/<page>.js"></script>
+<script src="js/loader.js" data-scripts="js/utils.js js/seed-data.js js/data-store.js js/matching-engine.js js/auth.js js/app.js js/<page>.js"></script>
 ```
 
-- The three gstatic tags are **not** `defer` or `async`. `firebase-config.js` reads the
-  `firebase` global on the first read of the mode, from the scripts that follow them; a
-  deferred SDK would make that decision race.
+`loader.js` adds a tag for each, and `firebase-config.js` adds the SDK's, all with
+`async = false`. Tags added by a script that way run one after another in the order they were
+added, so the order is the one every page used to spell out in tags:
+
+```text
+firebase-app-compat.js, firebase-auth-compat.js, firebase-firestore-compat.js   (real config only)
+utils.js, seed-data.js, data-store.js, matching-engine.js, auth.js, app.js, <page>.js
+```
+
+- Why not tags in the HTML: a tag there is fetched whatever the mode, about 150 KB compressed
+  of SDK that demo mode never runs, and the only way to make one conditional before the parser
+  reaches it is `document.write`, which `tests/injection.test.js` bans.
+- Added tags block neither the parser nor the first paint. The SDK's are added from `<head>`,
+  so on a Firebase page they download from the start rather than once the parser reaches the
+  end of the body.
+- The page's scripts run once the markup above the loader is parsed, as before, but no longer
+  before `DOMContentLoaded`. Every script that waits for that event checks
+  `document.readyState` first, and the window's `load` event (and so `pageshow`) still waits
+  for them. So an ordinary load's `pageshow` now comes after a page's boot rather than around
+  it: `matches.js` re-opens its conversation list on `pageshow` only for a back-forward restore,
+  as a list that had already failed by then was otherwise re-opened unasked. A browser test
+  that drives a control from the markup waits for `load` (`formReady` in `e2e/harness.js`).
+- The forms are drawn before the scripts that send them have run, and none is meant for the
+  browser to send: no form here has an action, as a static site has nothing to send one to.
+  Sent early (Enter in a sign-in box a password manager filled while the scripts still loaded),
+  one went as a GET to the page itself, with the email and the password in the address, the
+  history and the host's log. `loader.js` holds every `submit` from before any page script
+  can run; each page script's handler still runs, and already stops the browser's own send.
+- `firebase-config.js` reads the `firebase` global on the first read of the mode, from the
+  scripts that run after the SDK's, so that decision never races the SDK.
 - Everything is a **classic** script. No `type="module"`, because modules defer by default and
   because the shared `ZC` global is the entire module system here.
-- If the gstatic tags fail — offline, blocked, corporate proxy, ad-blocker — `firebase` is
-  simply `undefined`, `isConfigured` is false, and the app runs in demo mode. That is a
-  supported, tested path, not an error state.
+- If the SDK fails to load — offline, blocked, corporate proxy, ad-blocker — `firebase` is
+  simply `undefined`, the scripts after it still run, `isConfigured` is false, and the app runs
+  in demo mode. That is a supported, tested path, not an error state.
 - `index.html` uses the same block with no page script (`app.js` is its controller).
   `404.html` loads no external script at all — not `utils.js`, not `app.js`. It has to
   answer for nested missing paths, whose own relative script URLs would 404 in turn, so it
   ships fully self-contained with one hash-pinned inline block.
 
-`tests/static.test.js` asserts this order on every page, so a copy-paste slip fails CI rather
-than the browser.
+`tests/static.test.js` asserts this order on every page, and that no page names the SDK in a
+tag, so a copy-paste slip fails CI rather than the browser. `tests/boot.test.js` runs both
+scripts that add tags, and the submit hold, and `e2e/specs/06-layout.e2e.js` checks that no
+demo page asks gstatic for anything and that Enter on a sign-in form whose script is held sends
+nothing.
 
 ---
 
@@ -903,7 +931,7 @@ The design system is two files: `style.css` (tokens, layout, forms, buttons, nav
 | Flows | `e2e/specs/*.e2e.js` | What only exists in a DOM: sign-in, the deck and its keyboard, the match burst, chat persistence, reports, deletion, the phone layout, offline navigation. |
 | Trust boundary | `rules-tests/specs/*.rules.js` | `firestore.rules` executed against the emulator: who can read what, the closed discovery projection, the reciprocal-like proof, the append-only chat, the bounded report queue, and the catch-all deny. |
 
-The table names four of them; `tests/` holds fifteen, and all fifteen `tests/` suites run on
+The table names four of them; `tests/` holds seventeen, and all seventeen `tests/` suites run on
 `node --test` with no dependencies, which is what keeps the `verify` job down to a checkout, a
 Node set-up and three commands — `npm run check:seed`, `npm test`, and `npm run check:claims`,
 which runs the suite a second time to read its total back — no install step, and it finishes

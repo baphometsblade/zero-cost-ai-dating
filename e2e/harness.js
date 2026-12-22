@@ -660,6 +660,21 @@ async function signIn(page, base) {
   await page.waitForSelector('#deck-stack .swipe-card');
 }
 
+/**
+ * Wait for a form in a page's markup, and for the page's scripts that send
+ * it. The form is there at DOMContentLoaded and the scripts are not:
+ * loader.js runs them after it (docs/ARCHITECTURE.md §2), and until they
+ * have, a submit goes nowhere, as loader.js holds every one. The window's
+ * `load` waits for every script loader.js adds.
+ * @param {Object} page a Playwright Page
+ * @param {string} selector the form
+ * @returns {Promise<void>}
+ */
+async function formReady(page, selector) {
+  await page.waitForSelector(selector);
+  await page.waitForLoadState('load');
+}
+
 /** The display name on the top card, or null when the deck is empty. */
 async function topCardName(page) {
   return page.evaluate(function () {
@@ -947,6 +962,7 @@ module.exports = {
   openSession: openSession,
   pageUrl: pageUrl,
   signIn: signIn,
+  formReady: formReady,
   topCardName: topCardName,
   pressDeckKey: pressDeckKey,
   closeBurst: closeBurst,

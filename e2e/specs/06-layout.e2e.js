@@ -5,7 +5,8 @@
    mounts or shift by 0.1 or more as it loads, and the first paint has to be
    in the theme chosen in Settings. So is the sign-in page, signed out, in
    both of its views: under 0.1 while its script draws the view. And every
-   page marked noindex has to send a signed-out visitor to sign in. */
+   page marked noindex has to send a signed-out visitor to sign in. And none
+   of it, in demo mode, may download the Firebase SDK it never uses. */
 'use strict';
 
 const fs = require('fs');
@@ -265,6 +266,19 @@ module.exports = {
 
   async run(t, page, ctx) {
     const h = ctx.harness;
+    // Every page this spec opens is in demo mode, which never uses the
+    // Firebase SDK. Each asked gstatic for it anyway (three files, about
+    // 150 KB compressed, aborted here by the harness) until firebase-config.js
+    // fetched it only for a real config. Counted from the first load on.
+    const sdkAsked = [];
+    const pagesOpened = [];
+    const watchLoads = function (context) {
+      context.on('request', function (request) {
+        if (/^https?:\/\/([a-z0-9-]+\.)*gstatic\.com\//i.test(request.url())) sdkAsked.push(request.url());
+        if (request.isNavigationRequest()) pagesOpened.push(new URL(request.url()).pathname);
+      });
+    };
+    watchLoads(ctx.session.context);
     await h.signIn(page, ctx.base);
     // The stack animates in; measure it settled rather than mid-transition.
     await page.waitForFunction(function () {
@@ -415,6 +429,7 @@ module.exports = {
     // the first paint here, as app.js is above, so the slow script is certain
     // rather than likely, then let go and the page left to settle.
     const guest = await h.openSession(ctx.session.context.browser(), ctx.viewport, { serviceWorkers: 'block' });
+    watchLoads(guest.context);
     try {
       await guest.context.addInitScript(function () {
         window.__zcGuestShift = { total: 0, last: 0, moved: [] };
@@ -466,6 +481,38 @@ module.exports = {
         shifted.map(function (one) { return one.said; }).join('; '));
       t.check('and loading them logs no errors', guest.errors.length === 0, guest.errors.slice(0, 3).join(' | '));
 
+      // The sign-in form is drawn before auth.js, which sends it, has run. A
+      // submit then (Enter in a box a password manager filled while the
+      // scripts were still loading) was the browser's own: a GET to the page
+      // with the email and the password in the address. loader.js holds every
+      // submit (see there). With auth.js held, Enter in the password box has
+      // to leave the page where it is and ask the server for nothing.
+      const early = [];
+      const holdEarly = function (route) { early.push(route); };
+      const earlyAsked = [];
+      const onEarly = function (request) {
+        if (request.isNavigationRequest() && request.frame() === guest.page.mainFrame()) earlyAsked.push(request.url());
+      };
+      let earlyAt = '';
+      await guest.context.route('**/js/auth.js', holdEarly);
+      try {
+        await guest.page.goto(ctx.base + '/auth.html', { waitUntil: 'domcontentloaded' });
+        guest.page.on('request', onEarly);
+        await guest.page.fill('#input-email', 'early@example.com');
+        await guest.page.fill('#input-password', 'typed before the script');
+        await guest.page.press('#input-password', 'Enter');
+        await guest.page.waitForTimeout(500);
+        earlyAt = guest.page.url();
+      } finally {
+        guest.page.off('request', onEarly);
+        await guest.context.unroute('**/js/auth.js', holdEarly);
+        await Promise.all(early.map(function (route) { return route.continue(); }));
+      }
+      t.check('a sign-in form sent before its script has run goes nowhere, and never puts the password in the address',
+        early.length > 0 && earlyAsked.length === 0 && !/password|email=/.test(earlyAt) && h.pageUrl('auth').test(earlyAt),
+        (early.length ? '' : 'auth.js was never held, so this tested nothing — ') + 'at ' + earlyAt.replace(ctx.base, '') +
+          (earlyAsked.length ? '; asked for ' + earlyAsked.map(function (url) { return url.replace(ctx.base, ''); }).join(' ') : ''));
+
       // Every page that asks search engines to stay out (noindex) does so
       // because it is behind sign-in. tests/static.test.js pairs the two by
       // reading each page's script for its guard call, which a call left in a
@@ -491,5 +538,19 @@ module.exports = {
     } finally {
       await guest.context.close();
     }
+
+    // Signed in and out, every page there is: none fetched the SDK. A page
+    // is named by its file, with or without .html, and / is the landing page.
+    const opened = new Set(pagesOpened.map(function (where) {
+      return where.replace(/^.*\//, '').replace(/\.html$/, '') || 'index';
+    }));
+    const unopened = ['index', 'auth', 'dashboard', 'matches', 'profile', 'settings', 'subscription']
+      .filter(function (name) { return !opened.has(name); });
+    t.check('in demo mode no page downloads the Firebase SDK',
+      sdkAsked.length === 0 && unopened.length === 0,
+      sdkAsked.length
+        ? sdkAsked.length + ' request(s): ' + Array.from(new Set(sdkAsked)).join(', ')
+        : pagesOpened.length + ' page loads, of ' + Array.from(opened).sort().join(', ') +
+          (unopened.length ? '; never opened, so not tested: ' + unopened.join(', ') : ''));
   }
 };

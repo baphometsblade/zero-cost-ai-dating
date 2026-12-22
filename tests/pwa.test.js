@@ -545,6 +545,23 @@ test('a failed runtime cache write is caught, not left as an unhandled rejection
   assert.deepEqual(unhandled.map(String), [], 'a cache write failure escaped');
 });
 
+test('the server\'s answers are never kept or answered from the cache', async function () {
+  // They are one person's, for this moment: a cached one could show somebody
+  // else's photo on a shared computer, or a plan that has ended.
+  for (const scope of ['/', '/zero-cost-ai-dating/']) {
+    let asked = 0;
+    const worker = runWorker({ scope: scope, fetch: function () { asked += 1; return fakeResponse('answer'); } });
+    const visit = function (path) {
+      return worker.fire('fetch', { request: { method: 'GET', url: 'https://example.test' + scope + path, mode: 'cors' } });
+    };
+    assert.equal(await visit('api/photos'), null);
+    assert.equal(await visit('api/photo?c=maya-okonkwo'), null);
+    assert.equal(asked, 0, 'left to the browser');
+    await visit('js/api.js');
+    assert.equal(asked, 1, 'a file that only sounds like it still goes through the worker');
+  }
+});
+
 test('offline, a page is the copy its last visit stored, whatever URL it was visited at', async function () {
   // Firebase Hosting answers every page at its clean URL, so a visit to the
   // matches page is a navigation to `/matches`, and the landing page is '/'.
