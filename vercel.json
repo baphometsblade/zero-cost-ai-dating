@@ -1,6 +1,23 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "outputDirectory": "public",
+  "redirects": [
+    {
+      "source": "/companions/",
+      "destination": "/companions.html",
+      "permanent": false
+    },
+    {
+      "source": "/companions/:uid([a-z-]+)",
+      "destination": "/companions/:uid.html",
+      "permanent": false
+    },
+    {
+      "source": "/companions/:page(index|dashboard|auth|chat|swipe).html",
+      "destination": "/:page.html",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/:path*",

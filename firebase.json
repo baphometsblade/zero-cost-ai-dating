@@ -9,6 +9,13 @@
       "**/node_modules/**",
       "**/*.test.js"
     ],
+    "redirects": [
+      {
+        "regex": "^/companions/(index|dashboard|auth|chat|swipe)\\.html$",
+        "destination": "/:1",
+        "type": 302
+      }
+    ],
     "headers": [
       {
         "source": "**",
@@ -51,6 +58,15 @@
       },
       {
         "source": "/@(index|companions|chat|create|account|plans|owner|terms|privacy|refunds|safety|swipe|auth|dashboard|profile|matches|settings|subscription|404)",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "/companions/*",
         "headers": [
           {
             "key": "Cache-Control",
