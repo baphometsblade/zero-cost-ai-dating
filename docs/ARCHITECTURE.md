@@ -89,6 +89,8 @@ Rules that keep the graph acyclic:
 | `theme-boot.js` | — | Reads the stored theme and sets `<html data-theme>` from `<head>`, before the first paint. Reads only; `app.js` owns the theme. |
 | `auth-boot.js` | — | `auth.html` only, under its heading. For a sign-up link, writes the sign-up heading and sets `<html data-auth-view="signup">` before the card is parsed. `auth.js` owns the view and clears the mark. |
 | `app.js` | `ZC.app` | Shared nav and tab bar, theme application, toast host, live unread badges, `onReady`. |
+| `photos.js` | `ZC.photos` | Asking a companion for a photo and showing it: the scene dialog, the request, the message bubble. Draws what the server answers and decides nothing. Needs `ZC.api.call`, and offers nothing without it. |
+| `plans.js` | — | The companion plans on `subscription.html`, from the same answer. Hidden with no server. |
 
 ---
 
@@ -117,7 +119,9 @@ for a sign-up link (`?mode=signup`) it writes the sign-up heading and marks
 the sign-in form moved aside. `auth.js` clears the mark once it has drawn the view.
 
 Every page then ends its `<body>` with one tag, which names the same block, in this order,
-plus at most one page script:
+then the features it shares with other pages, if it uses any (`photos.js` and `plans.js` on the
+plans page; `FEATURE_SCRIPTS` in `tests/static.test.js` lists them by page), then at most one
+page script:
 
 ```html
 <script src="js/loader.js" data-scripts="js/utils.js js/seed-data.js js/data-store.js js/matching-engine.js js/auth.js js/app.js js/<page>.js"></script>
@@ -927,7 +931,7 @@ The design system is two files: `style.css` (tokens, layout, forms, buttons, nav
 | Flows | `e2e/specs/*.e2e.js` | What only exists in a DOM: sign-in, the deck and its keyboard, the match burst, chat persistence, reports, deletion, the phone layout, offline navigation. |
 | Trust boundary | `rules-tests/specs/*.rules.js` | `firestore.rules` executed against the emulator: who can read what, the closed discovery projection, the reciprocal-like proof, the append-only chat, the bounded report queue, and the catch-all deny. |
 
-The table names four of them; `tests/` holds sixteen, and all sixteen `tests/` suites run on
+The table names four of them; `tests/` holds seventeen, and all seventeen `tests/` suites run on
 `node --test` with no dependencies, which is what keeps the `verify` job down to a checkout, a
 Node set-up and three commands — `npm run check:seed`, `npm test`, and `npm run check:claims`,
 which runs the suite a second time to read its total back — no install step, and it finishes

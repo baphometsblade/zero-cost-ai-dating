@@ -77,12 +77,14 @@ async function seedFor(key) {
  * @param {Object}   parts.maker     {ready, make}
  * @param {Object}   parts.portraits {list, get}: the approved portrait of each companion
  * @param {string}   parts.secret    signs photo addresses
- * @param {boolean}  [parts.selling] whether the paid plans can be bought yet
+ * @param {Object}   [parts.shop]    {mode, offers}, as createPayments returns. Left
+ *                                   out, nothing is on sale
  * @param {Function} [parts.log]     (message) -> void
  */
 export function createPhotos(parts) {
   const { whoIs, ledger, store, maker, portraits, secret } = parts;
-  const selling = Boolean(parts.selling);
+  const shop = parts.shop || { mode: 'off' };
+  const selling = shop.mode === 'live';
   const log = parts.log || function () {};
   const ready = Boolean(maker.ready && store.ready && secret);
 
@@ -101,11 +103,11 @@ export function createPhotos(parts) {
     return crypto.subtle.verify('HMAC', await signer, mark, text.encode('photo\n' + id + '\n' + key));
   }
 
-  /** @returns {Promise<{id: string, plan: string}|null>} throws if it cannot be found out */
+  /** @returns {Promise<{id: string, plan: string, account: boolean}|null>} throws if it cannot be found out */
   async function person(request) {
     const who = await whoIs(request);
     if (!who || !who.id) return null;
-    return { id: who.id, plan: Object.hasOwn(PER_DAY, who.plan) ? who.plan : 'free' };
+    return { id: who.id, account: Boolean(who.account), plan: Object.hasOwn(PER_DAY, who.plan) ? who.plan : 'free' };
   }
 
   /** Runs one of the three, and answers for anything that goes wrong in it. */
@@ -125,15 +127,20 @@ export function createPhotos(parts) {
     const who = await person(request);
     const plan = who ? who.plan : 'free';
     const used = who && ready ? await ledger.usedToday({ id: who.id, kind: 'photo' }) : 0;
+    const offers = shop.offers ? await shop.offers() : {};
     return json(200, {
       ready,
       selling,
+      testing: shop.mode === 'test',
+      account: Boolean(who && who.account),
       label: LABEL,
       plan,
       left: Math.max(0, PER_DAY[plan] - used),
       takes: TAKES,
       companions: ready ? await portraits.list() : [],
-      plans: TIERS.map(function (t) { return { id: t.id, label: t.label, shots: t.shots, perDay: PER_DAY[t.id] }; }),
+      plans: TIERS.map(function (t) { 
+        return { id: t.id, label: t.label, shots: t.shots, perDay: PER_DAY[t.id], offer: offers[t.id] || null };
+      }),
       shots: SHOTS.map(function (s) {
         return { id: s.id, label: s.label, about: s.about, plan: tierFor(s.id), open: tierAllows(plan, s.id) };
       }),
