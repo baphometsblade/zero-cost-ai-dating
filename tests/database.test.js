@@ -175,6 +175,45 @@ function checks(label, open) {
     assert.deepEqual(await set({ p_cancelled: false }), ['plus', false, false], 'and taken back there');
     assert.deepEqual(await set({ p_cancelled: false, p_owing: true }), ['plus', false, true]);
     assert.deepEqual(await set({ p_cancelled: false }), ['plus', false, false], 'paid after all');
+    // A declined card is given its days once, and all of them again only after it has paid.
+    const days = async function (n, owing) {
+      await set({ p_until: at(n), p_owing: owing });
+      return Math.round((new Date((await p.who()).until) - Date.now()) / DAY);
+    };
+    assert.deepEqual([await days(7, true), await days(20, true), await days(3, true), await days(30, false), await days(7, true)], [7, 7, 3, 30, 7]);
+  });
+
+  on('who asked to pay, and who can still be charged, are two things', async function (db) {
+    const p = await newcomer(db);
+    const is = async function () { const who = await p.who(); return [who.plan, who.paying, who.charging]; };
+    assert.deepEqual(await is(), ['free', false, false]);
+    assert.equal(await db.rpc('set_customer', { p_person: p.id, p_customer: 'cus_1' }), 'cus_1');
+    assert.equal(await db.rpc('set_customer', { p_person: p.id, p_customer: 'cus_2' }), 'cus_1', 'made twice at once, the first stays');
+    assert.deepEqual(await is(), ['free', true, false]);
+    const set = function (more) { return db.rpc('set_plan', Object.assign({ p_person: p.id, p_plan: 'free', p_until: null, p_source: 'stripe' }, more)); };
+    await set({ p_charging: true });
+    assert.deepEqual(await is(), ['free', true, true], 'no plan any more, and a card still being tried');
+    await set({});
+    assert.deepEqual(await is(), ['free', true, true], 'nobody said');
+    await set({ p_charging: false });
+    assert.deepEqual(await is(), ['free', true, false]);
+    await db.rpc('delete_person', { p_person: p.id });
+    assert.equal(await db.rpc('set_customer', { p_person: p.id, p_customer: 'cus_3' }), null);
+  });
+
+  on('a plan the owner gave outlives an older one that was paid for', async function (db) {
+    const p = await newcomer(db);
+    const set = async function (source, plan, days) {
+      await db.rpc('set_plan', { p_person: p.id, p_plan: plan, p_until: days === null ? null : new Date(Date.now() + days * DAY).toISOString(), p_source: source });
+      const who = await p.who();
+      return [who.plan, who.until && Math.round((new Date(who.until) - Date.now()) / DAY), who.given].join(' ');
+    };
+    const steps = [
+      ['stripe', 'plus', 3, 'plus 3 false'], ['owner', 'plus', 60, 'plus 60 true'], ['stripe', 'plus', 3, 'plus 60 true'], ['stripe', 'free', null, 'plus 60 true'],
+      ['stripe', 'action', 30, 'action 30 false'], ['owner', 'action', 60, 'action 60 true'], ['stripe', 'plus', 90, 'action 60 true'], ['stripe', 'action', 90, 'action 90 false'],
+      ['owner', 'plus', -2, 'free  false'], ['stripe', 'plus', 1, 'plus 1 false'], ['owner', 'plus', 60, 'plus 60 true'], ['owner', 'free', null, 'free  false']
+    ];
+    for (const [source, plan, days, now] of steps) assert.equal(await set(source, plan, days), now, source + ' ' + plan + ' ' + days);
   });
 
   on('cancelling keeps the plan to its end, and a repeat report does not undo it', async function (db) {

@@ -39,7 +39,7 @@ export async function devApi(options = {}) {
   const voiceFile = async function (uid) {
     try { return JSON.parse(await fs.readFile(path.join(PUBLIC, 'data', 'voices', path.basename(uid) + '.json'), 'utf8')); } catch (err) { return null; }
   };
-  const shop = createPayments({ whoIs: base.whoIs, setPlan: base.setPlan, customer: base.customer, settings: {}, site: 'http://localhost', log: console.error });
+  const shop = createPayments({ whoIs: base.whoIs, setPlan: base.setPlan, customer: base.customer, setCustomer: base.setCustomer, settings: {}, site: 'http://localhost', log: console.error });
   // No key, so no photos: the catalogue says so, and the chat hides its button.
   const photos = createPhotos({ whoIs: base.whoIs, ledger: base, shop, store: { ready: false }, maker: { ready: false }, portraits: {}, secret: '' });
   const handle = createApp(Object.assign({

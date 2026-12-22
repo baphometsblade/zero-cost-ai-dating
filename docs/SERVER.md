@@ -60,14 +60,15 @@ part to play:
 | Request | What the page has to know |
 | --- | --- |
 | `POST /api/chat` `{ with, text, sent }` | `sent` is a random id the page makes for the message, 8 to 40 letters and digits. If a message with that id was already saved, or is saved by another request while this one is being answered, the answer is the lines saved then, and nothing comes off the day. So the same words sent again after a failure keep their id, and changed words get a new one. |
-| What comes back from it | `mode` is `ai`, `simple` or `note`, and each of the companion's lines has its own `meta.mode`, `ai` or `simple`. A written line that turns something down has `meta.declined` instead. A line of kind `note` says which in `meta.card`: `ai` (the reminder), `crisis` or `harmed`. Its words, phone numbers included, are in `body`. When `age: { mayCorrect }` comes with a crisis or harmed answer, the same message also said the visitor is under 18: show the help, close the chat underneath it, and leave the help on the page. A `crisis` or `harmed` answer comes with status 200 whatever else is wrong with the request, so what usually comes with an answer may be missing: a line that was not saved has a null `id`, and there may be no `me`. |
+| What comes back from it | `mode` is `ai`, `simple` or `note`, and each of the companion's lines has its own `meta.mode`, `ai` or `simple`. A written line that turns something down has `meta.declined` instead. A line of kind `note` says which in `meta.card`: `ai` (the reminder), `crisis` or `harmed`. With `meta.ask` it is a question, whether they are thinking of suicide, and the next message is read as the answer. Its words, phone numbers included, are in `body`. When `age: { mayCorrect }` comes with a crisis or harmed answer, the same message also said the visitor is under 18: show the help, close the chat underneath it, and leave the help on the page. A `crisis` or `harmed` answer comes with status 200 whatever else is wrong with the request, so what usually comes with an answer may be missing: a line that was not saved has a null `id`, and there may be no `me`. |
 | `409 { error: 'gone' }` from it | The conversation was forgotten while the reply was being written. Nothing was kept and nothing comes off the day. |
-| Any request that answers `403 { error: 'age', mayCorrect }` | They have said they are under 18. `mayCorrect` is whether `POST /api/adult` would still take "that was a slip". |
+| Any request that answers `403 { error: 'age', mayCorrect }` | They have said they are under 18. `mayCorrect` is whether `POST /api/adult` would still take "that was a slip". Buying a plan, keeping one after all and Stripe's own page answer this too. Cancelling and deleting never do. |
 | `POST /api/date` `{ with, option, step }` | `step` is the `meta.step` of the line whose answers are on the page. If the date has moved on, in another tab or because an answer was lost, this is `409 { error: 'option', scene }`: open the conversation again, and keep what is typed. |
-| `GET /api/me`, and `me` in any answer | `owing`: a card was declined, the payment service is still trying it, and the plan is kept until `until` meanwhile. `paying`: they have paid at some time, not that they are paying now. `account`: they have a private code. |
-| `POST /api/cancel` | Works on Free too for somebody with `paying`, and stops any payment still running. `409 free` when there is nothing to stop. `503 payments` when the payment service could not be told, and then nothing was cancelled. |
+| `GET /api/me`, and `me` in any answer | `owing`: a card was declined, the payment service is still trying it, and the plan is kept until `until` meanwhile. `paying`: they have gone to pay at some time, which is not to say that they did, or do now. `given`: the owner gave them the plan, so it ends on `until` and nothing renews. `account`: they have a private code. |
+| `POST /api/cancel` | Works on Free too for somebody with `paying`, and stops any payment still running. `409 free` when there is nothing to stop. `503 payments` when the payment service could not be told, and then nothing was cancelled. `until` in the answer is the payment service's own date. |
+| `POST /api/resume` | `409 free` when there is nothing to carry on with. `503 payments` when the payment service did not say it carries on, and then it still ends. |
 | `POST /api/waitlist` `{ email, plan, key }` | `key` is 20 to 64 random letters and digits, for a browser with no token yet. Once it has one, it posts the same three again and forgets the key: the entry becomes theirs, so deleting everything deletes it too. Posting twice does no harm. `401 who` when the token belongs to nobody any more: forget it, and post again with a key. |
-| `POST /api/delete` | `503 payments` when a payment could not be stopped, and then nothing was deleted. |
+| `POST /api/delete` | `409 cancel` while a plan would still renew: cancel it first. `503 payments` when a payment could not be stopped, and then nothing was deleted. With no Stripe key set, that is only for somebody who could still be charged. |
 | `GET /api/owner` | `openReports` is how many reports are open in all. `reports` is at most fifty of them: `underage` and `dangerous` first, then the oldest. `database` is how much room everything takes and `databaseMax` how much there is, in bytes. |
 
 ---
@@ -164,7 +165,8 @@ ZC_PG="-h /tmp/pg -p 5499 -U postgres -d zc" node --test tests/database.test.js
 | Reports, and what they wrote when they cancelled | Until they delete everything, and whoever sent a report is kept for as long, so that they can. Marking a report as dealt with only takes it off the owner's page. |
 | An address on the waiting list | Until the person who gave it is deleted. One left without ever starting a chat belongs to nobody, and stays until the owner takes it out of the `waitlist` table. |
 | A daily scrambled form of an internet address together with the machine that passed it on, or of a visitor's id, to stop one filling the tables | Three days |
-| Somebody with no chat they have said anything in | 60 days after they were last here. Not if they have ever paid, or have a plan, a private code, a companion they made, a report or an entry on the waiting list: they are kept until they delete everything. Nor the owner. |
+| Somebody with no chat they have said anything in | 60 days after they were last here. Not if they have ever gone to pay, or have a plan, a private code, a companion they made, a report or an entry on the waiting list: they are kept until they delete everything. Nor the owner. |
+| The payment service's id for them, from when they first go to pay | Until they are deleted |
 | The payment service's id for each message about a plan | Kept, so that none is applied twice. Deleting a person takes them off it. |
 | Totals for the whole site, and counts of steps taken, with no words in them | Kept |
 
@@ -208,7 +210,7 @@ All are optional. `SUPABASE_URL` and `SUPABASE_SECRET_KEYS` are there already.
 | Name | What it turns on |
 | --- | --- |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN` | Replies written by a language model. Photos as well, but only of a companion who has a portrait: see below |
-| `STRIPE_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PLUS`, `STRIPE_PRICE_ACTION`, `STRIPE_TEST_CODE`, `STRIPE_LIVE` | Selling plans: see the top of `server/payments.mjs` |
+| `STRIPE_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PLUS`, `STRIPE_PRICE_ACTION`, `STRIPE_TEST_CODE`, `STRIPE_LIVE` | Selling plans: see "Taking payments" below |
 
 **Photos need portraits too.** Every photo is made from the companion's first portrait, which is a
 JPEG or PNG called `portraits/<uid>` in the private `companion-photos` bucket, for example
@@ -216,6 +218,62 @@ JPEG or PNG called `portraits/<uid>` in the private `companion-photos` bucket, f
 portraits there are none at all. No script here makes them. `portraitPrompt()` in
 `server/prompts.mjs` gives the words to make each one from; look at what comes back before
 uploading it.
+
+### Taking payments
+
+`STRIPE_LIVE` set to `yes` is the switch for selling, and the only one to touch to pause it. With
+it gone nobody new can pay, and those who pay already can still cancel, change their card, be
+renewed and delete everything. All of that needs `STRIPE_KEY`, `STRIPE_WEBHOOK_SECRET` and the two
+prices, so they stay in for as long as anybody pays.
+
+**A price that changes.** Stripe cannot change the amount of a price, so a new amount is a new
+price. Put its id in front of the old one, with a comma between:
+`STRIPE_PRICE_PLUS=price_new,price_old`. The first is on sale, and the others keep their plan. An
+old one taken out while somebody pays it takes their plan away and goes on charging them. The log
+then says `is paid for and gives no plan`: put it back, and send that person's last event again
+from Stripe's page.
+
+**In Stripe's settings**, once for its test side and once for its live side:
+
+- A webhook to `https://<this site>/api/stripe`, with these events and no others:
+  `customer.subscription.created`, `customer.subscription.updated`,
+  `customer.subscription.deleted`, `customer.subscription.paused`,
+  `customer.subscription.resumed` and `charge.dispute.created`. Without the last one, somebody
+  who has their bank take a payment back keeps the plan and is charged again.
+- The customer portal, which opens from "Card and receipts" and "Change to". Let people change
+  their card, see their receipts, cancel at the end of what they paid for, and switch between the
+  two prices on sale with the difference charged straight away. Save it even if nothing needs
+  changing: until it has been saved once, Stripe has no page to open.
+- A restricted key is enough. It has to write customers, checkout sessions, subscriptions and the
+  customer portal, and read prices, charges and invoices.
+
+**Going live after test purchases.** What was bought with a test card is not there for a live key,
+so whoever bought it could not cancel, buy again or delete. In this order:
+
+1. Finish testing, and leave `STRIPE_LIVE` out.
+2. Put in the live key, the live webhook's secret and the live prices. Messages about test
+   purchases are turned away from here on.
+3. Forget the test purchases. Only do this before the first real sale: it would forget those too.
+
+   ```sql
+   delete from public.plans where source = 'stripe';
+   update public.people set customer = null, charging = false where customer is not null;
+   ```
+
+4. Set `STRIPE_LIVE` to `yes`.
+
+**Giving money back.** A refund made in Stripe does not end the subscription, and it renews next
+month. End the subscription there as well: the plan here ends with it. A payment that somebody
+disputes with their bank ends both by itself. Never delete a customer in Stripe: the
+person might then not be able to cancel, buy or delete here.
+
+**What to look for in the log** (Edge Functions, then Logs):
+
+| Words | What to do |
+| --- | --- |
+| `Refund what they last paid` | They paid at the moment they deleted everything. The subscription has been ended. Give the payment back in Stripe. |
+| `End it in Stripe` | Somebody who pays has said they are under 18, and Stripe could not be told to stop. End that subscription by hand. The id in the line is on it as `person`. |
+| `is paid for and gives no plan` | See the prices above. |
 
 ### The owner's page
 

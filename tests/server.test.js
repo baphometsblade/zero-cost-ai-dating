@@ -758,8 +758,11 @@ test('cancelling takes one step, keeps the plan to its end, and never claims wha
   assert.equal(me.cancelled, false);
   // Somebody paying: the payment service is told first, and a failure is not a success.
   const told = [];
-  for (const renew of [undefined, async function () { throw new Error('down'); }, async function (id, on) { told.push(on); return { running: 1, ended: 0 }; }]) {
-    const p = await site({ parts: { shop: { mode: 'live', renew } } });
+  for (const renew of [undefined, async function () { throw new Error('down'); }, async function (id, on) {
+    told.push(on);
+    return { running: 1, ended: 0, now: { plan: 'plus', until: Date.parse('2026-12-23T10:00:00Z') / 1000, cancelled: !on, owing: false, charging: on } };
+  }]) {
+    const p = await site({ parts: { shop: { mode: 'live', reachable: true, renew } } });
     const id = (await p.base.whoIs(new Request('https://x/', { headers: { authorization: 'Bearer ' + p.me.token } }))).id;
     await p.base.setPlan(id, 'plus', p.clock.at.getTime() / 1000 + 86400, 'cus_1');
     const res = await p.me.call('POST', '/cancel', {});
@@ -773,13 +776,14 @@ test('cancelling takes one step, keeps the plan to its end, and never claims wha
 
 test('somebody whose card was declined can stop it after the plan has gone, and cannot be deleted while it runs', async function () {
   const paying = async function (renew, plan, more) {
-    const p = await site({ parts: { shop: { mode: 'live', renew } } });
+    const p = await site({ parts: { shop: { mode: 'live', reachable: true, renew } } });
     const id = (await p.base.whoIs(new Request('https://x/', { headers: { authorization: 'Bearer ' + p.me.token } }))).id;
     await p.base.setPlan(id, plan, plan === 'free' ? null : p.clock.at.getTime() / 1000 + 86400, 'cus_1', more);
     return p;
   };
   const asked = [];
-  const answers = function (what) { return async function (id, on) { asked.push(on); return what; }; };
+  const over = { plan: 'free', until: null, cancelled: false, owing: false, charging: false };
+  const answers = function (what) { return async function (id, on) { asked.push(on); return Object.assign({ now: over }, what); }; };
 
   // The plan here ran out while the payment service went on trying the card.
   let p = await paying(answers({ running: 0, ended: 1 }), 'free');
@@ -803,7 +807,7 @@ test('somebody whose card was declined can stop it after the plan has gone, and 
   p = await paying(async function () { throw new Error('down'); }, 'free');
   assert.deepEqual((await p.me.call('POST', '/delete', { sure: true })).body, { error: 'payments' });
   assert.equal((await p.me.call('GET', '/me')).status, 200);
-  // Selling was switched off since: there is nobody to ask, and nobody is kept for ever.
+  // The key is gone, and nothing of theirs was still being charged for: nobody is kept for ever.
   p = await site({ parts: { shop: { mode: 'off' } } });
   const id = (await p.base.whoIs(new Request('https://x/', { headers: { authorization: 'Bearer ' + p.me.token } }))).id;
   await p.base.setPlan(id, 'free', null, 'cus_1');

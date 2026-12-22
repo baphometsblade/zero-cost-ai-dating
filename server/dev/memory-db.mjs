@@ -59,7 +59,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
       if ([...t.people.values()].some((p) => p.invite === p_invite_code)) fail('invite code taken');
       const from = p_invited_by_code === null ? null : [...t.people.values()].find((p) => p.invite === p_invited_by_code);
       const id = randomUUID();
-      t.people.set(id, { id, at: iso(), seen: iso(), name: null, owner: false, invite: p_invite_code, by: from ? from.id : null, customer: null, bonusUntil: null, bonus: 0, thanked: 0, ageStop: false, ageCleared: false, ageSure: true });
+      t.people.set(id, { id, at: iso(), seen: iso(), name: null, owner: false, invite: p_invite_code, by: from ? from.id : null, customer: null, charging: false, bonusUntil: null, bonus: 0, thanked: 0, ageStop: false, ageCleared: false, ageSure: true });
       t.sessions.set(p_token_hash, { p: id, kind: 'device', n: (tick += 1) });
       return id;
     },
@@ -82,8 +82,8 @@ export function memoryDb({ now = () => new Date() } = {}) {
       p.seen = iso();
       return {
         id: p.id, name: p.name, ageStop: p.ageStop, ageCleared: p.ageCleared, ageSure: p.ageSure, owner: p.owner, invite: p.invite, invited: Boolean(p.by) && p.bonusUntil === null,
-        plan: on ? l.plan : 'free', until: on ? l.until : null, cancelled: on && l.cancelledAt !== null, owing: on && l.owing,
-        bonus: bonus ? p.bonus : 0, bonusUntil: bonus ? p.bonusUntil : null, paying: p.customer !== null,
+        plan: on ? l.plan : 'free', until: on ? l.until : null, cancelled: on && l.cancelledAt !== null, owing: on && l.owing, given: on && l.source === 'owner',
+        bonus: bonus ? p.bonus : 0, bonusUntil: bonus ? p.bonusUntil : null, paying: p.customer !== null, charging: p.charging,
         account: [...t.sessions.values()].some((b) => b.p === p.id && b.kind === 'backup')
       };
     },
@@ -140,18 +140,23 @@ export function memoryDb({ now = () => new Date() } = {}) {
       });
       return out;
     },
-    set_plan({ p_person, p_plan, p_until, p_source, p_event = null, p_customer = null, p_cancelled = null, p_owing = false }) {
+    set_plan({ p_person, p_plan, p_until, p_source, p_event = null, p_customer = null, p_cancelled = null, p_owing = false, p_charging = null }) {
       const p = t.people.get(p_person);
       if (!p) return false;
-      if (p_customer !== null) p.customer = p_customer;
       if (p_event !== null) {
         if (t.planEvents.has(p_event)) return false;
         t.planEvents.add(p_event);
       }
-      if (p_plan === 'free' || p_until === null) { t.plans.delete(p_person); return true; }
-      if (!['plus', 'action'].includes(p_plan)) fail('no such plan');
+      if (p_customer !== null) p.customer = p_customer;
+      if (p_charging !== null) p.charging = p_charging;
       const was = t.plans.get(p_person);
-      const until = new Date(p_until).toISOString();
+      const gift = was && was.source === 'owner' && p_source !== 'owner';
+      if (p_plan === 'free' || p_until === null) { if (!gift) t.plans.delete(p_person); return true; }
+      if (!['plus', 'action'].includes(p_plan)) fail('no such plan');
+      let until = new Date(p_until).toISOString();
+      const asGood = was && (p_plan === was.plan ? until >= was.until : p_plan === 'action');
+      if (gift && inForce(was) && !asGood) return true;
+      if (was && was.owing && p_owing && was.until < until) until = was.until;
       const before = was ? was.cancelledAt : null;
       const same = was && until <= was.until && was.plan === p_plan;
       const cancelledAt = p_cancelled ? before || iso() : (p_cancelled === null && same ? before : null);
@@ -159,6 +164,12 @@ export function memoryDb({ now = () => new Date() } = {}) {
       return true;
     },
     customer_of({ p_person }) { const p = t.people.get(p_person); return p ? p.customer : null; },
+    set_customer({ p_person, p_customer }) {
+      const p = t.people.get(p_person);
+      if (!p) return null;
+      p.customer = p.customer || p_customer;
+      return p.customer;
+    },
     cancel_plan({ p_person, p_reason = null }) {
       const l = t.plans.get(p_person);
       if (!inForce(l)) return null;
