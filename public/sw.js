@@ -56,6 +56,7 @@ const CORE = [
   'css/components.css',
   'js/theme-boot.js',
   'js/auth-boot.js',
+  'js/loader.js',
   'js/firebase-config.js',
   'js/utils.js',
   'js/seed-data.js',

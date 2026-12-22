@@ -36,7 +36,9 @@ const CSS_DIR = path.join(PUBLIC_DIR, 'css');
    Expected load order (§2 of the contract)
    ------------------------------------------------------------------------ */
 
-// The three compat SDK bundles, in this order, before anything local.
+// The three compat SDK bundles, in this order, before anything local. No
+// page names them: firebase-config.js adds them, and only for a real config,
+// so demo mode never downloads them. It has to name exactly these.
 const FIREBASE_SDK = [
   'https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js',
   'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js',
@@ -46,6 +48,8 @@ const FIREBASE_SDK = [
 // The shared local block. A page may add exactly one page script after it.
 // firebase-config.js is not in it: it runs from <head> (HEAD_SCRIPTS), and
 // works out the mode on first read, which is always a script after the SDK.
+// The block is not a run of tags: it is the data-scripts of the one tag
+// every page but 404's ends with, LOADER, which runs them in this order.
 const CORE_SCRIPTS = [
   'js/utils.js',
   'js/seed-data.js',
@@ -54,6 +58,11 @@ const CORE_SCRIPTS = [
   'js/auth.js',
   'js/app.js'
 ];
+
+// The tag that runs a page's scripts, named in its data-scripts, after the
+// SDK where firebase-config.js fetched one; and the only names it will run.
+const LOADER = 'js/loader.js';
+const LOADER_NAMES = /^js\/[a-z0-9-]+\.js$/;
 
 // 404.html loads no scripts at all: it answers *nested* missing paths too,
 // where a relative js/… src would resolve inside the missing directory and
@@ -179,6 +188,31 @@ function scriptsByPart(html) {
 }
 
 /**
+ * The scripts a loader.js tag runs, in order: its data-scripts.
+ * @param {{attrs:Object}} tag a parsed <script> tag
+ * @returns {string[]} the names, as written
+ */
+function loaderScripts(tag) {
+  return String(tag.attrs['data-scripts'] || '').split(/\s+/).filter(Boolean);
+}
+
+/**
+ * Every script a page runs from a file, in order: each tag's src, with a
+ * loader.js tag standing for the scripts it runs.
+ * @param {string} html comment-blanked markup
+ * @returns {string[]} script paths as written
+ */
+function pageScripts(html) {
+  const out = [];
+  parseScripts(html).forEach(function (tag) {
+    if (!tag.attrs.src) return;
+    if (tag.attrs.src === LOADER) Array.prototype.push.apply(out, loaderScripts(tag));
+    else out.push(tag.attrs.src);
+  });
+  return out;
+}
+
+/**
  * Every value of a given attribute in a document, with its offset.
  * @param {string} html comment-blanked markup
  * @param {string} name attribute name, e.g. 'class'
@@ -277,7 +311,7 @@ test('(b) the script block matches the load order in §2', function () {
   const problems = [];
 
   PAGES.forEach(function (page) {
-    // The block at the end of the body. What a page loads in its <head> is
+    // The tags at the end of the body. What a page loads in its <head> is
     // check (h)'s, so it is neither part of this order nor an extra here.
     let scripts = scriptsByPart(page.html).body;
     let srcs = scripts.map(function (tag) { return tag.attrs.src || ''; });
@@ -303,41 +337,70 @@ test('(b) the script block matches the load order in §2', function () {
     scripts = scripts.slice(early.length);
     srcs = srcs.slice(early.length);
 
-    const expected = FIREBASE_SDK.concat(CORE_SCRIPTS);
-    const head = srcs.slice(0, expected.length);
-    if (head.join('|') !== expected.join('|')) {
-      for (let i = 0; i < expected.length; i += 1) {
-        if (head[i] !== expected[i]) {
+    // Then one tag, loader.js, and nothing after it. A tag of its own would
+    // run before the scripts loader.js adds, ahead of the SDK they wait on;
+    // a gstatic tag would be fetched in demo mode, which never uses it.
+    if (srcs.join('|') !== LOADER) {
+      problems.push(page.rel + ' must end its body with exactly one script, ' + LOADER + '; it has [' +
+        srcs.join(', ') + ']');
+      return;
+    }
+    const loader = scripts[0];
+    const line = lineAt(page.html, loader.index);
+    // In document order, so that it runs once the markup above it is parsed,
+    // and with the document as its currentScript.
+    if ('defer' in loader.attrs || 'async' in loader.attrs) {
+      problems.push(page.rel + ':' + line + ' ' + LOADER + ' must not be defer/async');
+    }
+
+    const named = loaderScripts(loader);
+    named.forEach(function (name) {
+      if (!LOADER_NAMES.test(name)) {
+        problems.push(page.rel + ':' + line + ' ' + LOADER + ' is asked to run "' + name +
+          '", which it refuses: only a file in js/ named like ' + LOADER_NAMES);
+      } else if (!fs.existsSync(path.join(PUBLIC_DIR, name))) {
+        problems.push(page.rel + ':' + line + ' ' + LOADER + ' is asked to run "' + name + '", which does not exist');
+      }
+    });
+
+    const head = named.slice(0, CORE_SCRIPTS.length);
+    if (head.join('|') !== CORE_SCRIPTS.join('|')) {
+      for (let i = 0; i < CORE_SCRIPTS.length; i += 1) {
+        if (head[i] !== CORE_SCRIPTS[i]) {
           problems.push(page.rel + ' script #' + (i + 1) + ' is "' + (head[i] || '<missing>') +
-            '", expected "' + expected[i] + '"');
+            '", expected "' + CORE_SCRIPTS[i] + '"');
         }
       }
     }
 
-    // After the shared block a page may load exactly one page script: its own.
-    const tail = srcs.slice(expected.length);
+    // After the shared block a page may run exactly one page script: its own.
+    const tail = named.slice(CORE_SCRIPTS.length);
     const pageScript = 'js/' + page.name.replace(/\.html$/, '') + '.js';
     if (tail.length > 1) {
-      problems.push(page.rel + ' loads ' + tail.length + ' extra scripts [' + tail.join(', ') +
+      problems.push(page.rel + ' runs ' + tail.length + ' extra scripts [' + tail.join(', ') +
         ']; only "' + pageScript + '" may follow the shared block');
     } else if (tail.length === 1 && tail[0] !== pageScript) {
-      problems.push(page.rel + ' loads "' + tail[0] + '" after the shared block; expected "' +
+      problems.push(page.rel + ' runs "' + tail[0] + '" after the shared block; expected "' +
         pageScript + '"');
     }
+  });
 
-    // The SDK tags must be blocking: the local scripts assume `firebase` is
-    // already defined (or definitively absent) by the time they run.
-    scripts.slice(0, FIREBASE_SDK.length).forEach(function (tag, i) {
-      const line = lineAt(page.html, tag.index);
-      if ('defer' in tag.attrs || 'async' in tag.attrs) {
-        problems.push(page.rel + ':' + line + ' the gstatic tag #' + (i + 1) + ' must not be defer/async');
-      }
-      if (tag.attrs.crossorigin !== 'anonymous') {
-        problems.push(page.rel + ':' + line + ' the gstatic tag #' + (i + 1) +
-          ' must carry crossorigin="anonymous"');
+  // No page names the SDK: a tag in the markup is fetched whatever the mode.
+  PAGES.forEach(function (page) {
+    parseScripts(page.html).forEach(function (tag) {
+      if (/gstatic\.com/i.test(tag.attrs.src || '')) {
+        problems.push(page.rel + ':' + lineAt(page.html, tag.index) + ' names the Firebase SDK in a tag, "' +
+          tag.attrs.src + '"; firebase-config.js fetches it, and only for a real config');
       }
     });
   });
+
+  // firebase-config.js does fetch it: these three, in this order, and no other.
+  const bootstrap = fs.readFileSync(path.join(PUBLIC_DIR, 'js', 'firebase-config.js'), 'utf8');
+  const fetched = bootstrap.match(/https:\/\/www\.gstatic\.com\/[^'"\s]+/g) || [];
+  if (fetched.join('|') !== FIREBASE_SDK.join('|')) {
+    problems.push('js/firebase-config.js names [' + fetched.join(', ') + '], expected [' + FIREBASE_SDK.join(', ') + ']');
+  }
 
   // Classic scripts everywhere — a module would break the shared ZC global.
   PAGES.forEach(function (page) {
@@ -359,7 +422,7 @@ test('CI drives the store suite through the compat SDK the pages load', function
   // listener is attached to it, 12.18 keeps it, and a store guarantee that
   // leaned on the cache held on the SDK CI installed and on no page anybody
   // opened. So the version the emulator job installs for the store suite is
-  // pinned to the one in the gstatic tags (b) holds every page to, and the job
+  // pinned to the one firebase-config.js fetches, which (b) holds to FIREBASE_SDK, and the job
   // has to hand that very install to the suite: store-tests/context.js loads
   // the compat build from ZC_STORE_SDK, and refuses one of any other version.
   const shipped = /\/firebasejs\/(\d+\.\d+\.\d+)\//.exec(FIREBASE_SDK[0]);
@@ -1064,9 +1127,7 @@ test('(i) exactly the pages behind sign-in ask search engines not to index them'
   const problems = [];
   PAGES.forEach(function (page) {
     const own = path.join(PUBLIC_DIR, 'js', page.name.replace(/\.html$/, '.js'));
-    const loadsOwn = parseScripts(page.html).some(function (tag) {
-      return tag.attrs.src === 'js/' + path.basename(own);
-    });
+    const loadsOwn = pageScripts(page.html).indexOf('js/' + path.basename(own)) !== -1;
     const behind = loadsOwn && fs.existsSync(own) &&
       /ZC\.auth\.require(?:Auth|Profile)\(/.test(fs.readFileSync(own, 'utf8'));
     if (behind) guarded.push(page.name);

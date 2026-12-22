@@ -383,7 +383,7 @@ module.exports = {
       const displayName = 'Bea Browser';
 
       await page.goto(base + '/auth.html?mode=signup', { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('#auth-form');
+      await h.formReady(page, '#auth-form');
 
       // Everything downstream is meaningless if the app quietly fell into demo
       // mode, so prove the real SDK loaded and firebase-config.js chose it.
@@ -508,6 +508,28 @@ module.exports = {
           return !!hint && /other devices/.test(hint.textContent) &&
             document.getElementById('input-name').value !== '';
         }, null, { timeout: 20000 });
+      };
+      // A Google credential signed in on the sign-in page, which then goes on
+      // to Settings by itself. The answer is awaited on the sign-in page, and
+      // the page can be on its way before that answer is back: a read still
+      // waiting on a page as it goes is cut off ("Execution context was
+      // destroyed", twice in seven runs against the emulators). So a read cut
+      // off that way asks Settings, once there, who is signed in.
+      const googleSignIn = async function (tab, idToken) {
+        const said = await tab.evaluate(function (token) {
+          return window.ZC.auth.ready.then(function () {
+            return window.ZC.firebase.auth.signInWithCredential(window.firebase.auth.GoogleAuthProvider.credential(token));
+          }).then(function (made) { return made.user.uid; }, function (err) { return 'refused: ' + (err && (err.code || err.message)); });
+        }, idToken).catch(function (err) {
+          if (/Execution context was destroyed/.test(String(err && err.message))) return null;
+          throw err;
+        });
+        await tab.waitForURL(h.pageUrl('settings'));
+        await settingsReady(tab);
+        return said || tab.evaluate(function () {
+          const user = window.ZC.firebase.auth.currentUser;
+          return user ? user.uid : 'no one signed in';
+        });
       };
       const olderSettings = ctx.session.watch(await ctx.session.context.newPage());
       try {
@@ -846,7 +868,7 @@ module.exports = {
       // form with no password field, and telling anyone which addresses have
       // no account here. The real one is asked too, so the two can be compared.
       await page.goto(base + '/auth.html', { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('#auth-form');
+      await h.formReady(page, '#auth-form');
       const resetSays = {};
       for (const address of ['nobody-' + Date.now() + '@example.com', email]) {
         // The emulator answers the unknown address with a 400, which Chromium
@@ -933,7 +955,7 @@ module.exports = {
       // so it fails). The tabs used to stay live: the view switched under the
       // busy button, the failure restored its "Sign in" label onto the Create
       // account view, and pressing that button created an account.
-      await page.waitForSelector('#auth-form');
+      await h.formReady(page, '#auth-form');
       let release = null;
       const held = new Promise(function (resolve) { release = resolve; });
       const SIGN_IN_CALL = '**/accounts:signInWithPassword*';
@@ -962,7 +984,7 @@ module.exports = {
         formAfter.signInSelected === 'true' && !formAfter.nameShown && formAfter.button === 'Sign in',
         JSON.stringify(formAfter));
 
-      await page.waitForSelector('#auth-form');
+      await h.formReady(page, '#auth-form');
       await page.fill('#input-email', email);
       await page.fill('#input-password', password);
       await page.click('#submit-btn');
@@ -1491,7 +1513,7 @@ module.exports = {
       let askedFiled = null;
       try {
         await rpage.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + reportPair), { waitUntil: 'domcontentloaded' });
-        await rpage.waitForSelector('#auth-form');
+        await h.formReady(rpage, '#auth-form');
         await rpage.fill('#input-email', reporterEmail);
         await rpage.fill('#input-password', password);
         await rpage.click('#submit-btn');
@@ -1753,7 +1775,7 @@ module.exports = {
       const hpage = rtlHeld.page;
       try {
         await hpage.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + reportPair), { waitUntil: 'domcontentloaded' });
-        await hpage.waitForSelector('#auth-form');
+        await h.formReady(hpage, '#auth-form');
         await hpage.fill('#input-email', reporterEmail);
         await hpage.fill('#input-password', password);
         await hpage.click('#submit-btn');
@@ -2068,7 +2090,7 @@ module.exports = {
       };
       try {
         await ap.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await ap.waitForSelector('#auth-form');
+        await h.formReady(ap, '#auth-form');
         await ap.fill('#input-email', askedEmail);
         await ap.fill('#input-password', password);
         await ap.click('#submit-btn');
@@ -2215,14 +2237,8 @@ module.exports = {
       };
       try {
         await gp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await gp.waitForSelector('#auth-form');
-        googleOut.signedIn = await gp.evaluate(function (idToken) {
-          return window.ZC.auth.ready.then(function () {
-            return window.ZC.firebase.auth.signInWithCredential(window.firebase.auth.GoogleAuthProvider.credential(idToken));
-          }).then(function (made) { return made.user.uid; }, function (err) { return 'refused: ' + (err && (err.code || err.message)); });
-        }, googleToken);
-        await gp.waitForURL(h.pageUrl('settings'));
-        await settingsReady(gp);
+        await h.formReady(gp, '#auth-form');
+        googleOut.signedIn = await googleSignIn(gp, googleToken);
         await stubPopup();
         googleOut.before = await storedOf(googleFootprint, googleWho.uid);
         // Closed unanswered, then Settings loaded again, and what leaving
@@ -2376,7 +2392,7 @@ module.exports = {
       };
       try {
         await rp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await rp.waitForSelector('#auth-form');
+        await h.formReady(rp, '#auth-form');
         await rp.fill('#input-email', runEmail);
         await rp.fill('#input-password', password);
         await rp.click('#submit-btn');
@@ -2474,7 +2490,7 @@ module.exports = {
       };
       try {
         await hp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await hp.waitForSelector('#auth-form');
+        await h.formReady(hp, '#auth-form');
         await hp.fill('#input-email', holdEmail);
         await hp.fill('#input-password', password);
         await hp.click('#submit-btn');
@@ -2649,7 +2665,7 @@ module.exports = {
       };
       try {
         await cp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await cp.waitForSelector('#auth-form');
+        await h.formReady(cp, '#auth-form');
         await cp.fill('#input-email', checkEmail);
         await cp.fill('#input-password', password);
         await cp.click('#submit-btn');
@@ -2787,7 +2803,7 @@ module.exports = {
       };
       try {
         await dk.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await dk.waitForSelector('#auth-form');
+        await h.formReady(dk, '#auth-form');
         await dk.fill('#input-email', deskEmail);
         await dk.fill('#input-password', password);
         await dk.click('#submit-btn');
@@ -2927,7 +2943,7 @@ module.exports = {
       };
       try {
         await lp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await lp.waitForSelector('#auth-form');
+        await h.formReady(lp, '#auth-form');
         await lp.fill('#input-email', lateEmail);
         await lp.fill('#input-password', password);
         await lp.click('#submit-btn');
@@ -3087,7 +3103,7 @@ module.exports = {
       };
       try {
         await vp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await vp.waitForSelector('#auth-form');
+        await h.formReady(vp, '#auth-form');
         await vp.fill('#input-email', vanishEmail);
         await vp.fill('#input-password', password);
         await vp.click('#submit-btn');
@@ -3186,7 +3202,7 @@ module.exports = {
       };
       try {
         await dp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await dp.waitForSelector('#auth-form');
+        await h.formReady(dp, '#auth-form');
         await dp.fill('#input-email', disabledEmail);
         await dp.fill('#input-password', password);
         await dp.click('#submit-btn');
@@ -3399,14 +3415,8 @@ module.exports = {
       // in it is, on the user object of the page as it is now.
       const midSignIn = async function () {
         await mp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await mp.waitForSelector('#auth-form');
-        const uid = await mp.evaluate(function (idToken) {
-          return window.ZC.auth.ready.then(function () {
-            return window.ZC.firebase.auth.signInWithCredential(window.firebase.auth.GoogleAuthProvider.credential(idToken));
-          }).then(function (made) { return made.user.uid; }, function (err) { return 'refused: ' + (err && (err.code || err.message)); });
-        }, midToken);
-        await mp.waitForURL(h.pageUrl('settings'));
-        await settingsReady(mp);
+        await h.formReady(mp, '#auth-form');
+        const uid = await googleSignIn(mp, midToken);
         await mp.evaluate(function () {
           window.ZC.firebase.auth.currentUser.reauthenticateWithPopup = function () {
             const other = new Error('Firebase: Error (auth/user-mismatch).');
@@ -3433,7 +3443,10 @@ module.exports = {
         // Signed out in another tab, and heard of on this one.
         const elsewhere = await midway.context.newPage();
         midway.watch(elsewhere);
-        await elsewhere.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
+        // At `load`, as the page's scripts have run by then and not by
+        // DOMContentLoaded (docs/ARCHITECTURE.md §2): read before them, ZC was
+        // not there, and the sign-out this tab is for never happened.
+        await elsewhere.goto(base + '/index.html', { waitUntil: 'load' });
         await elsewhere.evaluate(function () {
           return window.ZC.auth.ready.then(function () { return window.ZC.auth.signOut(); });
         }).catch(function () { /* read below, as this page hearing of it */ });
@@ -3507,7 +3520,7 @@ module.exports = {
       };
       try {
         await qp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await qp.waitForSelector('#auth-form');
+        await h.formReady(qp, '#auth-form');
         await qp.fill('#input-email', quitEmail);
         await qp.fill('#input-password', password);
         await qp.click('#submit-btn');
@@ -3589,7 +3602,7 @@ module.exports = {
       };
       try {
         await up.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await up.waitForSelector('#auth-form');
+        await h.formReady(up, '#auth-form');
         await up.fill('#input-email', unsureEmail);
         await up.fill('#input-password', password);
         await up.click('#submit-btn');
@@ -3728,7 +3741,7 @@ module.exports = {
         const shutAsked = authAnswers(sp);
         try {
           await sp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-          await sp.waitForSelector('#auth-form');
+          await h.formReady(sp, '#auth-form');
           await sp.fill('#input-email', shutEmail);
           await sp.fill('#input-password', password);
           await sp.click('#submit-btn');
@@ -3779,7 +3792,7 @@ module.exports = {
         };
         try {
           await kp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-          await kp.waitForSelector('#auth-form');
+          await h.formReady(kp, '#auth-form');
           await kp.fill('#input-email', keptEmail);
           await kp.fill('#input-password', password);
           await kp.click('#submit-btn');
@@ -3894,7 +3907,7 @@ module.exports = {
       const isLandingPage = function (url) { return /^\/(index(\.html)?)?$/.test(url.pathname); };
       try {
         await bk.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await bk.waitForSelector('#auth-form');
+        await h.formReady(bk, '#auth-form');
         await bk.fill('#input-email', backEmail);
         await bk.fill('#input-password', password);
         await bk.click('#submit-btn');
@@ -3917,7 +3930,7 @@ module.exports = {
         await bk.evaluate(function () { window.dispatchEvent(new Event('pagehide')); });
         const twin = returning.watch(await returning.context.newPage());
         await twin.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await twin.waitForSelector('#auth-form');
+        await h.formReady(twin, '#auth-form');
         await twin.fill('#input-email', backEmail);
         await twin.fill('#input-password', password);
         await twin.click('#submit-btn');
@@ -3983,7 +3996,7 @@ module.exports = {
         // Signed in through the form, which goes on to the Settings it was asked for.
         const toSettings = async function (device) {
           await device.page.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-          await device.page.waitForSelector('#auth-form');
+          await h.formReady(device.page, '#auth-form');
           await device.page.fill('#input-email', goneEmail);
           await device.page.fill('#input-password', password);
           await device.page.click('#submit-btn');
@@ -4073,7 +4086,7 @@ module.exports = {
         // Signed in through the form, which goes on to the page it was asked for.
         const signInTo = async function (session, name) {
           await session.page.goto(base + '/auth.html?next=' + encodeURIComponent('/' + name + '.html'), { waitUntil: 'domcontentloaded' });
-          await session.page.waitForSelector('#auth-form');
+          await h.formReady(session.page, '#auth-form');
           await session.page.fill('#input-email', deckEmail);
           await session.page.fill('#input-password', password);
           await session.page.click('#submit-btn');
@@ -4221,7 +4234,7 @@ module.exports = {
       try {
         const signInAs = async function (session, email, next) {
           await session.page.goto(base + '/auth.html' + (next ? '?next=' + encodeURIComponent(next) : ''), { waitUntil: 'domcontentloaded' });
-          await session.page.waitForSelector('#auth-form');
+          await h.formReady(session.page, '#auth-form');
           await session.page.fill('#input-email', email);
           await session.page.fill('#input-password', password);
           await session.page.click('#submit-btn');
@@ -4367,7 +4380,7 @@ module.exports = {
       let offlineRetried = false;
       try {
         await op.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-        await op.waitForSelector('#auth-form');
+        await h.formReady(op, '#auth-form');
         await op.fill('#input-email', offlineEmail);
         await op.fill('#input-password', password);
         await op.click('#submit-btn');
@@ -4546,7 +4559,7 @@ module.exports = {
         }));
         await rp.click('#save-firebase');
         await rp.waitForURL(h.pageUrl('auth'));
-        await rp.waitForSelector('#auth-form');
+        await h.formReady(rp, '#auth-form');
         const stuckMode = await rp.evaluate(function () { return window.ZC.config.mode; });
 
         await rp.fill('#input-email', 'locked-out@example.com');
@@ -4666,7 +4679,7 @@ module.exports = {
       // `text`, which is then held and drawn 'Sending…'.
       const holdOne = async function (text) {
         await page.waitForURL(h.pageUrl('auth'));
-        await page.waitForSelector('#auth-form');
+        await h.formReady(page, '#auth-form');
         await page.fill('#input-email', heldEmail);
         await page.fill('#input-password', password);
         await page.click('#submit-btn');
@@ -4731,7 +4744,7 @@ module.exports = {
       // error logged after the restore is one the restore caused.
       await page.goto(base + '/matches.html?m=' + encodeURIComponent(heldId), { waitUntil: 'domcontentloaded' });
       await page.waitForURL(h.pageUrl('auth'));
-      await page.waitForSelector('#auth-form');
+      await h.formReady(page, '#auth-form');
       await page.fill('#input-email', heldEmail);
       await page.fill('#input-password', password);
       await page.click('#submit-btn');
@@ -5182,7 +5195,7 @@ module.exports = {
         await rp.click('#submit-btn');
         await rp.waitForFunction(function () { return document.getElementById('submit-btn').disabled; });
         const other = race.watch(await race.context.newPage());
-        await other.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
+        await other.goto(base + '/index.html', { waitUntil: 'load' });
         const signedInThere = await other.evaluate(function (who) {
           return window.ZC.auth.ready
             .then(function () { return window.ZC.auth.signIn(who.email, who.password); })
@@ -5285,7 +5298,7 @@ module.exports = {
         // Signed in through the form, which goes on to the Settings it was asked for.
         for (const device of [here, there]) {
           await device.page.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
-          await device.page.waitForSelector('#auth-form');
+          await h.formReady(device.page, '#auth-form');
           await device.page.fill('#input-email', likedEmail);
           await device.page.fill('#input-password', password);
           await device.page.click('#submit-btn');
@@ -5352,6 +5365,16 @@ module.exports = {
               return stop;
             };
           };
+          // Once auth.js, the last shared script before app.js, has run: ZC.store,
+          // ZC.matching and ZC.auth exist, and neither app.js nor the page's own
+          // script has started anything. A script's load event comes straight after
+          // it runs, as a tag in the HTML or added by loader.js. DOMContentLoaded no
+          // longer waits for the page's scripts (docs/ARCHITECTURE.md §2).
+          document.addEventListener('load', function shared(event) {
+            if (!event.target || !/\/js\/auth\.js$/.test(event.target.src || '')) return;
+            document.removeEventListener('load', shared, true);
+            wrap();
+          }, true);
           document.addEventListener('DOMContentLoaded', wrap);
           window.setTimeout(wrap, 0);
           window.setTimeout(wrap, 50);
@@ -5610,7 +5633,7 @@ module.exports = {
        */
       async function signInThroughForm(address) {
         await page.goto(base + '/auth.html', { waitUntil: 'domcontentloaded' });
-        await page.waitForSelector('#auth-form');
+        await h.formReady(page, '#auth-form');
         await page.fill('#input-email', address);
         await page.fill('#input-password', password);
         await page.click('#submit-btn');

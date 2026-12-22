@@ -32,6 +32,16 @@ module.exports = {
           return real.apply(window.ZC.store, arguments);
         };
       };
+      // Once auth.js, the last shared script before app.js, has run: ZC.store,
+      // ZC.matching and ZC.auth exist, and neither app.js nor the page's own
+      // script has started anything. A script's load event comes straight after
+      // it runs, as a tag in the HTML or added by loader.js. DOMContentLoaded no
+      // longer waits for the page's scripts (docs/ARCHITECTURE.md §2).
+      document.addEventListener('load', function shared(event) {
+        if (!event.target || !/\/js\/auth\.js$/.test(event.target.src || '')) return;
+        document.removeEventListener('load', shared, true);
+        wrap();
+      }, true);
       document.addEventListener('DOMContentLoaded', wrap);
       window.setTimeout(wrap, 0);
       window.setTimeout(wrap, 50);
@@ -945,9 +955,15 @@ module.exports = {
       blankNames.kaiStrip = await stripName(ids.kai);
       const header = async function (id) {
         await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(id), { waitUntil: 'domcontentloaded' });
+        // Once the page has drawn the header: the name it draws is set apart
+        // (ZC.util.isolate), and the markup's own "Conversation" is not. The
+        // page's scripts run after DOMContentLoaded (docs/ARCHITECTURE.md §2),
+        // so neither ZC nor the drawn header is there when goto returns.
         return p.waitForFunction(function (want) {
           const peer = document.getElementById('chat-peer-name');
-          return window.ZC.util.qs('m') === want && !!peer && peer.textContent.trim() ? peer.textContent.replace(/[\u2066-\u2069]/g, '') : null;
+          const drawn = !!peer && /[\u2066-\u2069]/.test(peer.textContent);
+          return window.ZC && window.ZC.util && window.ZC.util.qs('m') === want && drawn
+            ? peer.textContent.replace(/[\u2066-\u2069]/g, '') : null;
         }, id, { timeout: 5000 }).then(function (handle) { return handle.jsonValue(); });
       };
       blankNames.samHeader = await header(ids.sam);
@@ -1330,6 +1346,12 @@ module.exports = {
           });
         };
       };
+      // Once auth.js has run, as the first hook in this file says.
+      document.addEventListener('load', function shared(event) {
+        if (!event.target || !/\/js\/auth\.js$/.test(event.target.src || '')) return;
+        document.removeEventListener('load', shared, true);
+        wrap();
+      }, true);
       document.addEventListener('DOMContentLoaded', wrap);
       window.setTimeout(wrap, 0);
       window.setTimeout(wrap, 50);
@@ -1600,6 +1622,12 @@ module.exports = {
           return real.call(window.ZC.store, uid, onViews, onError);
         };
       };
+      // Once auth.js has run, as the first hook in this file says.
+      document.addEventListener('load', function shared(event) {
+        if (!event.target || !/\/js\/auth\.js$/.test(event.target.src || '')) return;
+        document.removeEventListener('load', shared, true);
+        wrap();
+      }, true);
       document.addEventListener('DOMContentLoaded', wrap);
       window.setTimeout(wrap, 0);
       window.setTimeout(wrap, 50);
@@ -1907,6 +1935,12 @@ module.exports = {
             return stop;
           };
         };
+        // Once auth.js has run, as the first hook in this file says.
+        document.addEventListener('load', function shared(event) {
+          if (!event.target || !/\/js\/auth\.js$/.test(event.target.src || '')) return;
+          document.removeEventListener('load', shared, true);
+          wrap();
+        }, true);
         document.addEventListener('DOMContentLoaded', wrap);
         window.setTimeout(wrap, 0);
         window.setTimeout(wrap, 50);
@@ -2429,8 +2463,10 @@ module.exports = {
       const left = Number(store.getItem('zc.e2e.guardFaults')) || 0;
       if (left < 1) return;
       store.setItem('zc.e2e.guardFaults', String(left - 1));
-      // Before app.js runs the page's boot: this listener was added first.
-      document.addEventListener('DOMContentLoaded', function () {
+      // Once auth.js has run, as the first hook in this file says.
+      document.addEventListener('load', function shared(event) {
+        if (!event.target || !/\/js\/auth\.js$/.test(event.target.src || '')) return;
+        document.removeEventListener('load', shared, true);
         if (fault === 'missing') {
           delete window.ZC.auth.requireProfile;
           return;
@@ -2438,7 +2474,7 @@ module.exports = {
         window.ZC.auth.requireProfile = function () {
           return Promise.reject(new Error('Your profile could not be read just now.'));
         };
-      });
+      }, true);
     });
     /**
      * Load the page with one fault, press "Try again", and report.
@@ -3055,6 +3091,12 @@ module.exports = {
           }, onError);
         };
       };
+      // Once auth.js has run, as the first hook in this file says.
+      document.addEventListener('load', function shared(event) {
+        if (!event.target || !/\/js\/auth\.js$/.test(event.target.src || '')) return;
+        document.removeEventListener('load', shared, true);
+        wrap();
+      }, true);
       document.addEventListener('DOMContentLoaded', wrap);
       window.setTimeout(wrap, 0);
       window.setTimeout(wrap, 50);
