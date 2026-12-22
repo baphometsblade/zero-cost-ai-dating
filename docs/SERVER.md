@@ -188,21 +188,21 @@ The order matters, because the pages say "could not reach the server" until it a
    new file. Supabase's security and performance advisors should then have nothing to say beyond
    row level security being on with no policy, which is the point.
 2. **The function.** `supabase/functions/api/index.ts` is a few lines that fetch
-   `server/main.mjs` from this repository at one commit. So push first, and then put that commit
-   where it says `COMMIT`. It has to be one that holds the server you mean, or the function starts
-   with old code or not at all. Deploy it as `api` with JWT verification off, because visitors
-   have a token of ours and not one of Supabase's:
+   `server/main.mjs` from this repository at one commit. So push the branch first, and then put
+   its commit where it says `COMMIT`. `origin/main` is not it until step 3: the function would start
+   with the old code, and say nothing about it, or not start at all. Deploy it as `api` with JWT
+   verification off, because visitors have a token of ours and not one of Supabase's:
 
    ```sh
-   git fetch origin main
-   git cat-file -e origin/main:server/main.mjs   # says nothing when it is there
-   sed -i "s/COMMIT/$(git rev-parse origin/main)/g" supabase/functions/api/index.ts
+   git push -u origin HEAD
+   sed -i "s/COMMIT/$(git rev-parse HEAD)/g" supabase/functions/api/index.ts
    supabase login
    supabase functions deploy api --no-verify-jwt --project-ref xzxwzctrymaixttwyxbs
    git checkout supabase/functions/api/index.ts
    ```
 
-3. **The site.** Push to `main`. Vercel serves the pages and passes `/api/*` on.
+3. **The site.** Merge into `main` with a merge commit, so that the one above stays. Vercel serves
+   the pages and passes `/api/*` on.
 4. **Look.** `GET /api/health` says which commit is running, whether replies come from a language
    model (`"chat": "ai"`) or from the written lines (`"simple"`), whether plans are on sale, and
    in `place` whether Vercel's word on where a visitor is reaches the server. If `place` is false

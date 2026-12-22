@@ -227,7 +227,8 @@
   /**
    * Offer a bigger plan. Nothing here takes money: while the plans are not on
    * sale it says so, and offers one email for the day they are.
-   * @param {{title?: string, text?: string, needs?: string}} [options]
+   * @param {{title?: string, text?: string, needs?: string, join?: boolean}} [options]
+   *   `join`: they pressed something that said it takes an email, so it starts there
    * @returns {Promise<void>}
    */
   async function offer(options) {
@@ -287,7 +288,7 @@
     const answer = await ZC.ui.modal({
       title: how.title || 'Bigger plans',
       body: body,
-      fromTop: true,
+      fromTop: !how.join,
       actions: said.selling
         ? [{ id: 'close', label: 'Not now' }, { id: 'plans', label: 'See prices', variant: 'primary' }]
         : [{ id: 'close', label: 'Close', variant: 'primary' }]

@@ -375,7 +375,8 @@ export function createApp(parts) {
 
     // "I'm 15 and I want to die" is both. The help comes first and stays.
     const young = saysUnder18(text);
-    if (young && !before) answer.age = await quietly(function () { return closeForAge(who, young); }) || undefined;
+    // Closed on the page either way: writing it down may take longer than they wait.
+    if (young && !before) answer.age = await quietly(function () { return closeForAge(who, young); }) || { mayCorrect: mayCorrect({ ageSure: young === 'stated', ageCleared: who.ageCleared }) };
     else if (who.ageStop) answer.age = { mayCorrect: mayCorrect(who) };
     answer.me = await quietly(function () { return meOf(Object.assign({}, who, { ageStop: who.ageStop || Boolean(answer.age) })); }) || undefined;
     return json(200, answer);

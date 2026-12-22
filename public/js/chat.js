@@ -363,8 +363,9 @@
       return;
     }
     say(chat, said.error === 'text' ? 'Messages can be up to ' + said.max + ' characters.' : ZC.api.why(said), 'problem');
-    // The server is what notices somebody in danger, and it was not there to.
-    if (!said.status || said.status >= 500) {
+    // The server is what notices somebody in danger, and this did not come
+    // from it, or came from it failing.
+    if (!said.error || said.error === 'offline' || said.error === 'failed') {
       chat.status.append(' If you might hurt yourself or are in danger, ', el('a', { text: 'these people can help now', attrs: { href: 'safety.html' } }), '.');
     }
     toEnd(chat);

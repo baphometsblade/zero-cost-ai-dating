@@ -167,7 +167,7 @@
     }
     if (!shop.selling && !shop.testing) {
       status.append(' ', el('button', {
-        class: 'btn btn-secondary btn-sm', text: 'Tell me when they open', attrs: { type: 'button' }, on: { click: function () { ZC.shell.offer(); } }
+        class: 'btn btn-secondary btn-sm', text: 'Tell me when they open', attrs: { type: 'button' }, on: { click: function () { ZC.shell.offer({ join: true }); } }
       }));
     }
     document.getElementById('companion-plans-photos').classList.toggle('hidden', !photosOn(shop));

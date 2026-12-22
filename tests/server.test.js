@@ -353,7 +353,8 @@ test('a chat still closes for an age when the help could not wait for it', async
   const s = await site({ parts: { later: function (work) { after.push(work); } } });
   const rpc = s.db.rpc;
   s.db.rpc = async function (name, args) { if (name === 'note_event') await new Promise(function (go) { setTimeout(go, 3300); }); return rpc(name, args); };
-  assert.equal((await s.me.say('i am 15 and i want to die')).body.messages.pop().kind, 'note');
+  const { messages, age } = (await s.me.say('i am 15 and i want to die')).body;
+  assert.deepEqual([messages.pop().kind, age], ['note', { mayCorrect: true }], 'the page closes it meanwhile');
   await Promise.all(after);
   assert.equal((await s.me.say('hello')).body.error, 'age');
 });
