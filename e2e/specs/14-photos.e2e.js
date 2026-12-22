@@ -76,9 +76,11 @@ async function startApi(base) {
     const asked = new Request(url, {
       method: request.method(), headers: await request.allHeaders(), body: request.postData() || undefined
     });
-    // Where the visitor is, on the first day some places are closed.
+    // Where the visitor is, on the first day some places are closed. Only what
+    // offers a companion or sells a plan is; /api/billing is how to cancel.
     const from = new Request(url, { headers: { 'x-vercel-ip-country': 'US', 'x-vercel-ip-country-region': api.state } });
-    const closed = request.method() === 'POST' && refuseHere(from, CLOSED_FROM);
+    const offers = ['POST /api/photo', 'POST /api/checkout'].includes(request.method() + ' ' + url.pathname);
+    const closed = offers && refuseHere(from, CLOSED_FROM);
     const payments = createPayments({
       whoIs: whoIs, setPlan: async function () {}, customer: async function () { return null; },
       settings: api.settings, site: base, fetch: stripe
