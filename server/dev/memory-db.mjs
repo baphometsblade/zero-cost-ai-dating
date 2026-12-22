@@ -126,13 +126,14 @@ export function memoryDb({ now = () => new Date() } = {}) {
     },
     set_plan({ p_person, p_plan, p_until, p_source, p_event = null, p_customer = null }) {
       const p = t.people.get(p_person);
-      if (p && p_customer !== null) p.customer = p_customer;
+      if (!p) return false;
+      if (p_customer !== null) p.customer = p_customer;
       if (p_event !== null) {
         if (t.planEvents.has(p_event)) return false;
         t.planEvents.add(p_event);
       }
       if (p_plan === 'free' || p_until === null) { t.plans.delete(p_person); return true; }
-      if (!p || !['plus', 'action'].includes(p_plan)) fail('no such person or plan');
+      if (!['plus', 'action'].includes(p_plan)) fail('no such plan');
       const was = t.plans.get(p_person);
       const until = new Date(p_until).toISOString();
       const moved = !was || until > was.until || was.plan !== p_plan;

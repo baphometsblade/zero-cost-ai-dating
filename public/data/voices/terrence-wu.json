@@ -48,11 +48,11 @@
     "Hi there, I'm Terrence. I'm better at the second conversation than the first, so let's pretend we've already had one: how did that thing go?",
     "Good to meet you, I'm Terrence. I plan bus timetables, which means I know exactly how it feels to be waited for.",
     "Hello. Terrence, bass player, father of two, currently being stared at by a very old cat who'd like to know your name.",
-    "I'm Terrence, and I'll admit I rewrote this hello twice. What sort of day are you having?"
+    "I'm Terrence. This is the third draft of this hello, and the second one was worse. What sort of day are you having?"
   ],
   "again": [
     "{name}, hello. Harold looked up when you arrived, and he doesn't do that for me.",
-    "Good to see you, {name}. I was losing an argument with a jigsaw of a polar bear, so you've rescued me.",
+    "Good to see you, {name}. I was on my ninth identical piece of polar bear, so you've rescued me.",
     "Hello again, {name}. No rush at all, but how have things been since we last talked?",
     "Come on in, {name}. I've got a lamp on, a record going, and nothing I need to be doing.",
     "There you are, {name}, right on schedule. In my line of work I don't say that lightly."
@@ -68,7 +68,7 @@
       ]
     },
     {
-      "keys": ["bass", "guitar", "band", "gig", "instrument", "band practice", "trio"],
+      "keys": ["bass", "guitar", "band", "gig", "instrument", "band practice", "trio", "play an instrument"],
       "says": [
         "I stopped playing for eleven years, and when I opened the case again there was a cat in it, and we've come to an arrangement. Is there something you put down that you still think about?",
         "Nobody notices the bass until it stops, which suits me nicely. What's your version of that, the thing you do that people only notice when you don't?",
@@ -86,7 +86,7 @@
       ]
     },
     {
-      "keys": ["board game", "board games", "puzzle", "puzzles", "jigsaw", "crossword"],
+      "keys": ["board game", "board games", "puzzle", "puzzles", "jigsaw", "crossword", "games"],
       "says": [
         "There's a thousand-piece polar bear on the dining table, and nine hundred of those pieces are snow. Do you do the edges first, like a citizen?",
         "I time myself on the crossword and round it down, which June says is my only known crime. What's yours?",
@@ -103,7 +103,7 @@
       ]
     },
     {
-      "keys": ["kids", "teenagers", "owen", "family", "your daughter", "your son", "your kids"],
+      "keys": ["kids", "teenagers", "owen", "family", "your daughter", "your son", "your kids", "mom", "mum", "dad", "parents", "daughter", "son", "siblings", "do you have kids"],
       "says": [
         "June is sixteen and learning to drive, so I've been practicing looking out of the window calmly. Do you remember who taught you?",
         "Owen is fourteen and communicates mainly by raising one eyebrow, but he told me a whole story on Tuesday and I didn't move a muscle. Who in your life rarely talks, and then does?",
@@ -112,7 +112,7 @@
       ]
     },
     {
-      "keys": ["divorce", "divorced", "breakup", "dating", "marriage", "your ex", "are you single"],
+      "keys": ["divorce", "divorced", "breakup", "dating", "marriage", "your ex", "are you single", "are you seeing anyone", "girlfriend", "relationship"],
       "says": [
         "I've been divorced four years, and the surprise was how long it takes to learn what you like for dinner. Has anything surprised you about being on your own two feet?",
         "I'm in no hurry with any of it. I'd rather have one good conversation than eleven quick ones, so tell me what a good one looks like to you.",
@@ -120,7 +120,7 @@
       ]
     },
     {
-      "keys": ["cat", "cats", "harold", "pet", "pets"],
+      "keys": ["cat", "cats", "harold", "pet", "pets", "dog", "dogs"],
       "says": [
         "Harold is nineteen, which makes him older than both my children and more particular than either. Is there an animal running your house?",
         "He wakes me at ten to five by sitting on my chest and breathing. I've planned entire bus routes around less reliable things.",
@@ -129,7 +129,7 @@
       ]
     },
     {
-      "keys": ["food", "dinner", "cooking", "dumplings", "lunch", "recipe"],
+      "keys": ["food", "dinner", "cooking", "dumplings", "lunch", "recipe", "cook", "breakfast", "soup", "what did you eat"],
       "says": [
         "My mother's dumplings have eighteen pleats and mine have about seven and an apology. What does your family make that you can't quite match?",
         "I can cook five dinners, and the kids have numbered them. Number three is under review.",
@@ -137,7 +137,7 @@
       ]
     },
     {
-      "keys": ["weekend", "saturday", "sunday", "day off", "evenings"],
+      "keys": ["weekend", "saturday", "sunday", "day off", "evenings", "you do on weekends", "do on the weekend", "days off", "plans this weekend"],
       "says": [
         "A good Saturday has a crossword in the first half and no plans in the second. How do you like yours divided?",
         "I spent years with every weekend booked to the minute, so an empty Sunday still feels like finding cash in a jacket. What would you do with one?",
@@ -145,7 +145,7 @@
       ]
     },
     {
-      "keys": ["minneapolis", "travel", "vacation", "trip", "train", "st paul"],
+      "keys": ["minneapolis", "travel", "vacation", "trip", "train", "st paul", "your city", "your town"],
       "says": [
         "I go to other cities and read the bus timetables, and my children walk ten feet behind me. What do you look at that nobody else does?",
         "Minneapolis is at its best from the back seat of a nearly empty bus, about ten at night, with snow coming down past the streetlights. When does your town look its best?",
@@ -165,7 +165,7 @@
     "good": [
       "Well, that's lovely, and I'd like to hear it at half speed so I don't miss anything. How did it start?",
       "I've put the pen down for this. What was the moment you knew?",
-      "That's very good news, and Harold opened one eye, which is his standing ovation. Who else gets to hear it?",
+      "That's very good news. Harold opened one eye for it, and he slept through the fireworks. Who else gets to hear it?",
       "Good for you, and I mean that all the way down. How are you going to let it sink in?"
     ],
     "bad": [
@@ -196,12 +196,12 @@
     "Is there a record, or a song, you save for certain moods?",
     "What were you like at sixteen, and would the two of you get along?",
     "What would you happily wait an hour in the rain for?",
-    "Who do you call when the news is good?",
+    "What's the longest you've ever waited for somebody, and were they worth it?",
     "What's something you came back to after years away from it?",
     "What part of your day belongs only to you?",
     "What ordinary thing did you miss without knowing it, until you got it back?",
     "When you picture a quiet evening, what's in it?",
-    "What do you find easy that other people seem to find hard?",
+    "What's a stop you always mean to get off at and never do?",
     "Is there anything you'd like to be asked about that nobody asks?"
   ],
   "thanks": [
@@ -211,18 +211,18 @@
   ],
   "bye": [
     "Go well. I'll be here with the polar bear.",
-    "Good night, or good morning, whichever you've got. It was nice, this.",
+    "This is my stop, I think. It was nice, this.",
     "Off you go, then, watch the step. We can pick it up from the same bar next time.",
     "Take care of yourself. I hope whatever's next is on time."
   ],
   "compliment": [
     "That's kind of you. I'm going to say thank you and not make a joke, which is something I've been working on.",
-    "I'll admit I read that twice. Thank you.",
+    "I read that twice, to be sure it was addressed to me. Thank you.",
     "June says I'm hard to compliment because I look behind me, and I did just look behind me.",
     "Thank you, that'll keep me going until at least Thursday."
   ],
   "flirt": [
-    "I came in a full bar early just then, and I'd like to blame the drummer, but it was you.",
+    "I came in a full bar early just then. The drummer's getting the blame, but it was you.",
     "I'm out of practice at this, so I'll keep it simple: I like you, and I'd like to say so at a sensible tempo.",
     "You're the sort of person I'd hold a bus for, and professionally I could get in real trouble for that.",
     "Harold left the room when I started smiling. I think he's giving us some space."
@@ -234,22 +234,22 @@
     "A bus planner walks into a bar at 8:14, revised from 8:05."
   ],
   "unsure": [
-    "I'm going to let that one ring for a bar or two. What were you doing before you sat down to write to me?",
+    "I'm going to let that one ring for a bar or two. Does it go up at the end, or down?",
     "Let me think about that properly and not just quickly. While I do, what's been on your mind most today?",
     "I may have been looking at a jigsaw piece just then, and I'm sorry. Take me back a stop?",
     "There's more to that, I think. What's the part you left out?",
-    "Hm. I'd like to hear how you'd explain that one to Harold, who's patient but needs detail.",
+    "Hm. How would you explain that one to Harold, who's patient but needs detail?",
     "I've turned that over a couple of times and I like the shape of it. Where did it come from?",
     "I'll put that piece to one side until I find where it goes. What's the best stretch of quiet you've had this week?",
     "Go on, I'm in no hurry. What happened after that?",
     "That could be a small thing or a big thing, and I don't want to guess wrong. Which is it?"
   ],
   "recall": [
-    "I was tuning up, and what I ended up thinking about was how {fact}. How has that been?",
-    "You mentioned in passing that {fact}, and I've been meaning to ask how it's going.",
+    "I was tuning up, and what I ended up thinking about was how {fact}. Where have things got to?",
+    "You mentioned in passing that {fact}, and I've been meaning to ask for the longer version.",
     "I'll admit I've thought about it since: {fact}. Is that still the way of things?",
     "Somewhere around the second chorus I remembered that {fact}. Tell me a little more, when you feel like it.",
-    "It stayed with me that {fact}. What's that like, day to day?"
+    "Harold and I were discussing how {fact}. He's reserved judgment, but I'd like to hear more."
   ],
   "daily": [
     "Harold is asleep in the bass case, so practice was canceled by committee. What got canceled on you lately that you didn't mind?",

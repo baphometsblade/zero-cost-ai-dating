@@ -259,3 +259,18 @@ test('the page shows the price Stripe will charge, or none', async function () {
   time += 61;
   assert.equal((await s.app.offers()).action.price, 'A$19.99');
 });
+
+test('the app\'s cancel button stops that person\'s live subscriptions renewing, and says so when it cannot', async function () {
+  const s = service(LIVE_KEYS, { customer: async function (id) { return id === 'person-1' ? 'cus_1' : null; } });
+  s.subs.sub_old = subscription({ id: 'sub_old', status: 'canceled' });
+  s.subs.sub_other = subscription({ id: 'sub_other', metadata: { person: 'person-2' } });
+  await s.app.renew('person-1', false);
+  await s.app.renew('person-1', true);
+  const changes = s.seen.filter(function (r) { return r.method === 'POST'; });
+  assert.deepEqual(changes.map(function (r) { return r.url.split('/v1/')[1] + ' ' + r.fields; }),
+    ['subscriptions/sub_1 cancel_at_period_end=true', 'subscriptions/sub_1 cancel_at_period_end=false']);
+  await s.app.renew('somebody who never paid', false);
+  assert.equal(s.seen.length, 4);
+  await assert.rejects(service(undefined).app.renew('person-1', false));
+  await assert.rejects(service(LIVE_KEYS, { customer: async function () { return 'cus_gone'; } }).app.renew('person-1', false));
+});

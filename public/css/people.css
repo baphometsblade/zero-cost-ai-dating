@@ -1,0 +1,225 @@
+/* Written by scripts/build-companions.js from seed/portraits.json. Each
+   companion's two colours, and an ink of the same hue that reads on both. */
+
+.of-maya-okonkwo {
+  --of-a: #ffd9c7;
+  --of-b: #f4a493;
+  --of-ink: #3b1911;
+}
+
+.of-marcus-deleon {
+  --of-a: #ffe0cc;
+  --of-b: #f0b08a;
+  --of-ink: #3b2111;
+}
+
+.of-yuki-sorensen {
+  --of-a: #f0eaff;
+  --of-b: #ccbef1;
+  --of-ink: #1d113b;
+}
+
+.of-bea-ferreira {
+  --of-a: #ffe6dc;
+  --of-b: #f2b29d;
+  --of-ink: #3b1c11;
+}
+
+.of-jonah-kimball {
+  --of-a: #e6efe9;
+  --of-b: #b4ccbe;
+  --of-ink: #113b23;
+}
+
+.of-fatima-bennani {
+  --of-a: #fdebd3;
+  --of-b: #f1bf8a;
+  --of-ink: #3b2711;
+}
+
+.of-oliver-nakamura {
+  --of-a: #eef4e8;
+  --of-b: #c4d9b1;
+  --of-ink: #253b11;
+}
+
+.of-camille-rousseau {
+  --of-a: #f9e6e0;
+  --of-b: #e5b5a3;
+  --of-ink: #3b1d11;
+}
+
+.of-kofi-mensah {
+  --of-a: #e2f4ee;
+  --of-b: #a5d9c5;
+  --of-ink: #113b2b;
+}
+
+.of-wren-alsop {
+  --of-a: #e7fbf4;
+  --of-b: #aee7d2;
+  --of-ink: #113b2c;
+}
+
+.of-priya-raghunathan {
+  --of-a: #ffe3b8;
+  --of-b: #f4b585;
+  --of-ink: #3b2311;
+}
+
+.of-theo-lindqvist {
+  --of-a: #dff3e4;
+  --of-b: #a6d9bd;
+  --of-ink: #113b24;
+}
+
+.of-lucia-moreno {
+  --of-a: #ffe5d9;
+  --of-b: #f0b098;
+  --of-ink: #3b1d11;
+}
+
+.of-rin-matsuda {
+  --of-a: #e9e3ff;
+  --of-b: #c2b4f4;
+  --of-ink: #1a113b;
+}
+
+.of-diego-salcedo {
+  --of-a: #fff0d6;
+  --of-b: #f4cb88;
+  --of-ink: #3b2b11;
+}
+
+.of-nadia-haddad {
+  --of-a: #f5dcef;
+  --of-b: #d7a5ce;
+  --of-ink: #3b1134;
+}
+
+.of-isaiah-brooks {
+  --of-a: #e0ecff;
+  --of-b: #a6bff1;
+  --of-ink: #111f3b;
+}
+
+.of-solveig-ramirez {
+  --of-a: #fff0e0;
+  --of-b: #f5c49b;
+  --of-ink: #3b2411;
+}
+
+.of-bram-de-vries {
+  --of-a: #e8eef5;
+  --of-b: #bccada;
+  --of-ink: #11253b;
+}
+
+.of-grace-tanaka-boyd {
+  --of-a: #e2f0ff;
+  --of-b: #b5d1f4;
+  --of-ink: #11243b;
+}
+
+.of-devin-alvarez {
+  --of-a: #d6e9ff;
+  --of-b: #a5c4ee;
+  --of-ink: #11233b;
+}
+
+.of-adaeze-nwosu {
+  --of-a: #fff2d1;
+  --of-b: #f3cb74;
+  --of-ink: #3b2e11;
+}
+
+.of-sam-whitfield {
+  --of-a: #fff1c9;
+  --of-b: #f3cf73;
+  --of-ink: #3b2f11;
+}
+
+.of-hana-bergstrom {
+  --of-a: #e3f2fb;
+  --of-b: #afd6ee;
+  --of-ink: #112b3b;
+}
+
+.of-elliot-vance {
+  --of-a: #e3ecff;
+  --of-b: #afc3ec;
+  --of-ink: #111f3b;
+}
+
+.of-simone-beaulieu {
+  --of-a: #fbe7e7;
+  --of-b: #e8b3b3;
+  --of-ink: #3b1111;
+}
+
+.of-gil-abernathy {
+  --of-a: #eaf6e3;
+  --of-b: #bcdea6;
+  --of-ink: #223b11;
+}
+
+.of-noor-rahimi {
+  --of-a: #fbe9f1;
+  --of-b: #eab8cf;
+  --of-ink: #3b1125;
+}
+
+.of-terrence-wu {
+  --of-a: #edf2f7;
+  --of-b: #c0cddc;
+  --of-ink: #11253b;
+}
+
+.of-amara-osei {
+  --of-a: #ffe9d6;
+  --of-b: #f5c199;
+  --of-ink: #3b2411;
+}
+
+.of-tess-kowalczyk {
+  --of-a: #fde2ef;
+  --of-b: #f1aac8;
+  --of-ink: #3b1123;
+}
+
+/* The colours a made companion can have. */
+.of-coral {
+  --of-a: #ffd9c7;
+  --of-b: #f4a493;
+  --of-ink: #3b1911;
+}
+
+.of-violet {
+  --of-a: #e9e3ff;
+  --of-b: #c2b4f4;
+  --of-ink: #1a113b;
+}
+
+.of-teal {
+  --of-a: #d8f3ee;
+  --of-b: #9ed8cb;
+  --of-ink: #113b32;
+}
+
+.of-amber {
+  --of-a: #fff1c9;
+  --of-b: #f3cf73;
+  --of-ink: #3b2f11;
+}
+
+.of-rose {
+  --of-a: #fde2ef;
+  --of-b: #f1aac8;
+  --of-ink: #3b1123;
+}
+
+.of-indigo {
+  --of-a: #e0ecff;
+  --of-b: #a6bff1;
+  --of-ink: #111f3b;
+}

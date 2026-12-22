@@ -1,0 +1,158 @@
+/* ==========================================================================
+   Zero Cost AI Dating — talking to the server
+
+   The companions, what they remember, the plans and the day's allowance are
+   kept by the server (server/app.mjs), and this is the one place on the page
+   that knows how to reach it. A visitor has no password: starting a chat gives
+   this browser a random token, kept in localStorage and sent with every
+   request. A private code from the account page brings the same chats to
+   another device.
+
+   ZC.api:
+     call(path, options)   the raw Response, or null when no server answers
+     ask(path, body)       the answer as an object with `ok` and `status` in it;
+                           a GET without a body, a POST with one
+     why(said)             a refused answer in a sentence
+     start()               one tap: a new visitor. Answers as `ask` does
+     take(token)           become the visitor this token belongs to
+     leave()               forget the token on this browser
+     known()               whether this browser has a token
+     me()                  the last thing the server said about this visitor
+     count(name)           a step of the funnel, once a day from this browser
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  window.ZC = window.ZC || {};
+  const ZC = window.ZC;
+  if (ZC.api) return;
+
+  const TOKEN_KEY = 'zc.companion.token';
+  const INVITE_KEY = 'zc.companion.invite';
+  const COUNTED_KEY = 'zc.companion.counted';
+  const TOKEN = /^[A-Z0-9]{40}$/;
+  const INVITE = /^[A-Z0-9]{8}$/;
+
+  /** Storage can be switched off, in which case a visit lasts as long as the page. */
+  const kept = {};
+  function read(key) {
+    try { return window.localStorage.getItem(key); } catch (err) { return kept[key] || null; }
+  }
+  function write(key, value) {
+    kept[key] = value;
+    try {
+      if (value === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, value);
+    } catch (err) { /* `kept` has it for this page */ }
+  }
+
+  function token() {
+    const value = read(TOKEN_KEY);
+    return value && TOKEN.test(value) ? value : null;
+  }
+
+  // An invitation is a link to any page with ?i=CODE. It is kept until this
+  // visitor starts, which may be on another page or another day.
+  const invited = (new URLSearchParams(window.location.search).get('i') || '').toUpperCase();
+  if (INVITE.test(invited) && !token()) write(INVITE_KEY, invited);
+
+  let me = null;
+
+  /**
+   * Ask the server something.
+   * @param {string} path starting with /api/
+   * @param {{method?: string, body?: Object, headers?: Object}} [options]
+   * @returns {Promise<Response|null>} null when there is no server to answer: no
+   *   connection, or a host that serves these pages and nothing else
+   */
+  async function call(path, options) {
+    const how = options || {};
+    const headers = Object.assign({}, how.headers);
+    const mine = token();
+    if (mine) headers.authorization = 'Bearer ' + mine;
+    if (how.body !== undefined) headers['content-type'] = 'application/json';
+    let res;
+    try {
+      res = await fetch(path, {
+        method: how.method || (how.body === undefined ? 'GET' : 'POST'),
+        headers: headers,
+        body: how.body === undefined ? undefined : JSON.stringify(how.body),
+        cache: 'no-store'
+      });
+    } catch (err) {
+      return null;
+    }
+    // The server never answers with a page. A static host answers any address
+    // it does not know with one.
+    return /text\/html/i.test(res.headers.get('content-type') || '') ? null : res;
+  }
+
+  /**
+   * The same, answered as plain data.
+   * @param {string} path without the /api
+   * @param {Object} [body] sent as a POST when given
+   * @returns {Promise<Object>} what the server said, with `ok` and `status`
+   */
+  async function ask(path, body) {
+    const res = await call('/api' + path, body === undefined ? {} : { method: 'POST', body: body });
+    if (!res) return { ok: false, status: 0, error: 'offline' };
+    let said = null;
+    try { said = await res.json(); } catch (err) { /* below */ }
+    if (!said || typeof said !== 'object') return { ok: false, status: res.status, error: 'failed' };
+    // A token the server does not know belongs to somebody who has been
+    // deleted. Keeping it would refuse them for ever.
+    if (res.status === 401 && said.error === 'who') { write(TOKEN_KEY, null); me = null; }
+    if (said.me) me = said.me;
+    return Object.assign({}, said, { ok: res.ok, status: res.status });
+  }
+
+  /**
+   * Why a request was refused, for the person who made it.
+   * @param {Object} said what `ask` answered
+   * @returns {string}
+   */
+  function why(said) {
+    if (typeof said.message === 'string' && said.message) return said.message;
+    if (said.error === 'offline') return 'The server could not be reached. Check your connection and try again.';
+    if (said.error === 'slow') return 'That is more than one person usually does in a day, so it has been paused until tomorrow.';
+    if (said.error === 'who') return 'This browser is not signed in to any chats. Start one, or use your private code on the account page.';
+    if (said.error === 'age') return 'Companions are for people aged 18 and over.';
+    return 'Something went wrong on our side, and nothing was lost. Try again in a moment.';
+  }
+
+  async function start() {
+    const said = await ask('/start', { adult: true, invite: read(INVITE_KEY) || undefined });
+    if (said.ok && TOKEN.test(said.token || '')) {
+      write(TOKEN_KEY, said.token);
+      write(INVITE_KEY, null);
+    }
+    return said;
+  }
+
+  /**
+   * Count a step, once a day from this browser. Only the step's name is sent.
+   * @param {string} name 'landing', 'browse', 'profile', 'plans' or 'offer'
+   * @returns {void}
+   */
+  function count(name) {
+    const today = new Date().toISOString().slice(0, 10);
+    let had = {};
+    try { had = JSON.parse(read(COUNTED_KEY) || '{}') || {}; } catch (err) { had = {}; }
+    if (had[name] === today) return;
+    had[name] = today;
+    write(COUNTED_KEY, JSON.stringify(had));
+    call('/api/event', { method: 'POST', body: { name: name } });
+  }
+
+  ZC.api = {
+    call: call,
+    ask: ask,
+    why: why,
+    start: start,
+    take: function (value) { if (TOKEN.test(value)) write(TOKEN_KEY, value); },
+    leave: function () { write(TOKEN_KEY, null); me = null; },
+    known: function () { return token() !== null; },
+    me: function () { return me; },
+    count: count
+  };
+})();

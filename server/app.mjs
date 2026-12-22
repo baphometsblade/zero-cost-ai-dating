@@ -75,8 +75,8 @@ class Stop extends Error {
  * @param {{ready: boolean, reply: Function}} parts.brain
  * @param {Function} parts.voiceFile (uid) -> one voices/<uid>.json, or null
  * @param {Object<string, Function>} [parts.more] 'POST /photo' -> handler(request)
- * @param {Function} [parts.stopPaying] (personId) -> tells the payment service not to renew
- * @param {boolean} [parts.selling]
+ * @param {{mode: string, renew: Function}} [parts.shop] as createPayments returns. Left out,
+ *                                  nothing is on sale
  * @param {string} [parts.build]
  * @param {Function} [parts.now]
  * @param {Function} [parts.random]
@@ -84,7 +84,8 @@ class Stop extends Error {
  */
 export function createApp(parts) {
   const { base, db, brain, voiceFile } = parts;
-  const selling = Boolean(parts.selling);
+  const shop = parts.shop || { mode: 'off' };
+  const selling = shop.mode === 'live';
   const more = parts.more || {};
   const now = parts.now || function () { return new Date(); };
   const random = parts.random || Math.random;
@@ -143,8 +144,15 @@ export function createApp(parts) {
     return {
       name: who.name, plan: who.plan, until: who.until, cancelled: who.cancelled, paying: who.paying, owner: who.owner, account: who.account,
       invite: who.invite, bonus: who.bonus, bonusUntil: who.bonusUntil, ageStop: who.ageStop,
-      cap, left: Math.max(0, cap - used), limits: PLANS[who.plan], plans: PLANS, inviteGives: INVITE, selling
+      cap, left: Math.max(0, cap - used), limits: PLANS[who.plan], plans: PLANS, inviteGives: INVITE, selling, chat: brain.ready ? 'ai' : 'simple'
     };
+  }
+
+  async function renew(who, on) {
+    try { await shop.renew(who.id, on); } catch (err) {
+      log('[renew] ' + err.message);
+      throw new Stop(503, 'payments');
+    }
   }
 
   const reminder = function (voice) {
@@ -182,7 +190,7 @@ export function createApp(parts) {
       // Asked for once a day by vercel.json: it proves the database answers,
       // clears out what is past keeping, and stops a quiet project being paused.
       const deep = new URL(request.url).searchParams.has('deep') ? { database: true, swept: await db.rpc('sweep') } : {};
-      return json(200, Object.assign({ ok: true, build: parts.build || 'dev', chat: brain.ready ? 'ai' : 'simple', selling }, deep));
+      return json(200, Object.assign({ ok: true, build: parts.build || 'dev', chat: brain.ready ? 'ai' : 'simple', selling, plans: PLANS }, deep));
     },
 
     'POST /start': async function (request) {
@@ -426,8 +434,7 @@ export function createApp(parts) {
       if (who.plan === 'free') throw new Stop(409, 'free');
       // The payment service first: "cancelled" must never be shown to somebody
       // who is still going to be charged.
-      if (who.paying && parts.stopPaying) await parts.stopPaying(who.id);
-      else if (who.paying) throw new Stop(503, 'payments');
+      if (who.paying) await renew(who, false);
       const plan = await db.rpc('cancel_plan', { p_person: who.id, p_reason: typeof sent.reason === 'string' ? sent.reason : null });
       if (!plan) throw new Stop(409, 'free');
       await count('cancel', who.id);
@@ -436,7 +443,7 @@ export function createApp(parts) {
 
     'POST /resume': async function (request) {
       const who = await person(request);
-      if (who.paying) throw new Stop(409, 'payments');
+      if (who.paying && who.plan !== 'free') await renew(who, true);
       if (!(await db.rpc('resume_plan', { p_person: who.id }))) throw new Stop(409, 'free');
       return json(200, { me: await meOf(Object.assign({}, who, { cancelled: false })) });
     },
@@ -537,6 +544,23 @@ export function createApp(parts) {
     }
   };
 
+  /**
+   * A photo is asked for like anything else said in a chat, and stays in it.
+   * photos.mjs decides whether there is one; this keeps under-18s out and
+   * puts what came back into the conversation, so a reload still has it.
+   */
+  async function photo(request, ask) {
+    const who = await adult(request.clone());
+    const res = await ask(request);
+    if (res.status !== 200) return res;
+    const sent = await res.clone().json();
+    if (typeof sent.companion === 'string' && UID.test(sent.companion)) {
+      const { left, ...kept } = sent;
+      await db.rpc('say', { p_person: who.id, p_companion: sent.companion, p_messages: [{ who: 'them', kind: 'photo', body: String(sent.caption || 'A photo').slice(0, 300), meta: kept }] });
+    }
+    return res;
+  }
+
   /** Answer one request. Never throws. */
   return async function handle(request) {
     const url = new URL(request.url);
@@ -546,7 +570,7 @@ export function createApp(parts) {
     try {
       const own = Object.hasOwn(routes, key) ? routes[key] : (Object.hasOwn(more, key) ? more[key] : null);
       if (!own) return json(404, { error: 'path' });
-      return await own(request);
+      return key === 'POST /photo' ? await photo(request, own) : await own(request);
     } catch (err) {
       if (err instanceof Stop) return json(err.answer[0], err.answer[1]);
       log('[' + key + '] ' + (err && err.message));

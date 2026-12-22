@@ -12,6 +12,8 @@
    Settings, all optional but the first two, which Supabase sets by itself:
      SUPABASE_URL, SUPABASE_SECRET_KEYS
      CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_AI_TOKEN   replies and photos by AI
+     STRIPE_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_PLUS, STRIPE_PRICE_ACTION,
+     STRIPE_TEST_CODE, STRIPE_LIVE                selling: see payments.mjs
    ========================================================================== */
 
 import { makeDb, makeStore, makeBase } from './base.mjs';
@@ -19,10 +21,11 @@ import { createApp } from './app.mjs';
 import { createBrain } from './brain.mjs';
 import { createMaker } from './cloudflare.mjs';
 import { createPhotos } from './photos.mjs';
+import { createPayments } from './payments.mjs';
 import { COMPANIONS } from './companions.mjs';
 
-/** Whether the paid plans can be bought. Nothing here takes money while this is false. */
-export const SELLING = false;
+/** Where people are sent back to after paying. */
+const SITE = 'https://zero-cost-ai-dating.vercel.app';
 
 /** The written voices, from the site and, failing that, from the repository. */
 export function voicesFrom(places, get = fetch) {
@@ -58,6 +61,15 @@ export function main({ env, build, voices }) {
   const bucket = makeStore({ url, key, bucket: 'companion-photos' });
   const cloud = { account: env('CLOUDFLARE_ACCOUNT_ID'), token: env('CLOUDFLARE_AI_TOKEN'), log };
 
+  const shop = createPayments({
+    whoIs: base.whoIs, setPlan: base.setPlan, customer: base.customer, site: SITE, log,
+    settings: {
+      key: env('STRIPE_KEY'), webhookSecret: env('STRIPE_WEBHOOK_SECRET'),
+      plus: env('STRIPE_PRICE_PLUS'), action: env('STRIPE_PRICE_ACTION'),
+      live: env('STRIPE_LIVE'), testCode: env('STRIPE_TEST_CODE')
+    }
+  });
+
   // The secret that signs photo addresses is in the database, so photos are
   // put together on the first request that wants one.
   let photos = null;
@@ -65,7 +77,7 @@ export function main({ env, build, voices }) {
     return async function (request) {
       photos = photos || db.rpc('get_setting', { p_key: 'photo_secret' }).then(function (secret) {
         return createPhotos({
-          whoIs: base.whoIs, ledger: base, store: bucket, maker: createMaker(cloud), secret, selling: SELLING, log,
+          whoIs: base.whoIs, ledger: base, store: bucket, maker: createMaker(cloud), secret, shop, log,
           portraits: {
             list: async function () { return (await bucket.list('portraits')).map(function (n) { return n.replace(/\.\w+$/, ''); }).filter(function (n) { return Object.hasOwn(COMPANIONS, n); }); },
             get: async function (id) {
@@ -81,7 +93,10 @@ export function main({ env, build, voices }) {
   };
 
   return createApp({
-    base, db, build, log, brain: createBrain(cloud), voiceFile: voicesFrom(voices), selling: SELLING,
-    more: { 'GET /photos': photo('catalogue'), 'POST /photo': photo('ask'), 'GET /photo': photo('picture') }
+    base, db, build, log, brain: createBrain(cloud), voiceFile: voicesFrom(voices), shop,
+    more: {
+      'GET /photos': photo('catalogue'), 'POST /photo': photo('ask'), 'GET /photo': photo('picture'),
+      'POST /checkout': shop.checkout, 'POST /billing': shop.billing, 'POST /stripe': shop.webhook
+    }
   });
 }

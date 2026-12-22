@@ -87,6 +87,7 @@ const ASKS_IF_AI = [
   /\bis (?:this|that|it|there) (?:a |an |just |really |even |some )*(?:real person|real human|human|bot|ai|chat ?bot|person (?:typing|there|behind))\b/,
   /\b(?:you'?re|you are|ur|u r) (?:just |only |a |an |not |really |even )*(?:real|human|ai|bot|robot|chat ?bot|computer|program|machine|fake|person)\b/,
   /\bdo (?:you|u) (?:really |actually |even )*(?:exist|have (?:real |any )?(?:feelings|a body|emotions|consciousness))\b/,
+  /\b(?:you|u) (?:just |really |even |do )*(?:sound|seem|talk|write|type|feel|act)s? (?:a bit |a little |so |very |just |exactly |kind of |kinda |sort of )*like (?:a |an |some )?(?:real |actual )?(?:ai|bot|robot|chat ?bot|machine|computer|person|human)\b/,
   /\bprove (?:to me )?(?:that )?(?:you'?re|you are|ur) (?:real|human|not (?:a |an )?(?:bot|ai|robot))\b/
 ];
 

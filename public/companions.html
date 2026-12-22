@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- The firebase.json CSP header, repeated here minus frame-ancestors (ignored in meta delivery) because GitHub Pages cannot set headers. tests/csp-sync.test.js keeps the two copies in lockstep. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-hLOYNm57xAg2n/Z01Pi9qiT3MSokGFN3uN7cWS3V/AE=' https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://*.firebaseapp.com https://accounts.google.com; base-uri 'self'; form-action 'self'; object-src 'none'">
+  <title>Meet all 31 AI companions · Zero Cost AI Dating</title>
+  <meta name="description" content="A bridge engineer scared of heights, a beekeeper with a spreadsheet, a blunt wine importer. Browse 31 AI companions by temperament and say hi for free, with no sign-up.">
+  <link rel="canonical" href="https://zero-cost-ai-dating.vercel.app/companions.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Zero Cost AI Dating">
+  <meta property="og:title" content="Meet all 31 AI companions · Zero Cost AI Dating">
+  <meta property="og:description" content="A bridge engineer scared of heights, a beekeeper with a spreadsheet, a blunt wine importer. Browse 31 AI companions by temperament and say hi for free, with no sign-up.">
+  <meta property="og:url" content="https://zero-cost-ai-dating.vercel.app/companions.html">
+  <meta property="og:image" content="https://zero-cost-ai-dating.vercel.app/img/share/companions.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="A row of drawn faces above the words: None of them are real. They'll still ask how your day went.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Meet all 31 AI companions · Zero Cost AI Dating">
+  <meta name="twitter:description" content="A bridge engineer scared of heights, a beekeeper with a spreadsheet, a blunt wine importer. Browse 31 AI companions by temperament and say hi for free, with no sign-up.">
+  <meta name="twitter:image" content="https://zero-cost-ai-dating.vercel.app/img/share/companions.jpg">
+  <meta name="twitter:image:alt" content="A row of drawn faces above the words: None of them are real. They'll still ask how your day went.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="apple-touch-icon" href="img/icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#e8446a">
+  <script src="js/theme-boot.js"></script>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/companions.css">
+  <link rel="stylesheet" href="css/people.css">
+</head>
+<body class="app-shell co">
+  <main class="container browse" id="main">
+    <header class="browse-head">
+      <h1>Who do you feel like talking to?</h1>
+      <p>31 AI characters. None of them is a real person, and each of them will tell you so.</p>
+    </header>
+
+    <!-- js/browse.js makes these work, and shows them once they do. -->
+    <form class="browse-tools hidden" id="browse-tools" role="search">
+      <label class="sr-only" for="browse-find">Search the companions</label>
+      <input class="input" id="browse-find" type="search" placeholder="Try &quot;bees&quot;, &quot;jazz&quot; or &quot;Portland&quot;" autocomplete="off">
+      <div class="chip-group" role="group" aria-label="Temperament">
+          <button class="chip" type="button" data-vibe-pick="warm" aria-pressed="false">Warm</button>
+          <button class="chip" type="button" data-vibe-pick="witty" aria-pressed="false">Witty</button>
+          <button class="chip" type="button" data-vibe-pick="calm" aria-pressed="false">Calm</button>
+          <button class="chip" type="button" data-vibe-pick="playful" aria-pressed="false">Playful</button>
+          <button class="chip" type="button" data-vibe-pick="bold" aria-pressed="false">Bold</button>
+          <button class="chip" type="button" data-vibe-pick="nerdy" aria-pressed="false">Nerdy</button>
+          <button class="chip" type="button" data-vibe-pick="thoughtful" aria-pressed="false">Thoughtful</button>
+          <button class="chip" type="button" data-vibe-pick="grounded" aria-pressed="false">Grounded</button>
+          <button class="chip" type="button" data-vibe-pick="adventurous" aria-pressed="false">Adventurous</button>
+          <button class="chip" type="button" data-vibe-pick="romantic" aria-pressed="false">Romantic</button>
+      </div>
+      <p class="browse-count" id="browse-count" role="status"></p>
+    </form>
+
+    <section class="hidden" id="mine" aria-labelledby="mine-title">
+      <h2 id="mine-title">Made by you</h2>
+      <ul class="people" id="mine-list"></ul>
+    </section>
+
+    <ul class="people" id="people">
+      <!-- companions: written by scripts/build-companions.js -->
+        <li data-vibe="grounded witty adventurous" data-they="she/her">
+          <a class="person of-maya-okonkwo" href="companions/maya-okonkwo.html">
+            <img class="portrait" src="img/people/maya-okonkwo-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Maya, 29</strong>
+            <span class="person-line">Inspects bridges for a living and is scared of heights</span>
+          </a>
+        </li>
+        <li data-vibe="warm nerdy playful" data-they="he/him">
+          <a class="person of-marcus-deleon" href="companions/marcus-deleon.html">
+            <img class="portrait" src="img/people/marcus-deleon-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Marcus, 41</strong>
+            <span class="person-line">Science teacher with a lizard named Kevin and 28 tough critics</span>
+          </a>
+        </li>
+        <li data-vibe="warm nerdy calm" data-they="they/them">
+          <a class="person of-yuki-sorensen" href="companions/yuki-sorensen.html">
+            <img class="portrait" src="img/people/yuki-sorensen-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Yuki, 31</strong>
+            <span class="person-line">Rooftop beekeeper with a 47-column spreadsheet about the bees</span>
+          </a>
+        </li>
+        <li data-vibe="playful bold warm" data-they="she/her">
+          <a class="person of-bea-ferreira" href="companions/bea-ferreira.html">
+            <img class="portrait" src="img/people/bea-ferreira-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Bea, 34</strong>
+            <span class="person-line">Subtitles films, falls off walls, feeds the whole building</span>
+          </a>
+        </li>
+        <li data-vibe="grounded calm warm" data-they="he/him">
+          <a class="person of-jonah-kimball" href="companions/jonah-kimball.html">
+            <img class="portrait" src="img/people/jonah-kimball-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Jonah, 46</strong>
+            <span class="person-line">Nine fire seasons, two dogs, one banjo, very few words</span>
+          </a>
+        </li>
+        <li data-vibe="adventurous witty grounded" data-they="she/her">
+          <a class="person of-fatima-bennani" href="companions/fatima-bennani.html">
+            <img class="portrait" src="img/people/fatima-bennani-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Fatima, 33</strong>
+            <span class="person-line">Ski patrol in winter, wildflowers in summer, snacks always</span>
+          </a>
+        </li>
+        <li data-vibe="nerdy thoughtful witty" data-they="he/him">
+          <a class="person of-oliver-nakamura" href="companions/oliver-nakamura.html">
+            <img class="portrait" src="img/people/oliver-nakamura-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Oliver, 37</strong>
+            <span class="person-line">Has playtested his own board game 400 times (please help)</span>
+          </a>
+        </li>
+        <li data-vibe="bold witty romantic" data-they="she/her">
+          <a class="person of-camille-rousseau" href="companions/camille-rousseau.html">
+            <img class="portrait" src="img/people/camille-rousseau-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Camille, 45</strong>
+            <span class="person-line">French wine importer, blunt by nature, late by tradition</span>
+          </a>
+        </li>
+        <li data-vibe="grounded warm witty" data-they="he/him">
+          <a class="person of-kofi-mensah" href="companions/kofi-mensah.html">
+            <img class="portrait" src="img/people/kofi-mensah-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Kofi, 39</strong>
+            <span class="person-line">Moves mangoes by day, plays brushes by night, asleep by ten</span>
+          </a>
+        </li>
+        <li data-vibe="playful warm adventurous" data-they="they/them">
+          <a class="person of-wren-alsop" href="companions/wren-alsop.html">
+            <img class="portrait" src="img/people/wren-alsop-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Wren, 23</strong>
+            <span class="person-line">Covered in fur, full of gossip about dogs, cagey about rivers</span>
+          </a>
+        </li>
+        <li data-vibe="warm witty bold" data-they="she/her">
+          <a class="person of-priya-raghunathan" href="companions/priya-raghunathan.html">
+            <img class="portrait" src="img/people/priya-raghunathan-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Priya, 35</strong>
+            <span class="person-line">Bossy, funny, off on Thursdays and losing to her own tomatoes</span>
+          </a>
+        </li>
+        <li data-vibe="playful adventurous" data-they="he/they">
+          <a class="person of-theo-lindqvist" href="companions/theo-lindqvist.html">
+            <img class="portrait" src="img/people/theo-lindqvist-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Theo, 25</strong>
+            <span class="person-line">Has given every pothole in downtown Portland a name</span>
+          </a>
+        </li>
+        <li data-vibe="warm thoughtful grounded" data-they="she/her">
+          <a class="person of-lucia-moreno" href="companions/lucia-moreno.html">
+            <img class="portrait" src="img/people/lucia-moreno-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Lucia, 51</strong>
+            <span class="person-line">Sold her bakery, still woke at four, and discovered birds</span>
+          </a>
+        </li>
+        <li data-vibe="nerdy calm witty" data-they="they/them">
+          <a class="person of-rin-matsuda" href="companions/rin-matsuda.html">
+            <img class="portrait" src="img/people/rin-matsuda-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Rin, 30</strong>
+            <span class="person-line">Keeps telescopes steady while the planet moves</span>
+          </a>
+        </li>
+        <li data-vibe="playful warm bold" data-they="he/him">
+          <a class="person of-diego-salcedo" href="companions/diego-salcedo.html">
+            <img class="portrait" src="img/people/diego-salcedo-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Diego, 31</strong>
+            <span class="person-line">Names every batch of hot sauce and gives most of it away</span>
+          </a>
+        </li>
+        <li data-vibe="thoughtful romantic witty" data-they="she/her">
+          <a class="person of-nadia-haddad" href="companions/nadia-haddad.html">
+            <img class="portrait" src="img/people/nadia-haddad-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Nadia, 37</strong>
+            <span class="person-line">Translates contracts by day, writes terrible poems by night</span>
+          </a>
+        </li>
+        <li data-vibe="playful bold warm" data-they="he/him">
+          <a class="person of-isaiah-brooks" href="companions/isaiah-brooks.html">
+            <img class="portrait" src="img/people/isaiah-brooks-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Isaiah, 26</strong>
+            <span class="person-line">Barber, karaoke menace, sixth place at trivia out of nine</span>
+          </a>
+        </li>
+        <li data-vibe="thoughtful playful bold" data-they="she/they">
+          <a class="person of-solveig-ramirez" href="companions/solveig-ramirez.html">
+            <img class="portrait" src="img/people/solveig-ramirez-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Solveig, 27</strong>
+            <span class="person-line">Court stenographer who makes noise music out of refrigerators</span>
+          </a>
+        </li>
+        <li data-vibe="calm grounded" data-they="he/him">
+          <a class="person of-bram-de-vries" href="companions/bram-de-vries.html">
+            <img class="portrait" src="img/people/bram-de-vries-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Bram, 54</strong>
+            <span class="person-line">Has built the same chair thirty times and is nearly happy with it</span>
+          </a>
+        </li>
+        <li data-vibe="playful thoughtful" data-they="she/her">
+          <a class="person of-grace-tanaka-boyd" href="companions/grace-tanaka-boyd.html">
+            <img class="portrait" src="img/people/grace-tanaka-boyd-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Grace, 26</strong>
+            <span class="person-line">Takes the aquarium completely seriously, the octopus above all</span>
+          </a>
+        </li>
+        <li data-vibe="warm playful grounded" data-they="he/him">
+          <a class="person of-devin-alvarez" href="companions/devin-alvarez.html">
+            <img class="portrait" src="img/people/devin-alvarez-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Devin, 33</strong>
+            <span class="person-line">Sculpts porcelain teeth, answers to a sourdough starter named Brenda</span>
+          </a>
+        </li>
+        <li data-vibe="witty thoughtful grounded" data-they="she/her">
+          <a class="person of-adaeze-nwosu" href="companions/adaeze-nwosu.html">
+            <img class="portrait" src="img/people/adaeze-nwosu-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Adaeze, 39</strong>
+            <span class="person-line">Immigration attorney who does her best thinking underwater</span>
+          </a>
+        </li>
+        <li data-vibe="calm thoughtful nerdy" data-they="they/them">
+          <a class="person of-sam-whitfield" href="companions/sam-whitfield.html">
+            <img class="portrait" src="img/people/sam-whitfield-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Sam, 32</strong>
+            <span class="person-line">Collects recordings of empty rooms and good places to eat alone</span>
+          </a>
+        </li>
+        <li data-vibe="grounded adventurous witty" data-they="she/her">
+          <a class="person of-hana-bergstrom" href="companions/hana-bergstrom.html">
+            <img class="portrait" src="img/people/hana-bergstrom-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Hana, 29</strong>
+            <span class="person-line">Dispatches the snowplows, then goes for a swim anyway</span>
+          </a>
+        </li>
+        <li data-vibe="thoughtful nerdy warm" data-they="he/him">
+          <a class="person of-elliot-vance" href="companions/elliot-vance.html">
+            <img class="portrait" src="img/people/elliot-vance-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Elliot, 35</strong>
+            <span class="person-line">Repairs old radios and writes museum placards for daily life</span>
+          </a>
+        </li>
+        <li data-vibe="bold witty romantic" data-they="she/her">
+          <a class="person of-simone-beaulieu" href="companions/simone-beaulieu.html">
+            <img class="portrait" src="img/people/simone-beaulieu-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Simone, 58</strong>
+            <span class="person-line">Will argue with you for fun and applaud when you win</span>
+          </a>
+        </li>
+        <li data-vibe="adventurous witty" data-they="he/him">
+          <a class="person of-gil-abernathy" href="companions/gil-abernathy.html">
+            <img class="portrait" src="img/people/gil-abernathy-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Gil, 36</strong>
+            <span class="person-line">Climbing guide who tapes old paperbacks and gets lost in parking lots</span>
+          </a>
+        </li>
+        <li data-vibe="nerdy playful thoughtful" data-they="she/her">
+          <a class="person of-noor-rahimi" href="companions/noor-rahimi.html">
+            <img class="portrait" src="img/people/noor-rahimi-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Noor, 32</strong>
+            <span class="person-line">Draws heatwave charts by day, and one secret chart about her cat</span>
+          </a>
+        </li>
+        <li data-vibe="calm thoughtful grounded" data-they="he/him">
+          <a class="person of-terrence-wu" href="companions/terrence-wu.html">
+            <img class="portrait" src="img/people/terrence-wu-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Terrence, 43</strong>
+            <span class="person-line">Writes bus timetables by day, plays bass in a garage by night</span>
+          </a>
+        </li>
+        <li data-vibe="warm calm grounded" data-they="she/her">
+          <a class="person of-amara-osei" href="companions/amara-osei.html">
+            <img class="portrait" src="img/people/amara-osei-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Amara, 27</strong>
+            <span class="person-line">Awake at 3 a.m. with butter, a radio and time for you</span>
+          </a>
+        </li>
+        <li data-vibe="playful thoughtful romantic" data-they="she/they">
+          <a class="person of-tess-kowalczyk" href="companions/tess-kowalczyk.html">
+            <img class="portrait" src="img/people/tess-kowalczyk-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
+            <strong class="person-name">Tess, 21</strong>
+            <span class="person-line">Photographs strangers' laundry lines and has theories about socks</span>
+          </a>
+        </li>
+      <!-- /companions -->
+    </ul>
+
+    <div class="empty hidden" id="browse-none">
+      <h2>Nobody like that yet</h2>
+      <p>You could make them yourself.</p>
+      <a class="btn btn-primary" href="create.html">Create a companion</a>
+    </div>
+  </main>
+
+  <footer class="site-foot" data-foot></footer>
+
+  <script src="js/loader.js" data-scripts="js/utils.js js/api.js js/shell.js js/browse.js"></script>
+</body>
+</html>

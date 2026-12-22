@@ -1,0 +1,201 @@
+/* ==========================================================================
+   Zero Cost AI Dating — the account page
+
+   The plan and how to stop it, the invite link, the private code that opens
+   the same chats somewhere else, and everything held about somebody, to take
+   away or to delete. Cancelling is one press and needs no reason; the reason
+   is asked for afterwards, and can be left out.
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  const ZC = window.ZC || {};
+  const el = ZC.util.el;
+  const $ = ZC.util.$;
+  const PLANS = ZC.shell.PLAN_NAMES;
+
+  function button(text, kind, act) {
+    const node = el('button', { class: 'btn btn-' + kind, text: text, attrs: { type: 'button' }, on: { click: function () { act(node); } } });
+    return node;
+  }
+
+  /** Ask, with the button busy meanwhile, and say so if it was refused. */
+  async function press(node, path, body, busy) {
+    ZC.ui.setBusy(node, true, busy);
+    const said = await ZC.api.ask(path, body);
+    ZC.ui.setBusy(node, false);
+    if (!said.ok) ZC.ui.toast(said.error === 'payments' ? 'The payment service did not answer, so nothing was changed. Try again in a minute.' : ZC.api.why(said), 'error');
+    return said;
+  }
+
+  async function copy(text, done) {
+    try { await navigator.clipboard.writeText(text); ZC.ui.toast(done, 'success'); } catch (err) { ZC.ui.toast('This browser would not copy it. Select it and copy it by hand.', 'info'); }
+  }
+
+  /* ------------------------------------------------------------------------
+     Plan
+     ------------------------------------------------------------------------ */
+
+  function drawPlan(me, justCancelled) {
+    const name = PLANS[me.plan];
+    const lines = el('ul', { class: 'plain-list' }, ZC.shell.planLines(me.limits).map(function (l) { return el('li', { text: l }); }));
+    const used = el('p', { class: 'text-muted', text: me.left + ' of today\'s ' + me.cap + ' messages left.' });
+    const parts = [el('p', { class: 'plan-now', text: name })];
+
+    if (me.plan === 'free') {
+      parts.push(used, lines, el('div', { class: 'row' }, [button('See the bigger plans', 'secondary', function () { ZC.shell.offer(); })]));
+    } else if (me.cancelled) {
+      parts.push(
+        el('p', {}, [el('strong', { text: 'Cancelled.' }), ' ' + name + ' stays on until ' + ZC.shell.day(me.until) + ', and nothing more will be charged. After that you are on Free, and your chats stay.']),
+        used,
+        el('div', { class: 'row' }, [button('Keep ' + name + ' after all', 'secondary', async function (node) {
+          const said = await press(node, '/resume', {}, 'Saving…');
+          if (said.ok) drawPlan(said.me);
+        })])
+      );
+      if (justCancelled) parts.push(reason());
+    } else {
+      parts.push(
+        el('p', { text: me.paying ? 'It renews on ' + ZC.shell.day(me.until) + '.' : 'It runs until ' + ZC.shell.day(me.until) + '.' }), used, lines,
+        el('div', { class: 'row' }, [
+          button('Cancel ' + name, 'secondary', async function (node) {
+            const said = await press(node, '/cancel', {}, 'Cancelling…');
+            if (said.ok) drawPlan(said.me, true);
+          }),
+          me.paying ? button('Card and receipts', 'ghost', async function (node) {
+            const said = await press(node, '/billing', {}, 'Opening…');
+            if (said.ok && said.url) window.location.assign(said.url);
+          }) : null
+        ]),
+        el('p', { class: 'field-hint', text: 'One press cancels it. You keep ' + name + ' until ' + ZC.shell.day(me.until) + ' and are not charged again.' })
+      );
+    }
+    $('#plan-body').replaceChildren.apply($('#plan-body'), parts);
+  }
+
+  /** After it is done, never before: nobody has to explain themselves to leave. */
+  function reason() {
+    const input = el('input', { class: 'input', attrs: { type: 'text', id: 'why', maxlength: 300 } });
+    const form = el('form', { class: 'stack stack-sm' }, [
+      el('label', { class: 'field-label', text: 'Was something wrong? (optional)', attrs: { for: 'why' } }),
+      el('div', { class: 'join' }, [input, el('button', { class: 'btn btn-secondary', text: 'Send', attrs: { type: 'submit' } })])
+    ]);
+    form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      if (!input.value.trim()) return;
+      const said = await press($('button', form), '/cancel', { reason: input.value }, 'Sending…');
+      if (said.ok) form.replaceChildren(el('p', { text: 'Thank you. The owner reads these.', attrs: { role: 'status' } }));
+    });
+    return form;
+  }
+
+  /* ------------------------------------------------------------------------
+     Invite, name and code
+     ------------------------------------------------------------------------ */
+
+  function drawInvite(me) {
+    const link = ZC.shell.url('') + '?i=' + me.invite;
+    const gives = me.inviteGives;
+    const box = el('input', { class: 'input', attrs: { type: 'text', readonly: true, value: link, 'aria-label': 'Your invite link' } });
+    $('#invite-body').replaceChildren(
+      el('p', { text: 'When a friend opens your link and says something to a companion, you both get ' + gives.messages + ' extra messages a day for ' + gives.days + ' days. That works for up to 10 friends.' }),
+      el('div', { class: 'join' }, [box, button('Copy', 'secondary', function () { copy(link, 'Link copied.'); })]),
+      navigator.share ? el('div', { class: 'row' }, [button('Share it', 'ghost', function () {
+        navigator.share({ title: 'Zero Cost AI Dating', text: 'AI companions with a life of their own. Free, no sign-up, 18 and over.', url: link }).catch(function () { /* changed their mind */ });
+      })]) : '',
+      me.bonus ? el('p', { text: 'You have ' + me.bonus + ' extra messages a day until ' + ZC.shell.day(me.bonusUntil) + '.' }) : ''
+    );
+  }
+
+  $('#name-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    const said = await ZC.api.ask('/me', { name: $('#name-text').value });
+    $('#name-note').textContent = said.ok ? (said.me.name ? 'Saved. They will call you ' + said.me.name + '.' : 'Saved. They will not use a name.')
+      : said.error === 'name' ? 'That can\'t be used as a name.' : ZC.api.why(said);
+    if (said.ok) $('#name-text').value = said.me.name || '';
+  });
+
+  $('#code-new').addEventListener('click', async function () {
+    const said = await press($('#code-new'), '/backup', {}, 'Making it…');
+    if (!said.ok) return;
+    $('#code-text').textContent = said.code;
+    $('#code-shown').classList.remove('hidden');
+    $('#code-new').textContent = 'Make a new one';
+  });
+  $('#code-copy').addEventListener('click', function () { copy($('#code-text').textContent, 'Code copied. Keep it somewhere safe.'); });
+
+  $('#code-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    const node = $('button', $('#code-form'));
+    const typed = $('#code-in').value;
+    $('#code-wrong').textContent = '';
+    if (typed.replace(/[^a-z0-9]/gi, '').length !== 20) { $('#code-wrong').textContent = 'A code has 20 letters and numbers.'; return; }
+    if (ZC.api.known()) {
+      const sure = await ZC.ui.confirm('This browser will switch to the chats the code opens. Make a code for the ones you have here first if you want to come back to them.',
+        { title: 'Switch to other chats?', confirmLabel: 'Switch' });
+      if (!sure) return;
+    }
+    ZC.ui.setBusy(node, true, 'Opening…');
+    const said = await ZC.api.ask('/restore', { code: typed });
+    ZC.ui.setBusy(node, false);
+    if (!said.ok) { $('#code-wrong').textContent = said.error === 'code' ? 'That code does not open anything. Check it, or it may have been replaced by a newer one.' : ZC.api.why(said); return; }
+    ZC.api.take(said.token);
+    window.location.href = 'chat.html';
+  });
+
+  /* ------------------------------------------------------------------------
+     Data
+     ------------------------------------------------------------------------ */
+
+  $('#data-get').addEventListener('click', async function () {
+    const node = $('#data-get');
+    const said = await press(node, '/export', undefined, 'Collecting it…');
+    if (!said.ok) return;
+    const { ok, status, ...held } = said;
+    const link = el('a', { attrs: { href: URL.createObjectURL(new Blob([JSON.stringify(held, null, 2)], { type: 'application/json' })), download: 'my-companion-chats.json' } });
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  });
+
+  $('#data-delete').addEventListener('click', async function () {
+    const sure = await ZC.ui.confirm('Every chat, everything your companions remember, the ones you made, your plan and your code are deleted now, on every device. It cannot be undone.',
+      { title: 'Delete everything?', confirmLabel: 'Delete everything', variant: 'danger' });
+    if (!sure) return;
+    const said = await ZC.api.ask('/delete', { sure: true });
+    if (!said.ok) { ZC.ui.toast(said.error === 'cancel' ? 'Cancel your plan first, so you are not charged again. It is one press, at the top of this page.' : ZC.api.why(said), 'error'); return; }
+    ZC.api.leave();
+    window.location.href = 'index.html';
+  });
+
+  /* ------------------------------------------------------------------------
+     Who is here
+     ------------------------------------------------------------------------ */
+
+  function draw(me) {
+    $('#acc-start').replaceChildren();
+    ['#acc', '#acc-data', '#code-make'].forEach(function (id) { $(id).classList.remove('hidden'); });
+    $('#owner-link').classList.toggle('hidden', !me.owner);
+    $('#name-text').value = me.name || '';
+    drawPlan(me);
+    drawInvite(me);
+    // The part named in the address was not there when the browser looked.
+    const part = window.location.hash && document.getElementById(window.location.hash.slice(1));
+    if (part) part.scrollIntoView();
+  }
+
+  async function open() {
+    if (!ZC.api.known()) {
+      $('#acc-start').replaceChildren(ZC.shell.startCard({
+        title: 'Nothing here yet', text: 'Your account starts with your first chat. Every companion is an AI character. You need to be 18 or over.',
+        done: function () { window.location.href = 'companions.html'; }
+      }));
+      return;
+    }
+    const said = await ZC.api.ask('/me');
+    if (said.ok) draw(said.me);
+    else if (said.error === 'who') open();
+    else $('#acc-start').replaceChildren(el('div', { class: 'empty' }, [el('p', { text: ZC.api.why(said) }), button('Try again', 'primary', open)]));
+  }
+  open();
+})();

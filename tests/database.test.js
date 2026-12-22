@@ -157,6 +157,8 @@ function checks(label, open) {
     assert.equal((await db.rpc('resume_plan', { p_person: p.id })).plan, 'plus');
     who = await p.who();
     assert.equal(who.cancelled, false);
+    await db.rpc('delete_person', { p_person: p.id });
+    assert.equal(await db.rpc('set_plan', set), false, 'news about somebody who has gone is not an error');
   });
 
   on('an invitation thanks both sides, once, and ten friends is the most', async function (db) {

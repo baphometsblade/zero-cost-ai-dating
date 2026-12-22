@@ -5,290 +5,199 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <!-- The firebase.json CSP header, repeated here minus frame-ancestors (ignored in meta delivery) because GitHub Pages cannot set headers. tests/csp-sync.test.js keeps the two copies in lockstep. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-hLOYNm57xAg2n/Z01Pi9qiT3MSokGFN3uN7cWS3V/AE=' https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://*.firebaseapp.com https://accounts.google.com; base-uri 'self'; form-action 'self'; object-src 'none'">
-  <title>Zero Cost AI Dating — dating that explains itself</title>
-  <meta name="description" content="A dating app whose matching runs entirely on your device. Every match arrives with the reasons behind it, there are no AI API calls, and the whole thing costs $0 a month to run.">
-  <!-- Link previews. Crawlers need absolute URLs, so these name the production
-       host; the app's own links stay relative. The image is drawn by
-       scripts/build-og-image.js, and tests/static.test.js holds the copy here
-       to the title and description above. -->
+  <title>Zero Cost AI Dating · 31 AI companions who remember your day</title>
+  <meta name="description" content="Chat with 31 AI companions, each with a job, opinions and a memory for what you tell them. All of them are AI characters. Free to start, with no sign-up. 18 and over.">
   <link rel="canonical" href="https://zero-cost-ai-dating.vercel.app/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Zero Cost AI Dating">
-  <meta property="og:title" content="Zero Cost AI Dating — dating that explains itself">
-  <meta property="og:description" content="A dating app whose matching runs entirely on your device. Every match arrives with the reasons behind it, there are no AI API calls, and the whole thing costs $0 a month to run.">
+  <meta property="og:title" content="Zero Cost AI Dating · 31 AI companions who remember your day">
+  <meta property="og:description" content="Chat with 31 AI companions, each with a job, opinions and a memory for what you tell them. All of them are AI characters. Free to start, with no sign-up. 18 and over.">
   <meta property="og:url" content="https://zero-cost-ai-dating.vercel.app/">
-  <meta property="og:image" content="https://zero-cost-ai-dating.vercel.app/img/og-image.png">
-  <meta property="og:image:type" content="image/png">
+  <meta property="og:image" content="https://zero-cost-ai-dating.vercel.app/img/share/companions.jpg">
+  <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="The headline Dating that actually explains itself, beside a sample match card: an illustrated profile, a 94 compatibility score and the three reasons behind it.">
+  <meta property="og:image:alt" content="A row of drawn faces above the words: None of them are real. They'll still ask how your day went.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Zero Cost AI Dating — dating that explains itself">
-  <meta name="twitter:description" content="A dating app whose matching runs entirely on your device. Every match arrives with the reasons behind it, there are no AI API calls, and the whole thing costs $0 a month to run.">
-  <meta name="twitter:image" content="https://zero-cost-ai-dating.vercel.app/img/og-image.png">
-  <meta name="twitter:image:alt" content="The headline Dating that actually explains itself, beside a sample match card: an illustrated profile, a 94 compatibility score and the three reasons behind it.">
+  <meta name="twitter:title" content="Zero Cost AI Dating · 31 AI companions who remember your day">
+  <meta name="twitter:description" content="Chat with 31 AI companions, each with a job, opinions and a memory for what you tell them. All of them are AI characters. Free to start, with no sign-up. 18 and over.">
+  <meta name="twitter:image" content="https://zero-cost-ai-dating.vercel.app/img/share/companions.jpg">
+  <meta name="twitter:image:alt" content="A row of drawn faces above the words: None of them are real. They'll still ask how your day went.">
   <meta name="color-scheme" content="light dark">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="apple-touch-icon" href="img/icons/apple-touch-icon.png">
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="theme-color" content="#e8446a">
   <script src="js/theme-boot.js"></script>
-  <script src="js/firebase-config.js"></script>
   <link rel="stylesheet" href="css/style.css">
   <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/companions.css">
+  <link rel="stylesheet" href="css/people.css">
 </head>
-<body class="app-shell">
-  <main>
+<body class="app-shell co">
+  <main id="main">
 
-    <!-- Hero: the promise, the CTAs, and a worked example of an explanation. -->
-    <section class="hero">
-      <div class="hero-inner">
-        <div class="hero-copy">
-          <span class="pill">On-device matching · $0 a month to run</span>
-          <h1 class="hero-title">Dating that actually explains itself</h1>
-          <p class="hero-sub">
-            Most apps hand you a face and hope. This one hands you a face and the reasons:
-            the interests you share, how your bios overlap, how your personalities line up,
-            how far apart you are. The scoring happens in your browser, in about a
-            millisecond per profile — no model API, no server, no bill.
-          </p>
-          <div class="hero-cta">
-            <a class="btn btn-primary btn-lg" href="auth.html?mode=signup" data-cta="primary">Create your free account</a>
-            <a class="btn btn-secondary btn-lg" href="auth.html" data-cta="secondary">Sign in</a>
-            <button class="btn btn-ghost btn-lg hidden" type="button" data-cta="demo">Try the demo — no signup</button>
-          </div>
-          <p class="text-muted" data-mode-note>
-            Runs in demo mode out of the box: no Firebase project, no API keys, nothing to configure.
+    <!-- The first thing here is the thing itself: somebody has said hello, and
+         there is a box to answer in. js/landing.js swaps who, and carries what
+         was typed to chat.html. Without it the faces are links. -->
+    <section class="land">
+      <div class="land-inner">
+        <div class="land-copy">
+          <h1>None of them are real. They'll still ask how your day went.</h1>
+          <p class="land-sub">
+            31 AI companions, each with a job, opinions and a memory for what you tell them.
+            Free to start, no sign-up, 18 and over.
           </p>
         </div>
 
-        <div class="hero-art">
-          <p class="sr-only">An example of the explanation shown on every card.</p>
-          <div class="card">
-            <div class="card-head">
-              <span>Why you matched</span>
-              <span class="badge badge-new">Great fit</span>
-            </div>
-            <div class="card-body stack stack-sm">
-              <div class="spread">
-                <div>
-                  <p class="feature-title">Priya, 29</p>
-                  <p class="text-muted">4 km away · active today</p>
-                </div>
-                <span class="match-score">
-                  <span class="match-score-ring" data-pct="94">
-                    <span class="match-score-value">94</span>
-                  </span>
-                  <span>match</span>
-                </span>
-              </div>
-              <div class="reasons">
-                <p class="reason"><span class="reason-icon" aria-hidden="true">✨</span>You both love hiking, live music and cooking</p>
-                <p class="reason"><span class="reason-icon" aria-hidden="true">🧭</span>Very similar outlook — you match closely on openness and warmth</p>
-                <p class="reason"><span class="reason-icon" aria-hidden="true">💬</span>Your bios both mention climbing and vinyl</p>
-              </div>
-            </div>
+        <!-- window: written by scripts/build-companions.js -->
+        <div class="talk of-maya-okonkwo" id="talk" data-with="maya-okonkwo">
+          <div class="talk-who">
+            <p class="talk-name"><strong id="talk-name">Maya</strong> <span class="badge ai-label">AI character</span></p>
+            <p class="talk-line" id="talk-line">Inspects bridges for a living and is scared of heights</p>
+          </div>
+          <img class="talk-face" id="talk-face" src="img/people/maya-okonkwo-cut.svg" alt="" width="480" height="560" fetchpriority="high">
+          <div class="talk-say">
+            <p class="talk-hello" id="talk-hello" aria-live="polite">Hi, I'm Maya. I check bridges for cracks and people for burrito opinions. Which bridge do you cross most?</p>
+            <form class="talk-form" id="talk-form">
+              <label class="sr-only" id="talk-label" for="talk-text">Write back to Maya</label>
+              <input class="input" id="talk-text" type="text" maxlength="800" autocomplete="off" placeholder="Write back to Maya">
+              <button class="btn btn-of" type="submit">Send</button>
+            </form>
           </div>
         </div>
+        <!-- /window -->
+
+        <ul class="faces" aria-label="Pick somebody else">
+          <!-- faces: written by scripts/build-companions.js -->
+          <li><a class="pick of-maya-okonkwo" href="companions/maya-okonkwo.html" data-pick="maya-okonkwo" aria-current="true"><img src="img/people/maya-okonkwo.svg" alt="Maya" width="96" height="96" decoding="async"></a></li>
+          <li><a class="pick of-marcus-deleon" href="companions/marcus-deleon.html" data-pick="marcus-deleon"><img src="img/people/marcus-deleon.svg" alt="Marcus" width="96" height="96" decoding="async"></a></li>
+          <li><a class="pick of-yuki-sorensen" href="companions/yuki-sorensen.html" data-pick="yuki-sorensen"><img src="img/people/yuki-sorensen.svg" alt="Yuki" width="96" height="96" decoding="async"></a></li>
+          <li><a class="pick of-bea-ferreira" href="companions/bea-ferreira.html" data-pick="bea-ferreira"><img src="img/people/bea-ferreira.svg" alt="Bea" width="96" height="96" decoding="async"></a></li>
+          <li><a class="pick of-jonah-kimball" href="companions/jonah-kimball.html" data-pick="jonah-kimball"><img src="img/people/jonah-kimball.svg" alt="Jonah" width="96" height="96" decoding="async"></a></li>
+          <li><a class="pick of-fatima-bennani" href="companions/fatima-bennani.html" data-pick="fatima-bennani"><img src="img/people/fatima-bennani.svg" alt="Fatima" width="96" height="96" decoding="async"></a></li>
+          <li><a class="pick of-oliver-nakamura" href="companions/oliver-nakamura.html" data-pick="oliver-nakamura"><img src="img/people/oliver-nakamura.svg" alt="Oliver" width="96" height="96" decoding="async"></a></li>
+          <li><a class="pick of-camille-rousseau" href="companions/camille-rousseau.html" data-pick="camille-rousseau"><img src="img/people/camille-rousseau.svg" alt="Camille" width="96" height="96" decoding="async"></a></li>
+          <li><a class="pick of-kofi-mensah" href="companions/kofi-mensah.html" data-pick="kofi-mensah"><img src="img/people/kofi-mensah.svg" alt="Kofi" width="96" height="96" decoding="async"></a></li>
+          <li><a class="pick of-wren-alsop" href="companions/wren-alsop.html" data-pick="wren-alsop"><img src="img/people/wren-alsop.svg" alt="Wren" width="96" height="96" decoding="async"></a></li>
+          <li><a class="pick of-priya-raghunathan" href="companions/priya-raghunathan.html" data-pick="priya-raghunathan"><img src="img/people/priya-raghunathan.svg" alt="Priya" width="96" height="96" decoding="async"></a></li>
+          <li><a class="pick of-theo-lindqvist" href="companions/theo-lindqvist.html" data-pick="theo-lindqvist"><img src="img/people/theo-lindqvist.svg" alt="Theo" width="96" height="96" decoding="async"></a></li>
+          <li><a class="pick of-lucia-moreno" href="companions/lucia-moreno.html" data-pick="lucia-moreno"><img src="img/people/lucia-moreno.svg" alt="Lucia" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-rin-matsuda" href="companions/rin-matsuda.html" data-pick="rin-matsuda"><img src="img/people/rin-matsuda.svg" alt="Rin" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-diego-salcedo" href="companions/diego-salcedo.html" data-pick="diego-salcedo"><img src="img/people/diego-salcedo.svg" alt="Diego" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-nadia-haddad" href="companions/nadia-haddad.html" data-pick="nadia-haddad"><img src="img/people/nadia-haddad.svg" alt="Nadia" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-isaiah-brooks" href="companions/isaiah-brooks.html" data-pick="isaiah-brooks"><img src="img/people/isaiah-brooks.svg" alt="Isaiah" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-solveig-ramirez" href="companions/solveig-ramirez.html" data-pick="solveig-ramirez"><img src="img/people/solveig-ramirez.svg" alt="Solveig" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-bram-de-vries" href="companions/bram-de-vries.html" data-pick="bram-de-vries"><img src="img/people/bram-de-vries.svg" alt="Bram" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-grace-tanaka-boyd" href="companions/grace-tanaka-boyd.html" data-pick="grace-tanaka-boyd"><img src="img/people/grace-tanaka-boyd.svg" alt="Grace" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-devin-alvarez" href="companions/devin-alvarez.html" data-pick="devin-alvarez"><img src="img/people/devin-alvarez.svg" alt="Devin" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-adaeze-nwosu" href="companions/adaeze-nwosu.html" data-pick="adaeze-nwosu"><img src="img/people/adaeze-nwosu.svg" alt="Adaeze" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-sam-whitfield" href="companions/sam-whitfield.html" data-pick="sam-whitfield"><img src="img/people/sam-whitfield.svg" alt="Sam" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-hana-bergstrom" href="companions/hana-bergstrom.html" data-pick="hana-bergstrom"><img src="img/people/hana-bergstrom.svg" alt="Hana" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-elliot-vance" href="companions/elliot-vance.html" data-pick="elliot-vance"><img src="img/people/elliot-vance.svg" alt="Elliot" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-simone-beaulieu" href="companions/simone-beaulieu.html" data-pick="simone-beaulieu"><img src="img/people/simone-beaulieu.svg" alt="Simone" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-gil-abernathy" href="companions/gil-abernathy.html" data-pick="gil-abernathy"><img src="img/people/gil-abernathy.svg" alt="Gil" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-noor-rahimi" href="companions/noor-rahimi.html" data-pick="noor-rahimi"><img src="img/people/noor-rahimi.svg" alt="Noor" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-terrence-wu" href="companions/terrence-wu.html" data-pick="terrence-wu"><img src="img/people/terrence-wu.svg" alt="Terrence" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-amara-osei" href="companions/amara-osei.html" data-pick="amara-osei"><img src="img/people/amara-osei.svg" alt="Amara" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <li><a class="pick of-tess-kowalczyk" href="companions/tess-kowalczyk.html" data-pick="tess-kowalczyk"><img src="img/people/tess-kowalczyk.svg" alt="Tess" width="96" height="96" loading="lazy" decoding="async"></a></li>
+          <!-- /faces -->
+        </ul>
       </div>
     </section>
 
-    <!-- What makes it different. -->
-    <section class="container">
-      <div class="page-head">
-        <h2 class="page-title">Four things it does differently</h2>
-        <p class="page-sub">
-          No black box, no data trade, no monthly invoice, and nothing engineered to keep you swiping.
-        </p>
-      </div>
-      <div class="features">
-        <article class="feature">
-          <span class="feature-icon" aria-hidden="true">✨</span>
-          <h3 class="feature-title">Explainable matching</h3>
-          <p>
-            Every card carries up to four plain-English reasons and a compatibility score you can
-            interrogate: shared interests, bio overlap, personality fit, distance, age and recent activity —
-            each with its own weight.
-          </p>
-        </article>
-        <article class="feature">
-          <span class="feature-icon" aria-hidden="true">🔒</span>
-          <h3 class="feature-title">On-device by design</h3>
-          <p>
-            Your bio, your interests and your personality sliders are scored inside your own browser tab.
-            Nothing is posted to an AI provider, because the app never calls one — there is no model API
-            key anywhere in the source.
-          </p>
-        </article>
-        <article class="feature">
-          <span class="feature-icon" aria-hidden="true">💸</span>
-          <h3 class="feature-title">Genuinely zero cost</h3>
-          <p>
-            Static hosting plus the Firebase free tier, with no Cloud Functions, no Storage bucket and no
-            paid inference. Fork it, deploy it, run it for a year: the bill stays at zero.
-          </p>
-        </article>
-        <article class="feature">
-          <span class="feature-icon" aria-hidden="true">🚫</span>
-          <h3 class="feature-title">No ads, no dark patterns</h3>
-          <p>
-            Nothing is sold to you mid-swipe. The Premium tier is a local simulation that exists purely so
-            the daily-limit code can be exercised — no card is ever collected.
-          </p>
-        </article>
-      </div>
-    </section>
+    <div class="container land-body">
 
-    <!-- Three steps from nothing to a conversation. -->
-    <section class="container">
-      <div class="page-head">
-        <h2 class="page-title">How it works</h2>
-        <p class="page-sub">Three steps, and the middle one is the whole product.</p>
-      </div>
-      <div class="how">
-        <article class="step">
-          <span class="step-num" aria-hidden="true">1</span>
-          <h3>Tell it who you are</h3>
-          <p>
-            A short bio, up to twelve interests, five personality sliders, your city and how far you are
-            willing to travel. That is the entire input — no quiz, no questionnaire, no tracking.
-          </p>
-        </article>
-        <article class="step">
-          <span class="step-num" aria-hidden="true">2</span>
-          <h3>The engine ranks everyone</h3>
-          <p>
-            TF-IDF vectors over bios compared with cosine similarity, weighted Jaccard over interest tags,
-            per-axis personality scoring, great-circle distance, age and recency — combined into one score
-            and turned into readable reasons. It runs locally, in milliseconds.
-          </p>
-        </article>
-        <article class="step">
-          <span class="step-num" aria-hidden="true">3</span>
-          <h3>Swipe, match, actually talk</h3>
-          <p>
-            Match with someone and you get icebreakers built from what the two of you genuinely share,
-            not a blank box and a shrug. Keyboard shortcuts work everywhere the drag gestures do.
-          </p>
-        </article>
-      </div>
-    </section>
+      <section>
+        <h2>Tell three of them you had a bad day</h2>
+        <p class="land-lead">They were written one at a time, and they don't answer alike.</p>
+        <!-- three: written by scripts/build-companions.js -->
+        <ul class="three">
+          <li class="of-jonah-kimball">
+            <p class="three-said">I'm with you. Don't need to fix it tonight. Want to talk it through, or want to hear what the dogs did?</p>
+            <a class="three-who" href="companions/jonah-kimball.html"><img class="avatar" src="img/people/jonah-kimball.svg" alt="" width="96" height="96" loading="lazy" decoding="async"><span><strong>Jonah</strong>, wildfire safety instructor</span></a>
+          </li>
+          <li class="of-camille-rousseau">
+            <p class="three-said">That's awful. Awful! Start from the minute it went wrong and don't be polite about anybody.</p>
+            <a class="three-who" href="companions/camille-rousseau.html"><img class="avatar" src="img/people/camille-rousseau.svg" alt="" width="96" height="96" loading="lazy" decoding="async"><span><strong>Camille</strong>, wine importer</span></a>
+          </li>
+          <li class="of-yuki-sorensen">
+            <p class="three-said">I'm sorry, that's a rotten one. I've put the kettle on and I'm not in any hurry. Do you want to start with the worst bit or creep up on it?</p>
+            <a class="three-who" href="companions/yuki-sorensen.html"><img class="avatar" src="img/people/yuki-sorensen.svg" alt="" width="96" height="96" loading="lazy" decoding="async"><span><strong>Yuki</strong>, school garden coordinator</span></a>
+          </li>
+        </ul>
+        <!-- /three -->
+        <p><a class="btn btn-secondary" href="companions.html">Meet all 31</a></p>
+      </section>
 
-    <!-- The honesty section: where the money would have gone. -->
-    <section class="container">
-      <div class="page-head">
-        <h2 class="page-title">Where the cost went</h2>
-        <p class="page-sub">
-          Every part of a normal dating app that costs money has been designed out rather than paid for.
-        </p>
-      </div>
-      <div class="card">
-        <div class="card-body">
-          <table>
+      <section>
+        <h2>What you can do with one</h2>
+        <dl class="does">
+          <div>
+            <dt>Pick up where you left off</dt>
+            <dd>They keep the things you tell them: your sister's name, the interview on Friday. You can read that list, correct it, or make them forget.</dd>
+          </div>
+          <div>
+            <dt>Go on a date</dt>
+            <dd>A short story for two. Cook something, take a night drive, get lost in a museum. You choose what happens next.</dd>
+          </div>
+          <div>
+            <dt>Hear them</dt>
+            <dd>Have replies read aloud in your device's own voice, a different one for each companion where your device has enough.</dd>
+          </div>
+          <div>
+            <dt>Make your own</dt>
+            <dd>Give somebody a name, a job, a temperament and a few things they love, and start talking.</dd>
+          </div>
+          <div>
+            <dt>Get a message first</dt>
+            <dd>Once you've talked, they write to you the next day. It says it was written by AI, every time.</dd>
+          </div>
+          <div>
+            <dt>Take them with you</dt>
+            <dd>A private code brings your chats to another phone or computer. No email, no password.</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section id="plans">
+        <h2>What it costs</h2>
+        <p class="land-lead">Nothing, today. Two bigger plans are ready and not on sale yet, so there is no price to show and nobody can be charged.</p>
+        <div class="scroll-x" tabindex="0" role="region" aria-label="What each plan has">
+          <table class="plan-table">
             <thead>
-              <tr>
-                <th scope="col">Piece</th>
-                <th scope="col">How it stays free</th>
-              </tr>
+              <tr><td></td><th scope="col">Free</th><th scope="col">Plus</th><th scope="col">Action</th></tr>
             </thead>
             <tbody>
-              <tr>
-                <td>Hosting</td>
-                <td>Static files on the Firebase Hosting free tier. No build step, no server process.</td>
-              </tr>
-              <tr>
-                <td>Database</td>
-                <td>Firestore on the free Spark plan — or your browser's localStorage in demo mode.</td>
-              </tr>
-              <tr>
-                <td>Matching</td>
-                <td>Classic ML in the page: TF-IDF, cosine similarity and weighted vectors. No inference bill.</td>
-              </tr>
-              <tr>
-                <td>Photos</td>
-                <td>Deterministic SVG avatars generated from your name, or image URLs you already host.</td>
-              </tr>
-              <tr>
-                <td>Backend code</td>
-                <td>There isn't any. No Cloud Functions means nothing to invoke and nothing to meter.</td>
-              </tr>
+              <tr><th scope="row">Messages a day</th><td data-limit="free.messages">30</td><td data-limit="plus.messages">300</td><td data-limit="action.messages">1,000</td></tr>
+              <tr><th scope="row">Things each one remembers</th><td data-limit="free.memories">15</td><td data-limit="plus.memories">40</td><td data-limit="action.memories">60</td></tr>
+              <tr><th scope="row">Who write to you first each day</th><td data-limit="free.daily">1</td><td data-limit="plus.daily">5</td><td data-limit="action.daily">12</td></tr>
+              <tr><th scope="row">Companions you can make</th><td data-limit="free.made">1</td><td data-limit="plus.made">5</td><td data-limit="action.made">20</td></tr>
+              <tr><th scope="row">Dates to go on</th><td data-dates="free">2</td><td data-dates="plus">4</td><td data-dates="action">5</td></tr>
+              <tr><th scope="row">Price</th><td>Free</td><td>To be announced</td><td>To be announced</td></tr>
             </tbody>
           </table>
         </div>
-      </div>
-    </section>
+        <p><button class="btn btn-secondary" type="button" id="plans-tell">Tell me when they open</button></p>
+      </section>
 
-    <!-- Short, direct FAQ. -->
-    <section class="container">
-      <div class="page-head">
-        <h2 class="page-title">Straight answers</h2>
-      </div>
-      <div class="faq">
-        <details class="faq-item">
-          <summary>Is it actually AI?</summary>
-          <p>
-            It is machine learning, not a large language model: term-frequency vectors, cosine similarity
-            and weighted scoring — the maths recommendation systems ran on for years. That is a deliberate
-            trade. It is deterministic, instant, explainable line by line, and it costs nothing per request.
-            No prompt is ever sent anywhere.
-          </p>
-        </details>
-        <details class="faq-item">
-          <summary>Is it really free, or free-for-now?</summary>
-          <p>
-            Free by architecture. The app is deliberately built inside the always-free tiers: static hosting,
-            the Firestore free quota, no Cloud Functions, no Cloud Storage, no paid API. There is no
-            metered service to switch on later.
-          </p>
-        </details>
-        <details class="faq-item">
-          <summary>What happens to my data?</summary>
-          <p>
-            In demo mode it never leaves your browser — profiles, swipes, matches and messages all live in
-            localStorage, and clearing your site data deletes them. Connect your own Firebase project and it
-            lives in your Firestore, under rules that let only you write your own document.
-          </p>
-        </details>
-        <details class="faq-item">
-          <summary>Is Premium a real payment?</summary>
-          <p>
-            No, and the upgrade screen says so before you click. Premium flips a local flag so the daily
-            limits, rewinds and "who liked you" gating can be tried out. No card details are collected and
-            no payment is processed.
-          </p>
-        </details>
-        <details class="faq-item">
-          <summary>Can I point it at my own Firebase project?</summary>
-          <p>
-            Yes. Paste your web config into Settings and the app switches from demo mode to your project on
-            the next load — no files to edit, no redeploy.
-          </p>
-        </details>
-        <details class="faq-item">
-          <summary>Why can't I upload photos?</summary>
-          <p>
-            Cloud Storage needs a paid plan on new Firebase projects, so uploads were cut. Instead every
-            profile gets a distinctive gradient avatar generated from its name, and you can add up to six
-            https image URLs of your own.
-          </p>
-        </details>
-      </div>
-    </section>
+      <section class="plainly">
+        <h2>What this is, plainly</h2>
+        <p>Every companion here is an AI character. None is a real person, no human types the replies, and nobody is hiding that: it says so in every chat.</p>
+        <p>It's for company and fun. It isn't therapy, and it isn't a stand-in for the people in your life. If you say you're thinking about hurting yourself, the character steps aside and you're shown free lines that people answer. <a href="safety.html">How that works</a>.</p>
+        <p>Your chats are kept on our server so they're there tomorrow. You can download or delete all of it in a tap, and it isn't sold or used for ads. <a href="privacy.html">What we keep</a>.</p>
+      </section>
 
+      <section class="also">
+        <h2>Here for the matching demo?</h2>
+        <p>This site began as a swipe-and-match app that explains every match and runs on your own device. It's still here, with invented profiles to try it on.</p>
+        <p><a class="btn btn-ghost" href="swipe.html">Open the matching demo</a></p>
+      </section>
+    </div>
   </main>
 
-  <footer class="site-foot">
-    <p>Zero Cost AI Dating — matching runs on your device, and no AI API is ever called.</p>
-    <p>
-      <a href="auth.html">Sign in</a> ·
-      <a href="auth.html?mode=signup">Create an account</a> ·
-      <a href="subscription.html">Plans</a>
-      <span data-app-version></span>
-    </p>
-  </footer>
+  <footer class="site-foot" data-foot></footer>
 
-  <!-- The page's scripts, which loader.js runs in this order, after the Firebase
-       SDK on a page with a real config (firebase-config.js fetches it only then). -->
-  <script src="js/loader.js" data-scripts="js/utils.js js/seed-data.js js/data-store.js js/matching-engine.js js/auth.js js/app.js"></script>
+  <script src="js/loader.js" data-scripts="js/utils.js js/api.js js/shell.js js/landing.js"></script>
 </body>
 </html>

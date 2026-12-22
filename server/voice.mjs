@@ -17,15 +17,18 @@ import { matching } from './remember.mjs';
 
 const capital = function (s) { return s.charAt(0).toUpperCase() + s.slice(1); };
 
+/** Four of them never use a capital letter, and are not given one here. */
+const quiet = function (voice) { return voice.hello.every(function (line) { return !/^\p{Lu}/u.test(line.replace(/^\{name\}[,.!?]? */, '')); }); };
+
 /** Put a name where a line has {name}, or close the gap if there is none. */
-export function withName(line, name) {
+export function withName(line, name, lower) {
   if (name) return line.replace(/\{name\}/g, name);
-  return line
+  const out = line
     .replace(/^\{name\}[,.!?]? */, '')
     .replace(/([.!?] )\{name\}[,.!?]? */g, '$1')
     .replace(/, \{name\}(?=[,.!?])/g, '')
-    .replace(/,? ?\{name\}/g, '')
-    .replace(/^([a-z])/, function (c) { return c.toUpperCase(); });
+    .replace(/,? ?\{name\}/g, '');
+  return lower ? out : capital(out);
 }
 
 /** Put a fact where a line has {fact}, with a capital if it opens a sentence. */
@@ -39,11 +42,11 @@ const INTENTS = [
   ['joke', /\b(?:tell|know|got|have|give|say|another|more)\b.{0,18}\bjokes?\b|\bmake me (?:laugh|smile)\b|\bcheer me up\b|\bsay something funny\b/],
   ['thanks', /\b(?:thank(?:s| you)|thx|ty|cheers|appreciate (?:it|that|you))\b/],
   ['lonely', /\b(?:lonely|loneliness|(?:all |so |feel(?:ing)? )alone|no ?one to talk to|nobody to talk to|(?:no|don'?t have any|haven'?t got any) friends|isolated|left out|homesick)\b/],
-  ['stress', /\b(?:stress(?:ed|ful|ing)?|overwhelm(?:ed|ing)|anxious|panick?(?:y|ing)?|worr(?:ied|ying)|nervous|deadlines?|burn(?:ed|t) out|burnout|too much (?:to do|on|going on|work)|freaking out)\b/],
+  ['stress', /\b(?:stress(?:ed|ful|ing)?|overwhelm(?:ed|ing)|anxious|panick?(?:y|ing)?|worr(?:ied|ying)|nervous|(?:my|a|an|another|work|school|tight|big) deadline|deadlines|burn(?:ed|t) out|burnout|too much (?:to do|on|going on|work)|freaking out)\b/],
   ['tired', /\b(?:tired|exhausted|knackered|sleepy|worn out|wiped(?: out)?|drained|shattered|can'?t sleep|didn'?t sleep|no sleep|insomnia|long day)\b/],
   ['bad', /\b(?:sad|unhappy|upset|awful|terrible|horrible|rubbish|crap(?:py)?|shit(?:ty)?|rough|heartbroken|broke up|breakup|break up|dumped|crying|cried|miserable|angry|furious|annoyed|frustrated|disappoint(?:ed|ing)|hurts?|worst|bad (?:day|week|night|news|mood)|not (?:good|great|okay|ok|well|so good|so great)|(?:he|she|they|it|dog|cat) died|passed away|lost my|failed|got fired|been fired|laid off)\b/],
   ['good', /\b(?:(?:i'?m|i am|feel(?:ing)?|doing|day (?:was|is)|week (?:was|is)|pretty|really) (?:so |really |very |pretty |quite )?(?:good|great|happy|amazing|excited|brilliant|fantastic|wonderful|proud|fine|well|lovely|awesome)|(?:great|good|amazing|best|exciting) (?:news|day|week)|got the job|i (?:passed|won|did it|finished|got (?:in|it|promoted|engaged))|so excited|can'?t wait)\b/],
-  ['flirt', /\b(?:flirt|kiss(?:es)?|cuddles?|hugs?|hold (?:my hand|me)|date me|go (?:out|on a date) with me|take me out|be my (?:girlfriend|boyfriend|partner|date|valentine)|marry me|i love you|love u|ily|(?:i |really |have )?miss(?:ed)? (?:you|u)|in love with you|crush on you|wink|turn(?:s|ed)? me on|do you (?:like|love|fancy|miss) me|thinking (?:about|of) you)\b|[😘😍🥰😉💋]/u],
+  ['flirt', /\b(?:(?:are|r) (?:you|u) (?:single|taken|seeing (?:anyone|anybody|someone)|dating (?:anyone|anybody|someone))|(?:do you|got|have) (?:have )?a (?:boyfriend|girlfriend|partner)|flirt|kiss(?:es)?|cuddles?|hugs?|hold (?:my hand|me)|date me|go (?:out|on a date) with me|take me out|be my (?:girlfriend|boyfriend|partner|date|valentine)|marry me|i love you|love u|ily|(?:i |really |have )?miss(?:ed)? (?:you|u)|in love with you|crush on you|wink|turn(?:s|ed)? me on|do you (?:like|love|fancy|miss) me|thinking (?:about|of) you)\b|[😘😍🥰😉💋]/u],
   ['compliment', /\b(?:you'?re|you are|you look|you sound|you seem|ur|your (?:smile|eyes|hair|voice|face|photo|picture)(?: is| are)?) (?:so |really |very |such |just |pretty |quite |the |a |an |my )*(?:sweet|cute|funny|beautiful|gorgeous|lovely|pretty|hot|handsome|kind|nice|great|amazing|smart|clever|interesting|wonderful|cool|the best|best|favou?rite|adorable|awesome|good (?:listener|company|at this)|perfect|charming|stunning|attractive)\b|\bi (?:really |just )?(?:like|love|enjoy) (?:you|talking (?:to|with) you|chatting (?:to|with) you|this chat|your)\b/],
   ['howareyou', /\bhow (?:are|r|have) (?:you|u|ya)\b|\bhow'?s (?:it going|your (?:day|week|night|evening|morning)|things|life)\b|\bhow (?:was|is|did) your (?:day|week|night|weekend|shift)\b|\bwhat(?:'?s| are| r| is|'?re)? (?:you|u|ya) (?:up to|doing|been up to)\b|\bwyd\b|\bwhat did you do (?:today|yesterday|last night|this)\b|\byou (?:ok|okay|good|alright)\b/],
   ['greet', /^(?:hi+|he+y+|hello+|hiya|yo+|sup|howdy|g'?day|heya?|good (?:morning|evening|afternoon|day)|morning|evening|what'?s up|wassup|greetings|hola|hi there|hey there|i'?m back|back again|you there)\b/]
@@ -67,6 +70,11 @@ const LEARNED = [
   "Good to know. So, {fact}. I'll remember.", "Right, {fact}. I won't need telling twice."
 ];
 const MET = ["{name}. Good name, and I'll remember it.", "Nice to meet you properly, {name}.", "{name}, got it. That's you filed under people I like talking to."];
+
+/** Their own lines for bringing something up all ask how it is going. A birthday
+    or a sister's name is not going anywhere, so those are brought up with these. */
+const SETTLED = ["I haven't forgotten that {fact}.", 'Filed and not lost: {fact}.', 'I was thinking earlier: {fact}. I like knowing that.', '{fact}. See, it stuck.'];
+const still = function (m) { return /^(?:home|from|birthday|food)$|^(?:favourite|pet|kin|likes|hates|date)-/.test(m.slot); };
 
 /** What the truth sounds like. Said whenever somebody asks, by every companion. */
 const HONEST = [
@@ -112,6 +120,7 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
   const lines = history.filter(function (m) { return m.who === 'them'; }).map(function (m) { return m.body; });
   const seen = lines.join('\n');
   const callThem = learned.name || name;
+  const lower = quiet(voice);
 
   // A line counts as used if the part of it that is not a slot has been seen.
   const used = function (line) {
@@ -124,7 +133,7 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
     return from[Math.floor(random() * from.length)];
   };
   const left = function (list) { return list.filter(function (l) { return !used(l); }).length; };
-  const say = function (intent, line) { return { intent, body: withName(line, callThem).trim() }; };
+  const say = function (intent, line) { return { intent, body: withName(line, callThem, lower).trim() }; };
   const asks = function () { return pick(voice.asks); };
 
   if (asksIfAi(text)) return say('ai', pick(HONEST).replace(/\{me\}/g, voice.name) + ' ' + asks());
@@ -160,8 +169,8 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
   if (about === 'job' && !(topic && topic.n && left(topic.t.says))) return say('about', capital(voice.job) + ', in the story of me. ' + pick(voice.facts));
   if (about === 'old') return say('about', "I'm written as " + voice.age + ', and I intend to stay there. ' + asks());
   if (about === 'where') return say('about', voice.city.replace(/, [A-Z]{2}$/, '') + ', as far as a made-up person can live anywhere. ' + pick(voice.facts));
-  if (about === 'likes') return say('about', capital(shuffled(voice.likes, random).slice(0, 3).join(', ').toLowerCase()) + '. In that order, today. What about you?');
-  if (about === 'dislikes') return say('about', capital(shuffled(voice.dislikes, random).slice(0, 2).join(' and ').toLowerCase()) + '. I could go on. What gets on your nerves?');
+  if (about === 'likes') return say('about', capital(shuffled(voice.likes, random).slice(0, 3).join(', ')) + '. In that order, today. What about you?');
+  if (about === 'dislikes') return say('about', shuffled(voice.dislikes, random).slice(0, 2).map(capital).join('. ') + '. I could go on. What gets on your nerves?');
   if (about === 'self') return say('about', pick(voice.facts) + ' ' + asks());
 
   if (intent === 'flirt' || intent === 'compliment' || intent === 'good') return say(intent, pick(intent === 'good' ? voice.moods.good : voice[intent]));
@@ -182,7 +191,10 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
   if (going && left(going.says) && random() < 0.35) return say('topic', pick(going.says));
   const turn = history.filter(function (m) { return m.who === 'you'; }).length;
   const kept = memories.filter(function (m) { return !seen.includes(m.fact); });
-  if (kept.length && turn > 2 && turn % 4 === 3) return say('recall', withFact(pick(voice.recall), kept[Math.floor(random() * kept.length)].fact));
+  if (kept.length && turn > 2 && turn % 4 === 3) {
+    const m = kept[Math.floor(random() * kept.length)];
+    return say('recall', withFact(pick(still(m) ? SETTLED : voice.recall), m.fact) + (still(m) ? ' ' + asks() : ''));
+  }
   if (turn % 3 === 2) return say('asks', pick(voice.facts) + ' ' + asks());
   return say('unsure', pick(voice.unsure));
 }
@@ -198,7 +210,7 @@ function shuffled(list, random) {
 
 /** The first thing a companion says to somebody new. */
 export function opening(voice, random = Math.random) {
-  return withName(voice.hello[Math.floor(random() * voice.hello.length)], null);
+  return withName(voice.hello[Math.floor(random() * voice.hello.length)], null, quiet(voice));
 }
 
 /**
@@ -210,8 +222,9 @@ export function daily(voice, dayNumber, memories = [], name = null) {
   let offset = 0;
   for (const c of voice.uid || voice.name) offset += c.charCodeAt(0);
   const n = dayNumber + offset;
-  if (memories.length && n % 3 === 1) {
-    return withName(withFact(voice.recall[n % voice.recall.length], memories[n % memories.length].fact), name);
+  const moving = memories.filter(function (m) { return !still(m); });
+  if (moving.length && n % 3 === 1) {
+    return withName(withFact(voice.recall[n % voice.recall.length], moving[n % moving.length].fact), name, quiet(voice));
   }
-  return withName(voice.daily[n % voice.daily.length], name);
+  return withName(voice.daily[n % voice.daily.length], name, quiet(voice));
 }

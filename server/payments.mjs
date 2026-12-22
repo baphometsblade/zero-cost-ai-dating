@@ -15,6 +15,8 @@
                              changing plan, or cancelling
      POST /api/stripe     Stripe telling us a subscription changed
 
+   The app's own cancel button (POST /api/cancel, in app.mjs) uses `renew`.
+
    Card details are typed on Stripe's pages and never reach this app.
 
    A browser saying it has paid is never believed, and neither is the address
@@ -285,9 +287,29 @@ export function createPayments(parts) {
     return json(200, { ok: true });
   }
 
+  /**
+   * Stop a person's subscription renewing, or let it carry on. For the app's
+   * own cancel button. It throws rather than fail quietly: nobody may be told
+   * they have cancelled while they are still going to be charged.
+   * @param {string} person
+   * @param {boolean} on
+   * @returns {Promise<void>}
+   */
+  async function renew(person, on) {
+    if (mode === 'off') throw new Error('payments are off');
+    const known = await customer(person);
+    if (!known) return;
+    const list = await stripe('GET', 'subscriptions?' + new URLSearchParams({ customer: known, status: 'all', limit: '100' }));
+    for (const sub of list.data) {
+      if (!sub.metadata || sub.metadata.person !== person || planFor(sub, plans).plan === 'free') continue;
+      await stripe('POST', 'subscriptions/' + encodeURIComponent(sub.id), { cancel_at_period_end: on ? 'false' : 'true' });
+    }
+  }
+
   return {
     mode,
     offers,
+    renew,
     checkout: guarded('checkout', checkout),
     billing: guarded('billing', billing),
     webhook: guarded('webhook', webhook)

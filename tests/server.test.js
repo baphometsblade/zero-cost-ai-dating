@@ -384,16 +384,17 @@ test('cancelling takes one step, keeps the plan to its end, and never claims wha
   assert.equal(me.cancelled, false);
   // Somebody paying: the payment service is told first, and a failure is not a success.
   const told = [];
-  for (const stopPaying of [undefined, async function () { throw new Error('down'); }, async function (id) { told.push(id); }]) {
-    const p = await site({ parts: { stopPaying } });
+  for (const renew of [undefined, async function () { throw new Error('down'); }, async function (id, on) { told.push(on); }]) {
+    const p = await site({ parts: { shop: { mode: 'live', renew } } });
     const id = (await p.base.whoIs(new Request('https://x/', { headers: { authorization: 'Bearer ' + p.me.token } }))).id;
     await p.base.setPlan(id, 'plus', p.clock.at.getTime() / 1000 + 86400, 'cus_1');
     const res = await p.me.call('POST', '/cancel', {});
     assert.equal((await p.me.call('GET', '/me')).body.me.cancelled, res.status === 200);
     assert.equal(res.status, told.length ? 200 : 503);
     if (res.status !== 200) assert.equal((await p.me.call('POST', '/delete', { sure: true })).status, 409, 'nor can they be deleted while still paying');
+    else assert.equal((await p.me.call('POST', '/resume', {})).body.me.cancelled, false);
   }
-  assert.equal(told.length, 1);
+  assert.deepEqual(told, [false, true]);
 });
 
 test('deleting removes everything, and only when asked plainly', async function () {

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- The firebase.json CSP header, repeated here minus frame-ancestors (ignored in meta delivery) because GitHub Pages cannot set headers. tests/csp-sync.test.js keeps the two copies in lockstep. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-hLOYNm57xAg2n/Z01Pi9qiT3MSokGFN3uN7cWS3V/AE=' https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://*.firebaseapp.com https://accounts.google.com; base-uri 'self'; form-action 'self'; object-src 'none'">
+  <title>Create your own AI companion · Zero Cost AI Dating</title>
+  <meta name="description" content="Give a companion a name, a job, a temperament and a few things they love, then start talking. Free, with no sign-up. 18 and over.">
+  <link rel="canonical" href="https://zero-cost-ai-dating.vercel.app/create.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Zero Cost AI Dating">
+  <meta property="og:title" content="Create your own AI companion · Zero Cost AI Dating">
+  <meta property="og:description" content="Give a companion a name, a job, a temperament and a few things they love, then start talking. Free, with no sign-up. 18 and over.">
+  <meta property="og:url" content="https://zero-cost-ai-dating.vercel.app/create.html">
+  <meta property="og:image" content="https://zero-cost-ai-dating.vercel.app/img/share/companions.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="A row of drawn faces above the words: None of them are real. They'll still ask how your day went.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Create your own AI companion · Zero Cost AI Dating">
+  <meta name="twitter:description" content="Give a companion a name, a job, a temperament and a few things they love, then start talking. Free, with no sign-up. 18 and over.">
+  <meta name="twitter:image" content="https://zero-cost-ai-dating.vercel.app/img/share/companions.jpg">
+  <meta name="twitter:image:alt" content="A row of drawn faces above the words: None of them are real. They'll still ask how your day went.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="apple-touch-icon" href="img/icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#e8446a">
+  <script src="js/theme-boot.js"></script>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/companions.css">
+  <link rel="stylesheet" href="css/people.css">
+</head>
+<body class="app-shell co">
+  <main class="container page-col" id="main">
+    <header class="browse-head">
+      <h1>Make somebody up</h1>
+      <p>A name, a way of talking and a few things they love is enough. They'll be an AI character, like everyone here, and only you will see them.</p>
+    </header>
+
+    <noscript><p class="notice notice-warn">Making a companion needs JavaScript.</p></noscript>
+
+    <div class="make">
+      <form class="stack-lg" id="make-form" novalidate>
+        <div class="make-row">
+          <div class="field" data-field="name">
+            <label class="field-label" for="make-name">Name</label>
+            <input class="input" id="make-name" type="text" maxlength="20" autocomplete="off" required>
+            <p class="field-error"></p>
+          </div>
+          <div class="field" data-field="age">
+            <label class="field-label" for="make-age">Age, 21 to 80</label>
+            <input class="input" id="make-age" type="number" min="21" max="80" value="30" inputmode="numeric" required>
+            <p class="field-error"></p>
+          </div>
+        </div>
+
+        <fieldset data-field="pronouns">
+          <legend>Pronouns</legend>
+          <div class="chip-group">
+            <label class="chip"><input type="radio" name="pronouns" value="she/her" checked>she/her</label>
+            <label class="chip"><input type="radio" name="pronouns" value="he/him">he/him</label>
+            <label class="chip"><input type="radio" name="pronouns" value="they/them">they/them</label>
+          </div>
+        </fieldset>
+
+        <fieldset data-field="vibe">
+          <legend>How they talk. Pick one or two</legend>
+          <div class="chip-group">
+            <label class="chip"><input type="checkbox" name="vibe" value="calm">Calm</label>
+            <label class="chip"><input type="checkbox" name="vibe" value="playful">Playful</label>
+            <label class="chip"><input type="checkbox" name="vibe" value="witty">Witty</label>
+            <label class="chip"><input type="checkbox" name="vibe" value="warm">Warm</label>
+            <label class="chip"><input type="checkbox" name="vibe" value="adventurous">Adventurous</label>
+            <label class="chip"><input type="checkbox" name="vibe" value="thoughtful">Thoughtful</label>
+            <label class="chip"><input type="checkbox" name="vibe" value="bold">Bold</label>
+            <label class="chip"><input type="checkbox" name="vibe" value="nerdy">Nerdy</label>
+            <label class="chip"><input type="checkbox" name="vibe" value="romantic">Romantic</label>
+            <label class="chip"><input type="checkbox" name="vibe" value="grounded">Grounded</label>
+          </div>
+          <p class="field-error"></p>
+        </fieldset>
+
+        <div class="field" data-field="job">
+          <label class="field-label" for="make-job">What they do (optional)</label>
+          <input class="input" id="make-job" type="text" maxlength="50" autocomplete="off" placeholder="Lighthouse keeper">
+          <p class="field-error"></p>
+        </div>
+
+        <div class="field" data-field="likes">
+          <label class="field-label" for="make-likes">What they love. Two to five things, with commas between</label>
+          <input class="input" id="make-likes" type="text" maxlength="160" autocomplete="off" placeholder="Storms, chess, bad puns" required>
+          <p class="field-error"></p>
+        </div>
+
+        <div class="field" data-field="about">
+          <label class="field-label" for="make-about">Anything else about them (optional)</label>
+          <textarea class="textarea" id="make-about" maxlength="300" rows="3" placeholder="Grew up on a boat. Can't whistle and is annoyed about it."></textarea>
+          <p class="field-error"></p>
+        </div>
+
+        <fieldset data-field="colour">
+          <legend>Their colour</legend>
+          <div class="swatches">
+            <label class="swatch of-coral"><input type="radio" name="colour" value="coral" checked><span class="sr-only">Coral</span></label>
+            <label class="swatch of-violet"><input type="radio" name="colour" value="violet"><span class="sr-only">Violet</span></label>
+            <label class="swatch of-teal"><input type="radio" name="colour" value="teal"><span class="sr-only">Teal</span></label>
+            <label class="swatch of-amber"><input type="radio" name="colour" value="amber"><span class="sr-only">Amber</span></label>
+            <label class="swatch of-rose"><input type="radio" name="colour" value="rose"><span class="sr-only">Rose</span></label>
+            <label class="swatch of-indigo"><input type="radio" name="colour" value="indigo"><span class="sr-only">Indigo</span></label>
+          </div>
+        </fieldset>
+
+        <div class="stack-sm">
+          <div class="row"><button class="btn btn-primary btn-lg" type="submit" id="make-go">Start talking</button></div>
+          <p class="field-error" id="make-problem" role="alert"></p>
+          <p class="field-hint">Don't make a real person, living or dead, or anybody under 21. <a href="terms.html">The rules</a>.</p>
+        </div>
+      </form>
+
+      <aside class="make-look" aria-label="How they will look">
+        <div class="person of-coral" id="make-card">
+          <span class="portrait made-face" id="make-face" aria-hidden="true">?</span>
+          <strong class="person-name" id="make-title">Somebody, 30</strong>
+          <span class="person-line" id="make-line">Fill in the form and they take shape here.</span>
+        </div>
+      </aside>
+    </div>
+
+    <section class="hidden" id="mine" aria-labelledby="mine-title">
+      <h2 id="mine-title">Made by you</h2>
+      <ul class="made-list" id="mine-list"></ul>
+    </section>
+  </main>
+
+  <footer class="site-foot" data-foot></footer>
+
+  <script src="js/loader.js" data-scripts="js/utils.js js/api.js js/shell.js js/create.js"></script>
+</body>
+</html>
