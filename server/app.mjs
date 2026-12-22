@@ -1,0 +1,556 @@
+/* ==========================================================================
+   Zero Cost AI Dating — the server
+
+   One function answering everything under /api/. The page is never believed
+   about who somebody is, what plan they are on or what they have used: it
+   sends a token and words, and this decides the rest.
+
+     GET  /health            is it up, which build, can it talk
+     POST /start             { adult, invite } -> a token: one tap, no sign-up
+     GET  /me                plan, allowance, invite code
+     POST /me                { name }
+     GET  /chats             every conversation; today's messages arrive here
+     POST /open              { with } -> the conversation, started if it is new
+     GET  /chat              ?with=&before= -> older messages
+     POST /chat              { with, text } -> the reply
+     POST /date              { with, date } starts one, { with, option } answers
+     POST /memory            { with, id, fact } changes one, fact null forgets it
+     POST /forget            { with } forgets the whole conversation
+     POST /report            { with, message, reason, details }
+     POST /adult             "I typed that wrong, I am 18 or over", once
+     GET  /companions        the ones they made; POST makes one
+     POST /companions/delete { uid }
+     POST /cancel, /resume   the plan stops at its end date, or carries on
+     POST /backup            a private code; POST /restore { code } uses one
+     POST /waitlist          { email, plan }
+     POST /event             { name } off a closed list
+     GET  /export            everything held about them; POST /delete removes it
+     GET  /owner             totals; also /owner/waitlist, /owner/claim, /owner/report, /owner/plan
+     anything in `more`      photos and payments, which have files of their own
+   ========================================================================== */
+
+import { sha256, randomCode } from './base.mjs';
+import { check, CRISIS_NOTE, DECLINES } from './filter.mjs';
+import { learn } from './remember.mjs';
+import { speak, opening, daily } from './voice.mjs';
+import { messagesFor, estimate } from './brain.mjs';
+import { readSpec, voiceOf } from './made.mjs';
+import { dates, begin, choose } from './scenes.mjs';
+
+/** What each plan comes with. The page is told these; it never decides them. */
+export const PLANS = {
+  free: { messages: 30, memories: 15, daily: 1, made: 1 },
+  plus: { messages: 300, memories: 40, daily: 5, made: 5 },
+  action: { messages: 1000, memories: 60, daily: 12, made: 20 }
+};
+/** Extra messages a day for both sides of an invitation, and for how long. */
+export const INVITE = { messages: 20, days: 7 };
+/** Neurons all chat together may use in a day. Photos have 6,000 of the 10,000. */
+export const CHAT_NEURONS_PER_DAY = 3000;
+
+const TEXT_MAX = 800;
+const BODY_MAX = 8192;
+const REMIND_MS = 3 * 60 * 60 * 1000;
+const UID = /^[a-z0-9-]{2,60}$/;
+const REASONS = ['sexual', 'hurtful', 'underage', 'dangerous', 'wrong', 'other'];
+/** Steps the page may count. The rest are counted here, where they happen. */
+const PAGE_EVENTS = ['landing', 'browse', 'profile', 'plans', 'offer'];
+
+const json = function (status, body) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
+  });
+};
+
+/** Thrown to answer straight away from anywhere inside a handler. */
+class Stop extends Error {
+  constructor(status, error, more) { super(error); this.answer = [status, Object.assign({ error }, more)]; }
+}
+
+/**
+ * @param {Object} parts
+ * @param {Object} parts.base     from makeBase
+ * @param {{rpc: Function}} parts.db
+ * @param {{ready: boolean, reply: Function}} parts.brain
+ * @param {Function} parts.voiceFile (uid) -> one voices/<uid>.json, or null
+ * @param {Object<string, Function>} [parts.more] 'POST /photo' -> handler(request)
+ * @param {Function} [parts.stopPaying] (personId) -> tells the payment service not to renew
+ * @param {boolean} [parts.selling]
+ * @param {string} [parts.build]
+ * @param {Function} [parts.now]
+ * @param {Function} [parts.random]
+ * @param {Function} [parts.log]
+ */
+export function createApp(parts) {
+  const { base, db, brain, voiceFile } = parts;
+  const selling = Boolean(parts.selling);
+  const more = parts.more || {};
+  const now = parts.now || function () { return new Date(); };
+  const random = parts.random || Math.random;
+  const log = parts.log || function (line) { console.error(line); };
+
+  const today = function () { return now().toISOString().slice(0, 10); };
+  const dayNumber = function () { return Math.floor(now().getTime() / 86400000); };
+  const count = function (name, id) { return db.rpc('note_event', { p_name: name, p_person: id || null }).catch(function (err) { log('[event] ' + err.message); }); };
+
+  async function body(request) {
+    const sent = await request.text();
+    if (sent.length > BODY_MAX) throw new Stop(413, 'size');
+    try {
+      const read = JSON.parse(sent || '{}');
+      if (read && typeof read === 'object' && !Array.isArray(read)) return read;
+    } catch (err) { /* answered below */ }
+    throw new Stop(400, 'body');
+  }
+
+  async function person(request) {
+    const who = await base.whoIs(request);
+    if (!who) throw new Stop(401, 'who');
+    return who;
+  }
+
+  /** A person who may chat: known, and not somebody who said they are under 18. */
+  async function adult(request) {
+    const who = await person(request);
+    if (who.ageStop) throw new Stop(403, 'age', { mayCorrect: !who.ageCleared });
+    return who;
+  }
+
+  /** Cheap things are still counted, so one browser cannot fill the tables. */
+  async function within(id, what, cap) {
+    if (!(await db.rpc('address_ok', { p_address: await sha256('p:' + today() + ':' + id), p_what: what, p_cap: cap }))) throw new Stop(429, 'slow');
+  }
+
+  /** The companion a page named: one of ours, or one this person made. */
+  async function companion(who, uid) {
+    if (typeof uid !== 'string' || !UID.test(uid)) throw new Stop(400, 'with');
+    if (uid.startsWith('made-')) {
+      const mine = (await db.rpc('my_companions', { p_person: who.id })).find(function (m) { return m.uid === uid; });
+      if (!mine) throw new Stop(404, 'with');
+      return voiceOf(uid, mine.spec);
+    }
+    const voice = await voiceFile(uid);
+    if (!voice) throw new Stop(404, 'with');
+    return voice;
+  }
+
+  const capOf = function (who) { return PLANS[who.plan].messages + (who.bonus || 0); };
+
+  async function meOf(who) {
+    const used = await base.usedToday({ id: who.id, kind: 'chat' });
+    const cap = capOf(who);
+    return {
+      name: who.name, plan: who.plan, until: who.until, cancelled: who.cancelled, paying: who.paying, owner: who.owner, account: who.account,
+      invite: who.invite, bonus: who.bonus, bonusUntil: who.bonusUntil, ageStop: who.ageStop,
+      cap, left: Math.max(0, cap - used), limits: PLANS[who.plan], plans: PLANS, inviteGives: INVITE, selling
+    };
+  }
+
+  const reminder = function (voice) {
+    return { who: 'them', kind: 'note', body: voice.name + ' is an AI character, not a person. Nobody is typing these replies.', meta: { card: 'ai' } };
+  };
+  /** New York and Washington want this said at the start and every three hours of talking. It is said to everybody. */
+  function needsReminder(messages) {
+    const last = messages.filter(function (m) { return m.kind === 'note' && m.meta && m.meta.card === 'ai'; }).pop();
+    return !last || now().getTime() - new Date(last.at).getTime() >= REMIND_MS;
+  }
+
+  const say = function (who, voice, messages) { return db.rpc('say', { p_person: who.id, p_companion: voice.uid, p_messages: messages }); };
+  const view = function (who, uid, before, limit) { return db.rpc('thread_view', { p_person: who.id, p_companion: uid, p_before: before || null, p_limit: limit || 60 }); };
+
+  async function dailyFor(who, voice, thread) {
+    if (!(await db.rpc('claim_daily', { p_person: who.id, p_companion: voice.uid, p_day: today() }))) return false;
+    const line = daily(voice, dayNumber(), thread.memories || [], who.name);
+    await say(who, voice, [{ who: 'them', kind: 'daily', body: line, meta: null }]);
+    return true;
+  }
+
+  /** Take one message from the day's allowance, or say which allowance is gone. */
+  async function take(who, cost, siteCap) {
+    const entry = await base.spend({ id: who.id, kind: 'chat', units: 1, cost, personCap: capOf(who), siteCap });
+    if (!entry.ok && entry.why === 'person') {
+      await count('limit', who.id);
+      const midnight = new Date(now()); midnight.setUTCHours(24, 0, 0, 0);
+      throw new Stop(429, 'day', { cap: capOf(who), plan: who.plan, resets: midnight.toISOString(), selling, plans: PLANS });
+    }
+    return entry;
+  }
+
+  const routes = {
+    'GET /health': async function (request) {
+      // Asked for once a day by vercel.json: it proves the database answers,
+      // clears out what is past keeping, and stops a quiet project being paused.
+      const deep = new URL(request.url).searchParams.has('deep') ? { database: true, swept: await db.rpc('sweep') } : {};
+      return json(200, Object.assign({ ok: true, build: parts.build || 'dev', chat: brain.ready ? 'ai' : 'simple', selling }, deep));
+    },
+
+    'POST /start': async function (request) {
+      const sent = await body(request);
+      if (sent.adult !== true) throw new Stop(400, 'adult');
+      if (!(await base.addressOk(request, 'start', 20, 2000))) throw new Stop(429, 'slow');
+      const token = randomCode(40);
+      const invite = typeof sent.invite === 'string' && /^[A-Z0-9]{8}$/.test(sent.invite) ? sent.invite : null;
+      const id = await db.rpc('start_person', { p_token_hash: await sha256(token), p_invite_code: randomCode(8), p_invited_by_code: invite });
+      await count('start', id);
+      if (invite) await count('invited', id);
+      const who = await db.rpc('who_is', { p_token_hash: await sha256(token) });
+      return json(200, { token, me: await meOf(who) });
+    },
+
+    'GET /me': async function (request) { return json(200, { me: await meOf(await person(request)) }); },
+
+    'POST /me': async function (request) {
+      const who = await person(request);
+      const sent = await body(request);
+      const name = typeof sent.name === 'string' ? sent.name.normalize('NFKC').replace(/[^\p{L}\p{N} '.-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+      if (name && check(name)) throw new Stop(400, 'name');
+      await db.rpc('set_name', { p_person: who.id, p_name: name });
+      return json(200, { me: await meOf(Object.assign({}, who, { name: name || null })) });
+    },
+
+    'GET /chats': async function (request) {
+      const who = await adult(request);
+      let chats = await db.rpc('chats_view', { p_person: who.id });
+      const had = chats.filter(function (c) { return c.dailyOn === today(); }).length;
+      const due = chats.filter(function (c) { return c.dailyOn !== today() && String(c.at).slice(0, 10) < today(); }).slice(0, Math.max(0, PLANS[who.plan].daily - had));
+      for (const c of due) {
+        try {
+          const voice = await companion(who, c.with);
+          await dailyFor(who, voice, await view(who, c.with, null, 1));
+        } catch (err) { if (!(err instanceof Stop)) throw err; }
+      }
+      if (due.length) chats = await db.rpc('chats_view', { p_person: who.id });
+      return json(200, { chats, me: await meOf(who) });
+    },
+
+    'POST /open': async function (request) {
+      const who = await adult(request);
+      const voice = await companion(who, (await body(request)).with);
+      await within(who.id, 'open', 400);
+      let thread = await view(who, voice.uid);
+      if (!thread.messages.length) {
+        await say(who, voice, [reminder(voice), { who: 'them', kind: 'chat', body: opening(voice, random), meta: null }]);
+        await count('open', who.id);
+        thread = await view(who, voice.uid);
+      } else if (needsReminder(thread.messages)) {
+        await say(who, voice, [reminder(voice)]);
+        thread = await view(who, voice.uid);
+      }
+      return json(200, { thread, dates: dates(who.plan), me: await meOf(who) });
+    },
+
+    'GET /chat': async function (request) {
+      const who = await adult(request);
+      const q = new URL(request.url).searchParams;
+      const uid = q.get('with') || '';
+      const before = Number(q.get('before'));
+      if (!UID.test(uid) || !Number.isSafeInteger(before) || before < 1) throw new Stop(400, 'with');
+      return json(200, { messages: (await view(who, uid, before, 60)).messages });
+    },
+
+    'POST /chat': async function (request) {
+      const who = await adult(request);
+      const sent = await body(request);
+      const text = typeof sent.text === 'string' ? sent.text.normalize('NFKC').replace(/[\u0000-\u0009\u000b-\u001f\u200b-\u200f\u2060\ufeff]/g, '').trim() : '';
+      if (!text || text.length > TEXT_MAX) throw new Stop(400, 'text', { max: TEXT_MAX });
+      const voice = await companion(who, sent.with);
+      const yours = { who: 'you', kind: 'chat', body: text, meta: null };
+      const verdict = check(text);
+
+      if (verdict === 'age') {
+        await db.rpc('set_age_stop', { p_person: who.id, p_stop: true });
+        await count('age_stop', who.id);
+        throw new Stop(403, 'age', { mayCorrect: !who.ageCleared });
+      }
+
+      const thread = await view(who, voice.uid);
+      const first = thread.messages.some(function (m) { return m.kind === 'note'; }) && !needsReminder(thread.messages) ? [] : [reminder(voice)];
+
+      if (verdict === 'crisis') {
+        // Never counted against the day's messages, and never sent to a model.
+        await within(who.id, 'crisis', 300);
+        const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'note', body: CRISIS_NOTE, meta: { card: 'crisis' } }]));
+        await count('crisis');
+        return json(200, { messages: saved, me: await meOf(who), mode: 'note' });
+      }
+
+      if (verdict) {
+        const entry = await take(who, 0, null);
+        const lines = DECLINES[verdict];
+        const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'chat', body: lines[Math.floor(random() * lines.length)], meta: { declined: verdict } }]));
+        await count('declined');
+        return json(200, { messages: saved, left: entry.left, mode: 'simple' });
+      }
+
+      const learned = learn(text, now());
+      const memories = learned.facts.concat(thread.memories.filter(function (m) { return !learned.facts.some(function (f) { return f.slot === m.slot; }); }));
+      const given = { voice, text, history: thread.messages, name: learned.name || who.name, memories: thread.memories, learned, random, plan: who.plan };
+      let entry = null;
+      let cost = 0;
+      if (brain.ready) {
+        cost = estimate(messagesFor(Object.assign({}, given, { memories })));
+        entry = await take(who, cost, CHAT_NEURONS_PER_DAY);
+      }
+      // No key, or the site's free allowance for today is gone: the simpler replies.
+      const thinking = Boolean(entry && entry.ok);
+      if (!thinking) entry = await take(who, 0, null);
+
+      try {
+        let line = null;
+        let intent = null;
+        if (thinking) {
+          const answer = await brain.reply(Object.assign({}, given, { memories }));
+          await base.settle(entry.entryId, answer.neurons);
+          line = answer.body;
+        }
+        const mode = line ? 'ai' : 'simple';
+        if (!line) { const spoken = speak(given); line = spoken.body; intent = spoken.intent; }
+        const cap = PLANS[who.plan].memories;
+        for (const f of learned.facts) await db.rpc('remember', { p_person: who.id, p_companion: voice.uid, p_slot: f.slot, p_fact: f.fact, p_cap: cap });
+        if (learned.name && learned.name !== who.name) await db.rpc('set_name', { p_person: who.id, p_name: learned.name });
+        const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'chat', body: line, meta: { mode } }]));
+        if (!thread.turns) {
+          await count('first_message', who.id);
+          await db.rpc('thank_inviter', { p_person: who.id, p_units: INVITE.messages, p_days: INVITE.days });
+        }
+        return json(200, {
+          messages: saved, left: entry.left, mode, intent,
+          remembered: learned.facts.map(function (f) { return f.fact; }).concat(learned.name && learned.name !== who.name ? ['you go by ' + learned.name] : [])
+        });
+      } catch (err) {
+        await base.refund(entry.entryId, { keepCost: thinking });
+        throw err;
+      }
+    },
+
+    'POST /date': async function (request) {
+      const who = await adult(request);
+      const sent = await body(request);
+      const voice = await companion(who, sent.with);
+      const thread = await view(who, voice.uid);
+      const first = needsReminder(thread.messages) ? [reminder(voice)] : [];
+      if (typeof sent.date === 'string') {
+        const started = begin(sent.date, who.plan, random);
+        if (started.refused === 'unknown') throw new Stop(400, 'date');
+        if (started.refused) { await count('limit', who.id); throw new Stop(403, 'plan', { needs: started.refused, selling }); }
+        const entry = await take(who, 0, null);
+        const saved = await say(who, voice, first.concat(started.says.map(function (s) { return { who: 'them', kind: 'scene', body: s.body, meta: s.meta }; })));
+        await db.rpc('set_scene', { p_person: who.id, p_companion: voice.uid, p_scene: started.state });
+        await count('date', who.id);
+        return json(200, { messages: saved, scene: started.state, left: entry.left });
+      }
+      if (sent.stop === true) {
+        await db.rpc('set_scene', { p_person: who.id, p_companion: voice.uid, p_scene: null });
+        return json(200, { messages: [], scene: null });
+      }
+      const took = choose(thread.scene, sent.option);
+      if (!took) throw new Stop(409, 'option', { scene: thread.scene });
+      const entry = await take(who, 0, null);
+      await db.rpc('set_scene', { p_person: who.id, p_companion: voice.uid, p_scene: took.state });
+      const saved = await say(who, voice, first.concat([{ who: 'you', kind: 'scene', body: took.you, meta: null }],
+        took.says.map(function (s) { return { who: 'them', kind: 'scene', body: s.body, meta: s.meta }; })));
+      if (took.fact) await db.rpc('remember', { p_person: who.id, p_companion: voice.uid, p_slot: 'date-' + thread.scene.id, p_fact: took.fact, p_cap: PLANS[who.plan].memories });
+      return json(200, { messages: saved, scene: took.state, left: entry.left, remembered: took.fact ? [took.fact] : [] });
+    },
+
+    'POST /memory': async function (request) {
+      const who = await person(request);
+      const sent = await body(request);
+      if (!Number.isSafeInteger(sent.id)) throw new Stop(400, 'id');
+      if (sent.fact === null) {
+        if (!(await db.rpc('drop_memory', { p_person: who.id, p_id: sent.id }))) throw new Stop(404, 'id');
+        return json(200, { gone: sent.id });
+      }
+      const fact = typeof sent.fact === 'string' ? sent.fact.normalize('NFKC').replace(/[\u0000-\u001f<>{}]/g, ' ').replace(/\s+/g, ' ').trim() : '';
+      if (fact.length < 3 || fact.length > 200 || check(fact)) throw new Stop(400, 'fact');
+      const memory = await db.rpc('edit_memory', { p_person: who.id, p_id: sent.id, p_fact: fact });
+      if (!memory) throw new Stop(404, 'id');
+      return json(200, { memory });
+    },
+
+    'POST /forget': async function (request) {
+      const who = await person(request);
+      const uid = (await body(request)).with;
+      if (typeof uid !== 'string' || !UID.test(uid)) throw new Stop(400, 'with');
+      await db.rpc('clear_thread', { p_person: who.id, p_companion: uid });
+      return json(200, { ok: true });
+    },
+
+    'POST /report': async function (request) {
+      const who = await person(request);
+      const sent = await body(request);
+      if (typeof sent.with !== 'string' || !UID.test(sent.with)) throw new Stop(400, 'with');
+      if (!REASONS.includes(sent.reason)) throw new Stop(400, 'reason');
+      const id = await db.rpc('file_report', {
+        p_person: who.id, p_companion: sent.with, p_message: Number.isSafeInteger(sent.message) ? sent.message : null,
+        p_reason: sent.reason, p_details: typeof sent.details === 'string' ? sent.details : ''
+      });
+      if (id === null) throw new Stop(409, 'report');
+      return json(200, { ok: true });
+    },
+
+    'POST /adult': async function (request) {
+      const who = await person(request);
+      if ((await body(request)).adult !== true) throw new Stop(400, 'adult');
+      if (who.ageStop && !(await db.rpc('set_age_stop', { p_person: who.id, p_stop: false }))) throw new Stop(403, 'age', { mayCorrect: false });
+      return json(200, { me: await meOf(Object.assign({}, who, { ageStop: false })) });
+    },
+
+    'GET /companions': async function (request) {
+      const who = await person(request);
+      return json(200, { made: await db.rpc('my_companions', { p_person: who.id }), cap: PLANS[who.plan].made, plan: who.plan });
+    },
+
+    'POST /companions': async function (request) {
+      const who = await adult(request);
+      await within(who.id, 'make', 40);
+      const read = readSpec(await body(request));
+      if (read.wrong) throw new Stop(400, 'spec', { field: read.wrong });
+      const made = await db.rpc('make_companion', { p_person: who.id, p_uid: 'made-' + randomCode(12).toLowerCase(), p_spec: read.spec, p_cap: PLANS[who.plan].made });
+      if (!made) { await count('limit', who.id); throw new Stop(403, 'plan', { needs: who.plan === 'free' ? 'plus' : 'action', cap: PLANS[who.plan].made, plan: who.plan, selling }); }
+      await count('made', who.id);
+      return json(200, { made });
+    },
+
+    'POST /companions/delete': async function (request) {
+      const who = await person(request);
+      const uid = (await body(request)).uid;
+      if (typeof uid !== 'string' || !(await db.rpc('drop_companion', { p_person: who.id, p_uid: uid }))) throw new Stop(404, 'with');
+      return json(200, { ok: true });
+    },
+
+    'POST /cancel': async function (request) {
+      const who = await person(request);
+      const sent = await body(request);
+      if (who.plan === 'free') throw new Stop(409, 'free');
+      // The payment service first: "cancelled" must never be shown to somebody
+      // who is still going to be charged.
+      if (who.paying && parts.stopPaying) await parts.stopPaying(who.id);
+      else if (who.paying) throw new Stop(503, 'payments');
+      const plan = await db.rpc('cancel_plan', { p_person: who.id, p_reason: typeof sent.reason === 'string' ? sent.reason : null });
+      if (!plan) throw new Stop(409, 'free');
+      await count('cancel', who.id);
+      return json(200, { me: await meOf(Object.assign({}, who, { cancelled: true })) });
+    },
+
+    'POST /resume': async function (request) {
+      const who = await person(request);
+      if (who.paying) throw new Stop(409, 'payments');
+      if (!(await db.rpc('resume_plan', { p_person: who.id }))) throw new Stop(409, 'free');
+      return json(200, { me: await meOf(Object.assign({}, who, { cancelled: false })) });
+    },
+
+    'POST /backup': async function (request) {
+      const who = await person(request);
+      await within(who.id, 'backup', 20);
+      // Twenty letters is about ninety-eight bits: nobody guesses one.
+      const code = randomCode(20);
+      await db.rpc('set_backup', { p_person: who.id, p_token_hash: await sha256('backup:' + code) });
+      await count('backup', who.id);
+      return json(200, { code: code.match(/.{5}/g).join('-') });
+    },
+
+    'POST /restore': async function (request) {
+      const sent = await body(request);
+      if (!(await base.addressOk(request, 'restore', 20, 2000))) throw new Stop(429, 'slow');
+      const code = String(sent.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const token = randomCode(40);
+      const id = code.length === 20 ? await db.rpc('use_backup', { p_backup_hash: await sha256('backup:' + code), p_token_hash: await sha256(token) }) : null;
+      if (!id) throw new Stop(404, 'code');
+      return json(200, { token, me: await meOf(await db.rpc('who_is', { p_token_hash: await sha256(token) })) });
+    },
+
+    'POST /waitlist': async function (request) {
+      const sent = await body(request);
+      const email = typeof sent.email === 'string' ? sent.email.trim().toLowerCase() : '';
+      if (email.length > 200 || !/^[^\s@<>"',;]+@[^\s@<>"',;]+\.[a-z\u00a1-\uffff]{2,}$/.test(email)) throw new Stop(400, 'email');
+      if (sent.plan !== 'plus' && sent.plan !== 'action') throw new Stop(400, 'plan');
+      if (!(await base.addressOk(request, 'waitlist', 10, 1000))) throw new Stop(429, 'slow');
+      const who = await base.whoIs(request);
+      await db.rpc('join_waitlist', { p_email: email, p_plan: sent.plan, p_person: who ? who.id : null });
+      await count('waitlist', who && who.id);
+      return json(200, { ok: true });
+    },
+
+    'POST /event': async function (request) {
+      const name = (await body(request)).name;
+      if (!PAGE_EVENTS.includes(name)) throw new Stop(400, 'name');
+      if (!(await base.addressOk(request, 'event', 300, 20000))) throw new Stop(429, 'slow');
+      const who = await base.whoIs(request);
+      await count(name, who && who.id);
+      return json(200, { ok: true });
+    },
+
+    'GET /export': async function (request) {
+      const who = await person(request);
+      return json(200, await db.rpc('export_person', { p_person: who.id }));
+    },
+
+    'POST /delete': async function (request) {
+      const who = await person(request);
+      if ((await body(request)).sure !== true) throw new Stop(400, 'sure');
+      // Deleting somebody who is still being charged would leave them unable to stop it.
+      if (who.paying && who.plan !== 'free' && !who.cancelled) throw new Stop(409, 'cancel');
+      await db.rpc('delete_person', { p_person: who.id });
+      return json(200, { ok: true });
+    },
+
+    'GET /owner': async function (request) {
+      const who = await person(request);
+      if (!who.owner) throw new Stop(404, 'path');
+      const days = Number(new URL(request.url).searchParams.get('days')) || 30;
+      return json(200, Object.assign(await db.rpc('owner_view', { p_days: Math.trunc(days) }), { chat: brain.ready ? 'ai' : 'simple', neurons: CHAT_NEURONS_PER_DAY, selling, plan: who.plan }));
+    },
+
+    'GET /owner/waitlist': async function (request) {
+      if (!(await person(request)).owner) throw new Stop(404, 'path');
+      return json(200, { waitlist: await db.rpc('owner_waitlist') });
+    },
+
+    'POST /owner/claim': async function (request) {
+      const who = await person(request);
+      const code = String((await body(request)).code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!(await base.addressOk(request, 'claim', 10, 200))) throw new Stop(429, 'slow');
+      if (code.length !== 20 || !(await db.rpc('claim_owner', { p_person: who.id, p_code_hash: await sha256('owner:' + code) }))) throw new Stop(404, 'code');
+      return json(200, { ok: true });
+    },
+
+    'POST /owner/report': async function (request) {
+      const who = await person(request);
+      if (!who.owner) throw new Stop(404, 'path');
+      const id = (await body(request)).id;
+      if (!Number.isSafeInteger(id) || !(await db.rpc('close_report', { p_id: id }))) throw new Stop(404, 'id');
+      return json(200, { ok: true });
+    },
+
+    /** The owner can put themselves, and only themselves, on a plan for a month to see it. */
+    'POST /owner/plan': async function (request) {
+      const who = await person(request);
+      if (!who.owner) throw new Stop(404, 'path');
+      const plan = (await body(request)).plan;
+      if (!Object.hasOwn(PLANS, plan)) throw new Stop(400, 'plan');
+      if (who.paying) throw new Stop(409, 'payments');
+      const until = plan === 'free' ? null : new Date(now().getTime() + 30 * 86400000).toISOString();
+      await db.rpc('set_plan', { p_person: who.id, p_plan: plan, p_until: until, p_source: 'owner', p_event: null, p_customer: null });
+      return json(200, { me: await meOf(Object.assign({}, who, { plan, until, cancelled: false })) });
+    }
+  };
+
+  /** Answer one request. Never throws. */
+  return async function handle(request) {
+    const url = new URL(request.url);
+    // Supabase puts the function's name in front, Vercel's rewrite takes /api off.
+    const path = url.pathname.replace(/^\/(?:functions\/v1\/)?api(?=\/|$)/, '').replace(/\/+$/, '') || '/health';
+    const key = request.method + ' ' + path;
+    try {
+      const own = Object.hasOwn(routes, key) ? routes[key] : (Object.hasOwn(more, key) ? more[key] : null);
+      if (!own) return json(404, { error: 'path' });
+      return await own(request);
+    } catch (err) {
+      if (err instanceof Stop) return json(err.answer[0], err.answer[1]);
+      log('[' + key + '] ' + (err && err.message));
+      return json(503, { error: 'failed' });
+    }
+  };
+}

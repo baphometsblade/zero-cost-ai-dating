@@ -1,0 +1,87 @@
+/* ==========================================================================
+   Zero Cost AI Dating — the server, put together
+
+   Everything else in this folder is handed what it needs. This is the one
+   place that reads the environment and picks the real parts: the Supabase
+   database and bucket, and Cloudflare for replies and photos.
+
+   Deployed as one Supabase Edge Function by supabase/functions/api/index.ts,
+   which imports this file from this repository at a named commit, so what is
+   running is always exactly what is written here. See docs/SERVER.md.
+
+   Settings, all optional but the first two, which Supabase sets by itself:
+     SUPABASE_URL, SUPABASE_SECRET_KEYS
+     CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_AI_TOKEN   replies and photos by AI
+   ========================================================================== */
+
+import { makeDb, makeStore, makeBase } from './base.mjs';
+import { createApp } from './app.mjs';
+import { createBrain } from './brain.mjs';
+import { createMaker } from './cloudflare.mjs';
+import { createPhotos } from './photos.mjs';
+import { COMPANIONS } from './companions.mjs';
+
+/** Whether the paid plans can be bought. Nothing here takes money while this is false. */
+export const SELLING = false;
+
+/** The written voices, from the site and, failing that, from the repository. */
+export function voicesFrom(places, get = fetch) {
+  const kept = new Map();
+  return async function (uid) {
+    if (!Object.hasOwn(COMPANIONS, uid)) return null;
+    if (kept.has(uid)) return kept.get(uid);
+    for (const place of places) {
+      try {
+        const res = await get(place + uid + '.json', { signal: AbortSignal.timeout(6000) });
+        const voice = res.ok ? await res.json() : null;
+        if (voice && voice.uid === uid) { kept.set(uid, voice); return voice; }
+      } catch (err) { /* the next place */ }
+    }
+    throw new Error('no voice for ' + uid + ' could be fetched');
+  };
+}
+
+/**
+ * @param {Object} given
+ * @param {Function} given.env (name) -> value or undefined
+ * @param {string} given.build the commit this was deployed from
+ * @param {string[]} given.voices addresses the voice files are under
+ * @returns {Function} (request) -> Promise<Response>
+ */
+export function main({ env, build, voices }) {
+  const log = function (line) { console.error(line); };
+  const url = env('SUPABASE_URL');
+  let key = '';
+  try { key = JSON.parse(env('SUPABASE_SECRET_KEYS') || '{}').default || ''; } catch (err) { log('SUPABASE_SECRET_KEYS is not JSON'); }
+  const db = makeDb({ url, key });
+  const base = makeBase({ db });
+  const bucket = makeStore({ url, key, bucket: 'companion-photos' });
+  const cloud = { account: env('CLOUDFLARE_ACCOUNT_ID'), token: env('CLOUDFLARE_AI_TOKEN'), log };
+
+  // The secret that signs photo addresses is in the database, so photos are
+  // put together on the first request that wants one.
+  let photos = null;
+  const photo = function (name) {
+    return async function (request) {
+      photos = photos || db.rpc('get_setting', { p_key: 'photo_secret' }).then(function (secret) {
+        return createPhotos({
+          whoIs: base.whoIs, ledger: base, store: bucket, maker: createMaker(cloud), secret, selling: SELLING, log,
+          portraits: {
+            list: async function () { return (await bucket.list('portraits')).map(function (n) { return n.replace(/\.\w+$/, ''); }).filter(function (n) { return Object.hasOwn(COMPANIONS, n); }); },
+            get: async function (id) {
+              const name = (await bucket.list('portraits')).find(function (n) { return n.replace(/\.\w+$/, '') === id; });
+              const kept = name && await bucket.get('portraits/' + name);
+              return kept ? kept.bytes : null;
+            }
+          }
+        });
+      });
+      try { return await (await photos)[name](request); } catch (err) { photos = null; throw err; }
+    };
+  };
+
+  return createApp({
+    base, db, build, log, brain: createBrain(cloud), voiceFile: voicesFrom(voices), selling: SELLING,
+    more: { 'GET /photos': photo('catalogue'), 'POST /photo': photo('ask'), 'GET /photo': photo('picture') }
+  });
+}
