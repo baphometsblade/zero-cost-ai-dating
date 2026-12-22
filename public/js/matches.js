@@ -2710,16 +2710,22 @@
     // `stopListDeadline` is the one that needs nothing: `subscribeList` starts
     // it again, and it returns early once the first delivery has landed.
     window.addEventListener('pageshow', function (event) {
-      subscribeList();
-
-      // Everything below runs ONLY for a genuine back-forward restore, and the
+      // All of this runs ONLY for a genuine back-forward restore, and the
       // `persisted` flag is the only thing that says so. `pageshow` also fires
       // on every ordinary load, and `openMatch` resets the thread and the
       // composer — so ungated, this wiped the opener the match burst had just
-      // pre-filled and two e2e checks went red. `subscribeList` above stays
-      // ungated because it is idempotent, which is why the original handler
-      // could get away with no flag at all.
+      // pre-filled and two e2e checks went red.
+      //
+      // `subscribeList` was left ungated, as idempotent, and on an ordinary
+      // load it was while the page's scripts ran before DOMContentLoaded: the
+      // list boot had opened was still open at `pageshow`. loader.js runs them
+      // after it, and `pageshow` waits for them (docs/ARCHITECTURE.md §2), so
+      // a list that had already failed by then was opened again by this, a
+      // retry nobody asked for: the e2e list that fails at once said it could
+      // not load and then took that back. On an ordinary load, boot opens the
+      // list; coming back to the tab (`onVisible`) and "Try again" retry it.
       if (!event || !event.persisted) return;
+      subscribeList();
 
       // Idempotent, and needed even with no conversation open: the list's own
       // relative stamps go stale without it.

@@ -74,11 +74,18 @@ function instrument() {
     }
   });
 
-  // Same deferred-wrap shape as 03-matches: the engine and the store exist by
-  // DOMContentLoaded, and every call this records comes later — the deck
+  // Same deferred-wrap shape as 03-matches: the engine and the store exist
+  // once auth.js has run, and every call this records comes later — the deck
   // ranks, and the plans page reads its counters, only once the first auth
   // state has settled, and a switch only on a click.
-  document.addEventListener('DOMContentLoaded', function () {
+  // Once auth.js, the last shared script before app.js, has run: ZC.store,
+  // ZC.matching and ZC.auth exist, and neither app.js nor the page's own
+  // script has started anything. A script's load event comes straight after
+  // it runs, as a tag in the HTML or added by loader.js. DOMContentLoaded no
+  // longer waits for the page's scripts (docs/ARCHITECTURE.md §2).
+  document.addEventListener('load', function shared(event) {
+    if (!event.target || !/\/js\/auth\.js$/.test(event.target.src || '')) return;
+    document.removeEventListener('load', shared, true);
     if (bootFails && ZC.auth) {
       ZC.auth.requireAuth = function () {
         return Promise.reject(new Error('Simulated: the page could not start.'));
@@ -109,7 +116,7 @@ function instrument() {
         return real.apply(store, arguments);
       };
     });
-  });
+  }, true);
 }
 
 module.exports = {
