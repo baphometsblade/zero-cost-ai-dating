@@ -486,7 +486,7 @@ test('every photo comes labelled as AI-generated', async function () {
    Where companions are offered
    ------------------------------------------------------------------------ */
 
-test('companions close in New York and California on 1 January 2027, and nowhere else', async function () {
+test('companions close in New York, California and Colorado on 1 January 2027, and nowhere else', async function () {
   const headers = function (country, region) {
     return Object.assign({}, country && { 'x-vercel-ip-country': country }, region && { 'x-vercel-ip-country-region': region });
   };
@@ -498,7 +498,7 @@ test('companions close in New York and California on 1 January 2027, and nowhere
   };
   const day = 86400000;
   assert.equal(new Date(CLOSED_FROM).toISOString(), '2027-01-01T00:00:00.000Z');
-  [['US', 'NY'], ['US', 'CA']].forEach(function (place) {
+  [['US', 'NY'], ['US', 'CA'], ['US', 'CO']].forEach(function (place) {
     assert.equal(closedHere(from(...place), CLOSED_FROM - 1), false, place + ' before');
     assert.equal(closedHere(from(...place), CLOSED_FROM), true, place + ' from the day');
     assert.equal(closedHere(written(...place), CLOSED_FROM - 1), false, place + ' before, in the address');
@@ -521,7 +521,7 @@ test('companions close in New York and California on 1 January 2027, and nowhere
   assert.equal(refused.headers.get('cache-control'), 'no-store');
   const body = await refused.json();
   assert.equal(body.error, 'where');
-  assert.match(body.message, /New York or California/);
+  assert.match(body.message, /New York, California or Colorado/);
 });
 
 /* ------------------------------------------------------------------------

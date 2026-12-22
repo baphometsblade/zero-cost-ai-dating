@@ -238,7 +238,7 @@ module.exports = {
     const away = await askFor('cafe');
     api.state = '';
     t.check('where companions are not offered, asking for a photo says so',
-      /not available in New York or California/.test(away.problem || '') && api.made.length === 2, JSON.stringify(away));
+      /not available in New York, California or Colorado/.test(away.problem || '') && api.made.length === 2, JSON.stringify(away));
     await askFor('cafe');
     const over = await askFor('cafe', ['cafe/0']);
     api.slow = true;
@@ -296,7 +296,7 @@ module.exports = {
     api.who.account = true;
     api.state = 'CA';
     await cta('plus').click();
-    await page.waitForFunction(function () { return /not available in New York or California/.test(document.body.textContent); });
+    await page.waitForFunction(function () { return /not available in New York, California or Colorado/.test(document.body.textContent); });
     t.check('and where companions are not offered, no plan is sold',
       api.who.plan === 'free' && !/paid=1/.test(page.url()), api.who.plan);
     api.state = '';
