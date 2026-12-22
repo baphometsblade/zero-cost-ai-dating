@@ -30,8 +30,10 @@
     return new Promise(function (resolve) { setTimeout(resolve, seconds * 1000); });
   }
 
-  /** What to say when Stripe's page could not be opened. */
-  function refusal(error) {
+  /** What to say when Stripe's page could not be opened, from the server's answer. */
+  function refusal(said) {
+    const error = said.error;
+    if (error === 'where' && said.message) return said.message;
     if (error === 'account') return 'Sign in first, so the plan is yours on any device and not lost with this browser.';
     if (error === 'subscribed') return 'You already have a plan. Change it with the button on your plan.';
     if (error === 'not-selling') return testCode ? 'That code did not work.' : 'The plans are not on sale yet.';
@@ -62,7 +64,7 @@
       return;
     }
     ZC.ui.setBusy(button, false);
-    ZC.ui.toast(refusal(said.error), 'error');
+    ZC.ui.toast(refusal(said), 'error');
   }
 
   /** The button under a plan, or the reason there is none to press. */
