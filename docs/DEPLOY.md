@@ -338,7 +338,7 @@ firebase use --add          # pick your project, alias it "default"
 Then:
 
 ```bash
-npm test                    # 20 suites, 503 checks, no install required
+npm test                    # 21 suites, 503 checks, no install required
 npm run deploy              # firebase deploy --only hosting,firestore
 ```
 

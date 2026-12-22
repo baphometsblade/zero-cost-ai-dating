@@ -935,7 +935,7 @@ The design system is two files: `style.css` (tokens, layout, forms, buttons, nav
 | Flows | `e2e/specs/*.e2e.js` | What only exists in a DOM: sign-in, the deck and its keyboard, the match burst, chat persistence, reports, deletion, the phone layout, offline navigation. |
 | Trust boundary | `rules-tests/specs/*.rules.js` | `firestore.rules` executed against the emulator: who can read what, the closed discovery projection, the reciprocal-like proof, the append-only chat, the bounded report queue, and the catch-all deny. |
 
-The table names four of them; `tests/` holds twenty, and all twenty `tests/` suites run on
+The table names four of them; `tests/` holds twenty-one, and all twenty-one `tests/` suites run on
 `node --test` with no dependencies, which is what keeps the `verify` job down to a checkout, a
 Node set-up and three commands — `npm run check:seed`, `npm test`, and `npm run check:claims`,
 which runs the suite a second time to read its total back — no install step, and it finishes

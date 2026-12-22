@@ -68,7 +68,7 @@ const CLAIMS = {
 };
 
 /** How many files `tests/` holds, which the README describes in words. */
-const UNIT_SUITE_FILES = 20;
+const UNIT_SUITE_FILES = 21;
 
 /**
  * Compare a finished run's count against what this project claims, and phrase
