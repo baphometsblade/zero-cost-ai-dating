@@ -59,15 +59,16 @@ part to play:
 
 | Request | What the page has to know |
 | --- | --- |
-| `POST /api/chat` `{ with, text, sent }` | `sent` is a random id the page makes for the message, 8 to 40 letters and digits. If a message with that id was already saved, the answer is the lines saved then, and nothing comes off the day. So the same words sent again after a failure keep their id, and changed words get a new one. |
-| What comes back from it | `mode` is `ai`, `simple` or `note`, and each of the companion's lines has its own `meta.mode`, `ai` or `simple`. A written line that turns something down has `meta.declined` instead. A line of kind `note` says which in `meta.card`: `ai` (the reminder), `crisis` or `harmed`. Its words, phone numbers included, are in `body`. When `age: { mayCorrect }` comes with a crisis or harmed answer, the same message also said the visitor is under 18: show the help, close the chat underneath it, and leave the help on the page. |
+| `POST /api/chat` `{ with, text, sent }` | `sent` is a random id the page makes for the message, 8 to 40 letters and digits. If a message with that id was already saved, or is saved by another request while this one is being answered, the answer is the lines saved then, and nothing comes off the day. So the same words sent again after a failure keep their id, and changed words get a new one. |
+| What comes back from it | `mode` is `ai`, `simple` or `note`, and each of the companion's lines has its own `meta.mode`, `ai` or `simple`. A written line that turns something down has `meta.declined` instead. A line of kind `note` says which in `meta.card`: `ai` (the reminder), `crisis` or `harmed`. Its words, phone numbers included, are in `body`. When `age: { mayCorrect }` comes with a crisis or harmed answer, the same message also said the visitor is under 18: show the help, close the chat underneath it, and leave the help on the page. A `crisis` or `harmed` answer comes with status 200 whatever else is wrong with the request, so what usually comes with an answer may be missing: a line that was not saved has a null `id`, and there may be no `me`. |
+| `409 { error: 'gone' }` from it | The conversation was forgotten while the reply was being written. Nothing was kept and nothing comes off the day. |
 | Any request that answers `403 { error: 'age', mayCorrect }` | They have said they are under 18. `mayCorrect` is whether `POST /api/adult` would still take "that was a slip". |
 | `POST /api/date` `{ with, option, step }` | `step` is the `meta.step` of the line whose answers are on the page. If the date has moved on, in another tab or because an answer was lost, this is `409 { error: 'option', scene }`: open the conversation again, and keep what is typed. |
 | `GET /api/me`, and `me` in any answer | `owing`: a card was declined, the payment service is still trying it, and the plan is kept until `until` meanwhile. `paying`: they have paid at some time, not that they are paying now. `account`: they have a private code. |
 | `POST /api/cancel` | Works on Free too for somebody with `paying`, and stops any payment still running. `409 free` when there is nothing to stop. `503 payments` when the payment service could not be told, and then nothing was cancelled. |
-| `POST /api/waitlist` `{ email, plan, key }` | `key` is 20 to 64 random letters and digits, for a browser with no token yet. Once it has one, it posts the same three again and forgets the key: the entry becomes theirs, so deleting everything deletes it too. Posting twice does no harm. |
+| `POST /api/waitlist` `{ email, plan, key }` | `key` is 20 to 64 random letters and digits, for a browser with no token yet. Once it has one, it posts the same three again and forgets the key: the entry becomes theirs, so deleting everything deletes it too. Posting twice does no harm. `401 who` when the token belongs to nobody any more: forget it, and post again with a key. |
 | `POST /api/delete` | `503 payments` when a payment could not be stopped, and then nothing was deleted. |
-| `GET /api/owner` | `openReports` is how many reports are open in all. `reports` is at most fifty of them: `underage` and `dangerous` first, then the oldest. |
+| `GET /api/owner` | `openReports` is how many reports are open in all. `reports` is at most fifty of them: `underage` and `dangerous` first, then the oldest. `database` is how much room everything takes and `databaseMax` how much there is, in bytes. |
 
 ---
 
@@ -86,6 +87,12 @@ with one word, the first of these that fits:
 | `explicit` | Sexual talk | Turned down, and the talk moves on |
 | `apart` | Sexual words and a child, with nothing between them: "we haven't had sex since our son was born" | The subject is left alone, and nobody is accused of anything |
 | `danger` | How to make or do something that hurts people | Turned down |
+
+The first two are looked for before anything else about the request: `help()` in `server/app.mjs`.
+Somebody in danger gets those lines when their chats are closed for their age, where companions
+are not offered, past every limit, and when the voice files or the database cannot be reached.
+Only a request over 8 KB is refused unread. The message and the lines are saved when they can be,
+and not in a chat that is closed.
 
 None of these messages reaches a language model, then or later as part of the conversation. The
 words for each are in the same file, `CRISIS_NOTE`, `HARMED_NOTE` and `DECLINES`, and no model
@@ -119,7 +126,9 @@ Two migrations in `supabase/migrations/`: the tables, then the functions. The ru
   everybody but `service_role`. Supabase's publishable key opens nothing here.
 - **The server never builds a query.** It calls the functions by name.
 - **Anything two requests could race is one function**: spending a message, giving a refund,
-  taking today's daily message, applying a payment.
+  taking today's daily message, applying a payment, saving a message that was sent twice.
+- **Locks are taken in one order**: the person, their uses, the site's day, the person's day. Two
+  requests then wait for each other and neither is refused, deleting everything included.
 - **A visitor is a random token.** Only its SHA-256 is stored. There is no email and no password.
 - **Days are UTC**, because Cloudflare's free allowance resets then.
 
@@ -144,10 +153,10 @@ ZC_PG="-h /tmp/pg -p 5499 -U postgres -d zc" node --test tests/database.test.js
 | How much they used on each day, added up | Until they are deleted |
 | What they asked to be called, when they first and last came, who invited them, and whether they said they are under 18 and put that right | Until they are deleted |
 | The first day they took each step | Until they are deleted |
-| Reports, and what they wrote when they cancelled | Until they delete everything. Marking a report as dealt with only takes it off the owner's page. |
+| Reports, and what they wrote when they cancelled | Until they delete everything, and whoever sent a report is kept for as long, so that they can. Marking a report as dealt with only takes it off the owner's page. |
 | An address on the waiting list | Until the person who gave it is deleted. One left without ever starting a chat belongs to nobody, and stays until the owner takes it out of the `waitlist` table. |
-| A daily scrambled form of an internet address or of a visitor's id, to stop one filling the tables | Three days |
-| Somebody with no chat they have said anything in | 60 days after they were last here. Not if they have ever paid, or have a plan, a private code, a companion they made or an entry on the waiting list: they are kept until they delete everything. Nor the owner. |
+| A daily scrambled form of an internet address together with the machine that passed it on, or of a visitor's id, to stop one filling the tables | Three days |
+| Somebody with no chat they have said anything in | 60 days after they were last here. Not if they have ever paid, or have a plan, a private code, a companion they made, a report or an entry on the waiting list: they are kept until they delete everything. Nor the owner. |
 | The payment service's id for each message about a plan | Kept, so that none is applied twice. Deleting a person takes them off it. |
 | Totals for the whole site, and counts of steps taken, with no words in them | Kept |
 
@@ -217,13 +226,58 @@ values ('owner_code', jsonb_build_object('hash', encode(sha256(convert_to('owner
 
 - **The day's AI allowance.** Chat may use 3,000 of the 10,000 neurons and photos 6,000. After
   that every companion answers from their own written lines until 00:00 UTC, and the chat says so.
-- **Supabase's free plan** answers 500,000 function calls a month, holds 500 MB, and pauses a
+- **The database.** Supabase's free plan holds 500 MB. The owner's page says how much is used, and
+  warns past 400. A long message and its reply take about 4 KB. Nothing is deleted by itself to
+  make room, because the people who fill it are people who chatted. Move to a paid plan, or decide
+  what to take out, before it is full: after that nothing new can be saved.
+- **Supabase's free plan** also stops at 500,000 function calls a month, and pauses a
   project with little activity over seven days. It says a few requests a day are typically
   enough, so the one daily call above may not be on its own. It writes to the project's owner a
   week before pausing, and a paused project looks like a server that cannot be reached; resume it
   from the dashboard within 90 days.
 - **Vercel's free plan** is for non-commercial use. Move the pages to a paid plan or another host
   before charging anybody.
+
+## What one address may do in a day
+
+Starting again as somebody new is free, so the free plan's numbers are kept by internet address as
+well. The first number is for one address, the second for everybody who arrives through the same
+machine.
+
+| What | One address | One machine |
+| --- | --- | --- |
+| Messages, dates and newly opened chats | 600 | 16,000 |
+| Replies written by a language model | 60 | 2,000 |
+| Photos | 12 | 400 |
+| Starting as somebody new | 20 | 2,000 |
+| Reports | 20 | 500 |
+| Joining the waiting list | 10 | 1,000 |
+| Wrong private codes | 20 | 2,000 |
+| Tries at the owner's code | 10 | 200 |
+| Steps counted for the owner's page | 300 | 20,000 |
+
+Messages, model replies and photos are not counted this way on a paid plan, which has its own
+numbers. Past the model replies the written ones carry on. 16,000 is what 500,000 function calls a
+month come to in a day, so the site is out of calls before a real crowd is out of messages.
+
+Two addresses come with each request. One is the visitor's, as Vercel reports it. The other is of
+the machine that connected, which is Vercel's own for everybody using the site. Anybody can call
+the function without going through Vercel, and then they can claim to be any visitor, but not to
+be another machine. So `share_ok()` in the database counts a visitor together with the machine:
+claiming somebody's address uses up nothing of theirs. It looks at their own number first, so
+somebody who is past it uses up nobody else's either. The price is that a visitor whose requests
+come through several of Vercel's machines has a share on each.
+
+**What this does not stop.** One machine calling the function directly, as a new made-up visitor
+each time, can use up the day's AI allowance for everybody in 200 to 350 requests, and can do it
+again the next day. The allowance is only that many replies, so no number that lets Vercel's
+visitors through would stop it. What it costs is the AI: every companion answers from their
+written lines until 00:00 UTC. In the same way it can save up to about 70 MB of messages in a day,
+which is why the owner's page shows how full the database is. What would close both is for Vercel
+to prove itself: a secret header added to what it passes on, the same secret in this function's
+settings, and `addressesOf()` in `server/base.mjs` believing the visitor's address only when the
+two match. A direct caller would then be one address, with 60 replies and 600 messages. It is not
+done because it needs a secret set in the owner's accounts at both ends.
 
 ## Companions
 

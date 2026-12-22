@@ -233,6 +233,7 @@
     if (error === 'off') return 'Companion photos are not switched on yet.';
     if (error === 'day') return 'You have had today\'s ' + count(said.perDay) + '. More at ' + resetTime() + '.';
     if (error === 'site') return 'Today\'s photos have all been made, for everyone. More at ' + resetTime() + '.';
+    if (error === 'slow') return 'That is more photos than one person usually asks for in a day. More at ' + resetTime() + '.';
     if (error === 'plan') {
       const shot = byId(known.shots, scene.shot);
       return shot.label + ' come with the ' + byId(known.plans, said.needs).label + ' plan' +

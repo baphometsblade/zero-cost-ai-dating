@@ -119,6 +119,7 @@
     if (said.error === 'slow') return 'That is more than one person usually does in a day, so it has been paused until tomorrow.';
     if (said.error === 'who') return 'This browser is not signed in to any chats. Start one, or use your private code on the account page.';
     if (said.error === 'age') return 'Companions are for people aged 18 and over.';
+    if (said.error === 'gone') return 'This chat was cleared while the reply was being written, so nothing from it was kept. Send it again to start over.';
     return 'Something went wrong on our side, and nothing was lost. Try again in a moment.';
   }
 
@@ -162,7 +163,12 @@
   function keepEarly(list) { write(WAITING_KEY, list.length ? JSON.stringify(list) : null); }
 
   async function join(email, plan) {
-    if (token()) return ask('/waitlist', { email: email, plan: plan });
+    if (token()) {
+      const mine = await ask('/waitlist', { email: email, plan: plan });
+      // The visitor this browser was has been deleted, and `ask` has forgotten
+      // them. So it joins as a browser with nobody yet.
+      if (mine.status !== 401) return mine;
+    }
     joinKey = joinKey || Array.from(window.crypto.getRandomValues(new Uint8Array(20)), function (b) { return b.toString(16).padStart(2, '0'); }).join('');
     const entry = { email: email, plan: plan, key: joinKey };
     const said = await ask('/waitlist', entry);
@@ -173,8 +179,9 @@
   async function claim() {
     while (token() && early().length) {
       const said = await ask('/waitlist', early()[0]);
-      // Nobody took it, so it is kept for the next page to send.
-      if (!said.status || said.status === 429 || said.status >= 500) return;
+      // Nobody took it, so it is kept for the next page to send, or for whoever
+      // this browser is next. Only one that is wrong in itself is given up on.
+      if (!said.ok && said.status !== 400) return;
       keepEarly(early().slice(1));
     }
   }

@@ -121,19 +121,23 @@ export function addressesOf(request) {
  * @param {{db: {rpc: Function}}} deps
  */
 export function makeBase({ db }) {
-  /** Count one act by a visitor's address, against a cap for them and a wider one for whoever connected. */
+  /**
+   * Count one act by a visitor's address, against a cap for them and a wider
+   * one for whoever connected. See share_ok() in the migration.
+   */
   async function addressOk(request, what, cap, nearCap) {
     const { visitor, near } = addressesOf(request);
     const day = new Date().toISOString().slice(0, 10);
     // Salted with the day, so the same address is a different row tomorrow and
     // the table never becomes a list of who came back.
-    const under = async function (kind, address, most) {
-      return !!(await db.rpc('address_ok', { p_address: await sha256(kind + ':' + day + ':' + address), p_what: what, p_cap: most }));
-    };
-    // The one that cannot be made up goes first: past its cap, a made-up one
-    // is not even written down.
-    if (near !== visitor && !(await under('n', near, nearCap))) return false;
-    return under('v', visitor, cap);
+    const mark = function (kind, address) { return sha256(kind + ':' + day + ':' + address); };
+    return db.rpc('share_ok', {
+      // Together with who connected, so that an address somebody makes up is
+      // never counted against the visitor who really has it.
+      p_visitor: await mark('v', near + ' ' + visitor),
+      p_near: near === visitor ? null : await mark('n', near),
+      p_what: what, p_cap: cap, p_near_cap: nearCap
+    });
   }
 
   return {

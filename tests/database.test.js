@@ -80,6 +80,22 @@ function checks(label, open) {
     assert.equal(await db.rpc('address_ok', { p_address: a, p_what: 'other', p_cap: 3 }), true);
   });
 
+  on('an address past its own cap uses up nothing that is shared, however many of its requests come at once', async function (db) {
+    const near = hex(); const greedy = hex(); const other = hex();
+    const act = function (visitor, cap, through) { return db.rpc('share_ok', { p_visitor: visitor, p_near: through, p_what: 'start', p_cap: cap, p_near_cap: 10 }); };
+    const crowd = async function (visitor) {
+      return (await Promise.all(Array.from({ length: 20 }, function () { return act(visitor, 5, near); }))).filter(Boolean).length;
+    };
+    assert.equal(await crowd(greedy), 5);
+    assert.equal(await crowd(greedy), 0);
+    assert.equal(await crowd(other), 5, 'twenty-five that were refused are not in the shared ten');
+    const late = hex();
+    assert.equal(await act(late, 5, near), false, 'the shared ten are gone');
+    assert.equal(await act(late, 1, hex()), true, 'and an address that came too late for them was not written down');
+    const alone = hex();
+    assert.deepEqual([await act(alone, 1, null), await act(alone, 1, null)], [true, false], 'somebody with nothing in front of them has only their own');
+  });
+
   on('requests arriving together cannot take more than the cap between them', async function (db) {
     const p = await newcomer(db);
     const all = await Promise.all(Array.from({ length: 12 }, function () { return spend(db, p.id, { p_person_cap: 5 }); }));
@@ -195,6 +211,15 @@ function checks(label, open) {
     const days = (new Date((await host.who()).bonusUntil) - Date.now()) / DAY;
     assert.ok(days > 69 && days < 71, 'ten friends at seven days each, not ' + days);
     assert.equal(await db.rpc('thank_inviter', { p_person: host.id, p_units: 20, p_days: 7 }), false);
+
+    // Nor do more come of it when they all speak at once, or delete everything after.
+    const busy = await newcomer(db);
+    const crowd = await Promise.all(Array.from({ length: 14 }, function () { return newcomer(db, busy.invite); }));
+    await Promise.all(crowd.map(function (f) { return db.rpc('thank_inviter', { p_person: f.id, p_units: 20, p_days: 7 }); }));
+    for (const f of crowd.slice(0, 6)) await db.rpc('delete_person', { p_person: f.id });
+    for (let i = 0; i < 3; i += 1) await db.rpc('thank_inviter', { p_person: (await newcomer(db, busy.invite)).id, p_units: 20, p_days: 7 });
+    const most = (new Date((await busy.who()).bonusUntil) - Date.now()) / DAY;
+    assert.ok(most > 69 && most < 71, 'still ten, not ' + most);
   });
 
   on('messages come back in order, a page at a time, and reading clears the count', async function (db) {
@@ -216,6 +241,27 @@ function checks(label, open) {
     const older = await db.rpc('thread_view', { p_person: p.id, p_companion: 'rin-matsuda', p_before: saved[0].id, p_limit: 1 });
     assert.deepEqual(older.messages.map(function (m) { return m.body; }), ['line 2']);
     await assert.rejects(db.rpc('say', { p_person: p.id, p_companion: 'rin-matsuda', p_messages: [{ who: 'someone', body: 'x' }] }));
+  });
+
+  on('a message sent twice is saved once, and what was answered to it can be asked for', async function (db) {
+    const p = await newcomer(db); const other = await newcomer(db);
+    const say = function (who, sent, reply) {
+      return db.rpc('say', { p_person: who.id, p_companion: 'a-b', p_messages: [{ who: 'them', kind: 'note', body: 'an AI' }, { who: 'you', body: 'hi', meta: { sent: sent } }, { who: 'them', body: reply }] });
+    };
+    const before = function (who, sent) { return db.rpc('said_before', { p_person: who.id, p_companion: 'a-b', p_sent: sent }); };
+    assert.deepEqual(await before(p, 'abcd1234'), []);
+    const got = await Promise.all(['one', 'two', 'three'].map(function (reply) { return say(p, 'abcd1234', reply); }));
+    const saved = got.filter(Boolean);
+    assert.equal(saved.length, 1);
+    await db.rpc('say', { p_person: p.id, p_companion: 'a-b', p_messages: [{ who: 'them', kind: 'daily', body: 'later' }] });
+    assert.deepEqual(await before(p, 'abcd1234'), saved[0].slice(1), 'the message and its own answer, and nothing said since');
+    const view = await db.rpc('thread_view', { p_person: p.id, p_companion: 'a-b' });
+    assert.deepEqual([view.messages.length, view.turns], [4, 1]);
+    assert.equal((await say(p, 'efgh5678', 'four')).length, 3);
+    assert.equal((await say(other, 'abcd1234', 'five')).length, 3, 'two people may pick the same name');
+    assert.equal((await db.rpc('say', { p_person: p.id, p_companion: 'a-b', p_messages: [{ who: 'you', body: 'hi' }, { who: 'you', body: 'hi' }] })).length, 2, 'and a message need not have one');
+    await db.rpc('clear_thread', { p_person: p.id, p_companion: 'a-b' });
+    assert.equal((await say(p, 'abcd1234', 'six')).length, 3);
   });
 
   on('a thread keeps its newest 600', async function (db) {
@@ -320,6 +366,23 @@ function checks(label, open) {
     assert.equal((await db.rpc('owner_view', { p_days: 1 })).waiting.plus || 0, before - 1);
   });
 
+  on('the download says which made companion is which, and lists every use there is', async function (db) {
+    const p = await newcomer(db);
+    const uid = 'made-' + randomBytes(6).toString('hex');
+    await db.rpc('make_companion', { p_person: p.id, p_uid: uid, p_spec: { name: 'Rowan' }, p_cap: 1 });
+    await spend(db, p.id, {});
+    await db.rpc('refund', { p_entry: (await spend(db, p.id, { p_units: 2 })).entryId });
+    const held = await db.rpc('export_person', { p_person: p.id });
+    assert.deepEqual(held.companionsYouMade, [{ name: 'Rowan', uid: uid }]);
+    assert.deepEqual(held.uses.map(function (u) { return [u.kind, u.units, Date.parse(u.at) > 0, u.givenBackAt !== null]; }), [['chat', 1, true, false], ['chat', 2, true, true]]);
+  });
+
+  on('a name is cut to forty characters and not through one', async function (db) {
+    const p = await newcomer(db);
+    await db.rpc('set_name', { p_person: p.id, p_name: 'a' + '\u{20BB7}'.repeat(45) });
+    assert.equal((await p.who()).name, 'a' + '\u{20BB7}'.repeat(39));
+  });
+
   on('joining the waiting list shows nobody that an address was there, and takes nothing over', async function (db) {
     const a = await newcomer(db); const b = await newcomer(db);
     const email = 'x' + hex().slice(0, 12) + '@example.com';
@@ -387,6 +450,7 @@ function checks(label, open) {
     assert.equal(seen.steps[name], 3);
     assert.equal(seen.stepPeople[name], 1);
     assert.ok(seen.people >= 1);
+    assert.ok(seen.database > 1048576, 'and how much room the database takes');
     ['activeToday', 'newPeople', 'paying', 'cancelled', 'waiting', 'days', 'companions', 'reasons', 'reports', 'openReports'].forEach(function (k) { assert.ok(k in seen, k); });
   });
 
@@ -427,18 +491,34 @@ if (real) {
 
   test('in Postgres: the sweep takes only visitors who never spoke and will not be back', async function () {
     const all = [];
-    for (let i = 0; i < 6; i += 1) all.push(await newcomer(real));
+    for (let i = 0; i < 7; i += 1) all.push(await newcomer(real));
     await real.rpc('say', { p_person: all[1].id, p_companion: 'a-b', p_messages: [{ who: 'you', body: 'hi' }] });
     await real.rpc('set_backup', { p_person: all[2].id, p_token_hash: hex() });
     await real.rpc('make_companion', { p_person: all[3].id, p_uid: 'made-' + randomBytes(6).toString('hex'), p_spec: {}, p_cap: 1 });
     await real.rpc('join_waitlist', { p_email: 'x' + hex().slice(0, 12) + '@example.com', p_plan: 'plus', p_person: all[4].id });
-    const ids = all.slice(0, 5).map(function (p) { return "'" + p.id + "'"; }).join(',');
+    await real.rpc('file_report', { p_person: all[5].id, p_companion: 'a-b', p_message: null, p_reason: 'other', p_details: 'my name is on this' });
+    const ids = all.slice(0, 6).map(function (p) { return "'" + p.id + "'"; }).join(',');
     await real.run("update public.people set seen_at = now() - interval '61 days' where id in (" + ids + "); delete from public.settings where key = 'swept_at'");
     assert.equal(await real.rpc('sweep'), true);
     assert.equal(await real.rpc('sweep'), false);
     const left = [];
     for (const p of all) left.push(Boolean(await p.who()));
-    assert.deepEqual(left, [false, true, true, true, true, true]);
+    assert.deepEqual(left, [false, true, true, true, true, true, true]);
+  });
+
+  test('in Postgres: deleting somebody waits for what is being written about them, and is never refused for it', async function () {
+    for (let i = 0; i < 25; i += 1) {
+      const p = await newcomer(real); const friend = await newcomer(real, p.invite);
+      const count = function () { return real.rpc('spend', { p_person: p.id, p_kind: 'chat', p_units: 1, p_cost: 0 }); };
+      const uses = [await count(), await count()];
+      const done = await Promise.allSettled([
+        count(), count(), real.rpc('settle', { p_entry: uses[0].entryId, p_cost: 1 }), real.rpc('delete_person', { p_person: p.id }),
+        real.rpc('refund', { p_entry: uses[1].entryId }), real.rpc('thank_inviter', { p_person: friend.id, p_units: 20, p_days: 7 }), count(), count()
+      ]);
+      assert.equal(done[3].status, 'fulfilled', String(done[3].reason));
+      done.forEach(function (d) { assert.doesNotMatch(String(d.reason), /deadlock/); });
+      assert.equal(await p.who(), null);
+    }
   });
 
   test('in Postgres: the owner code works once', async function () {
