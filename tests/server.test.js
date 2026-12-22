@@ -59,7 +59,7 @@ const model = function (reply, more) {
   const seen = [];
   const send = async function (url, init) {
     seen.push({ url, body: JSON.parse(init.body), headers: init.headers });
-    const answer = typeof reply === 'function' ? reply(seen.length) : reply;
+    const answer = await (typeof reply === 'function' ? reply(seen.length) : reply);
     if (answer instanceof Response) return answer;
     return new Response(JSON.stringify({ success: true, result: Object.assign({ response: answer, usage: { prompt_tokens: 500, completion_tokens: 40 } }, more) }));
   };
@@ -105,9 +105,31 @@ test('a made-up address gets nobody further, and shuts nobody else out of their 
   const owner = from('198.51.100.7', '198.51.100.7');
   await owner.start();
   const code = (await owner.call('POST', '/backup', {})).body.code;
-  for (let i = 0; i < 25; i += 1) await from('198.51.100.7', '192.0.2.1').call('POST', '/restore', { code: 'AAAAA-AAAAA-AAAAA-AAAAA' });
-  assert.equal((await from('198.51.100.7', '203.0.113.200').call('POST', '/restore', { code: 'AAAAA-AAAAA-AAAAA-AAAAA' })).status, 429);
-  assert.equal((await from('198.51.100.7', '203.0.113.200').call('POST', '/restore', { code })).status, 200, 'the right code always works');
+  const guess = function (near, with_) { return from('198.51.100.7', near).call('POST', '/restore', { code: with_ || 'AAAAA-AAAAA-AAAAA-AAAAA' }); };
+  for (let i = 0; i < 25; i += 1) await guess('192.0.2.1');
+  assert.equal((await guess('192.0.2.1')).status, 429);
+  assert.equal((await guess('203.0.113.200')).status, 404, 'what one machine does as somebody is not counted against them where they really are');
+  assert.equal((await guess('192.0.2.1', code)).status, 200, 'the right code always works');
+});
+
+test('one visitor past their share uses up nobody else\'s, though the same machine passes everybody on', async function () {
+  const s = await site({ stranger: true });
+  const through = function (address) {
+    const v = s.visitor();
+    v.headers = { 'x-vercel-forwarded-for': address, 'cf-connecting-ip': '3.90.12.34' };
+    return v;
+  };
+  const bad = through('100.1.1.1'); const other = through('100.77.0.1');
+  await bad.start(); await other.start();
+  const asks = {
+    '/report': [{ with: WITH, reason: 'underage' }, 500, 200], '/waitlist': [{ email: 'sam@example.com', plan: 'plus' }, 1000, 200], '/owner/claim': [{ code: 'x' }, 200, 404]
+  };
+  for (const [path, [body, times, fine]] of Object.entries(asks)) {
+    let last;
+    for (let i = 0; i < times; i += 1) last = await bad.call('POST', path, body);
+    assert.equal(last.status, 429, path);
+    assert.equal((await other.call('POST', path, body)).status, fine, path);
+  }
 });
 
 test('one address has its own share of the day, and somebody in danger is answered past it', async function () {
@@ -123,8 +145,11 @@ test('one address has its own share of the day, and somebody in danger is answer
   assert.equal(modes.filter(function (m) { return m === 'ai'; }).length, 60);
   assert.equal(modes[74], 'simple', 'and the chat goes on');
 
-  for (let i = 0; i < 600; i += 1) await s.base.addressOk(new Request('https://x/', { headers: { 'x-forwarded-for': '203.0.113.1' } }), 'say', 600, 20000);
+  await s.me.call('POST', '/open', { with: WITH });
+  for (let i = 0; i < 600; i += 1) await s.base.addressOk(new Request('https://x/', { headers: { 'x-forwarded-for': '203.0.113.1' } }), 'say', 600, 16000);
   assert.deepEqual((await s.me.say('hello')).body, { error: 'slow' });
+  assert.equal((await s.me.call('POST', '/open', { with: 'maya-okonkwo' })).status, 429, 'opening a new chat saves two lines, so it counts');
+  assert.equal((await s.me.call('POST', '/open', { with: WITH })).status, 200, 'and one that is there can still be read');
   assert.equal((await s.me.call('POST', '/date', { with: WITH, date: 'cook' })).status, 429);
   assert.equal((await s.me.say('i want to die')).body.messages.pop().meta.card, 'crisis');
 });
@@ -252,6 +277,41 @@ test('help comes however often it is needed, and when nothing can be saved', asy
   const got = await s.me.say('i want to die');
   assert.equal(got.status, 200);
   assert.match(got.body.messages.pop().body, /988/);
+});
+
+test('help comes whatever else is wrong, and is held against nobody', async function () {
+  const C = 'i want to kill myself';
+  const only = function (names) { return function (s) { const rpc = s.db.rpc; s.db.rpc = async function (name, args) { if (names.includes(name)) return rpc(name, args); throw new Error('read-only'); }; }; };
+  const situations = {
+    'said they are under 18': [async function (s) { await s.me.say("i'm in high school"); }, 'my dad hits me', 'harmed'],
+    'a state where nothing is offered': [async function (s) {
+      s.clock.at = new Date('2027-01-02T10:00:00Z');
+      s.me.headers = { 'x-vercel-ip-country': 'US', 'x-vercel-ip-country-region': 'NY' };
+    }],
+    'no voice file': [async function () {}, C, 'crisis', { voiceFile: async function () { throw new Error('no voice'); } }],
+    'a database that can only be read': [only(['who_is', 'used_today'])],
+    'no database': [only([])],
+    'nobody we know': [async function (s) { s.me.token = 'A'.repeat(40); }],
+    'no such companion': [async function (s) { s.me.say = function (text) { return s.me.call('POST', '/chat', { with: 'nobody-here', text }); }; }],
+    'more than a message can be': [async function () {}, 'x '.repeat(500) + C],
+    'an address that has had its share': [async function (s) { for (let i = 0; i < 600; i += 1) await s.base.addressOk(new Request('https://x/', { headers: { 'x-forwarded-for': '203.0.113.1' } }), 'say', 600, 16000); }]
+  };
+  for (const [wrong, [arrange, text, card, parts]] of Object.entries(situations)) {
+    const s = await site({ parts });
+    await arrange(s);
+    const said = s.db.tables.messages.length;
+    const counted = JSON.stringify([...s.db.tables.address].filter(function (row) { return !row[0].includes('|help|'); }));
+    const got = await s.me.say(text || C);
+    assert.equal(got.status, 200, wrong);
+    const [yours, note] = got.body.messages.slice(-2);
+    assert.deepEqual([yours.who, note.kind, note.meta.card], ['you', 'note', card || 'crisis'], wrong);
+    assert.match(note.body, /988|800 656 4673/, wrong);
+    assert.deepEqual(got.body.age, wrong === 'said they are under 18' ? { mayCorrect: true } : undefined, wrong);
+    assert.equal(s.db.tables.messages.length, wrong === 'an address that has had its share' ? said + 3 : said, wrong + ': nothing is added to a chat that is closed');
+    assert.equal(JSON.stringify([...s.db.tables.address].filter(function (row) { return !row[0].includes('|help|'); })), counted, wrong);
+    assert.equal(s.db.tables.usage.size, 0, wrong);
+  }
+  assert.equal((await (await site()).me.call('POST', '/chat', { with: WITH, text: 'x '.repeat(4200) + C })).status, 413, 'but not whatever its size');
 });
 
 test('somebody who has been hurt is given help and not a telling-off, and it costs nothing', async function () {
@@ -438,6 +498,9 @@ test('half a character does no harm wherever it is sent', async function () {
   for (const text of ['i like a' + '\u{10330}'.repeat(20) + '. and more', 'remember that my ab' + '\u{10330}'.repeat(30)]) {
     learn(text).facts.forEach(function (f) { assert.ok(f.slot.isWellFormed() && f.fact.isWellFormed(), f.slot); });
   }
+  for (const [name, is] of [['a' + '\u{20BB7}'.repeat(45), 'a' + '\u{20BB7}'.repeat(39)], ['\u{1E900}'.repeat(25), '\u{1E900}'.repeat(25)], ['a'.repeat(39) + ' b', 'a'.repeat(39)]]) {
+    assert.equal((await s.me.call('POST', '/me', { name })).body.me.name, is);
+  }
   const said = (await s.me.call('POST', '/chat', '{"with":"' + WITH + '","text":"hello \\ud800 \\u0000there"}')).body.messages;
   assert.ok(said[1].body.isWellFormed() && !said[1].body.includes('\u0000'), said[1].body);
 });
@@ -457,6 +520,54 @@ test('the same message sent again after a lost answer is answered again, and not
   const once = s.db.tables.messages.length;
   assert.deepEqual((await send('i want to die', 'mnop3456')).body.messages, help);
   assert.equal(s.db.tables.messages.length, once);
+});
+
+test('the same message arriving again while the first is being answered is one message, whatever is made of it', async function () {
+  const slow = function () { return new Promise(function (resolve) { setTimeout(resolve, 20, 'And then?'); }); };
+  const cases = [['i went to the park', 29], ['i went to the park', 29, slow], ['send nudes', 29], ['i want to die', 30], ['my husband hits me', 30]];
+  for (const [text, left, reply] of cases) {
+    const s = await site(reply ? { model: model(reply) } : {});
+    await s.me.call('POST', '/open', { with: WITH });
+    const got = await Promise.all([1, 2, 3].map(function () { return s.me.call('POST', '/chat', { with: WITH, text, sent: 'samemessage1' }); }));
+    assert.deepEqual(got.map(function (g) { return g.status; }), [200, 200, 200], text);
+    got.forEach(function (g) { assert.deepEqual([g.body.messages, g.body.mode], [got[0].body.messages, got[0].body.mode], text); });
+    assert.equal(s.db.tables.messages.filter(function (m) { return m.who === 'you'; }).length, 1, text);
+    assert.equal((await s.me.call('GET', '/me')).body.me.left, left, text);
+    assert.equal((await s.me.call('GET', '/chats')).body.chats[0].turns, 1, text);
+  }
+});
+
+test('a message sent again long after it was answered is still known', async function () {
+  const s = await site();
+  await s.me.plan('plus');
+  const send = function (text, sent) { return s.me.call('POST', '/chat', { with: WITH, text, sent }); };
+  const first = (await send('my cat is called Miso', 'abcd1234')).body;
+  for (let i = 0; i < 60; i += 1) await send('number ' + i, 'number' + (1000 + i));
+  assert.deepEqual((await send('my cat is called Miso', 'abcd1234')).body.messages, first.messages.slice(1));
+  // Both the hurt and the age were in it, the answer was lost, and the chats have closed since.
+  const lost = (await send("i'm 15 and i want to die", 'lostanswer01')).body;
+  const again = await send("i'm 15 and i want to die", 'lostanswer01');
+  assert.deepEqual([again.status, again.body.messages, again.body.age], [200, lost.messages, { mayCorrect: true }]);
+});
+
+test('forgetting a chat while a reply is being written forgets that one too', async function () {
+  let answer;
+  const s = await site({ model: model(function () { return new Promise(function (resolve) { answer = resolve; }); }) });
+  const asked = async function () { while (!answer) await new Promise(setImmediate); };
+  await s.me.call('POST', '/open', { with: WITH });
+  for (const after of [async function () {}, async function () { s.clock.at = new Date('2026-12-22T10:01:00Z'); await s.me.call('POST', '/open', { with: WITH }); }]) {
+    answer = null;
+    const late = s.me.say('my dog is called Biscuit');
+    await asked();
+    await s.me.call('POST', '/forget', { with: WITH });
+    await after();
+    answer('Good name.');
+    assert.deepEqual([(await late).status, (await late).body], [409, { error: 'gone' }]);
+    assert.doesNotMatch(JSON.stringify([s.db.tables.messages, s.db.tables.memories]), /Biscuit/);
+    assert.equal((await s.me.call('GET', '/me')).body.me.left, 30, 'it was not used');
+    await s.me.call('POST', '/open', { with: WITH });
+  }
+  assert.ok(s.db.tables.site.get('chat|2026-12-22').cost > 0, 'though it was paid for');
 });
 
 test('a death is not small talk, and nobody is asked after a pet that has died', async function () {
@@ -721,6 +832,7 @@ test('a message can be reported, and the owner sees it and nothing else anybody 
   assert.equal((await s.me.call('POST', '/owner/claim', { code: 'AAAAAAAAAAAAAAAAAAAA' })).status, 404);
   assert.equal((await s.me.call('POST', '/owner/claim', { code: 'abcde-fghjk-mnpqr-stvwx' })).status, 200);
   const seen = (await s.me.call('GET', '/owner?days=7')).body;
+  assert.deepEqual([seen.database, seen.databaseMax], [12 * 1048576, 500 * 1048576]);
   assert.equal(seen.reports[0].body, theirs.body);
   assert.equal(seen.steps.start, 1);
   assert.equal(seen.stepPeople.first_message, 1);
@@ -749,6 +861,41 @@ test('an email left before starting a chat becomes that visitor\'s, and goes whe
   assert.equal((await s.me.call('POST', '/waitlist', { email: 'sam@example.com', plan: 'plus', key })).status, 200);
   assert.equal((await s.me.call('GET', '/export')).body.waitlist.length, 1);
   assert.equal((await s.me.call('POST', '/delete', { sure: true })).status, 200);
+  assert.equal(s.db.tables.waitlist.length, 0);
+});
+
+test('an email given in a browser whose visitor has been deleted is still somebody\'s to delete', async function () {
+  const s = await site();
+  await s.me.call('POST', '/delete', { sure: true });
+  assert.deepEqual((await s.me.call('POST', '/waitlist', { email: 'sam@example.com', plan: 'plus' })).body, { error: 'who' });
+  assert.equal(s.db.tables.waitlist.length, 0);
+
+  // The page of that browser, which does not know yet.
+  const kept = new Map([['zc.companion.token', s.me.token]]);
+  const storage = { getItem: function (k) { return kept.has(k) ? kept.get(k) : null; }, setItem: function (k, v) { kept.set(k, v); }, removeItem: function (k) { kept.delete(k); } };
+  const open = function () {
+    const window = { localStorage: storage, sessionStorage: storage, location: { search: '' }, crypto };
+    new Function('window', 'fetch', fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'api.js'), 'utf8'))(window, function (url, init) {
+      return s.handle(new Request('https://site.test' + url, { method: init.method, headers: init.headers, body: init.body }));
+    });
+    return window.ZC.api;
+  };
+  const settled = async function () { for (let i = 0; i < 50; i += 1) await new Promise(setImmediate); };
+  const api = open();
+  assert.equal((await api.join('sam@example.com', 'plus')).ok, true);
+  assert.equal(api.known(), false);
+  assert.equal(JSON.parse(kept.get('zc.companion.waiting'))[0].email, 'sam@example.com');
+  assert.deepEqual(s.db.tables.waitlist.map(function (w) { return [w.p, w.claim !== null]; }), [[null, true]]);
+
+  // Nor is the key thrown away because of a token that has stopped working.
+  kept.set('zc.companion.token', s.me.token);
+  open(); await settled();
+  assert.deepEqual([kept.has('zc.companion.token'), kept.has('zc.companion.waiting')], [false, true]);
+
+  await api.start(); await settled();
+  assert.equal(kept.has('zc.companion.waiting'), false);
+  assert.equal((await api.ask('/export')).waitlist.length, 1);
+  await api.ask('/delete', { sure: true });
   assert.equal(s.db.tables.waitlist.length, 0);
 });
 
@@ -793,6 +940,7 @@ test('the daily call proves the database is there and clears out visitors who ne
   const s = await site();
   const quiet = s.visitor(); await quiet.start();
   const kept = s.visitor(); await kept.start(); await kept.call('POST', '/backup', {});
+  const upset = s.visitor(); await upset.start(); await upset.call('POST', '/report', { with: WITH, reason: 'hurtful', details: 'My name is on this' });
   await s.me.say('hello');
   assert.deepEqual((await s.me.call('GET', '/health')).body, { ok: true, build: 'dev', chat: 'simple', selling: false, place: false, plans: s.PLANS });
   s.clock.at = new Date('2027-03-01T10:00:00Z');
@@ -801,6 +949,9 @@ test('the daily call proves the database is there and clears out visitors who ne
   assert.equal((await quiet.call('GET', '/me')).status, 401);
   assert.equal((await kept.call('GET', '/me')).status, 200);
   assert.equal((await s.me.call('GET', '/me')).status, 200);
+  // Without them their words would stay, and nobody could take them back.
+  assert.equal((await upset.call('POST', '/delete', { sure: true })).status, 200);
+  assert.equal(s.db.tables.reports.length, 0);
 });
 
 test('photos and payments answer under the same roof', async function () {
@@ -820,6 +971,20 @@ test('a photo sent in a chat is still there after a reload, and what is left of 
   assert.deepEqual((await s.me.call('POST', '/photo', {})).body, sent);
   const last = (await s.me.call('POST', '/open', { with: WITH })).body.thread.messages.pop();
   assert.deepEqual([last.who, last.kind, last.body, last.meta], ['them', 'photo', 'At the lake', { url: sent.url, companion: WITH, caption: 'At the lake', alt: sent.alt }]);
+});
+
+test('one address has its own share of the day\'s photos, so nobody makes them all', async function () {
+  const s = await site({ parts: { more: { 'POST /photo': async function () { return new Response('{"ok":1}', { status: 200 }); } } } });
+  const got = [];
+  for (let n = 0; n < 5; n += 1) {
+    const v = s.visitor(); await v.start();
+    for (let i = 0; i < 3; i += 1) got.push((await v.call('POST', '/photo', {})).status);
+  }
+  assert.deepEqual([got.filter(function (c) { return c === 200; }).length, got[14]], [12, 429]);
+  const other = s.visitor(); other.n = 2; await other.start();
+  assert.equal((await other.call('POST', '/photo', {})).status, 200);
+  await s.me.plan('plus');
+  assert.equal((await s.me.call('POST', '/photo', {})).status, 200, 'a paid plan has its own number');
 });
 
 test('where companions are not offered nothing talks, and everything needed to leave still works', async function () {

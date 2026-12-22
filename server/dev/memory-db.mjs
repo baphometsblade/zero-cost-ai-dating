@@ -16,7 +16,9 @@ import { randomUUID } from 'node:crypto';
 export function memoryDb({ now = () => new Date() } = {}) {
   const t = {
     people: new Map(), sessions: new Map(), plans: new Map(), planEvents: new Set(), cancelNotes: [], ledger: [], usage: new Map(), site: new Map(),
-    address: new Map(), threads: new Map(), messages: [], memories: [], made: [], reports: [], waitlist: [], events: new Map(), eventPeople: new Map(), settings: new Map()
+    address: new Map(), threads: new Map(), messages: [], memories: [], made: [], reports: [], waitlist: [], events: new Map(), eventPeople: new Map(), settings: new Map(),
+    // What the real one takes on disk. There is no disk here, so it is whatever a test says.
+    bytes: 12 * 1048576
   };
   let nextId = 1;
   let tick = 0;
@@ -30,6 +32,8 @@ export function memoryDb({ now = () => new Date() } = {}) {
   const copy = (v) => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
   const thread = (p, c) => t.threads.get(key(p, c));
   const threadMessages = (p, c) => t.messages.filter((m) => m.p === p && m.c === c);
+  /** The message a page gave this name to. */
+  const named = (p, c, sent) => threadMessages(p, c).find((m) => m.who === 'you' && m.meta && m.meta.sent === sent);
   const threadMemories = (p, c) => t.memories.filter((m) => m.p === p && m.c === c).sort((a, b) => b.n - a.n);
   const shown = (m) => ({ id: m.id, who: m.who, kind: m.kind, body: m.body, meta: m.meta, at: m.at });
   /** One line for each address: the plan it asked for last, and when it first asked. */
@@ -45,11 +49,17 @@ export function memoryDb({ now = () => new Date() } = {}) {
       row.n += 1;
       return row.n <= p_cap;
     },
+    share_ok({ p_visitor, p_near, p_what, p_cap, p_near_cap }) {
+      const used = (address) => (t.address.get(key(address, p_what, today())) || { n: 0 }).n;
+      if (used(p_near) >= p_near_cap || used(p_visitor) >= p_cap) return false;
+      fn.address_ok({ p_address: p_visitor, p_what, p_cap });
+      return p_near === null || fn.address_ok({ p_address: p_near, p_what, p_cap: p_near_cap });
+    },
     start_person({ p_token_hash, p_invite_code, p_invited_by_code = null }) {
       if ([...t.people.values()].some((p) => p.invite === p_invite_code)) fail('invite code taken');
       const from = p_invited_by_code === null ? null : [...t.people.values()].find((p) => p.invite === p_invited_by_code);
       const id = randomUUID();
-      t.people.set(id, { id, at: iso(), seen: iso(), name: null, owner: false, invite: p_invite_code, by: from ? from.id : null, customer: null, bonusUntil: null, bonus: 0, ageStop: false, ageCleared: false, ageSure: true });
+      t.people.set(id, { id, at: iso(), seen: iso(), name: null, owner: false, invite: p_invite_code, by: from ? from.id : null, customer: null, bonusUntil: null, bonus: 0, thanked: 0, ageStop: false, ageCleared: false, ageSure: true });
       t.sessions.set(p_token_hash, { p: id, kind: 'device', n: (tick += 1) });
       return id;
     },
@@ -58,9 +68,8 @@ export function memoryDb({ now = () => new Date() } = {}) {
       if (!p || p.bonusUntil !== null || !p.by) return false;
       const add = (from) => new Date(Math.max(from ? new Date(from).getTime() : 0, now().getTime()) + p_days * 86400000).toISOString();
       p.bonus = p_units; p.bonusUntil = add(null);
-      const done = [...t.people.values()].filter((q) => q.by === p.by && q.bonusUntil !== null && q.id !== p.id).length;
       const from = t.people.get(p.by);
-      if (done < 10 && from) { from.bonus = p_units; from.bonusUntil = add(from.bonusUntil); }
+      if (from.thanked < 10) { from.thanked += 1; from.bonus = p_units; from.bonusUntil = add(from.bonusUntil); }
       return true;
     },
     who_is({ p_token_hash }) {
@@ -90,14 +99,14 @@ export function memoryDb({ now = () => new Date() } = {}) {
       if (p_site_cap !== null && site.cost + p_cost > p_site_cap) return { ok: false, why: 'site', used, left: left(used) };
       const day = at(t.usage, key(p_person, p_kind, today()), () => ({ units: 0, cost: 0 }));
       site.units += p_units; site.cost += p_cost; day.units += p_units; day.cost += p_cost;
-      const e = { id: nextId++, p: p_person, kind: p_kind, day: today(), units: p_units, cost: p_cost, refunded: false };
+      const e = { id: nextId++, p: p_person, kind: p_kind, day: today(), units: p_units, cost: p_cost, at: iso(), refunded: null };
       t.ledger.push(e);
       return { ok: true, entryId: e.id, used: used + p_units, left: left(used + p_units) };
     },
     refund({ p_entry, p_keep_cost = false }) {
       const e = t.ledger.find((x) => x.id === p_entry && !x.refunded);
       if (!e) return false;
-      e.refunded = true;
+      e.refunded = iso();
       [t.site.get(key(e.kind, e.day)), t.usage.get(key(e.p, e.kind, e.day))].forEach((row) => {
         if (!row) return;
         row.units = Math.max(row.units - e.units, 0);
@@ -165,10 +174,12 @@ export function memoryDb({ now = () => new Date() } = {}) {
     },
     say({ p_person, p_companion, p_messages }) {
       if (!t.people.has(p_person)) fail('no such person');
+      if (p_messages.some((m) => m.who === 'you' && m.meta && m.meta.sent && named(p_person, p_companion, m.meta.sent))) return null;
+      const batch = (tick += 1);
       const row = at(t.threads, key(p_person, p_companion), () => ({ p: p_person, c: p_companion, startedAt: iso(), lastAt: iso(), turns: 0, summary: '', dailyOn: null, readTo: 0, scene: null }));
       const saved = p_messages.map((m) => {
         if (!['you', 'them'].includes(m.who) || !m.body || m.body.length > 2000) fail('bad message');
-        const put = { id: nextId++, p: p_person, c: p_companion, who: m.who, kind: m.kind || 'chat', body: m.body, meta: copy(m.meta), at: iso() };
+        const put = { id: nextId++, p: p_person, c: p_companion, who: m.who, kind: m.kind || 'chat', body: m.body, meta: copy(m.meta), at: iso(), batch };
         t.messages.push(put);
         return put;
       });
@@ -178,6 +189,10 @@ export function memoryDb({ now = () => new Date() } = {}) {
       const extra = threadMessages(p_person, p_companion).slice(0, -600);
       if (extra.length) t.messages = t.messages.filter((m) => !extra.includes(m));
       return copy(saved.map(shown));
+    },
+    said_before({ p_person, p_companion, p_sent }) {
+      const first = named(p_person, p_companion, p_sent);
+      return copy(first ? threadMessages(p_person, p_companion).filter((m) => m.batch === first.batch && m.id >= first.id).map(shown) : []);
     },
     remember({ p_person, p_companion, p_slot, p_fact, p_cap }) {
       let row = t.memories.find((m) => m.p === p_person && m.c === p_companion && m.slot === p_slot);
@@ -251,7 +266,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
       t.threads.delete(key(p_person, p_companion));
       return null;
     },
-    set_name({ p_person, p_name }) { const p = t.people.get(p_person); if (p) p.name = p_name.slice(0, 40).trim() || null; return null; },
+    set_name({ p_person, p_name }) { const p = t.people.get(p_person); if (p) p.name = Array.from(p_name).slice(0, 40).join('').trim() || null; return null; },
     set_age_stop({ p_person, p_stop, p_sure = true }) {
       const p = t.people.get(p_person);
       if (p_stop) { p.ageSure = p_sure || (p.ageStop && p.ageSure); p.ageStop = true; return true; }
@@ -308,16 +323,18 @@ export function memoryDb({ now = () => new Date() } = {}) {
         plan: l ? { plan: l.plan, until: l.until, cancelledAt: l.cancelledAt } : null,
         messages: t.messages.filter((m) => m.p === p_person).map((m) => ({ with: m.c, who: m.who, kind: m.kind, body: m.body, at: m.at })),
         memories: t.memories.filter((m) => m.p === p_person).map((m) => ({ with: m.c, fact: m.fact, at: m.at })),
-        companionsYouMade: t.made.filter((m) => m.p === p_person).map((m) => m.spec),
+        companionsYouMade: t.made.filter((m) => m.p === p_person).map((m) => ({ ...m.spec, uid: m.uid })),
         reports: t.reports.filter((r) => r.p === p_person).map((r) => ({ with: r.companion, body: r.body, reason: r.reason, details: r.details, at: r.at })),
         waitlist: t.waitlist.filter((w) => w.p === p_person).map((w) => ({ email: w.email, plan: w.plan, at: w.at })),
-        usage: [...t.usage].filter(([k]) => k.startsWith(p_person + '|')).map(([k, row]) => ({ day: k.split('|')[2], kind: k.split('|')[1], units: row.units }))
+        usage: [...t.usage].filter(([k]) => k.startsWith(p_person + '|')).map(([k, row]) => ({ day: k.split('|')[2], kind: k.split('|')[1], units: row.units })),
+        uses: t.ledger.filter((e) => e.p === p_person).map((e) => ({ kind: e.kind, units: e.units, at: e.at, givenBackAt: e.refunded }))
       });
     },
     delete_person({ p_person }) {
       t.waitlist = t.waitlist.filter((w) => w.p !== p_person);
       t.cancelNotes = t.cancelNotes.filter((c) => c.p !== p_person);
       t.reports = t.reports.filter((r) => r.p !== p_person);
+      t.ledger.forEach((e) => { if (e.p === p_person) e.p = null; });
       ['messages', 'memories', 'made'].forEach((k) => { t[k] = t[k].filter((x) => x.p !== p_person); });
       t.threads.forEach((r, k) => { if (r.p === p_person) t.threads.delete(k); });
       t.sessions.forEach((s, k) => { if (s.p === p_person) t.sessions.delete(k); });
@@ -336,7 +353,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
       const old = (days) => new Date(now().getTime() - days * 86400000).toISOString();
       t.address.forEach((r, k) => { if (k.split('|')[2] < old(2).slice(0, 10)) t.address.delete(k); });
       t.ledger = t.ledger.filter((e) => e.day >= old(180).slice(0, 10));
-      [...t.people.values()].filter((p) => p.seen < old(60) && p.customer === null && !p.owner && !t.plans.has(p.id) && !t.waitlist.some((w) => w.p === p.id) &&
+      [...t.people.values()].filter((p) => p.seen < old(60) && p.customer === null && !p.owner && !t.plans.has(p.id) && !t.waitlist.some((w) => w.p === p.id) && !t.reports.some((r) => r.p === p.id) &&
         ![...t.threads.values()].some((r) => r.p === p.id && r.turns > 0) && !t.made.some((m) => m.p === p.id) &&
         ![...t.sessions.values()].some((x) => x.p === p.id && x.kind === 'backup')).forEach((p) => fn.delete_person({ p_person: p.id }));
       return true;
@@ -360,7 +377,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
       const byCompanion = {};
       t.threads.forEach((r) => { if (r.c.startsWith('made-')) return; const c = byCompanion[r.c] = byCompanion[r.c] || { uid: r.c, people: 0, turns: 0 }; c.people += 1; c.turns += r.turns; });
       return copy({
-        people: t.people.size, activeToday: [...t.people.values()].filter((p) => p.seen.slice(0, 10) === today()).length,
+        database: t.bytes, people: t.people.size, activeToday: [...t.people.values()].filter((p) => p.seen.slice(0, 10) === today()).length,
         newPeople: [...t.people.values()].filter((p) => p.at.slice(0, 10) >= from).length,
         paying: tally(plans.map((l) => l.plan)), cancelled: plans.filter((l) => l.cancelledAt).length, waiting: tally(waiting().map((w) => w.plan)),
         steps, stepPeople: tally([...t.eventPeople].filter(([, day]) => day >= from).map(([k]) => k.split('|')[0])),
@@ -377,6 +394,8 @@ export function memoryDb({ now = () => new Date() } = {}) {
     tables: t,
     async rpc(name, args = {}) {
       if (!Object.hasOwn(fn, name)) throw new Error('db: no function ' + name);
+      // Postgres holds neither half a character nor the one numbered nought.
+      JSON.stringify(args, (k, v) => (typeof v === 'string' && (!v.isWellFormed() || v.includes('\u0000')) ? fail('unsupported character in ' + k) : v));
       return fn[name](args);
     }
   };

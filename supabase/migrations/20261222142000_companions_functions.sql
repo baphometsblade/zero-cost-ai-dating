@@ -25,6 +25,14 @@ alter table public.people add column age_sure boolean not null default true;
 -- A card was declined and the payment service is still trying it.
 alter table public.plans add column owing boolean not null default false;
 
+-- How many friends somebody has been thanked for. Kept here and not counted
+-- from the friends, who may have deleted everything since.
+alter table public.people add column thanked integer not null default 0;
+
+-- `sent` is the name a page gave a message. One that arrives twice, even while
+-- the first is still being answered, is saved once.
+create unique index messages_sent on public.messages (person_id, companion, (meta ->> 'sent')) where who = 'you' and meta ? 'sent';
+
 revoke all on all sequences in schema public from anon, authenticated;
 grant usage, select on all sequences in schema public to service_role;
 
@@ -50,6 +58,25 @@ begin
   return v_n <= p_cap;
 end $$;
 
+/**
+ * Count one act by a visitor's address, within the wider share of whoever
+ * connected. Somebody past their own cap is refused before the shared row is
+ * touched, so trying again uses up nobody else's. Their own row is locked while
+ * it is counted, so that is as true of a hundred requests at once. Past the
+ * shared cap nothing is written: visitors' addresses can be made up, and each
+ * would be one more row.
+ */
+create function public.share_ok(p_visitor text, p_near text, p_what text, p_cap integer, p_near_cap integer) returns boolean
+language plpgsql set search_path = '' as $$
+begin
+  if (select n from public.address_days where address_hash = p_near and what = p_what and day = public.utc_today()) >= p_near_cap then return false; end if;
+  insert into public.address_days as a (address_hash, what, day, n)
+  values (p_visitor, p_what, public.utc_today(), 1)
+  on conflict (address_hash, what, day) do update set n = a.n + 1 where a.n < p_cap;
+  if not found then return false; end if;
+  return p_near is null or public.address_ok(p_near, p_what, p_near_cap);
+end $$;
+
 /** A new visitor. The token is hashed before it gets here. */
 create function public.start_person(p_token_hash text, p_invite_code text, p_invited_by_code text default null) returns uuid
 language plpgsql set search_path = '' as $$
@@ -66,21 +93,21 @@ end $$;
 /**
  * An invited friend has sent their first message: both get the extra messages.
  * Counted then, and not when the link is opened, so opening it over and over
- * earns nothing. Ten friends is the most one person is thanked for.
+ * earns nothing. Ten friends is the most one person is ever thanked for. Whoever
+ * invited them is locked first, as deleting that person does.
  */
 create function public.thank_inviter(p_person uuid, p_units integer, p_days integer) returns boolean
 language plpgsql set search_path = '' as $$
-declare v_from uuid; v_done integer;
+declare v_from uuid;
 begin
-  select invited_by into v_from from public.people where id = p_person and bonus_until is null for update;
+  select invited_by into v_from from public.people where id = p_person and bonus_until is null;
   if v_from is null then return false; end if;
-  update public.people set bonus_units = p_units, bonus_until = now() + make_interval(days => p_days) where id = p_person;
-  select count(*) into v_done from public.people where invited_by = v_from and bonus_until is not null and id <> p_person;
-  if v_done < 10 then
-    update public.people
-    set bonus_units = p_units, bonus_until = greatest(coalesce(bonus_until, now()), now()) + make_interval(days => p_days)
-    where id = v_from;
-  end if;
+  perform 1 from public.people where id = v_from for update;
+  update public.people set bonus_units = p_units, bonus_until = now() + make_interval(days => p_days) where id = p_person and bonus_until is null;
+  if not found then return false; end if;
+  update public.people
+  set thanked = thanked + 1, bonus_units = p_units, bonus_until = greatest(coalesce(bonus_until, now()), now()) + make_interval(days => p_days)
+  where id = v_from and thanked < 10;
   return true;
 end $$;
 
@@ -120,8 +147,9 @@ end $$;
 /**
  * Check two caps and record a use, in one step. `p_person_cap` is in units for
  * this person over the day or the month; `p_site_cap` is in cost for the whole
- * site today. Null means no cap. The site's row is always locked before the
- * person's, so two calls can never wait on each other.
+ * site today. Null means no cap. The person is locked first, then the site's
+ * row, then the person's day. Everything that needs more than one of them takes
+ * them in that order, so two calls can never wait on each other.
  */
 create function public.spend(p_person uuid, p_kind text, p_units integer, p_cost numeric,
   p_person_cap integer default null, p_site_cap numeric default null, p_per text default 'day') returns jsonb
@@ -132,6 +160,7 @@ begin
   if p_cost is null or p_cost < 0 then raise exception 'cost cannot be negative'; end if;
   if p_per not in ('day', 'month') then raise exception 'per must be day or month'; end if;
 
+  perform 1 from public.people where id = p_person for key share;
   insert into public.site_days (kind, day) values (p_kind, v_day) on conflict do nothing;
   select cost into v_site from public.site_days where kind = p_kind and day = v_day for update;
   insert into public.usage_days (person_id, kind, day) values (p_person, p_kind, v_day) on conflict do nothing;
@@ -248,21 +277,27 @@ $$;
 /**
  * Save messages and move the thread on. Keeps the newest 600 of a thread: more
  * than anybody scrolls back through, and a bound on what one person can store.
+ * Null, with nothing saved, when one of them has been saved before: said_before()
+ * has what was answered to it.
  */
 create function public.say(p_person uuid, p_companion text, p_messages jsonb) returns jsonb
 language plpgsql set search_path = '' as $$
 declare v_out jsonb; v_yours integer; v_top bigint;
 begin
   insert into public.threads (person_id, companion) values (p_person, p_companion) on conflict do nothing;
-  with put as (
-    insert into public.messages (person_id, companion, who, kind, body, meta)
-    select p_person, p_companion, m ->> 'who', coalesce(m ->> 'kind', 'chat'), m ->> 'body', nullif(m -> 'meta', 'null'::jsonb)
-    from jsonb_array_elements(p_messages) with ordinality as t (m, n) order by n
-    returning id, who, kind, body, meta, created_at
-  )
-  select jsonb_agg(jsonb_build_object('id', id, 'who', who, 'kind', kind, 'body', body, 'meta', meta, 'at', created_at) order by id),
-         count(*) filter (where who = 'you'), max(id)
-  into v_out, v_yours, v_top from put;
+  begin
+    with put as (
+      insert into public.messages (person_id, companion, who, kind, body, meta)
+      select p_person, p_companion, m ->> 'who', coalesce(m ->> 'kind', 'chat'), m ->> 'body', nullif(m -> 'meta', 'null'::jsonb)
+      from jsonb_array_elements(p_messages) with ordinality as t (m, n) order by n
+      returning id, who, kind, body, meta, created_at
+    )
+    select jsonb_agg(jsonb_build_object('id', id, 'who', who, 'kind', kind, 'body', body, 'meta', meta, 'at', created_at) order by id),
+           count(*) filter (where who = 'you'), max(id)
+    into v_out, v_yours, v_top from put;
+  exception when unique_violation then
+    return null;
+  end;
   -- Somebody who has just written is looking at the answer, so it is read.
   update public.threads set last_at = now(), turns = turns + v_yours, read_to = case when v_yours > 0 then v_top else read_to end
   where person_id = p_person and companion = p_companion;
@@ -270,6 +305,18 @@ begin
     select id from public.messages where person_id = p_person and companion = p_companion order by id desc offset 600 limit 1);
   return coalesce(v_out, '[]'::jsonb);
 end $$;
+
+/**
+ * A message that was saved under this name, and what was answered to it: the
+ * lines that were saved with it, which have the same time to the microsecond.
+ */
+create function public.said_before(p_person uuid, p_companion text, p_sent text) returns jsonb
+language sql stable set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'who', m.who, 'kind', m.kind, 'body', m.body, 'meta', m.meta, 'at', m.created_at) order by m.id), '[]'::jsonb)
+  from public.messages y
+  join public.messages m on m.person_id = y.person_id and m.companion = y.companion and m.id >= y.id and m.created_at = y.created_at
+  where y.person_id = p_person and y.companion = p_companion and y.who = 'you' and y.meta ? 'sent' and y.meta ->> 'sent' = p_sent
+$$;
 
 /**
  * Keep a fact. A slot already filled is replaced. A new one past the plan's cap
@@ -335,6 +382,7 @@ create function public.owner_view(p_days integer default 30) returns jsonb
 language sql stable set search_path = '' as $$
   with span as (select public.utc_today() - least(greatest(p_days, 1), 90) + 1 as from_day)
   select jsonb_build_object(
+    'database', pg_database_size(current_database()),
     'people', (select count(*) from public.people),
     'activeToday', (select count(*) from public.people where seen_at >= (public.utc_today()::timestamp at time zone 'utc')),
     'newPeople', (select count(*) from public.people, span where created_at >= (span.from_day::timestamp at time zone 'utc')),
@@ -369,7 +417,8 @@ $$;
  * counts after two days, the use-by-use ledger after half a year (the day
  * totals stay), and visitors who never sent a message, have not been back for
  * sixty days and have no plan, code, made companion or place on the waiting
- * list to come back to.
+ * list to come back to. Somebody who reported something is kept as well: what
+ * they wrote would stay, and without them nobody could delete it.
  */
 create function public.sweep() returns boolean
 language plpgsql set search_path = '' as $$
@@ -385,6 +434,7 @@ begin
     and not exists (select 1 from public.plans l where l.person_id = p.id)
     and not exists (select 1 from public.made_companions m where m.person_id = p.id)
     and not exists (select 1 from public.waitlist w where w.person_id = p.id)
+    and not exists (select 1 from public.reports r where r.person_id = p.id)
     and not exists (select 1 from public.sessions b where b.person_id = p.id and b.kind = 'backup');
   return true;
 end $$;
@@ -549,16 +599,24 @@ language sql stable set search_path = '' as $$
     'steps', (select coalesce(jsonb_agg(jsonb_build_object('step', name, 'firstOn', day) order by day, name), '[]'::jsonb) from public.event_people where person_id = p_person),
     'messages', (select coalesce(jsonb_agg(jsonb_build_object('with', companion, 'who', who, 'kind', kind, 'body', body, 'at', created_at) order by id), '[]'::jsonb) from public.messages where person_id = p_person),
     'memories', (select coalesce(jsonb_agg(jsonb_build_object('with', companion, 'fact', fact, 'at', updated_at) order by id), '[]'::jsonb) from public.memories where person_id = p_person),
-    'companionsYouMade', (select coalesce(jsonb_agg(spec order by created_at), '[]'::jsonb) from public.made_companions where person_id = p_person),
+    'companionsYouMade', (select coalesce(jsonb_agg(spec || jsonb_build_object('uid', uid) order by created_at), '[]'::jsonb) from public.made_companions where person_id = p_person),
     'reports', (select coalesce(jsonb_agg(jsonb_build_object('with', companion, 'body', body, 'reason', reason, 'details', details, 'at', created_at) order by id), '[]'::jsonb) from public.reports where person_id = p_person),
     'waitlist', (select coalesce(jsonb_agg(jsonb_build_object('email', email, 'plan', plan, 'at', created_at)), '[]'::jsonb) from public.waitlist where person_id = p_person),
-    'usage', (select coalesce(jsonb_agg(jsonb_build_object('day', day, 'kind', kind, 'units', units) order by day), '[]'::jsonb) from public.usage_days where person_id = p_person))
+    'usage', (select coalesce(jsonb_agg(jsonb_build_object('day', day, 'kind', kind, 'units', units) order by day), '[]'::jsonb) from public.usage_days where person_id = p_person),
+    'uses', (select coalesce(jsonb_agg(jsonb_build_object('kind', kind, 'units', units, 'at', created_at, 'givenBackAt', refunded_at) order by id), '[]'::jsonb) from public.ledger where person_id = p_person))
 $$;
 
-/** Delete a person and everything about them, the waiting list included. */
+/**
+ * Delete a person and everything about them, the waiting list included. They
+ * are locked first, so what is being written for them is finished and nothing
+ * more can start, and then their uses, which refund() and settle() lock before
+ * the day's totals.
+ */
 create function public.delete_person(p_person uuid) returns void
 language plpgsql set search_path = '' as $$
 begin
+  perform 1 from public.people where id = p_person for update;
+  update public.ledger set person_id = null where person_id = p_person;
   delete from public.waitlist where person_id = p_person;
   delete from public.reports where person_id = p_person;
   delete from public.cancel_notes where person_id = p_person;

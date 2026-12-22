@@ -334,9 +334,12 @@ module.exports = {
       const figures = await text('#own-body');
       await fits('owner');
       t.check('the owner page opens with the code, and shows figures and the report without anybody\'s chats',
-        /People, ever/.test(figures) && /Waiting list/.test(figures) && !/bus broke down|robin@example/.test(figures), figures.slice(0, 160));
+        /People, ever/.test(figures) && /Waiting list/.test(figures) && /12 MB of 500 MB/.test(figures) && !/nearly full/.test(figures) && !/bus broke down|robin@example/.test(figures), figures.slice(0, 160));
       let inAll = 63;
-      await change(/\/api\/owner\?/, function (said) { said.openReports = said.reports.length ? inAll : 0; });
+      await change(/\/api\/owner\?/, function (said) {
+        said.openReports = said.reports.length ? inAll : 0;
+        said.database = (inAll > 1 ? 412 : 400) * 1048576;
+      });
       await page.reload({ waitUntil: 'load' });
       await page.waitForSelector('.own-report');
       const pile = await text('#own-body');
@@ -345,8 +348,8 @@ module.exports = {
       await page.waitForFunction(function () { return /last 7 days/.test(document.getElementById('own-lead').textContent); });
       const few = await text('#own-body');
       await page.unroute(/\/api\/owner\?/);
-      t.check('more reports than the owner is sent at once are counted, and a list that is all there is not',
-        /Showing 1 of 63 open reports/.test(pile) && !/Showing/.test(few) && await page.locator('.own-report').count() === 1, (pile.match(/Showing[^.]*/) || ['nothing'])[0]);
+      t.check('more reports than the owner is sent at once are counted, and a list that is all there is not, and a database that is nearly full is said to be',
+        /Showing 1 of 63 open reports/.test(pile) && /412 MB of 500 MB/.test(pile) && /nearly full/.test(pile) && !/Showing|nearly full/.test(few) && await page.locator('.own-report').count() === 1, (pile.match(/Showing[^.]*/) || ['nothing'])[0]);
       await page.getByRole('button', { name: 'Try Plus' }).click();
       await page.getByRole('button', { name: 'Try Action' }).waitFor();
       await page.waitForFunction(function () { return /You are on Plus/.test(document.body.textContent); });

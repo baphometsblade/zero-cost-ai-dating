@@ -27,6 +27,7 @@
   const WHY = { sexual: 'Sexual', hurtful: 'Hurtful', underage: 'Seemed under 18', dangerous: 'Dangerous advice', wrong: 'Pretended to be real', other: 'Something else' };
 
   const num = function (n) { return Number(n || 0).toLocaleString(); };
+  const mb = function (bytes) { return num(Math.round(bytes / 1048576)) + ' MB'; };
   const part = function (title, inside) { return el('section', { class: 'acc-part' }, [el('h2', { text: title })].concat(inside)); };
 
   function bars(rows, steps) {
@@ -103,8 +104,9 @@
     const nums = [
       ['People, ever', num(said.people)], ['Here today', num(said.activeToday)], ['New in ' + days + ' days', num(said.newPeople)],
       ['On a bigger plan', plans], ['Of those, cancelled', num(said.cancelled)], ['Waiting list', num((said.waiting.plus || 0) + (said.waiting.action || 0))],
-      ['Messages today', num(now.units)]
+      ['Messages today', num(now.units)], ['Database', mb(said.database) + ' of ' + mb(said.databaseMax)]
     ];
+    const full = said.database > said.databaseMax * 0.8;
 
     body.replaceChildren(
       el('div', { class: 'stack-lg' }, [
@@ -112,6 +114,7 @@
           return el('option', { text: d + ' days', attrs: { value: d, selected: d === days } });
         }))]),
         el('dl', { class: 'own-nums' }, nums.map(function (n) { return el('div', {}, [el('dt', { text: n[0] }), el('dd', { text: n[1] })]); })),
+        full ? el('p', { class: 'notice notice-warn', text: 'The database is nearly full. Once it is, nothing new can be saved, so nobody can start or chat. What to do is in docs/SERVER.md, under "When something runs out".' }) : null,
         said.chat === 'ai'
           ? el('p', { text: 'Replies are written by AI. Today they have used ' + num(Math.round(now.cost)) + ' of the ' + num(said.neurons) + ' free units set aside for chat; past that, the simple replies take over until midnight UTC.' })
           : el('p', { class: 'notice notice-warn', text: 'Replies are the simple ones: no AI key is set on the server.' }),

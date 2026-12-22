@@ -41,7 +41,7 @@ async function startApi(base) {
   const spent = [];
   const kept = new Map();
   const made = [];
-  const api = { who: who, made: made, settings: {}, refused: [], state: '' };
+  const api = { who: who, made: made, settings: {}, refused: [], state: '', slow: false };
 
   const whoIs = async function (request) {
     return request.headers.get('authorization') === 'Bearer ' + TOKEN ? Object.assign({}, who) : null;
@@ -101,7 +101,8 @@ async function startApi(base) {
       'GET /api/photos': photos.catalogue, 'POST /api/photo': photos.ask, 'GET /api/photo': photos.picture,
       'POST /api/checkout': payments.checkout, 'POST /api/billing': payments.billing
     }[request.method() + ' ' + url.pathname];
-    const res = closed || await route(asked);
+    const slow = api.slow && url.pathname === '/api/photo' && new Response('{"error":"slow"}', { status: 429 });
+    const res = closed || slow || await route(asked);
     if (!res.ok) api.refused.push(url.pathname + ' ' + res.status);
     return {
       status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer())
@@ -237,8 +238,12 @@ module.exports = {
       /not available in New York or California/.test(away.problem || '') && api.made.length === 2, JSON.stringify(away));
     await askFor('cafe');
     const over = await askFor('cafe', ['cafe/0']);
-    t.check('the fourth photo of the day is refused, and says when there are more',
-      /You have had today's 3 photos\. More at \d/.test(over.problem || '') && api.made.length === 3, JSON.stringify(over));
+    api.slow = true;
+    const many = await askFor('cafe', ['cafe/0']);
+    api.slow = false;
+    t.check('the fourth photo of the day is refused, and so is one past the share of an address, and both say when there are more',
+      /You have had today's 3 photos\. More at \d/.test(over.problem || '') && /more photos than one person usually asks for in a day\. More at \d/.test(many.problem || '') &&
+        api.made.length === 3, JSON.stringify([over, many]));
     ctx.session.expectNetworkErrors(false);
 
     /* ---- asking in words ---- */
