@@ -13,8 +13,10 @@
    not who is standing there. A request that does not say where it is from is
    let through, so check that the headers arrive wherever this is deployed.
 
-   Ask before anything that chats, makes a photo or sells a plan. Leave
-   cancelling, deleting and Stripe's own messages open to everyone.
+   Ask before anything that chats, makes a photo or opens the checkout. Leave
+   cancelling, deleting and Stripe's own messages open to everyone. Cancelling
+   is on Stripe's billing page, which can also change a plan, so somebody there
+   who already pays could still move to a bigger one.
    ========================================================================== */
 
 /** The first moment the rules apply anywhere, a few hours early in the US. */
