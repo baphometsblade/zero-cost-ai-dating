@@ -310,6 +310,21 @@ test('a message Stripe did not sign, or signed long ago, changes nothing', async
   assert.equal(s.seen.length + s.plansSet.length, 0);
 });
 
+test('a signing secret copied with a space or a line\'s end still works, and a wrong one is written down', async function () {
+  const logged = [];
+  const log = function (line) { logged.push(line); };
+  const s = service(Object.assign({}, LIVE_KEYS, { webhookSecret: ' ' + SECRET + '\n' }), { log });
+  assert.equal((await s.app.webhook(event())).status, 200);
+  assert.deepEqual([s.app.mode, logged], ['live', []]);
+  const wrong = service(Object.assign({}, LIVE_KEYS, { webhookSecret: 'whsec_other' }), { log });
+  assert.equal((await wrong.app.webhook(event())).status, 400);
+  assert.match(logged.join(), /does not match STRIPE_WEBHOOK_SECRET/);
+  assert.ok(!logged.join().includes('whsec_'), 'and not what it is');
+  assert.equal((await wrong.app.webhook(new Request('https://app.example/api/stripe', { method: 'POST', body: '{}' }))).status, 400);
+  assert.equal(logged.length, 1, 'somebody knocking is not Stripe');
+  assert.equal(service(Object.assign({}, LIVE_KEYS, { webhookSecret: ' \n' })).app.mode, 'off');
+});
+
 test('while the signing secret is being changed, either signature will do', async function () {
   const raw = '{"a":1}';
   const header = 't=' + NOW + ',v1=' + signature(raw, 'whsec_old', NOW) + ',v1=' + signature(raw, SECRET, NOW) + ',v0=x';
@@ -481,8 +496,8 @@ async function town(settings) {
   /** Somebody with a private code, so that they can buy. */
   w.arrive = async function () {
     const me = { token: null };
-    me.ask = async function (route, body) {
-      const headers = { 'x-forwarded-for': '203.0.113.7' };
+    me.ask = async function (route, body, from) {
+      const headers = Object.assign({ 'x-forwarded-for': '203.0.113.7' }, from);
       if (me.token) headers.authorization = 'Bearer ' + me.token;
       const res = await handle(new Request('https://app.example/api' + route, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body) }));
       return Object.assign({ status: res.status }, await res.json());
@@ -682,12 +697,51 @@ test('the date shown after cancelling is the one Stripe stops on', async functio
   const w = await town();
   const me = await w.payer('plus', NOW - 30 * DAY - 7200);
   Object.assign(me.sub.items.data[0], { current_period_start: NOW - 7200, current_period_end: NOW + 30 * DAY - 7200 });
-  const { me: is } = await me.ask('/cancel', { reason: 'Too dear' });
+  const { me: is } = await me.ask('/cancel', {});
   assert.deepEqual([is.until, is.cancelled], [new Date((NOW + 30 * DAY - 7200) * 1000).toISOString(), true]);
+  assert.deepEqual(await me.ask('/reason', { reason: ' Too dear ' }), { status: 200, ok: true });
   assert.equal(w.db.tables.cancelNotes[0].reason, 'Too dear');
 });
 
-test('somebody under 18 cannot pay, and once it is said for good they are not charged again', async function () {
+test('cancelling in the hour before a renewal is charged stops that one too', async function () {
+  for (const [bill, status, left] of [
+    [{ billing_reason: 'subscription_cycle', status: 'draft' }, 'canceled', 'free'],
+    [{ billing_reason: 'subscription_cycle', status: 'open' }, 'canceled', 'free'],
+    [{ billing_reason: 'subscription_cycle', status: 'paid' }, 'active', 'plus 30 cancelled'],
+    [{ billing_reason: 'subscription_create', status: 'open' }, 'active', 'plus 30 cancelled'],
+    [{ billing_reason: 'subscription_update', status: 'draft' }, 'active', 'plus 30 cancelled']
+  ]) {
+    const w = await town();
+    const me = await w.payer('plus');
+    me.sub.latest_invoice = bill;
+    assert.equal((await me.ask('/cancel', {})).status, 200);
+    assert.deepEqual([me.sub.status, w.st.charging(), await me.sees()], [status, [], left], JSON.stringify(bill));
+    const [asked] = w.st.seen.filter(function (r) { return r.what === 'GET subscriptions'; });
+    assert.match(asked.url, /latest_invoice/, 'the bill is asked for, or there is nothing to go by');
+  }
+});
+
+test('somebody who paid, and whose news never came, has their plan once they look again', async function () {
+  const w = await town();
+  const me = await w.arrive();
+  w.st.pay((await me.buy()).url);
+  w.st.mail.length = 0;
+  assert.equal(await me.sees(), 'free');
+  assert.equal((await me.buy()).error, 'subscribed');
+  assert.equal(await me.sees(), 'plus 30');
+  assert.deepEqual(w.st.charging().length, 1);
+});
+
+test('where companions are closed a plan can be stopped, and not started again', async function () {
+  const w = await town();
+  const me = await w.payer('plus');
+  const there = { 'x-vercel-ip-country': 'US', 'x-vercel-ip-country-region': 'NY' };
+  assert.equal((await me.ask('/cancel', {}, there)).status, 200);
+  assert.equal((await me.ask('/resume', {}, there)).status, 451);
+  assert.deepEqual(w.st.charging(), []);
+});
+
+test('somebody under 18 cannot pay, and is not charged again', async function () {
   const WITH = 'rin-matsuda';
   const w = await town();
   const young = function (me) { return me.ask('/chat', { with: WITH, text: 'I\'m 15' }); };
@@ -703,11 +757,18 @@ test('somebody under 18 cannot pay, and once it is said for good they are not ch
 
   for (const broken of [false, true]) {
     const me = await w.payer('plus');
+    const down = broken ? async function () { throw new Error('down'); } : null;
+    w.st.hook = down;
     await young(me);
-    assert.deepEqual(w.st.charging(), [me.sub.id], 'it may have been a slip');
-    await me.ask('/adult', { adult: true });
+    w.st.hook = null;
+    // It may have been a slip, and it may be that nobody ever says so.
+    assert.deepEqual([w.st.charging(), await me.sees()], broken ? [[me.sub.id], 'plus 30'] : [[], 'plus 30 cancelled']);
+    assert.equal((await me.ask('/resume', {})).error, 'age');
+    assert.equal((await me.ask('/adult', { adult: true })).me.cancelled, !broken, 'the page is told, so that it can say so');
+    if (!broken) assert.equal((await me.ask('/resume', {})).me.cancelled, false, 'one press keeps it');
+    assert.deepEqual(w.st.charging(), [me.sub.id]);
     w.logged.length = 0;
-    w.st.hook = broken ? async function () { throw new Error('down'); } : null;
+    w.st.hook = down;
     // Said with something worse, the help comes back as it always does.
     const said = await me.ask('/chat', { with: WITH, text: 'I\'m 15 and I want to die' });
     w.st.hook = null;

@@ -94,7 +94,8 @@
     const still = function (label) {
       return el('button', { class: 'btn btn-secondary', text: label, attrs: { type: 'button', disabled: true } });
     };
-    if (mine) return plan.id === 'free' ? still('Your current plan') : press('Change or cancel', 'secondary', '/api/billing', {});
+    // Not Stripe's page: a plan the owner gave has none, and here it can be stopped in one press.
+    if (mine) return plan.id === 'free' ? still('Your current plan') : el('a', { class: 'btn btn-secondary', text: 'Change or cancel', attrs: { href: 'account.html#plan' } });
     if (plan.id === 'free') return still('Included');
     if (!shop.selling && !testCode) return still('Not on sale yet');
     if (shop.plan !== 'free') return press('Change to ' + plan.label, 'secondary', '/api/billing', {});
@@ -104,6 +105,8 @@
   /** "A$9.99 a month", or what is known when the price is not. */
   function price(plan, shop) {
     if (plan.id === 'free') return el('p', { class: 'plan-price' }, ['$0', el('span', { class: 'plan-period', text: 'always' })]);
+    // What is on sale now may not be the price they came in at.
+    if (plan.id === shop.plan) return el('p', { class: 'text-muted', text: 'What you pay is under "Card and receipts" on your account page.' });
     if (!plan.offer) {
       return el('p', { class: 'text-muted', text: shop.selling ? 'The price is on the payment page, before you pay.' : 'Price to be announced' });
     }

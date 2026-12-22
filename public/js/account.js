@@ -38,7 +38,7 @@
     ZC.ui.setBusy(node, true, busy);
     const said = await ZC.api.ask(path, body);
     ZC.ui.setBusy(node, false);
-    if (!said.ok) ZC.ui.toast(because(said, path === '/cancel' && !body.reason), 'error');
+    if (!said.ok) ZC.ui.toast(because(said, path === '/cancel'), 'error');
     return said;
   }
 
@@ -121,7 +121,7 @@
     form.addEventListener('submit', async function (event) {
       event.preventDefault();
       if (!input.value.trim()) return;
-      const said = await press($('button', form), '/cancel', { reason: input.value }, 'Sending…');
+      const said = await press($('button', form), '/reason', { reason: input.value }, 'Sending…');
       if (said.ok) form.replaceChildren(el('p', { text: 'Thank you. The owner reads these.', attrs: { role: 'status' } }));
     });
     return form;
@@ -216,6 +216,7 @@
       return;
     }
     ZC.api.leave();
+    try { window.sessionStorage.setItem('zc.companion.deleted', 'yes'); } catch (err) { /* it is deleted all the same */ }
     window.location.href = 'index.html';
   });
 

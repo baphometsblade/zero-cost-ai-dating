@@ -171,13 +171,13 @@ export function memoryDb({ now = () => new Date() } = {}) {
       p.customer = p.customer || p_customer;
       return p.customer;
     },
-    cancel_plan({ p_person, p_reason = null }) {
+    cancel_plan({ p_person }) {
       const l = t.plans.get(p_person);
       if (!inForce(l)) return null;
       l.cancelledAt = l.cancelledAt || iso();
-      t.cancelNotes.push({ p: p_person, plan: l.plan, reason: String(p_reason || '').trim().slice(0, 300) || null, at: iso() });
       return { plan: l.plan, until: l.until, source: l.source };
     },
+    cancel_reason({ p_person, p_plan, p_reason }) { t.cancelNotes.push({ p: p_person, plan: p_plan, reason: p_reason.trim().slice(0, 300), at: iso() }); return null; },
     resume_plan({ p_person }) {
       const l = t.plans.get(p_person);
       if (!inForce(l)) return null;

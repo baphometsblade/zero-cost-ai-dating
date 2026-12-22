@@ -53,6 +53,8 @@
         <dd>What you and your companions said, what each one remembers about you, any companions you made, and the name you asked to be called. They're kept until you delete them, apart from the oldest lines of a very long chat: the newest 600 with each companion stay.</dd>
         <dt>Your plan and how much you used</dt>
         <dd>Which plan you're on, when it ends, and how many messages and photos you used each day.</dd>
+        <dt>When you came, and who sent you</dt>
+        <dd>When you first and last came, and which friend's invitation you used, if any. If you've said you're under 18, that too, and whether you put it right. They're kept until you delete everything.</dd>
         <dt>Which steps you've taken</dt>
         <dd>The first time you do something like opening a chat or reaching a limit, so we can see where people give up. What you wrote isn't part of it.</dd>
         <dt>Reports</dt>
@@ -64,7 +66,7 @@
         <dt>Your email, if you join the waiting list</dt>
         <dd>Used once, to tell you the plans are open. If you leave it before your first chat, it isn't tied to you until you start one in the same browser.</dd>
         <dt>Your internet address, scrambled</dt>
-        <dd>A code made from it, which changes every day, stops one address starting thousands of chats. It's deleted after about three days.</dd>
+        <dd>A code made from it, which changes every day, stops one address starting thousands of chats. A code made the same way from your visitor number does the same for one visitor. Both are deleted after about three days.</dd>
       </dl>
       <p>Your companions are written to skip some things when they choose what to remember: health, religion, politics, sexuality, money, legal trouble, addresses, passwords and card numbers. It isn't perfect. You can see and change what one remembers from the menu in its chat.</p>
 
@@ -78,8 +80,8 @@
       <ul>
         <li><strong>Supabase</strong> keeps the database, in the United States.</li>
         <li><strong>Vercel</strong> serves the pages and passes your messages on. Like any web host, it sees your internet address, and tells us roughly where it is.</li>
-        <li><strong>Cloudflare</strong> runs the AI that writes replies and photos, when it's switched on. It's sent the recent part of your chat, what that companion remembers and your name. Cloudflare says it doesn't keep these or <a href="https://developers.cloudflare.com/workers-ai/platform/data-usage/" rel="noopener">train AI on them</a>.</li>
-        <li><strong>Stripe</strong> will take payments once plans are on sale. Card details go to Stripe and never reach us.</li>
+        <li><strong>Cloudflare</strong> runs the AI that writes replies and photos, when it's switched on. It's sent the recent part of your chat, what that companion remembers, your name and, if you made the companion, what you wrote about it. Cloudflare says it doesn't keep these or <a href="https://developers.cloudflare.com/workers-ai/platform/data-usage/" rel="noopener">train AI on them</a>.</li>
+        <li><strong>Stripe</strong> takes the payment if you buy a plan. It's told a random id for you and which plan. Your card and email go to Stripe and never reach us.</li>
       </ul>
       <p>These companies keep technical logs of their own for a while, which can include internet addresses.</p>
 

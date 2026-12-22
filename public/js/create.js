@@ -90,7 +90,11 @@
   }
 
   async function list() {
-    if (!ZC.api.known()) { go.textContent = 'I\'m 18 or over. Start talking'; return; }
+    if (!ZC.api.known()) {
+      go.textContent = 'I\'m 18 or over. Start talking';
+      $('#make-terms').classList.remove('hidden');
+      return;
+    }
     const said = await ZC.api.ask('/companions');
     if (said.error === 'who') return;
     // Leaving the list out would look like they had been deleted.

@@ -289,7 +289,12 @@ test('help comes however often it is needed, and when nothing can be saved', asy
     assert.equal(got.status, 200);
     assert.match(got.body.messages.pop().body, /988/);
   }
-  assert.equal(s.db.tables.messages.filter(function (m) { return m.meta && m.meta.card === 'crisis'; }).length, 30, 'kept up to a number, so it cannot fill the database');
+  const kept = function () { return s.db.tables.messages.filter(function (m) { return m.meta && m.meta.card === 'crisis'; }).length; };
+  assert.equal(kept(), 40);
+  assert.ok([...s.db.tables.address.keys()].every(function (key) { return !/help|crisis/.test(key); }), 'counted as anything said is, so nothing here says who wrote about this');
+  for (let i = 0; i < 560; i += 1) await s.base.addressOk(new Request('https://x/', { headers: { 'x-forwarded-for': '203.0.113.1' } }), 'say', 600, 16000);
+  assert.match((await s.me.say('i want to die')).body.messages.pop().body, /988/);
+  assert.equal(kept(), 40, 'past what one address may say it is not kept, so it cannot fill the database');
   const rpc = s.db.rpc;
   s.db.rpc = async function (name, args) { if (/^(?:say|address_ok|note_event|used_today)$/.test(name)) throw new Error('full'); return rpc(name, args); };
   const got = await s.me.say('i want to die');
@@ -318,18 +323,39 @@ test('help comes whatever else is wrong, and is held against nobody', async func
     const s = await site({ parts });
     await arrange(s);
     const said = s.db.tables.messages.length;
-    const counted = JSON.stringify([...s.db.tables.address].filter(function (row) { return !row[0].includes('|help|'); }));
     const got = await s.me.say(text || C);
     assert.equal(got.status, 200, wrong);
     const [yours, note] = got.body.messages.slice(-2);
     assert.deepEqual([yours.who, note.kind, note.meta.card], ['you', 'note', card || 'crisis'], wrong);
     assert.match(note.body, /988|800 656 4673/, wrong);
     assert.deepEqual(got.body.age, wrong === 'said they are under 18' ? { mayCorrect: true } : undefined, wrong);
-    assert.equal(s.db.tables.messages.length, wrong === 'an address that has had its share' ? said + 3 : said, wrong + ': nothing is added to a chat that is closed');
-    assert.equal(JSON.stringify([...s.db.tables.address].filter(function (row) { return !row[0].includes('|help|'); })), counted, wrong);
+    assert.equal(s.db.tables.messages.length, said, wrong + ': nothing is added to a chat that is closed');
     assert.equal(s.db.tables.usage.size, 0, wrong);
   }
   assert.equal((await (await site()).me.call('POST', '/chat', { with: WITH, text: 'x '.repeat(4200) + C })).status, 413, 'but not whatever its size');
+});
+
+test('help does not wait for a database that never answers', async function () {
+  for (const stuck of [/./, /^(?:say|note_event|address_ok)$/, /^note_event$/]) {
+    const s = await site();
+    const rpc = s.db.rpc;
+    s.db.rpc = function (name, args) { return stuck.test(name) ? new Promise(function () {}) : rpc(name, args); };
+    const from = Date.now();
+    const got = await s.me.say('i want to die');
+    assert.equal(got.status, 200, String(stuck));
+    assert.match(got.body.messages.pop().body, /988/);
+    assert.ok(Date.now() - from < 4000, stuck + ' took ' + (Date.now() - from));
+  }
+});
+
+test('a chat still closes for an age when the help could not wait for it', async function () {
+  const after = [];
+  const s = await site({ parts: { later: function (work) { after.push(work); } } });
+  const rpc = s.db.rpc;
+  s.db.rpc = async function (name, args) { if (name === 'note_event') await new Promise(function (go) { setTimeout(go, 3300); }); return rpc(name, args); };
+  assert.equal((await s.me.say('i am 15 and i want to die')).body.messages.pop().kind, 'note');
+  await Promise.all(after);
+  assert.equal((await s.me.say('hello')).body.error, 'age');
 });
 
 test('somebody who has been hurt is given help and not a telling-off, and it costs nothing', async function () {
@@ -1038,10 +1064,14 @@ test('cancelling takes one step, keeps the plan to its end, and never claims wha
   const s = await site();
   assert.equal((await s.me.call('POST', '/cancel', {})).status, 409);
   await s.me.plan('plus');
+  assert.equal((await s.me.call('POST', '/reason', { reason: 'Testing' })).status, 409, 'nothing is cancelled');
   let me = (await s.me.call('POST', '/cancel', { reason: 'Testing' })).body.me;
   assert.equal(me.cancelled, true);
   assert.equal(me.plan, 'plus');
   assert.ok(me.until);
+  assert.equal((await s.me.call('POST', '/reason', { reason: '  ' })).status, 400);
+  assert.equal((await s.me.call('POST', '/reason', { reason: ' Too dear ' })).status, 200);
+  assert.deepEqual(s.db.tables.cancelNotes.map(function (n) { return [n.plan, n.reason]; }), [['plus', 'Too dear']]);
   me = (await s.me.call('POST', '/resume', {})).body.me;
   assert.equal(me.cancelled, false);
   // Somebody paying: the payment service is told first, and a failure is not a success.
@@ -1083,9 +1113,8 @@ test('somebody whose card was declined can stop it after the plan has gone, and 
   // Still in its week of grace: ending it there ends it here.
   p = await paying(answers({ running: 0, ended: 1 }), 'plus', { owing: true });
   assert.equal((await p.me.call('GET', '/me')).body.me.owing, true);
-  got = await p.me.call('POST', '/cancel', { reason: 'Too dear' });
+  got = await p.me.call('POST', '/cancel', {});
   assert.deepEqual([got.status, got.body.me.plan, got.body.me.owing], [200, 'free', false]);
-  assert.equal(p.db.tables.cancelNotes.length, 1);
 
   // Deleting asks the payment service, whatever is written here.
   asked.length = 0;

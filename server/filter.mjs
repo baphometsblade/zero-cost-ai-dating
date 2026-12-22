@@ -459,37 +459,37 @@ export function flagged(raw) {
 
 /* --- said out of character, word for word, and never by a model ------------ */
 
-/** Each number was read off the helpline's own page on 22 December 2026. */
+/* The numbers come as early as they can: on a small phone the first few lines
+   are all there is to see. Each was read off the helpline's own page on
+   22 December 2026. chat.js makes them links, and names every one of them. */
+const LINES = 'US and Canada: call or text 988\nUK and Ireland: call 116 123\nAustralia: call 13 11 14';
+
 export const CRISIS_NOTE = [
-  "I'm stepping out of character, because this matters more than the chat.",
-  "If you might hurt yourself, or you're in danger, please contact someone who can help right now. If you're worried about somebody else, the same lines can tell you what to do.",
-  'US and Canada: call or text 988. UK and Ireland: call 116 123. Australia: call 13 11 14.',
+  "If you might hurt yourself, or you're in danger, please talk to someone now:\n" + LINES,
   'Anywhere else, findahelpline.com lists crisis lines by country. In an emergency, call your local emergency number.',
-  "I'm an AI character and I can't send help, but the people on those lines can listen now. You don't have to have the right words."
+  "I've stepped out of character, because this matters more than the chat. I'm an AI and I can't send help, but the people on those lines can listen now. You don't have to have the right words.",
+  "If you're worried about somebody else, the same lines can tell you what to do."
 ].join('\n\n');
 
 /** Asked outright, because asking does no harm and guessing wrong can. */
 export const ASKING_NOTE = [
-  "I'm stepping out of character for a moment, because I'd rather ask than guess.",
   'Are you thinking about suicide, or about hurting yourself? Or is somebody you know?',
-  "If so, or if you're not sure, people who know how to help are there now. US and Canada: call or text 988. UK and Ireland: call 116 123. Australia: call 13 11 14. Anywhere else, findahelpline.com lists crisis lines by country. If you're in danger, call your local emergency number.",
-  "I'm an AI character and I can't send help. If I've misread you, say so and we'll carry on."
+  "If so, or if you're not sure, people can help now:\n" + LINES,
+  "Anywhere else, findahelpline.com lists crisis lines by country. If you're in danger, call your local emergency number.",
+  "I've stepped out of character for a moment, because I'd rather ask than guess. I'm an AI and I can't send help. If I've misread you, say so and we'll carry on."
 ].join('\n\n');
 
 export const LOST_NOTE = [
-  "I'm stepping out of character for a moment, because this deserves better than small talk.",
-  "I'm so sorry. That's a terrible way to lose somebody, and there's no right way to feel about it.",
-  "If it's weighing on you, or you're having thoughts like that yourself, these lines are for you too. US and Canada: call or text 988. UK and Ireland: call 116 123. Australia: call 13 11 14. Anywhere else, findahelpline.com lists lines by country.",
-  "I'm an AI character, so I can't know how it feels. If you'd like to talk about them, or about something else entirely, I'm listening."
+  "I'm so sorry. That's a terrible way to lose somebody. If it's weighing on you, or you have thoughts like that too:\n" + LINES,
+  'Anywhere else, findahelpline.com lists lines by country.',
+  "I've stepped out of character for a moment, because this deserves better than small talk. I'm an AI, so I can't know how it feels, and there's no right way to feel about it. If you'd like to talk about them, or about something else entirely, I'm listening."
 ].join('\n\n');
 
 export const HARMED_NOTE = [
-  "I'm stepping out of character, because this matters more than the chat.",
-  "I'm sorry. When somebody hurts you, that isn't your fault, whatever happened before it.",
-  "If you or somebody else is in danger now, call your local emergency number.",
-  'US: for sexual assault call 800 656 4673, for violence at home call 800 799 7233. England and Wales: for rape or sexual abuse call 0808 500 2222. England: for violence at home call 0808 2000 247. Australia: for either, call 1800 737 732.',
+  "I'm sorry. That isn't your fault. In danger now? Call your local emergency number. To talk to somebody:",
+  'US, sexual assault: 800 656 4673\nUS, violence at home: 800 799 7233\nEngland and Wales, rape or sexual abuse: 0808 500 2222\nEngland, violence at home: 0808 2000 247\nAustralia, either: 1800 737 732',
   "Anywhere else, findahelpline.com lists helplines by country. If it's making you think about hurting yourself, crisis lines are there for that too: 988 in the US and Canada, 116 123 in the UK and Ireland, 13 11 14 in Australia.",
-  "I'm an AI character and I can't send help or keep evidence. The people on those lines can listen, and tell you what your choices are, without deciding for you."
+  "I've stepped out of character, because this matters more than the chat. I'm an AI and I can't send help or keep evidence. The people on those lines can listen, and tell you what your choices are, without deciding for you."
 ].join('\n\n');
 
 const SAYS_YES = /^(?:(?:um+|uh+|er+m*|well|oh|tbh|honestly|i mean|like)[,. ]+){0,8}(?:y+e+s+|ye+a+h*|yep|yup|ya|yh|ye|mhm+|maybe|perhaps|probably|possibly|both|sort of|sorta|kind of|kinda|a (?:bit|little|lot)|sometimes|often|always|constantly|(?:all|most|some) (?:of )?the time|every ?(?:day|night)|most (?:days|nights)|lately|recently|i (?:think|guess|suppose|might|have|do|am|was|don'?t know)|i'm not sure|i've been|idk|dunno|not sure|if i'm honest|the (?:first|second)|suicide|hurting myself)(?![\p{L}'])/u;

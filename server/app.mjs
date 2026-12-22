@@ -24,6 +24,7 @@
      GET  /companions        the ones they made; POST makes one
      POST /companions/delete { uid }
      POST /cancel, /resume   the plan stops at its end date, or carries on
+     POST /reason            { reason } why, once it is cancelled
      POST /backup            a private code; POST /restore { code } uses one
      POST /waitlist          { email, plan, key }
      POST /event             { name } off a closed list
@@ -42,7 +43,7 @@ import { dates, begin, choose } from './scenes.mjs';
 import { closedHere, refuseHere } from './where.mjs';
 
 /** Not offered where companions are closed (where.mjs). Everything else is: leaving, deleting and taking a copy are for everybody. */
-const COMPANY = ['POST /start', 'POST /open', 'POST /chat', 'POST /date', 'POST /companions', 'POST /photo', 'POST /checkout'];
+const COMPANY = ['POST /start', 'POST /open', 'POST /chat', 'POST /date', 'POST /companions', 'POST /photo', 'POST /checkout', 'POST /resume'];
 
 /** What each plan comes with. The page is told these; it never decides them. */
 export const PLANS = {
@@ -64,14 +65,14 @@ export const CHAT_NEURONS_PER_DAY = 3000;
 const SHARES = { say: [600, 16000], ai: [60, 2000], photo: [12, 400] };
 /** What the free plan's database holds, in bytes. */
 const DATABASE_MAX = 500 * 1048576;
-/** Answers to somebody in danger that are kept in a day. They are given however many there are. */
-const HELP_KEPT = 30;
 
 const TEXT_MAX = 800;
 const BODY_MAX = 8192;
 const REMIND_MS = 3 * 60 * 60 * 1000;
 /** How long an answer about age waits for the payment service. */
 const AGE_WAIT_MS = 3000;
+/** The longest somebody in danger waits, in all, for whatever else is done with their message. */
+const HELP_WAIT_MS = 3000;
 const UID = /^[a-z0-9-]{2,60}$/;
 const REASONS = ['sexual', 'hurtful', 'underage', 'dangerous', 'wrong', 'other'];
 /** Steps the page may count. The rest are counted here, where they happen. */
@@ -97,12 +98,13 @@ class Stop extends Error {
  * @param {{ready: boolean, reply: Function}} parts.brain
  * @param {Function} parts.voiceFile (uid) -> one voices/<uid>.json, or null
  * @param {Object<string, Function>} [parts.more] 'POST /photo' -> handler(request)
- * @param {{mode: string, reachable: boolean, renew: Function, closePages: Function}} [parts.shop]
+ * @param {{mode: string, reachable: boolean, renew: Function}} [parts.shop]
  *                                  as createPayments returns. Left out, nothing is on sale
  * @param {string} [parts.build]
  * @param {Function} [parts.now]
  * @param {Function} [parts.random]
  * @param {Function} [parts.log]
+ * @param {Function} [parts.later]  given work that goes on after the answer has gone out
  */
 export function createApp(parts) {
   const { base, db, brain, voiceFile } = parts;
@@ -112,6 +114,7 @@ export function createApp(parts) {
   const now = parts.now || function () { return new Date(); };
   const random = parts.random || Math.random;
   const log = parts.log || function (line) { console.error(line); };
+  const later = parts.later || function () {};
 
   const today = function () { return now().toISOString().slice(0, 10); };
   const dayNumber = function () { return Math.floor(now().getTime() / 86400000); };
@@ -141,22 +144,26 @@ export function createApp(parts) {
     await db.rpc('set_age_stop', { p_person: who.id, p_stop: true, p_sure: sure });
     await count('age_stop', who.id);
     const may = mayCorrect({ ageSure: sure, ageCleared: who.ageCleared });
-    if (mustAsk(who)) await stopPaying(who, may);
+    if (mustAsk(who)) await stopPaying(who);
     return { mayCorrect: may };
   }
 
   /**
    * Somebody under 18 cannot pay: no page they have open can be paid on, and
-   * once it is said for good what they already pay for is not charged again.
-   * Their answer is about their age, and is not kept back for this.
+   * what they already pay for is not charged again. That is done before they
+   * have said whether it was a slip, because nobody may ever say so. If it was,
+   * one press on the account page keeps the plan. Their answer is about their
+   * age, and is not kept back for this.
    */
-  async function stopPaying(who, may) {
+  async function stopPaying(who) {
     let timer;
     const late = new Promise(function (go, no) { timer = setTimeout(function () { no(new Error('no answer yet')); }, AGE_WAIT_MS); });
     try {
-      await Promise.race([may ? shop.closePages(who.id) : shop.renew(who.id, false), late]);
+      const asked = shop.renew(who.id, false).then(function (there) { return there.running || there.ended ? keepPlan(who, there) : null; });
+      later(asked.catch(function () {}));
+      await Promise.race([asked, late]);
     } catch (err) {
-      log('[age] ' + who.id + ' says they are under 18, and ' + (may ? 'a payment page they have open could not be closed: ' : 'what they pay for could not be stopped. End it in Stripe: ') + err.message);
+      log('[age] ' + who.id + ' says they are under 18, and what they pay for could not be stopped. End it in Stripe: ' + err.message);
     } finally { clearTimeout(timer); }
   }
 
@@ -323,18 +330,31 @@ export function createApp(parts) {
   }
 
   /**
-   * Give them those lines. Whatever this does besides answering may fail. It
-   * never counts against the day's messages or against an address, and what
-   * they wrote is never given to a model.
+   * Give them those lines. Whatever this does besides answering may fail, or
+   * not answer: it is waited for three seconds in all and no longer. They are
+   * given however often they are needed and take nothing off the day's
+   * messages. Saving them counts as anything said does, by address, and under
+   * no name of its own, so nothing here says who wrote about this.
+   * What they wrote is never given to a model.
    * @param {string|null} verdict what the lists, or a model, made of the message
    */
   async function giveHelp(request, sent, verdict) {
-    const quietly = async function (work) {
-      try { return await work(); } catch (err) {
+    let timer;
+    const late = new Promise(function (go) { timer = setTimeout(go, HELP_WAIT_MS, null); });
+    // Begun even when the time is up, so that a chat still closes for an age.
+    const quietly = function (work) {
+      const done = Promise.resolve().then(work).catch(function (err) {
         if (!(err instanceof Stop)) log('[help] ' + err.message);
         return null;
-      }
+      });
+      later(done);
+      return Promise.race([done, late]);
     };
+    try { return await answerWithHelp(request, sent, verdict, quietly); } finally { clearTimeout(timer); }
+  }
+
+  /** @param {Function} quietly runs something and gives null if it fails or is too slow */
+  async function answerWithHelp(request, sent, verdict, quietly) {
     const text = typed(sent.text);
     const mine = typedLine(text, sent, true);
     const who = await quietly(function () { return base.whoIs(request); });
@@ -346,12 +366,12 @@ export function createApp(parts) {
     const what = helpFor(verdict, text, Boolean(thread) && askedOutright(thread));
     const lines = [mine, { who: 'them', kind: 'note', body: what.body, meta: what.ask ? { card: what.card, ask: true } : { card: what.card } }];
     const saved = before || (thread && await quietly(async function () {
-      await within(who.id, 'help', HELP_KEPT);
+      if (!(await share(request, who, 'say'))) return null;
       return await say(who, voice, (needsReminder(thread.messages) ? [reminder(voice)] : []).concat(lines)) || saidBefore(who, voice.uid, mine);
     }));
     const answer = { messages: saved || lines.map(function (m) { return Object.assign({ id: null, at: now().toISOString() }, m); }), mode: 'note' };
     if (!who) return json(200, answer);
-    if (!before) await count(what.card);
+    if (!before) await quietly(function () { return count(what.card); });
 
     // "I'm 15 and I want to die" is both. The help comes first and stays.
     const young = saysUnder18(text);
@@ -635,16 +655,26 @@ export function createApp(parts) {
 
     'POST /cancel': async function (request) {
       const who = await person(request);
-      const sent = await body(request);
       // The payment service first: "cancelled" must never be shown to somebody
       // who is still going to be charged. It is asked even when no plan is in
       // force here, because a declined card is tried for longer than that.
       const there = mustAsk(who) ? await renew(who, false) : { running: 0, ended: 0 };
-      const plan = await db.rpc('cancel_plan', { p_person: who.id, p_reason: typeof sent.reason === 'string' ? sent.reason : null });
+      const plan = await db.rpc('cancel_plan', { p_person: who.id });
       if (!plan && !there.running && !there.ended) throw new Stop(409, 'free');
       if (there.running || there.ended) await keepPlan(who, there);
       await count('cancel', who.id);
       return json(200, { me: await meOf(await person(request)) });
+    },
+
+    // Words for the owner, after cancelling. They change nothing about the plan.
+    'POST /reason': async function (request) {
+      const who = await person(request);
+      const { reason } = await body(request);
+      if (typeof reason !== 'string' || !reason.trim()) throw new Stop(400, 'reason');
+      if (!who.cancelled) throw new Stop(409, 'free');
+      await within(who.id, 'reason', 5);
+      await db.rpc('cancel_reason', { p_person: who.id, p_plan: who.plan, p_reason: reason });
+      return json(200, { ok: true });
     },
 
     'POST /resume': async function (request) {

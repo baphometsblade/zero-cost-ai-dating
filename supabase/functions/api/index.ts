@@ -1,7 +1,7 @@
 /* ==========================================================================
    Zero Cost AI Dating — what Supabase runs
 
-   Six lines on purpose. The server is server/main.mjs in this repository, and
+   A few lines on purpose. The server is server/main.mjs in this repository, and
    this fetches it from GitHub at one named commit, so what is running can
    always be read: GET /api/health answers with the commit.
 
@@ -15,6 +15,8 @@ const build = 'COMMIT';
 Deno.serve(main({
   env: (name: string) => Deno.env.get(name),
   build,
+  // Something begun and not waited for is still finished: closing a chat for an age, say.
+  later: (work: Promise<unknown>) => (globalThis as any).EdgeRuntime?.waitUntil(work),
   voices: [
     'https://zero-cost-ai-dating.vercel.app/data/voices/',
     `https://raw.githubusercontent.com/baphometsblade/zero-cost-ai-dating/${build}/public/data/voices/`

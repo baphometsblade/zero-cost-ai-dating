@@ -33,6 +33,7 @@
   const COUNTED_KEY = 'zc.companion.counted';
   const WAITING_KEY = 'zc.companion.waiting';
   const TOKEN = /^[A-Z0-9]{40}$/;
+  const PATIENCE_MS = 60000;
   const INVITE = /^[A-Z0-9]{8}$/;
 
   /** Storage can be switched off, in which case a visit lasts as long as the page. */
@@ -79,7 +80,8 @@
         method: how.method || (how.body === undefined ? 'GET' : 'POST'),
         headers: headers,
         body: how.body === undefined ? undefined : JSON.stringify(how.body),
-        cache: 'no-store'
+        cache: 'no-store',
+        signal: how.signal
       });
     } catch (err) {
       return null;
@@ -96,10 +98,19 @@
    * @returns {Promise<Object>} what the server said, with `ok` and `status`
    */
   async function ask(path, body) {
-    const res = await call('/api' + path, body === undefined ? {} : { method: 'POST', body: body });
-    if (!res) return { ok: false, status: 0, error: 'offline' };
+    // Longer than the server ever waits for anything. One that has taken the
+    // request and says nothing is as good as not reached.
+    const limit = new AbortController();
+    const timer = setTimeout(function () { limit.abort(); }, PATIENCE_MS);
+    const how = body === undefined ? {} : { method: 'POST', body: body };
+    let res = null;
     let said = null;
-    try { said = await res.json(); } catch (err) { /* below */ }
+    try {
+      res = await call('/api' + path, Object.assign(how, { signal: limit.signal }));
+      said = res && await res.json();
+    } catch (err) { /* below */ }
+    clearTimeout(timer);
+    if (!res || limit.signal.aborted) return { ok: false, status: 0, error: 'offline' };
     if (!said || typeof said !== 'object') return { ok: false, status: res.status, error: 'failed' };
     // A token the server does not know belongs to somebody who has been
     // deleted. Keeping it would refuse them for ever.
@@ -114,7 +125,9 @@
    * @returns {string}
    */
   function why(said) {
-    if (typeof said.message === 'string' && said.message) return said.message;
+    // The one answer that brings its own words. What stands in front of the
+    // server has messages too, and they are not written for the person reading.
+    if (said.error === 'where' && typeof said.message === 'string' && said.message) return said.message;
     if (said.error === 'offline') return 'The server could not be reached. Check your connection and try again.';
     if (said.error === 'slow') return 'That is more than one person usually does in a day, so it has been paused until tomorrow.';
     if (said.error === 'who') return 'This browser is not signed in to any chats. Start one, or use your private code on the account page.';
@@ -129,6 +142,12 @@
   }
 
   async function start() {
+    // Started in another tab since this page was drawn. A second one would
+    // take the place of the first, and nothing could open the first again.
+    if (token()) {
+      const mine = await ask('/me');
+      if (mine.status !== 401) return mine;
+    }
     const said = await ask('/start', { adult: true, invite: read(INVITE_KEY) || undefined });
     if (said.ok && TOKEN.test(said.token || '')) {
       write(TOKEN_KEY, said.token);

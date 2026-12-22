@@ -278,16 +278,18 @@ language sql set search_path = '' as $$
 $$;
 
 /** Stop a plan renewing. It runs to its end date; nothing is taken away. */
-create function public.cancel_plan(p_person uuid, p_reason text default null) returns jsonb
-language plpgsql set search_path = '' as $$
-declare l public.plans;
-begin
+create function public.cancel_plan(p_person uuid) returns jsonb
+language sql set search_path = '' as $$
   update public.plans set cancelled_at = coalesce(cancelled_at, now()), updated_at = now()
-  where person_id = p_person and public.in_force(until) returning * into l;
-  if l.person_id is null then return null; end if;
-  insert into public.cancel_notes (person_id, plan, reason) values (p_person, l.plan, nullif(left(btrim(p_reason), 300), ''));
-  return jsonb_build_object('plan', l.plan, 'until', l.until, 'source', l.source);
-end $$;
+  where person_id = p_person and public.in_force(until)
+  returning jsonb_build_object('plan', plan, 'until', until, 'source', source)
+$$;
+
+/** Why they cancelled, for the owner to read. It is only words: it cancels nothing, however late it is sent. */
+create function public.cancel_reason(p_person uuid, p_plan text, p_reason text) returns void
+language sql set search_path = '' as $$
+  insert into public.cancel_notes (person_id, plan, reason) values (p_person, p_plan, left(btrim(p_reason), 300))
+$$;
 
 create function public.resume_plan(p_person uuid) returns jsonb
 language sql set search_path = '' as $$
@@ -306,7 +308,11 @@ create function public.say(p_person uuid, p_companion text, p_messages jsonb) re
 language plpgsql set search_path = '' as $$
 declare v_out jsonb; v_yours integer; v_top bigint;
 begin
-  insert into public.threads (person_id, companion) values (p_person, p_companion) on conflict do nothing;
+  -- The person before the chat, as deleting them does. Then the chat is held
+  -- until this is done, so that one being cleared meanwhile is cleared of this too.
+  perform 1 from public.people where id = p_person for key share;
+  insert into public.threads (person_id, companion) values (p_person, p_companion)
+  on conflict (person_id, companion) do update set last_at = now();
   begin
     with put as (
       insert into public.messages (person_id, companion, who, kind, body, meta)
@@ -533,9 +539,10 @@ end $$;
 create function public.clear_thread(p_person uuid, p_companion text) returns void
 language plpgsql set search_path = '' as $$
 begin
+  -- The chat itself first: it waits for anything being said in it, and nothing is said while it goes.
+  delete from public.threads where person_id = p_person and companion = p_companion;
   delete from public.messages where person_id = p_person and companion = p_companion;
   delete from public.memories where person_id = p_person and companion = p_companion;
-  delete from public.threads where person_id = p_person and companion = p_companion;
 end $$;
 
 create function public.set_name(p_person uuid, p_name text) returns void

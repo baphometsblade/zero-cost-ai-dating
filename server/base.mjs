@@ -32,6 +32,9 @@ export function randomCode(length) {
   return out;
 }
 
+/** A database that takes a call and never answers is as good as down. */
+const TIMEOUT_MS = 10000;
+
 /** Call the database's functions by name. */
 export function makeDb({ url, key, fetch: get = fetch }) {
   const headers = { apikey: key, 'content-type': 'application/json' };
@@ -40,7 +43,7 @@ export function makeDb({ url, key, fetch: get = fetch }) {
   if (/^eyJ/.test(key)) headers.authorization = 'Bearer ' + key;
   return {
     async rpc(name, args) {
-      const res = await get(url + '/rest/v1/rpc/' + name, { method: 'POST', headers, body: JSON.stringify(args || {}) });
+      const res = await get(url + '/rest/v1/rpc/' + name, { method: 'POST', headers, body: JSON.stringify(args || {}), signal: AbortSignal.timeout(TIMEOUT_MS) });
       const text = await res.text();
       if (!res.ok) throw new Error('db ' + name + ' answered ' + res.status + ': ' + text.slice(0, 300));
       return text ? JSON.parse(text) : null;
@@ -57,7 +60,7 @@ export function makeStore({ url, key, bucket, fetch: get = fetch }) {
   /** The names in one folder. */
   async function list(folder) {
     const res = await get(root + 'list/' + bucket, {
-      method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ prefix: folder, limit: 1000 })
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ prefix: folder, limit: 1000 }), signal: AbortSignal.timeout(TIMEOUT_MS)
     });
     if (!res.ok) throw new Error('store list answered ' + res.status);
     return (await res.json()).map(function (f) { return f.name; });
@@ -70,13 +73,13 @@ export function makeStore({ url, key, bucket, fetch: get = fetch }) {
       return (await list(path.slice(0, cut))).includes(path.slice(cut + 1));
     },
     async get(path) {
-      const res = await get(at(path), { headers });
+      const res = await get(at(path), { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
       if (res.status === 404 || res.status === 400) return null;
       if (!res.ok) throw new Error('store get answered ' + res.status);
       return { bytes: new Uint8Array(await res.arrayBuffer()), type: res.headers.get('content-type') || 'application/octet-stream' };
     },
     async put(path, bytes, type) {
-      const res = await get(at(path), { method: 'POST', headers: { ...headers, 'content-type': type, 'x-upsert': 'true' }, body: bytes });
+      const res = await get(at(path), { method: 'POST', headers: { ...headers, 'content-type': type, 'x-upsert': 'true' }, body: bytes, signal: AbortSignal.timeout(TIMEOUT_MS) });
       if (!res.ok) throw new Error('store put answered ' + res.status);
     }
   };

@@ -240,7 +240,9 @@
     const shown = order.slice(Math.max(order.indexOf(how.needs || 'plus'), order.indexOf(mine) + 1));
     const plans = shown.length ? shown : ['action'];
 
-    const email = el('input', { class: 'input', attrs: { type: 'email', id: 'offer-email', autocomplete: 'email', placeholder: 'you@example.com', maxlength: 200 } });
+    const email = el('input', { class: 'input', attrs: { type: 'email', id: 'offer-email', autocomplete: 'email', placeholder: 'you@example.com', maxlength: 200 }, on: { keydown: function (event) {
+      if (event.key === 'Enter' && !event.repeat && !event.isComposing) { event.preventDefault(); join.click(); }
+    } } });
     const note = el('p', { class: 'field-hint', attrs: { role: 'status' }, text: 'One email when the plans open, and nothing else. ' + (ZC.api.known()
       ? 'It is deleted with the rest if you delete your chats.'
       : 'Nothing here can delete it yet. Once you start a chat in this browser, deleting your chats deletes it too.') });
@@ -285,6 +287,7 @@
     const answer = await ZC.ui.modal({
       title: how.title || 'Bigger plans',
       body: body,
+      fromTop: true,
       actions: said.selling
         ? [{ id: 'close', label: 'Not now' }, { id: 'plans', label: 'See prices', variant: 'primary' }]
         : [{ id: 'close', label: 'Close', variant: 'primary' }]

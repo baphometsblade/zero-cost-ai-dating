@@ -12,6 +12,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const filter = import('../server/filter.mjs');
 const lines = function (text) { return text.split('\n').map(function (l) { return l.trim(); }).filter(Boolean); };
@@ -254,9 +256,27 @@ test('something that could be nothing is asked about once, and an answer like ye
   assert.equal(helpFor(check('yes'), 'yes', false), null, 'a yes to anything else is a yes');
 });
 
+test('the numbers come first in every help card, and each is one the page can call and the safety page gives', async function () {
+  const notes = await filter;
+  const page = function (file) { return fs.readFileSync(path.join(__dirname, '..', 'public', file), 'utf8'); };
+  const chat = page('js/chat.js');
+  const safety = page('safety.html').replace(/[\s+]/g, '');
+  for (const name of ['CRISIS_NOTE', 'ASKING_NOTE', 'LOST_NOTE', 'HARMED_NOTE']) {
+    const numbers = notes[name].match(/\b\d[\d ]+\d\b/g);
+    assert.ok(notes[name].search(/\d{3}/) < 170, name + ' has to show a number on a small phone before anything is scrolled');
+    assert.ok(numbers.length >= 3, name);
+    for (const number of new Set(numbers)) {
+      const dial = new RegExp("'" + number + "': '([+\\d]+)'").exec(chat);
+      assert.ok(dial, number + ' in ' + name + ' is not a link in chat.js');
+      assert.ok(dial[1].endsWith(number.replace(/ /g, '')), number + ' dials ' + dial[1]);
+      assert.ok(safety.includes('tel:' + dial[1].replace('+', '') + '"'), number + ' is not on the safety page');
+    }
+  }
+});
+
 test('somebody bereaved by suicide is not asked whether they mean it themselves', async function () {
   const { check, helpFor } = await filter;
-  const first = function (text) { return helpFor(check(text), text, false).body.split('\n\n')[1].slice(0, 12); };
+  const first = function (text) { return helpFor(check(text), text, false).body.slice(0, 12); };
   lines(`
     my dad killed himself when i was 10
     my best mate took his own life

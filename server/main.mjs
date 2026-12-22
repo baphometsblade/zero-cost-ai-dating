@@ -49,9 +49,10 @@ export function voicesFrom(places, get = fetch) {
  * @param {Function} given.env (name) -> value or undefined
  * @param {string} given.build the commit this was deployed from
  * @param {string[]} given.voices addresses the voice files are under
+ * @param {Function} [given.later] keeps the server up for work that goes on after an answer
  * @returns {Function} (request) -> Promise<Response>
  */
-export function main({ env, build, voices }) {
+export function main({ env, build, voices, later }) {
   const log = function (line) { console.error(line); };
   const url = env('SUPABASE_URL');
   let key = '';
@@ -96,7 +97,7 @@ export function main({ env, build, voices }) {
   };
 
   return createApp({
-    base, db, build, log, brain: createBrain(cloud), voiceFile: voicesFrom(voices), shop,
+    base, db, build, log, later, brain: createBrain(cloud), voiceFile: voicesFrom(voices), shop,
     more: {
       'GET /photos': photo('catalogue'), 'POST /photo': photo('ask'), 'GET /photo': photo('picture'),
       'POST /checkout': shop.checkout, 'POST /billing': shop.billing, 'POST /stripe': shop.webhook

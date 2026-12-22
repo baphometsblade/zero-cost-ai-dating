@@ -35,7 +35,7 @@
    Card details are typed on Stripe's pages and never reach this app.
 
    A browser saying it has paid is never believed, and neither is the address
-   it comes back to. Only a message Stripe has signed changes a plan. Stripe
+   it comes back to. A plan is only ever set to what is read from Stripe. Stripe
    may send one twice, or an old one late, so a message only says whose
    subscriptions to look at: they are then read from Stripe as they are now,
    and the best of them sets the plan. Doing it twice sets the same plan twice,
@@ -132,6 +132,16 @@ function chargeable(sub) {
 }
 
 /**
+ * Whether its new period has begun and not been paid for yet. Stripe writes
+ * the bill for a renewal and charges it about an hour later, and stopping at
+ * the period's end does not stop that one. Only ending it now does.
+ */
+function renewing(sub) {
+  const bill = sub.latest_invoice || {};
+  return bill.billing_reason === 'subscription_cycle' && ['draft', 'open'].includes(bill.status);
+}
+
+/**
  * What a subscription is worth right now.
  * @param {Object} sub a Stripe subscription, its latest invoice written out
  * @param {Object} plans price id -> plan id
@@ -203,7 +213,9 @@ export function createPayments(parts) {
   const log = parts.log || function () {};
 
   const key = String(set.key || '');
-  const complete = Boolean(key && set.webhookSecret && set.plus && set.action);
+  // Copied with a space or a line's end after it, it would match nothing Stripe signs.
+  const webhookSecret = String(set.webhookSecret || '').trim();
+  const complete = Boolean(key && webhookSecret && set.plus && set.action);
   let mode = 'off';
   if (complete && /^(sk|rk)_test_/.test(key)) mode = 'test';
   if (complete && /^(sk|rk)_live_/.test(key) && set.live === 'yes') mode = 'live';
@@ -333,6 +345,8 @@ export function createPayments(parts) {
     await expirePages(of, session.id);
     if ((await subscriptions(of)).some(function (sub) { return ALIVE.includes(sub.status) && sub.status !== 'incomplete'; })) {
       await expirePages(of);
+      // Paid, and on Free here: word of it never came. It has now been read.
+      await settle(who.id, of);
       return json(409, { error: 'subscribed' });
     }
     return json(200, { url: session.url });
@@ -354,9 +368,12 @@ export function createPayments(parts) {
 
   /** POST /api/stripe. Anything but a 2xx makes Stripe send it again later. */
   async function webhook(request) {
-    if (!reachable || !set.webhookSecret) return json(503, { error: 'payments' });
+    if (!reachable || !webhookSecret) return json(503, { error: 'payments' });
     const raw = await request.text();
-    if (!await signedByStripe(raw, request.headers.get('stripe-signature'), set.webhookSecret, now())) {
+    const signature = request.headers.get('stripe-signature');
+    if (!await signedByStripe(raw, signature, webhookSecret, now())) {
+      // Every payment goes unheard while this is wrong, so it has to be seen.
+      if (signature) log('a message signed for Stripe does not match STRIPE_WEBHOOK_SECRET. If they keep coming, the setting is wrong, and what people pay for is not being given to them');
       return json(400, { error: 'signature' });
     }
     const event = JSON.parse(raw);
@@ -462,13 +479,14 @@ export function createPayments(parts) {
     for (let i = 0; i < list.length; i += 1) {
       const sub = list[i];
       if (!belongs(sub, person) || (on && sub !== only)) continue;
-      if (RUNNING.includes(sub.status)) {
+      const due = !on && RUNNING.includes(sub.status) && renewing(sub);
+      if (RUNNING.includes(sub.status) && !due) {
         // Stripe has two ways to say when one stops, and takes back only the one that was used.
         const change = on && !sub.cancel_at_period_end ? { cancel_at: '' } : { cancel_at_period_end: String(!on) };
         list[i] = await stripe('POST', 'subscriptions/' + encodeURIComponent(sub.id), change);
         if (chargeable(list[i]) !== on) throw new Error('Stripe did not ' + (on ? 'carry on ' : 'stop ') + sub.id);
         done.running += 1;
-      } else if (!on && STUCK.includes(sub.status)) {
+      } else if (due || (!on && STUCK.includes(sub.status))) {
         list[i] = await end(sub);
         done.ended += 1;
       }
@@ -482,12 +500,6 @@ export function createPayments(parts) {
     reachable,
     offers,
     renew,
-    /** Nobody can pay on a page they have open any more. What they already pay for is left alone. */
-    async closePages(person) {
-      if (!reachable) throw new Error('there is no Stripe key');
-      const of = await customer(person);
-      if (of) await expirePages(of);
-    },
     checkout: guarded('checkout', checkout),
     billing: guarded('billing', billing),
     webhook: guarded('webhook', webhook)

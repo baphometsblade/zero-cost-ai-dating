@@ -65,7 +65,8 @@ part to play:
 | Any request that answers `403 { error: 'age', mayCorrect }` | They have said they are under 18. `mayCorrect` is whether `POST /api/adult` would still take "that was a slip". Buying a plan, keeping one after all and Stripe's own page answer this too. Cancelling and deleting never do. |
 | `POST /api/date` `{ with, option, step }` | `step` is the `meta.step` of the line whose answers are on the page. If the date has moved on, in another tab or because an answer was lost, this is `409 { error: 'option', scene }`: open the conversation again, and keep what is typed. |
 | `GET /api/me`, and `me` in any answer | `owing`: a card was declined, the payment service is still trying it, and the plan is kept until `until` meanwhile. `paying`: they have gone to pay at some time, which is not to say that they did, or do now. `given`: the owner gave them the plan, so it ends on `until` and nothing renews. `account`: they have a private code. |
-| `POST /api/cancel` | Works on Free too for somebody with `paying`, and stops any payment still running. `409 free` when there is nothing to stop. `503 payments` when the payment service could not be told, and then nothing was cancelled. `until` in the answer is the payment service's own date. |
+| `POST /api/cancel` | Works on Free too for somebody with `paying`, and stops any payment still running. `409 free` when there is nothing to stop. `503 payments` when the payment service could not be told, and then nothing was cancelled. `until` in the answer is the payment service's own date. Stripe writes the bill for a renewal about an hour before it charges it, and stopping at the end of the month does not stop that one: in that hour, and when a card was declined, the plan ends straight away. |
+| `POST /api/reason` `{ reason }` | Why they cancelled, if they want to say. It is only words, and changes nothing about the plan. `409 free` unless a plan is cancelled and still running. |
 | `POST /api/resume` | `409 free` when there is nothing to carry on with. `503 payments` when the payment service did not say it carries on, and then it still ends. |
 | `POST /api/waitlist` `{ email, plan, key }` | `key` is 20 to 64 random letters and digits, for a browser with no token yet. Once it has one, it posts the same three again and forgets the key: the entry becomes theirs, so deleting everything deletes it too. Posting twice does no harm. `401 who` when the token belongs to nobody any more: forget it, and post again with a key. |
 | `POST /api/delete` | `409 cancel` while a plan would still renew: cancel it first. `503 payments` when a payment could not be stopped, and then nothing was deleted. With no Stripe key set, that is only for somebody who could still be charged. |
@@ -136,8 +137,9 @@ Two migrations in `supabase/migrations/`: the tables, then the functions. The ru
 - **The server never builds a query.** It calls the functions by name.
 - **Anything two requests could race is one function**: spending a message, giving a refund,
   taking today's daily message, applying a payment, saving a message that was sent twice.
-- **Locks are taken in one order**: the person, their uses, the site's day, the person's day. Two
-  requests then wait for each other and neither is refused, deleting everything included.
+- **Locks are taken in one order**: the person, the chat, their uses, the site's day, the person's
+  day. Two requests then wait for each other and neither is refused, deleting everything included.
+  A line being saved and the chat being cleared wait for each other too, so nothing is left behind.
 - **A visitor is a random token.** Only its SHA-256 is stored. There is no email and no password.
 - **Days are UTC**, because Cloudflare's free allowance resets then. Only the days in what a
   companion remembers are the visitor's own.
@@ -180,17 +182,23 @@ and it does nothing if it already ran in the last 20 hours.
 
 The order matters, because the pages say "could not reach the server" until it answers.
 
-1. **The database.** Apply the two files in `supabase/migrations/` in order. Supabase's security
-   and performance advisors should then have nothing to say beyond row level security being on
-   with no policy, which is the point.
+1. **The database.** Apply the files in `supabase/migrations/` that are not there yet, in order.
+   The tables (`…141000…`) went in on 22 December 2026, so on this project that leaves the
+   functions (`…142000…`). A file that has been applied is never changed: what comes after it is a
+   new file. Supabase's security and performance advisors should then have nothing to say beyond
+   row level security being on with no policy, which is the point.
 2. **The function.** `supabase/functions/api/index.ts` is a few lines that fetch
-   `server/main.mjs` from this repository at one commit. Put a commit that is already on GitHub
-   where it says `COMMIT`, and deploy it as `api` with JWT verification off, because visitors
+   `server/main.mjs` from this repository at one commit. So push first, and then put that commit
+   where it says `COMMIT`. It has to be one that holds the server you mean, or the function starts
+   with old code or not at all. Deploy it as `api` with JWT verification off, because visitors
    have a token of ours and not one of Supabase's:
 
    ```sh
+   git fetch origin main
+   git cat-file -e origin/main:server/main.mjs   # says nothing when it is there
    sed -i "s/COMMIT/$(git rev-parse origin/main)/g" supabase/functions/api/index.ts
-   supabase functions deploy api --no-verify-jwt
+   supabase login
+   supabase functions deploy api --no-verify-jwt --project-ref xzxwzctrymaixttwyxbs
    git checkout supabase/functions/api/index.ts
    ```
 
@@ -198,7 +206,8 @@ The order matters, because the pages say "could not reach the server" until it a
 4. **Look.** `GET /api/health` says which commit is running, whether replies come from a language
    model (`"chat": "ai"`) or from the written lines (`"simple"`), whether plans are on sale, and
    in `place` whether Vercel's word on where a visitor is reaches the server. If `place` is false
-   the rule in `server/where.mjs` is letting everybody through.
+   the rule in `server/where.mjs` is letting everybody through. None of that touches the database,
+   so also open `/api/daily`, which has to say `"ok": true`, and start one chat as a visitor would.
 
 A change to `server/` is not live until step 2 is done again. A change to a companion's lines is
 live with the pages, though a server already running keeps the lines it has read until it restarts.
@@ -225,7 +234,10 @@ uploading it.
 `STRIPE_LIVE` set to `yes` is the switch for selling, and the only one to touch to pause it. With
 it gone nobody new can pay, and those who pay already can still cancel, change their card, be
 renewed and delete everything. All of that needs `STRIPE_KEY`, `STRIPE_WEBHOOK_SECRET` and the two
-prices, so they stay in for as long as anybody pays.
+prices, so they stay in for as long as anybody pays. Vercel's free plan is not for a site that
+sells, and the terms, privacy and refund pages still need a name and a way to be reached: both come
+before the first sale. The pages themselves say that the plans page knows whether plans are on
+sale, so none of them has to be changed on the day.
 
 **A price that changes.** Stripe cannot change the amount of a price, so a new amount is a new
 price. Put its id in front of the old one, with a comma between:
@@ -245,8 +257,13 @@ from Stripe's page.
   their card, see their receipts, cancel at the end of what they paid for, and switch between the
   two prices on sale with the difference charged straight away. Save it even if nothing needs
   changing: until it has been saved once, Stripe has no page to open.
+  Two of its settings matter. A change of plan whose payment fails must not be applied, or
+  somebody has Action on a card that was declined. And a move to the cheaper plan must happen
+  straight away and not be put off to the end of the month, because a plan that is waiting to
+  change cannot be cancelled in one press here.
 - A restricted key is enough. It has to write customers, checkout sessions, subscriptions and the
-  customer portal, and read prices, charges and invoices.
+  customer portal, and read prices, charges and invoices. Leaving one out shows up as a `403` from
+  Stripe in the log, and only when somebody first does what needs it.
 
 **Going live after test purchases.** What was bought with a test card is not there for a live key,
 so whoever bought it could not cancel, buy again or delete. In this order:
@@ -262,11 +279,21 @@ so whoever bought it could not cancel, buy again or delete. In this order:
    ```
 
 4. Set `STRIPE_LIVE` to `yes`.
+5. Buy one plan yourself with a real card. The plan has to appear on the account page by itself
+   within a minute, and Stripe's page for the webhook has to show `200` beside the message. If it
+   shows `400`, the signing secret is the wrong one: everybody would pay and nobody would be given
+   anything. Cancel it, refund it in Stripe, and end the subscription there.
+
+Before that, on Stripe's test side, one thing is worth seeing with its test clock: a subscription
+moved to the hour after its renewal, and cancelled on the account page. It has to be over at once,
+with no payment taken.
 
 **Giving money back.** A refund made in Stripe does not end the subscription, and it renews next
 month. End the subscription there as well: the plan here ends with it. A payment that somebody
 disputes with their bank ends both by itself. Never delete a customer in Stripe: the
-person might then not be able to cancel, buy or delete here.
+person might then not be able to cancel, buy or delete here. And do not give a plan as the owner to
+somebody who pays for one (`people.charging` is true): they would see the one you gave, and be
+charged for the other.
 
 **What to look for in the log** (Edge Functions, then Logs):
 
@@ -274,6 +301,7 @@ person might then not be able to cancel, buy or delete here.
 | --- | --- |
 | `Refund what they last paid` | They paid at the moment they deleted everything. The subscription has been ended. Give the payment back in Stripe. |
 | `End it in Stripe` | Somebody who pays has said they are under 18, and Stripe could not be told to stop. End that subscription by hand. The id in the line is on it as `person`. |
+| `does not match STRIPE_WEBHOOK_SECRET` | Copy the signing secret of this webhook again, from the side of Stripe the key is from. Until then nobody is given what they pay for. Stripe goes on sending what was missed for up to three days. |
 | `is paid for and gives no plan` | See the prices above. |
 
 ### The owner's page

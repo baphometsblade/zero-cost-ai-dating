@@ -199,6 +199,20 @@
   /** The cards that point to people who can help, and what the first button on each says. */
   const HELP = { crisis: 'Find a crisis line near you', harmed: 'Find a helpline near you' };
 
+  /** Every number in those cards, and what a phone has to dial. */
+  const DIAL = {
+    '988': '988', '116 123': '116123', '13 11 14': '131114', '800 656 4673': '+18006564673', '800 799 7233': '+18007997233',
+    '0808 500 2222': '08085002222', '0808 2000 247': '08082000247', '1800 737 732': '1800737732'
+  };
+  const NUMBERS = new RegExp('(\\b(?:' + Object.keys(DIAL).join('|') + ')\\b)');
+
+  /** The server's words, with each number a link that calls it. */
+  function callable(text) {
+    return el('p', {}, text.split(NUMBERS).map(function (part) {
+      return Object.hasOwn(DIAL, part) ? el('a', { text: part, attrs: { href: 'tel:' + DIAL[part] } }) : part;
+    }));
+  }
+
   /** Where to find help, big enough to press. The words above come from the server. */
   function helpLinks(card) {
     return el('div', { class: 'row' }, [
@@ -223,7 +237,7 @@
     if (m.kind === 'note') {
       const card = m.meta && HELP[m.meta.card] ? m.meta.card : null;
       return el('div', { class: card ? 'chat-help' : 'chat-note' }, [
-        el('p', { text: m.body }),
+        card ? callable(m.body) : el('p', { text: m.body }),
         card ? helpLinks(card) : null
       ]);
     }
@@ -272,7 +286,15 @@
     $('.match-row-time', row).textContent = when(last.at);
   }
 
-  function toEnd(chat) { chat.log.scrollTop = chat.log.scrollHeight; }
+  /** Down to the newest thing. A card about where to find help is read from its top, where the numbers are. */
+  function toEnd(chat) {
+    const last = chat.log.lastElementChild;
+    chat.log.scrollTop = chat.log.scrollHeight;
+    if (last && last.classList.contains('chat-help')) {
+      const above = chat.log.getBoundingClientRect().top - last.getBoundingClientRect().top;
+      if (above > 0) chat.log.scrollTop -= above;
+    }
+  }
 
   /* ------------------------------------------------------------------------
      The strip under the messages: what to press next, and what is left
@@ -341,6 +363,11 @@
       return;
     }
     say(chat, said.error === 'text' ? 'Messages can be up to ' + said.max + ' characters.' : ZC.api.why(said), 'problem');
+    // The server is what notices somebody in danger, and it was not there to.
+    if (!said.status || said.status >= 500) {
+      chat.status.append(' If you might hurt yourself or are in danger, ', el('a', { text: 'these people can help now', attrs: { href: 'safety.html' } }), '.');
+    }
+    toEnd(chat);
   }
 
   /* ------------------------------------------------------------------------
@@ -445,6 +472,7 @@
     const learned = said.remembered || [];
     if (learned.length) {
       say(chat, chat.person.name + ' will remember: ' + learned.join('; ') + '.');
+      toEnd(chat);
       chat.memories = null;
     }
     if (said.bonus) {
@@ -487,6 +515,7 @@
       if (said.left !== undefined) drawLeft(chat, said.left);
       if (said.remembered && said.remembered.length) {
         say(chat, chat.person.name + ' will remember that ' + said.remembered[0] + '.');
+        toEnd(chat);
         chat.memories = null;
       }
       chat.turns += 1;
@@ -760,13 +789,15 @@
   function ageCard(mayCorrect) {
     return el('div', { class: 'chat-help' }, [
       el('h3', { text: 'Companions are for adults' }),
-      el('p', { text: 'You said you are under 18, so the chats are closed on this browser.' }),
+      el('p', { text: 'You said you are under 18, so the chats are closed on this browser. If you were paying for a plan, it will not renew.' }),
       mayCorrect ? el('button', {
         class: 'btn btn-secondary', text: 'I typed that wrong. I\'m 18 or over', attrs: { type: 'button' },
         on: { click: async function () {
           const said = await ZC.api.ask('/adult', { adult: true });
-          if (said.ok) route();
-          else ZC.ui.toast(ZC.api.why(said), 'error');
+          if (!said.ok) { ZC.ui.toast(ZC.api.why(said), 'error'); return; }
+          // What they pay for was told to stop when they said it, in case nobody ever pressed this.
+          if (said.me && said.me.cancelled) ZC.ui.toast('Your plan was set not to renew when you said that. To keep it, go to your account page.', 'info');
+          route();
         } }
       }) : null,
       el('p', {}, [
@@ -889,7 +920,7 @@
     drawLeft(chat);
     drawChips(chat);
     freshList();
-    if (text) send(chat, text);
+    if (text) { handed(); send(chat, text); }
   }
 
   /** A button for older messages, when there may be some. */
@@ -923,21 +954,29 @@
   /**
    * What somebody already chose to say before they got here: one of the four
    * openers on a companion's page (&say=2), or what they typed on the landing
-   * page. Used once, and taken out of the address so a reload does not say it
-   * again.
+   * page. Taken out of the address, and kept until it is said (`show`), so
+   * that going off to read the terms first does not lose it.
    */
   async function handedOver(uid) {
     const pick = Number(ZC.util.qs('say'));
     if (pick) {
       window.history.replaceState(null, '', '?with=' + encodeURIComponent(uid));
       const person = await who(uid).catch(function () { return null; });
-      return (person && person.starters[pick - 1]) || '';
+      const text = (person && person.starters[pick - 1]) || '';
+      try { window.sessionStorage.setItem(SAY_KEY, JSON.stringify({ uid: uid, text: text })); } catch (err) { /* said now or not at all */ }
+      return text;
     }
     try {
       const kept = JSON.parse(window.sessionStorage.getItem(SAY_KEY) || 'null');
-      window.sessionStorage.removeItem(SAY_KEY);
-      return kept && kept.uid === uid && typeof kept.text === 'string' ? kept.text.slice(0, 800) : '';
-    } catch (err) { return ''; }
+      if (kept && kept.uid === uid && typeof kept.text === 'string') return kept.text.slice(0, 800);
+    } catch (err) { /* nothing that can be read */ }
+    handed();
+    return '';
+  }
+
+  /** Those words have been said, or were for somebody else. */
+  function handed() {
+    try { window.sessionStorage.removeItem(SAY_KEY); } catch (err) { /* none kept */ }
   }
 
   async function route() {

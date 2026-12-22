@@ -222,7 +222,10 @@ function checks(label, open) {
     const set = { p_person: p.id, p_plan: 'plus', p_until: until, p_source: 'stripe' };
     assert.equal(await db.rpc('cancel_plan', { p_person: p.id }), null);
     await db.rpc('set_plan', set);
-    assert.equal((await db.rpc('cancel_plan', { p_person: p.id, p_reason: ' Too dear ' })).plan, 'plus');
+    assert.equal((await db.rpc('cancel_plan', { p_person: p.id })).plan, 'plus');
+    await db.rpc('cancel_reason', { p_person: p.id, p_plan: 'plus', p_reason: ' Too dear ' });
+    const { cancelReasons } = await db.rpc('export_person', { p_person: p.id });
+    assert.deepEqual(cancelReasons.map(function (n) { return [n.plan, n.reason]; }), [['plus', 'Too dear']], 'kept once, and only when they said');
     await db.rpc('set_plan', set);
     let who = await p.who();
     assert.equal(who.plan, 'plus');
@@ -560,6 +563,21 @@ if (real) {
       done.forEach(function (d) { assert.doesNotMatch(String(d.reason), /deadlock/); });
       assert.equal(await p.who(), null);
     }
+  });
+
+  test('in Postgres: a chat cleared or a person deleted while something is said leaves no words behind', async function () {
+    const all = [];
+    for (let i = 0; i < 25; i += 1) {
+      const p = await newcomer(real); all.push(p);
+      const say = function (body) { return real.rpc('say', { p_person: p.id, p_companion: 'a-b', p_messages: [{ who: 'you', body: body }] }); };
+      await say('one');
+      const last = i % 5 ? real.rpc.bind(null, 'clear_thread', { p_person: p.id, p_companion: 'a-b' }) : real.rpc.bind(null, 'delete_person', { p_person: p.id });
+      const done = await Promise.allSettled([say('two'), last(), say('three')]);
+      assert.equal(done[1].status, 'fulfilled', String(done[1].reason));
+      done.forEach(function (d) { assert.doesNotMatch(String(d.reason), /deadlock/); });
+    }
+    const ids = all.map(function (p) { return "'" + p.id + "'"; }).join(',');
+    assert.equal(await real.run('select count(*) from public.messages m where m.person_id in (' + ids + ') and not exists (select from public.threads t where t.person_id = m.person_id and t.companion = m.companion)'), '0');
   });
 
   test('in Postgres: the owner code works once', async function () {

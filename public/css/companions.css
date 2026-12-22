@@ -195,13 +195,15 @@
    3. Chat: the conversation
    -------------------------------------------------------------------------- */
 .co .chat-head {
+  flex-wrap: wrap;
   background: linear-gradient(100deg, var(--of-a), var(--of-b));
   color: var(--of-ink);
   border-bottom: 0;
 }
 
+/* Below this much room, "More" goes under it and not over the AI label. */
 .chat-head .chat-peer {
-  flex: 1 1 auto;
+  flex: 1 1 10.5rem;
   color: inherit;
 }
 
@@ -209,6 +211,23 @@
   width: 48px;
   height: 48px;
   border: 2px solid #fff;
+}
+
+@media (max-width: 340px) {
+  .co .chat-head {
+    gap: var(--space-2);
+    padding-inline: var(--space-3);
+  }
+
+  .chat-head .chat-peer {
+    flex-basis: 9rem;
+    gap: var(--space-2);
+  }
+
+  .chat-head .chat-peer img {
+    width: 40px;
+    height: 40px;
+  }
 }
 
 .chat-who {
@@ -318,6 +337,22 @@
 
 .chat-help p {
   white-space: pre-line;
+}
+
+/* A number to call, big enough to press on a phone. */
+.chat-help a[href^="tel:"] {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* On a short screen the numbers matter more than the room around them. */
+@media (max-height: 720px), (max-width: 340px) {
+  .chat-help {
+    gap: var(--space-2);
+    margin-top: 0;
+    padding: var(--space-3) var(--space-4);
+    font-size: var(--fs-sm);
+  }
 }
 
 .typing {
@@ -972,6 +1007,11 @@
   display: grid;
   gap: var(--space-8);
   padding: var(--space-6) var(--space-4) var(--space-8);
+}
+
+/* The plan table scrolls in its own box, and does not make the page as wide as itself. */
+.land-body > * {
+  min-width: 0;
 }
 
 .land-lead {

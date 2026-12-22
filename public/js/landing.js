@@ -55,5 +55,13 @@
 
   $('#plans-tell').addEventListener('click', function () { ZC.shell.offer(); });
 
+  // Sent here by the account page, which has nobody left to show.
+  try {
+    if (window.sessionStorage.getItem('zc.companion.deleted')) {
+      window.sessionStorage.removeItem('zc.companion.deleted');
+      ZC.ui.toast('Everything was deleted: your chats, your companions and your plan.', 'success', 8000);
+    }
+  } catch (err) { /* nothing was kept */ }
+
   ZC.api.count('landing');
 })();
