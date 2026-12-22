@@ -25,6 +25,11 @@ alter table public.people add column age_sure boolean not null default true;
 -- A card was declined and the payment service is still trying it.
 alter table public.plans add column owing boolean not null default false;
 
+-- Whether the payment service could still charge them for anything, when it was
+-- last heard from. That can be so with no plan left here, and `customer` only
+-- says that they once asked to pay.
+alter table public.people add column charging boolean not null default false;
+
 revoke all on all sequences in schema public from anon, authenticated;
 grant usage, select on all sequences in schema public to service_role;
 
@@ -102,9 +107,11 @@ begin
     'until', case when public.in_force(l.until) then l.until end,
     'cancelled', public.in_force(l.until) and l.cancelled_at is not null,
     'owing', public.in_force(l.until) and l.owing,
+    'given', public.in_force(l.until) and l.source = 'owner',
     'bonus', case when p.bonus_until > now() then p.bonus_units else 0 end,
     'bonusUntil', case when p.bonus_until > now() then p.bonus_until end,
     'paying', p.customer is not null,
+    'charging', p.charging,
     'account', exists (select 1 from public.sessions b where b.person_id = p.id and b.kind = 'backup'))
   into v_id, v
   from public.sessions s
@@ -191,40 +198,55 @@ end $$;
  * Put a person on a plan until a date. The same event applied twice is one.
  * `p_cancelled` is what the payment service says about whether it will renew.
  * Left null, a plan that was cancelled stays cancelled unless this moves its
- * end date on or changes what it is.
+ * end date on or changes what it is. `p_charging` is whether it can still
+ * charge them for anything; null leaves what was said before.
+ *
+ * One with 'owner' for its source is a plan the owner gave. It outlives what
+ * they paid for before it, and gives way only to one as good that they pay for.
+ *
+ * False when there is no such person, or the event was applied before.
  */
 create function public.set_plan(p_person uuid, p_plan text, p_until timestamptz, p_source text,
-  p_event text default null, p_customer text default null, p_cancelled boolean default null, p_owing boolean default false) returns boolean
+  p_event text default null, p_customer text default null, p_cancelled boolean default null, p_owing boolean default false,
+  p_charging boolean default null) returns boolean
 language plpgsql set search_path = '' as $$
 begin
   -- Word about somebody who has since deleted everything. Answering calmly
   -- stops the payment service sending it again for days.
   if not exists (select 1 from public.people where id = p_person) then return false; end if;
-  if p_customer is not null then
-    update public.people set customer = p_customer where id = p_person;
-  end if;
   if p_event is not null then
     insert into public.plan_events (event_id, person_id, plan, until) values (p_event, p_person, p_plan, p_until)
     on conflict (event_id) do nothing;
     if not found then return false; end if;
   end if;
+  update public.people set customer = coalesce(p_customer, customer), charging = coalesce(p_charging, charging) where id = p_person;
   if p_plan = 'free' or p_until is null then
-    delete from public.plans where person_id = p_person;
+    delete from public.plans where person_id = p_person and (source <> 'owner' or p_source = 'owner');
     return true;
   end if;
   insert into public.plans as l (person_id, plan, until, source, cancelled_at, owing)
   values (p_person, p_plan, p_until, p_source, case when p_cancelled then now() end, coalesce(p_owing, false))
   on conflict (person_id) do update
-    set plan = excluded.plan, until = excluded.until, source = excluded.source, owing = excluded.owing, updated_at = now(),
+    set plan = excluded.plan, source = excluded.source, owing = excluded.owing, updated_at = now(),
+      -- The days a declined card is given are given once, however many periods go by unpaid.
+      until = case when l.owing and excluded.owing then least(l.until, excluded.until) else excluded.until end,
       cancelled_at = case
         when p_cancelled then coalesce(l.cancelled_at, now())
         when p_cancelled is null and excluded.until <= l.until and excluded.plan = l.plan then l.cancelled_at
-      end;
+      end
+    where l.source <> 'owner' or p_source = 'owner' or not public.in_force(l.until)
+      or (excluded.plan = 'action', excluded.until) >= (l.plan = 'action', l.until);
   return true;
 end $$;
 
 create function public.customer_of(p_person uuid) returns text
 language sql stable set search_path = '' as $$ select customer from public.people where id = p_person $$;
+
+/** Keep the payment service's id for somebody. Of two made at once the first stays, and is what both are told. */
+create function public.set_customer(p_person uuid, p_customer text) returns text
+language sql set search_path = '' as $$
+  update public.people set customer = coalesce(customer, p_customer) where id = p_person returning customer
+$$;
 
 /** Stop a plan renewing. It runs to its end date; nothing is taken away. */
 create function public.cancel_plan(p_person uuid, p_reason text default null) returns jsonb

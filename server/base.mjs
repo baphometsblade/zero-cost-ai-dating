@@ -88,6 +88,9 @@ export function tokenOf(request) {
   return m ? m[1] : null;
 }
 
+/** Whether somebody who said they are under 18 may still say it was a slip: outright once, and a word that only hints at it every time. */
+export function mayCorrect(who) { return !(who.ageSure && who.ageCleared); }
+
 /**
  * One IPv6 connection is given at least a /64 to itself and can use a new
  * address in it for every request, so only that part of one is counted.
@@ -175,19 +178,25 @@ export function makeBase({ db }) {
      * @param {string} plan 'free', 'plus' or 'action'
      * @param {number|null} until when it ends, in seconds since 1970; null ends it now
      * @param {string|null} [customer] the payment service's own id for them
-     * @param {{cancelled?: boolean|null, owing?: boolean, event?: string|null}} [more] whether
-     *   it will not renew (null when nobody said), whether a payment is
-     *   overdue, and the message's own id, which is then applied once
+     * @param {{cancelled?: boolean|null, owing?: boolean, charging?: boolean, event?: string|null}} [more]
+     *   whether it will not renew (null when nobody said), whether a payment is
+     *   overdue, whether anything can still be charged for, which can be so with
+     *   no plan left, and the message's own id, which is then applied once
+     * @returns {Promise<boolean>} false when there is no such person any more
      */
-    async setPlan(id, plan, until, customer = null, { cancelled = null, owing = false, event = null } = {}) {
+    async setPlan(id, plan, until, customer = null, { cancelled = null, owing = false, charging = plan !== 'free' && !cancelled, event = null } = {}) {
       return db.rpc('set_plan', {
         p_person: id, p_plan: plan, p_until: until === null ? null : new Date(until * 1000).toISOString(),
-        p_source: 'stripe', p_event: event, p_customer: customer, p_cancelled: cancelled, p_owing: owing
+        p_source: 'stripe', p_event: event, p_customer: customer, p_cancelled: cancelled, p_owing: owing, p_charging: charging
       });
     },
-    /** The payment service's id for them, or null if they have never paid. */
+    /** The payment service's id for them, or null if they have never asked to pay. */
     async customer(id) {
       return db.rpc('customer_of', { p_person: id });
+    },
+    /** Keep one made for them. Whichever they had first stays, and is what comes back. */
+    async setCustomer(id, customer) {
+      return db.rpc('set_customer', { p_person: id, p_customer: customer });
     }
   };
 }

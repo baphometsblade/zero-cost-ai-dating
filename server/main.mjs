@@ -62,7 +62,7 @@ export function main({ env, build, voices }) {
   const cloud = { account: env('CLOUDFLARE_ACCOUNT_ID'), token: env('CLOUDFLARE_AI_TOKEN'), log };
 
   const shop = createPayments({
-    whoIs: base.whoIs, setPlan: base.setPlan, customer: base.customer, site: SITE, log,
+    whoIs: base.whoIs, setPlan: base.setPlan, customer: base.customer, setCustomer: base.setCustomer, site: SITE, log,
     settings: {
       key: env('STRIPE_KEY'), webhookSecret: env('STRIPE_WEBHOOK_SECRET'),
       plus: env('STRIPE_PRICE_PLUS'), action: env('STRIPE_PRICE_ACTION'),

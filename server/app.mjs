@@ -30,7 +30,7 @@
      anything in `more`      photos and payments, which have files of their own
    ========================================================================== */
 
-import { sha256, randomCode } from './base.mjs';
+import { sha256, randomCode, mayCorrect } from './base.mjs';
 import { typed, check, saysUnder18, asksIfAi, CRISIS_NOTE, HARMED_NOTE, DECLINES } from './filter.mjs';
 import { learn, lost } from './remember.mjs';
 import { speak, opening, daily } from './voice.mjs';
@@ -64,6 +64,8 @@ const HELP_KEPT = 30;
 const TEXT_MAX = 800;
 const BODY_MAX = 8192;
 const REMIND_MS = 3 * 60 * 60 * 1000;
+/** How long an answer about age waits for the payment service. */
+const AGE_WAIT_MS = 3000;
 const UID = /^[a-z0-9-]{2,60}$/;
 const REASONS = ['sexual', 'hurtful', 'underage', 'dangerous', 'wrong', 'other'];
 /** Steps the page may count. The rest are counted here, where they happen. */
@@ -89,8 +91,8 @@ class Stop extends Error {
  * @param {{ready: boolean, reply: Function}} parts.brain
  * @param {Function} parts.voiceFile (uid) -> one voices/<uid>.json, or null
  * @param {Object<string, Function>} [parts.more] 'POST /photo' -> handler(request)
- * @param {{mode: string, renew: Function}} [parts.shop] as createPayments returns. Left out,
- *                                  nothing is on sale
+ * @param {{mode: string, reachable: boolean, renew: Function, closePages: Function}} [parts.shop]
+ *                                  as createPayments returns. Left out, nothing is on sale
  * @param {string} [parts.build]
  * @param {Function} [parts.now]
  * @param {Function} [parts.random]
@@ -127,15 +129,29 @@ export function createApp(parts) {
     return who;
   }
 
-  /** Saying it outright can be taken back once. A word that only hints at it, every time. */
-  const mayCorrect = function (who) { return !(who.ageSure && who.ageCleared); };
-
   /** Close the chats, and say whether that can be put right. `said` is what saysUnder18 made of it. */
   async function closeForAge(who, said) {
     const sure = said === 'stated';
     await db.rpc('set_age_stop', { p_person: who.id, p_stop: true, p_sure: sure });
     await count('age_stop', who.id);
-    return { mayCorrect: mayCorrect({ ageSure: sure, ageCleared: who.ageCleared }) };
+    const may = mayCorrect({ ageSure: sure, ageCleared: who.ageCleared });
+    if (mustAsk(who)) await stopPaying(who, may);
+    return { mayCorrect: may };
+  }
+
+  /**
+   * Somebody under 18 cannot pay: no page they have open can be paid on, and
+   * once it is said for good what they already pay for is not charged again.
+   * Their answer is about their age, and is not kept back for this.
+   */
+  async function stopPaying(who, may) {
+    let timer;
+    const late = new Promise(function (go, no) { timer = setTimeout(function () { no(new Error('no answer yet')); }, AGE_WAIT_MS); });
+    try {
+      await Promise.race([may ? shop.closePages(who.id) : shop.renew(who.id, false), late]);
+    } catch (err) {
+      log('[age] ' + who.id + ' says they are under 18, and ' + (may ? 'a payment page they have open could not be closed: ' : 'what they pay for could not be stopped. End it in Stripe: ') + err.message);
+    } finally { clearTimeout(timer); }
   }
 
   /** A person who may chat: known, and not somebody who said they are under 18. */
@@ -174,10 +190,23 @@ export function createApp(parts) {
     const used = await base.usedToday({ id: who.id, kind: 'chat' });
     const cap = capOf(who);
     return {
-      name: who.name, plan: who.plan, until: who.until, cancelled: who.cancelled, owing: who.owing, paying: who.paying, owner: who.owner, account: who.account,
+      name: who.name, plan: who.plan, until: who.until, cancelled: who.cancelled, owing: who.owing, given: who.given, paying: who.paying, owner: who.owner, account: who.account,
       invite: who.invite, bonus: who.bonus, bonusUntil: who.bonusUntil, ageStop: who.ageStop,
       cap, left: Math.max(0, cap - used), limits: PLANS[who.plan], plans: PLANS, inviteGives: INVITE, selling, chat: brain.ready ? 'ai' : 'simple'
     };
+  }
+
+  /**
+   * Whether the payment service has to be asked before anybody is told that
+   * nothing more is charged. With its key taken out, that is only somebody it
+   * last said it could still charge: one who never paid is not kept waiting.
+   */
+  const mustAsk = function (who) { return who.paying && (shop.reachable || who.charging); };
+
+  /** What it holds now that it has been asked, which can be a month ahead of its last message. */
+  async function keepPlan(who, there) {
+    const { plan, until, ...more } = there.now;
+    await base.setPlan(who.id, plan, until, null, more);
   }
 
   async function renew(who, on) {
@@ -525,20 +554,23 @@ export function createApp(parts) {
       // The payment service first: "cancelled" must never be shown to somebody
       // who is still going to be charged. It is asked even when no plan is in
       // force here, because a declined card is tried for longer than that.
-      const there = who.paying ? await renew(who, false) : { running: 0, ended: 0 };
+      const there = mustAsk(who) ? await renew(who, false) : { running: 0, ended: 0 };
       const plan = await db.rpc('cancel_plan', { p_person: who.id, p_reason: typeof sent.reason === 'string' ? sent.reason : null });
       if (!plan && !there.running && !there.ended) throw new Stop(409, 'free');
-      // Ended there and not only told to stop: there is nothing left to run to its date.
-      if (there.ended && !there.running) await base.setPlan(who.id, 'free', null);
+      if (there.running || there.ended) await keepPlan(who, there);
       await count('cancel', who.id);
       return json(200, { me: await meOf(await person(request)) });
     },
 
     'POST /resume': async function (request) {
-      const who = await person(request);
-      if (who.paying && who.plan !== 'free') await renew(who, true);
+      const who = await adult(request);
+      if (who.paying && who.plan !== 'free' && !who.given) {
+        const there = await renew(who, true);
+        if (!there.running) throw new Stop(409, 'free');
+        await keepPlan(who, there);
+      }
       if (!(await db.rpc('resume_plan', { p_person: who.id }))) throw new Stop(409, 'free');
-      return json(200, { me: await meOf(Object.assign({}, who, { cancelled: false })) });
+      return json(200, { me: await meOf(await person(request)) });
     },
 
     'POST /backup': async function (request) {
@@ -594,9 +626,9 @@ export function createApp(parts) {
       const who = await person(request);
       if ((await body(request)).sure !== true) throw new Stop(400, 'sure');
       // Deleting somebody who is still being charged would leave them unable to stop it.
-      if (who.paying && who.plan !== 'free' && !who.cancelled) throw new Stop(409, 'cancel');
+      if (shop.reachable && who.charging && who.plan !== 'free' && !who.cancelled) throw new Stop(409, 'cancel');
       // And what is written here is not proof that nobody is.
-      if (who.paying && shop.mode !== 'off') await renew(who, false);
+      if (mustAsk(who)) await renew(who, false);
       await db.rpc('delete_person', { p_person: who.id });
       return json(200, { ok: true });
     },
@@ -635,10 +667,10 @@ export function createApp(parts) {
       if (!who.owner) throw new Stop(404, 'path');
       const plan = (await body(request)).plan;
       if (!Object.hasOwn(PLANS, plan)) throw new Stop(400, 'plan');
-      if (who.paying) throw new Stop(409, 'payments');
+      if (who.charging || (who.plan !== 'free' && !who.given)) throw new Stop(409, 'payments');
       const until = plan === 'free' ? null : new Date(now().getTime() + 30 * 86400000).toISOString();
       await db.rpc('set_plan', { p_person: who.id, p_plan: plan, p_until: until, p_source: 'owner', p_event: null, p_customer: null });
-      return json(200, { me: await meOf(Object.assign({}, who, { plan, until, cancelled: false })) });
+      return json(200, { me: await meOf(Object.assign({}, who, { plan, until, given: plan !== 'free', cancelled: false })) });
     }
   };
 

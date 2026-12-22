@@ -18,7 +18,7 @@ create table public.people (
   is_owner boolean not null default false,
   invite_code text not null unique,
   invited_by uuid references public.people (id) on delete set null,
-  -- The payment service's own id for them, once they have ever paid.
+  -- The payment service's own id for them, once they have ever asked to pay.
   customer text check (char_length(customer) <= 100),
   bonus_until timestamptz,
   bonus_units integer not null default 0 check (bonus_units between 0 and 200),

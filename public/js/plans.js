@@ -37,7 +37,8 @@
   function refusal(said) {
     const error = said.error;
     if (error === 'where' && said.message) return said.message;
-    if (error === 'subscribed') return 'You already have a plan. Change it with the button on your plan.';
+    if (error === 'age') return 'The plans are for people aged 18 and over. If you have one, your account page can still cancel it.';
+    if (error === 'subscribed') return 'You already have a plan, or a payment for one is still being tried. Your account page shows it, and can stop it.';
     if (error === 'not-selling') return testCode ? 'That code did not work.' : 'The plans are not on sale yet.';
     if (error === 'no-subscription') return 'There is no subscription to change.';
     return 'The payment page did not open, and nothing was charged. Try again in a moment.';
@@ -152,7 +153,8 @@
     cards.replaceChildren.apply(cards, shop.plans.map(function (plan) { return card(plan, shop); }));
     const line = shop.selling ? 'You pay on Stripe\'s own page, and can cancel there at any time.'
       : shop.testing ? 'Payments are being tested, so nothing is on sale yet.'
-        : 'Only Free is open for now. The other two are not on sale yet.';
+        : shop.plan !== 'free' ? 'Plans are not being sold at the moment. The one you have stays as it is.'
+          : 'Only Free is open for now. The other two are not on sale yet.';
     status.replaceChildren(line);
     if (shop.testing && !testCode) {
       status.append(' ', el('button', {

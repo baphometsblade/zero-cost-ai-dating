@@ -55,9 +55,11 @@ async function startApi(base) {
         recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' }
       }));
     }
+    if (init.method === 'GET') return new Response('{"data":[]}');
+    if (url.endsWith('/customers')) return new Response('{"id":"cus_visitor"}');
     const asked = new URLSearchParams(init.body);
     who.plan = asked.get('line_items[0][price]') === 'price_plus' ? 'plus' : 'action';
-    return new Response(JSON.stringify({ url: base + '/plans.html?paid=1' }));
+    return new Response(JSON.stringify({ id: 'cs_visitor', url: base + '/plans.html?paid=1' }));
   };
 
   api.answer = async function (request) {
@@ -72,6 +74,7 @@ async function startApi(base) {
     const closed = offers && refuseHere(from, CLOSED_FROM);
     const payments = createPayments({
       whoIs: whoIs, setPlan: async function () {}, customer: async function () { return null; },
+      setCustomer: async function (id, made) { return made; },
       settings: api.settings, site: base, fetch: stripe
     });
     const photos = createPhotos({

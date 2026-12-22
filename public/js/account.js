@@ -27,7 +27,7 @@
    * @returns {string}
    */
   function because(said, stopping) {
-    if (stopping && said.error === 'free') return 'Nothing is being charged.';
+    if (said.error === 'free') return stopping ? 'Nothing is being charged.' : 'That plan has already ended, so it cannot be changed any more.';
     if (said.error !== 'payments') return ZC.api.why(said);
     return stopping ? 'The payment could not be stopped, and nothing was changed. Try again in a minute.'
       : 'The payment service did not answer, so nothing was changed. Try again in a minute.';
@@ -75,7 +75,7 @@
       parts.push(
         me.owing
           ? el('p', { class: 'notice notice-warn', text: 'Your last payment did not go through. You keep ' + name + ' until ' + ZC.shell.day(me.until) + ' while it is tried again. To use another card, press "Card and receipts".' })
-          : el('p', { text: me.paying ? 'It renews on ' + ZC.shell.day(me.until) + '.' : 'It runs until ' + ZC.shell.day(me.until) + '.' }),
+          : el('p', { text: (me.given ? 'It runs until ' : 'It renews on ') + ZC.shell.day(me.until) + '.' }),
         used, lines,
         el('div', { class: 'row' }, [
           button('Cancel ' + name, 'secondary', async function (node) {
@@ -87,15 +87,19 @@
             if (said.ok && said.url) window.location.assign(said.url);
           }) : null
         ]),
-        el('p', { class: 'field-hint', text: me.owing ? 'One press cancels it, and you are not charged again.' : 'One press cancels it. You keep ' + name + ' until ' + ZC.shell.day(me.until) + ' and are not charged again.' })
+        el('p', { class: 'field-hint', text: me.owing ? 'One press cancels it. ' + name + ' ends straight away, and you are not charged again.' : 'One press cancels it. You keep ' + name + ' until ' + ZC.shell.day(me.until) + ' and are not charged again.' })
       );
     }
     $('#plan-body').replaceChildren.apply($('#plan-body'), parts);
   }
 
-  /** Their plan has ended here, but a card that was declined may still be tried. */
+  /**
+   * On Free, and known to the payment service. A card that was declined may
+   * still be tried, or a payment just made not have been heard of. They may
+   * also never have paid, and pressing it then says so.
+   */
   function stillCharged() {
-    const says = el('p', { attrs: { role: 'status' }, text: 'You have paid for a plan before. If you are still being charged, this stops it.' });
+    const says = el('p', { attrs: { role: 'status' }, text: 'You have been to the payment page before. If you are still being charged, this stops it.' });
     const stop = button('Stop any payments', 'secondary', async function () {
       ZC.ui.setBusy(stop, true, 'Stopping…');
       const said = await ZC.api.ask('/cancel', {});
