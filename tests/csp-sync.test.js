@@ -510,10 +510,14 @@ test('no redirect catches a file the site serves, or leads to another redirect',
 test('a companion\'s address with .html left off reaches the page on Vercel', function () {
   // Firebase Hosting answers these itself, with cleanUrls and trailingSlash. A
   // redirect to the .html there would go round for ever.
+  assert.equal(vercelRedirect('/companions'), '/companions.html');
   assert.equal(vercelRedirect('/companions/'), '/companions.html');
   const inside = CLEAN_PATHS.filter(function (urlPath) { return urlPath.startsWith('/companions/'); });
   assert.ok(inside.length > 0, 'found no pages under public/companions/');
-  inside.forEach(function (urlPath) { assert.equal(vercelRedirect(urlPath), urlPath + '.html'); });
+  inside.forEach(function (urlPath) {
+    assert.equal(vercelRedirect(urlPath), urlPath + '.html');
+    assert.equal(vercelRedirect(urlPath + '/'), urlPath + '.html');
+  });
 });
 
 test('every link on the 404 page works when it is shown inside /companions/', function () {

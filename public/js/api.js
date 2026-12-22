@@ -122,6 +122,11 @@
     return 'Something went wrong on our side, and nothing was lost. Try again in a moment.';
   }
 
+  /** Words chat.js kept because they did not go. They were for the chats this browser had until now. */
+  function forget() {
+    try { window.sessionStorage.removeItem('zc.companion.unsent'); } catch (err) { /* none kept */ }
+  }
+
   async function start() {
     const said = await ask('/start', { adult: true, invite: read(INVITE_KEY) || undefined });
     if (said.ok && TOKEN.test(said.token || '')) {
@@ -134,6 +139,7 @@
 
   function take(value) {
     if (!TOKEN.test(value)) return;
+    forget();
     write(TOKEN_KEY, value);
     claim();
   }
@@ -167,8 +173,8 @@
   async function claim() {
     while (token() && early().length) {
       const said = await ask('/waitlist', early()[0]);
-      // Nobody answered, so it is kept for the next page to send.
-      if (!said.status) return;
+      // Nobody took it, so it is kept for the next page to send.
+      if (!said.status || said.status === 429 || said.status >= 500) return;
       keepEarly(early().slice(1));
     }
   }
@@ -195,7 +201,7 @@
     start: start,
     take: take,
     join: join,
-    leave: function () { write(TOKEN_KEY, null); me = null; },
+    leave: function () { forget(); write(TOKEN_KEY, null); me = null; },
     known: function () { return token() !== null; },
     me: function () { return me; },
     count: count

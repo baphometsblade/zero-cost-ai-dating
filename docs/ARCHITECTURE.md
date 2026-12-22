@@ -988,7 +988,7 @@ utils.js, api.js, shell.js, [photos.js], <page>.js
 
 | File | Attaches | Responsibility |
 | --- | --- | --- |
-| `api.js` | `ZC.api` | The only file that talks to the server. Holds this browser's token, and turns a refused answer into a sentence. |
+| `api.js` | `ZC.api` | The only file that talks to the server. Holds this browser's token, and turns a refused answer into a sentence. An email that joins the waiting list before there is a token is remembered, and sent once more when there is one, so that it belongs to somebody who can delete it. |
 | `shell.js` | `ZC.shell` | Header, tab bar, footer, a companion's face, the one-tap start, the offer of a bigger plan. |
 | `landing.js`, `browse.js`, `companion.js`, `chat.js`, `create.js`, `account.js`, `owner.js` | — | One controller per page. |
 

@@ -537,7 +537,12 @@
     say(chat, 'Making the photo. This can take half a minute.');
     const got = await ZC.photos.ask(chat.person.uid, scene, chat.had);
     chat.busy = false;
-    if (open !== chat) return;
+    if (open !== chat) {
+      const view = viewOf(chat.person.uid);
+      if (got.photo) landed(chat, { ok: true });
+      else if (view) say(view, got.problem);
+      return;
+    }
     dots.remove();
     say(chat, '');
     if (got.photo) {

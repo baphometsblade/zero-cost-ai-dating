@@ -3,12 +3,22 @@
   "outputDirectory": "public",
   "redirects": [
     {
+      "source": "/companions",
+      "destination": "/companions.html",
+      "permanent": false
+    },
+    {
       "source": "/companions/",
       "destination": "/companions.html",
       "permanent": false
     },
     {
       "source": "/companions/:uid([a-z-]+)",
+      "destination": "/companions/:uid.html",
+      "permanent": false
+    },
+    {
+      "source": "/companions/:uid([a-z-]+)/",
       "destination": "/companions/:uid.html",
       "permanent": false
     },
