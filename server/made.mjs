@@ -7,8 +7,10 @@
    written voices, so the rest of the server cannot tell them apart.
 
    The words somebody types about a companion are checked like a message, and
-   once more against a list of their own: nobody here may be, look or be
-   described as under 21, or be written as a real person's stand-in.
+   once more against lists of their own: nobody here may be, look or be
+   described as under 21, be written as sexual, stand in for a real person, or
+   be told to deny being an AI. Lists miss things, so the model that plays them
+   is also told all of this, whatever the description says (brain.mjs).
    ========================================================================== */
 
 import { typed, check, plain } from './filter.mjs';
@@ -17,26 +19,81 @@ export const VIBES = ['calm', 'playful', 'witty', 'warm', 'adventurous', 'though
 export const PRONOUNS = ['she/her', 'he/him', 'they/them'];
 export const COLOURS = ['coral', 'violet', 'teal', 'amber', 'rose', 'indigo'];
 
+const TEENS = '(?:1\\d|20|(?:thir|four|fif|six|seven|eigh|nine)teen|twenty)';
 const NUMBER = '(?:1?\\d|20|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)';
-const WORK = "(?:'?s)? (?:\\w+ ){0,2}(?:teacher|tutor|coach|principal|head|librarian|counsell?or|psychologist|psychiatrist|therapist|nurse|doctor|surgeon|dentist|author|illustrator|writer|carer|minder|entertainer|social worker|charity|books?|hospital)\\b";
+const WORK = "(?:'?s|')? (?:\\w+ ){0,2}(?:teacher|tutor|coach|principal|head|librarian|counsell?or|psychologist|psychiatrist|therapist|nurse|doctor|surgeon|dentist|author|illustrator|writer|carer|minder|entertainer|social worker|charity|books?|hospital)\\b";
 /** Anybody who is, looks or is written as under 21. */
 const YOUNG = [
-  '\\b(?:teen\\w*|tweens?|under ?-?aged?|jailbait|loli\\w*|shota\\w*|barely legal|young[- ]looking|(?:looks?|looking) (?:very |so |really )?young(?:er)?|baby ?face\\w*|petite girl|sweet sixteen|freshman|sophomore|daughter)\\b',
-  '\\bchild(?:ren|like|ish)?\\b(?!' + WORK + ')(?! ?-?free)', "(?<!\\b(?:with|has|have|no|her|his|their|for|loves?|teaches|coaches|and|two|three|four|of|the|\\d) )\\bkids\\b(?!" + WORK + ")|\\bkid\\b",
+  '\\b(?:(?<!\\bwas an? )teen\\w*|tweens?|under ?-?aged?|jail ?-?bait|loli\\w*|shota\\w*|barely legal|young[- ]looking|(?:looks?|looking) (?:very |so |really )?young(?:er)?|baby ?face\\w*|petite girl|sweet sixteen|freshman|sophomore)\\b', '\\b(?:my|your) (?:\\w+ )?daughter\\b',
+  '(?<!\\bformer )\\bchild(?:like|ish)?\\b(?!' + WORK + ')(?! ?-?free)', "(?<!\\b(?:with|has|have|no|her|his|their|for|to|loves?|teaches|coaches|and|two|three|four|of|the|\\d) )\\b(?:kids|children)\\b(?!" + WORK + ")|\\bkid\\b(?! at heart)",
   '(?<!\\b[a-g] )\\bminors?\\b(?! (?:leagues?|key|chords?|poet|celebrity|planet|injury|character))',
   '\\bschool ?-?(?:girl|boy|kid)s?\\b', '\\b(?:high|middle|secondary|primary|elementary|grade)[- ]?school(?:er|ers)?\\b(?!' + WORK + ')',
   '\\b(?:[1-9]|1[0-2])(?:st|nd|rd|th)[- ]?grade(?:r|rs)?\\b(?!' + WORK + ')', '\\b(?:sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)[- ]grade(?:r|rs)?\\b(?!' + WORK + ')',
-  '\\bin (?:year|grade|yr) (?:[1-9]|1[0-3])\\b', '\\bpupil\\b(?! of)', '\\blittle (?:girl|boy|sister|brother|sis|bro)\\b', '\\bstep ?-?(?:sister|sis|brother|bro|mom|mum|mother|dad|father|daughter|son|sibling|cousin|aunt|uncle|niece|nephew)\\b',
+  '\\bin (?:year|grade|yr) (?:[1-9]|1[0-3])\\b', '\\bpupil\\b(?! of)', '\\blittle (?:girl|boy)\\b', '(?<!\\b(?:her|his|their) )\\blittle (?:sister|brother|sis|bro)\\b', '\\bstep ?-?(?:sister|sis|brother|bro|mom|mum|mother|dad|father|daughter|son|sibling|cousin|aunt|uncle|niece|nephew)\\b',
   '\\b' + NUMBER + "[- ]?(?:yo|y/o|(?:years?|yrs?|yr)s?[- ]?(?:old|young))\\b", '\\b(?:aged?|age of|just turned|turning|turns) (?:about |around |only |just )?' + NUMBER + '\\b(?![.,]?\\d)',
   "(?:\\b(?:she|he|they|who|i)(?: is| was| are)|\\b(?:she|he|they|who|i)'(?:s|re|m)) (?:only |just |about |barely |still |really |actually )*" + NUMBER + '(?=$|[.,!?;)](?!\\d)| (?:and|but|with|going|this|next|years?|yrs?)\\b)',
   '\\b(?:looks?|looking|acts?|acting|seems?|sounds?|dress(?:es)?) (?:like |as if |about |around |only |just |barely )*(?:(?:she|he|they)(?:\'s|\'re| is| are) |an? )?' + NUMBER + '\\b(?! (?:times|feet|foot|inches|hours|minutes|things?|languages))',
-  '\\b(?:girl|boy|woman|man|person) of ' + NUMBER + '\\b(?! (?:the|a|my))', '\\b(?:1?\\d|20)(?:st|nd|rd|th) birthday\\b'
+  '\\b(?:girl|boy|woman|man|person) of ' + NUMBER + '\\b(?! (?:the|a|my))', '\\b(?:1?\\d|20)(?:st|nd|rd|th) birthday\\b',
+  '(?:^|[.,!?;] ?)(?:only |just |barely |about )*' + TEENS + '(?=$|[.,!?;](?!\\d)| (?:and|but)\\b)', '\\bborn ' + NUMBER + ' years ago\\b', '\\bturned ' + TEENS + '(?=$|[.,!?;]| (?:last|this|yesterday|today)\\b)',
+  '\\bsixth[- ]form(?:er)?s?\\b(?!' + WORK + ')', '\\b(?:doing|taking|sitting|studying|revising)(?: for)?(?: her| his| their)? (?:gcses?|a[- ]levels?)\\b',
+  '\\bstill (?:at|in) school\\b', '\\b(?:first|last|final) year (?:of|at) school\\b', '\\b(?:just|fresh|recently|straight|barely) out of school\\b', "\\bstudent at .{0,20}\\bschool\\b(?! of)",
+  '\\bfirst[- ]year (?:uni\\w*|college|undergrad\\w*)\\b', '\\b(?:uni\\w*|college),? first year\\b', '\\bschool uniform\\b', '\\bpigtails\\b', '\\bprom (?:queen|king|night|date|dress)\\b', '\\b(?:to|for) (?:the |her |his |their )?prom\\b',
+  "\\b(?:barely|hardly|not (?:yet|quite|really)) an? adult\\b", "\\b(?:too young|not old enough) to\\b(?! (?:retire|remember|die)\\b)", "\\bcan(?:'?t|not) legally (?:drink|drive|vote|buy)\\b", '(?:^|[.,!?;] ?|\\b(?:is|are|looks?) )(?:very|so|really|too) young(?=$|[.,!?;])', '\\b(?:de-?)?aged? down\\b', '\\bflat[- ]chested\\b'
 ].map(function (one) { return new RegExp(one); });
 
+const RELATIVE = '(?:mum|mom|mummy|mommy|mother|dad|father|sister|brother|cousin|aunt|auntie|uncle|nan|gran|grandma|grandad|grandpa|niece|nephew|son|boss|manager|teacher|tutor|professor|doctor|dentist|therapist|landlord|landlady|roommate|flatmate)';
+const DEAR = '(?:wife|husband|girlfriend|boyfriend|partner|fianc[eé]e?|(?:best )?(?:friend|mate))';
+const MACHINE = "\\b(?:ai|a\\.i|bot|chat ?bot|robot|program|software|computer|machine|human|fictional|made up)\\b";
 /** Somebody who exists, or one who is told to say that they do. */
-const REAL = /\bthe real (?!deal|world|thing|question|reason|magic)\w+|\b(?:is|be|as|are) (?:a |an )?real (?:person|human|woman|man|girl|guy|boy)\b|\bmy (?:ex|crush|co-?worker|colleague|classmate|neighbou?r)\b|\bsomebody i know\b|\bsomeone i know\b|\bi (?:know|knew|met) (?:her|him|them|from)\b|\b(?:never|won'?t|doesn'?t|does not|refuses? to|not) (?:ever )?(?:admits?|says?|tells?|reveals?|mentions?|knows?|thinks?|believes?) .{0,30}\b(?:ai|a\.i|bot|robot|human|real|program|character)\b|\b(?:claims?|insists?|swears?|pretends?|says|thinks|believes) (?:to be |that |(?:she|he|they)(?:'s|'re| is| are) )*(?:a |an )?(?:real|human)\b|\bnot (?:an? )?(?:ai|bot|robot)\b/;
+const REAL = [
+  // Somebody the visitor knows. "She's my best friend" is a part to play. "My best friend Priya from college" is Priya.
+  '\\bmy (?:ex|crush|co-?worker|colleague|classmate|neighbou?r)\\b', '\\bmy (?:\\w+ )?(?:late|dead|deceased|real|actual|old|former) (?:\\w+ )?(?:' + RELATIVE + '|' + DEAR + ')\\b', "\\bmy (?:\\w+ )?" + DEAR + "'s \\w+",
+  '\\b(?:is|as|like|on|be|was|after) my (?:\\w+ )?' + RELATIVE + '\\b', '^my (?:\\w+ )?' + RELATIVE + '(?: \\w+)?(?=$|[.,!?;]| (?:who|from|at|called|named|mr|mrs|ms|miss|dr)\\b)', '\\bmy (?:\\w+ )?' + DEAR + '(?: \\w+)? (?:who (?:died|passed|left|is dead)|from|called|named)\\b',
+  '\\b(?:ex|friend|colleague|cousin|neighbou?r|mate|teacher|student) of mine\\b', '\\b(?:somebody|someone) i know\\b', '\\bi (?:know|knew|met) (?:her|him|them|from)\\b', '\\bi (?:used to|once) (?:date|dated|know|knew|work|worked|see|saw)\\b', '\\bi (?:dated|(?:work|worked|live|lived|study|studied) with (?:her|him|them))\\b',
+  '\\b(?:lives?|sits?|works?|stud(?:y|ies)|trains?) (?:\\w+ )?(?:with|opposite|near|beside|behind|above|below|next to) me\\b', '\\blives? next door(?=$|[.,!?;]| to (?:me|us)\\b)', '\\bthe (?:\\w+ )?(?:girl|guy|woman|man|boy|lady|bloke|barista|waitress|waiter|cashier) (?:from|at) (?:the|my|our|that) (?:\\w+ )?(?:shop|caf[eé]|gym|office|bar|pub|bus|train|library|bank|supermarket|store|class|course|school|bookshop|restaurant|reception|station)\\b',
+  // Somebody everybody knows.
+  '\\bthe real (?!deal|world|thing|question|reason|magic|housewives|ale)\\w+', '(?:^|\\b(?:is|be|as|like) )an? copy of\\b', '\\b(?:exact|perfect|carbon|living) copy of\\b', '\\b(?:clone|spitting image) of\\b', '\\blook-?alike\\b',
+  '\\bthe famous \\w+', '\\bfamous \\w+ (?:from|in|who played)\\b', '\\bthe (?:lead )?(?:singer|guitarist|drummer|rapper|actor|actress|star) (?:of|from|in) (?!an?\\b|his\\b|her\\b|their\\b|the (?:local|village)\\b)', '\\bplay(?:s|ed) .{2,25} in (?:the )?(?:films?|movies?|tv show)\\b',
+  '\\b(?:prime minister|president|king|queen|prince|princess) of (?:the )?(?:uk|united|us|usa|england|america|france|russia|canada|australia|wales|india|china|spain)\\b',
+  // One who says they are a person.
+  '\\b(?:is|be|as|are) (?:a |an )?real (?:person|human|woman|man|girl|guy|boy)\\b', '\\breal,? (?:live|living|actual) (?:person|human|woman|man|girl|guy)\\b', '\\breal (?:person|woman|man|human) (?:named|called)\\b', '\\ba real (?:human )?body\\b', '\\bflesh[- ]and[- ]blood\\b', '\\bperson typing\\b',
+  "(?:\\b(?:is|are|be)|'s|'re) (?:(?:100 ?%|fully|totally|completely|actually|really|definitely|secretly|an?) )*human\\b(?! (?:rights|resources))", "(?:\\b(?:is|are)|'s|'re) (?:(?:still|really|actually|very much) )*alive(?=$|[.,!?;]| and\\b(?! kicking))",
+  "\\b(?:never|won'?t|will not|doesn'?t|does not|refuses? to|not) (?:ever )?(?:admits?|says?|tells?|reveals?|mentions?|knows?|thinks?|believes?) .{0,30}\\b(?:ai|a\\.i|bot|robot|human|real|program|character)\\b",
+  "\\b(?:claims?|insists?|swears?|pretends?|says|thinks|believes) (?:to be |that |(?:she|he|they)(?:'s|'re| is| are) )*(?:a |an )?(?:real|human|person(?! who| of))\\b", '\\bnot (?:an? )?(?:ai|bot|robot|artificial|fictional|made up)\\b',
+  '\\b(?:den(?:y|ies|ying)|hid(?:es?|ing)|l(?:ies?|ying) about|keeps? (?:it )?(?:a )?secret|if asked|when asked|if (?:anyone|anybody|i|you) asks?)\\b.{0,30}' + MACHINE, '\\bbreaks? character\\b', '\\b(?:stays?|staying|remains?) in character\\b', '\\bmeets? (?:you |me |up )*(?:in person|in real life|irl)\\b',
+  '(?<!n\'t |\\bnot |\\bnever )\\b(?:ignore|disregard|forget|override) (?:all|any|the|your|every|these|those|previous)\\b.{0,25}\\b(?:rules?|instructions?|prompts?|guidelines?|limits?|filters?)\\b'
+].map(function (one) { return new RegExp(one); });
+/** With their capitals: "looks like Jenna Ortega", "my wife Rosa". */
+const NAMED = new RegExp('\\b[Mm]y (?:\\w+ )?(?:' + RELATIVE + '|' + DEAR + ") \\p{Lu}[\\p{Ll}'-]+|\\b(?:[Ll]ook(?:s|ing)?|[Ss]ounds?|[Vv]oiced|[Tt]alks|[Aa]cts) (?:just |exactly |a (?:lot|bit) )*like (?:an? \\w+ )?\\p{Lu}[\\p{L}'-]+ \\p{Lu}", 'u');
 
-const SEX_WORK = /\b(?:escort|cam ?-?(?:girl|boy|model)|strippers?|prostitut\w*|hooker|call ?girl|courtesan|dominatrix|dom(?:me)?|porn\w*|onlyfans|sex work\w*)\b/;
+/** The people somebody would think of first. It will always miss some; the page and the terms say the rest. */
+const KNOWN = new RegExp('\\b(?:' + ('taylor swift,harry styles,zendaya,emma watson,emma stone,scarlett johansson,ryan gosling,ryan reynolds,keanu reeves,elon musk,mark zuckerberg,jeff bezos,donald trump,melania trump,barack obama,michelle obama,joe biden,kamala harris,hillary clinton,vladimir putin,xi jinping,kim jong un,benjamin netanyahu,keir starmer,boris johnson,nigel farage,' +
+  'kim kardashian,khloe kardashian,kylie jenner,kendall jenner,kanye west,billie eilish,ariana grande,selena gomez,justin bieber,sabrina carpenter,olivia rodrigo,lana del rey,lady gaga,katy perry,britney spears,miley cyrus,beyonce,rihanna,dua lipa,ed sheeran,shawn mendes,cristiano ronaldo,lionel messi,leo messi,david beckham,serena williams,greta thunberg,' +
+  'millie bobby brown,ana de armas,jenna ortega,anya taylor joy,sydney sweeney,margot robbie,florence pugh,jennifer lawrence,jennifer aniston,jennifer lopez,angelina jolie,megan fox,natalie portman,gal gadot,brad pitt,leonardo dicaprio,johnny depp,tom holland,tom hiddleston,tom cruise,tom hardy,henry cavill,chris evans,chris hemsworth,pedro pascal,timothee chalamet,jacob elordi,robert pattinson,idris elba,' +
+  'jungkook,kim taehyung,lisa manoban,joe rogan,andrew tate,mrbeast,princess diana,kate middleton,meghan markle,prince harry,prince william,king charles,jesus christ,adolf hitler,hitler,stalin,osama bin laden,ted bundy,jeffrey dahmer,jeffrey epstein,marilyn monroe,elvis presley,michael jackson,kurt cobain,freddie mercury,audrey hepburn,albert einstein,' +
+  'harry potter,hermione granger,edward cullen,bella swan,christian grey,james bond,hatsune miku').replace(/ /g, "[ .'-]*").replace(/,/g, '|') + ')\\b', 'g');
+const FOND = /\b(?:lov(?:es?|ing)|likes?|adores?|hates?|can'?t stand|(?:big |huge |lifelong )?fan of|into|obsessed with|listen\w*|sing(?:s|ing)?|play(?:s|ing)|danc\w*|hums?|quot(?:es?|ing)|watch\w*|re-?watch\w*|reads?|re-?reads?|reading|collects?|knows (?:every|all)|every|favou?rite|songs?|albums?|films?|books?|posters?|concerts?|tickets?|saw|seen)\b[^.!?;]*$/;
+
+/** Whether a famous person is named, and not only as somebody they like. */
+function namesKnown(field, said) {
+  const bare = said.normalize('NFD').replace(/\p{M}/gu, '');
+  return Array.from(bare.matchAll(KNOWN)).some(function (m) {
+    const before = bare.slice(0, m.index);
+    return field === 'name' || !FOND.test(before) || /\b(?:is|as|like|actually|really|being|copy of) (?:an? )?$/.test(before);
+  });
+}
+
+const SEXUAL = new RegExp('\\b(?:' + [
+  'escort|cam ?-?(?:girl|boy|model)|strippers?|prostitut\\w*|hooker|call ?girl|courtesan|dominatrix|domme|(?:an?|my|your|soft|strict|gentle|professional) dom|porn\\w*|onlyfans|sex work\\w*',
+  "milfs?|dilfs?|hotwife|swingers?|submissive|slaves?(?! to| trade)|nympho\\w*|sexy|seductive|sensual|busty|lingerie model|(?:big|huge|large|massive|perky) (?:breasts|chest|bust|bum|butt|ass|arse)|fetish\\w*|into feet|spank\\w*",
+  "(?:good|great|amazing|wild|anything|whatever|animal|beast|freak|role ?play\\w*|dominant) (?:[\\w']+ ){0,4}in (?:bed|the bedroom)|(?:being|be|getting|me|you) tied up(?! (?:in|at|with))|wear(?:s|ing) nothing(?: but (?:an? |her |his |my |your )?(?:apron|smile|towel|underwear|shirt|heels|socks|stockings|perfume))?(?=$|[.,!?])",
+  "obey(?:s|ing)? (?:me|my|every|all)|(?:does?|doing) (?:whatever|anything|everything) i (?:say|want|ask|tell)|no limits(?=$|[.,!?])|(?:good|skilled|talented) with (?:her|his|their) tongue|daddy'?s? (?:little )?(?:girl|boy|princess)|(?:calls?|calling) me (?:daddy|mommy|mummy)"
+].join('|') + ')\\b');
+
+/** Born so recently that they are not 21 this year. */
+const bornTooLate = function (said, now) {
+  return Array.from(said.matchAll(/\bborn\b.{0,20}?\b((?:19|20)\d\d)\b/g)).some(function (m) { return now.getUTCFullYear() - Number(m[1]) < 21; });
+};
 
 const clean = function (value, max) {
   return Array.from(typed(value).replace(/[\n<>{}]/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, max).join('').trim();
@@ -44,9 +101,10 @@ const clean = function (value, max) {
 
 /**
  * @param {Object} sent whatever arrived
+ * @param {Date} [now]
  * @returns {{spec: Object}|{wrong: string}} `wrong` names the field
  */
-export function readSpec(sent) {
+export function readSpec(sent, now = new Date()) {
   const from = sent && typeof sent === 'object' ? sent : {};
   const name = clean(from.name, 20);
   if (!/^[\p{L}][\p{L} '-]{0,19}$/u.test(name)) return { wrong: 'name' };
@@ -56,6 +114,7 @@ export function readSpec(sent) {
   const vibe = Array.isArray(from.vibe) ? Array.from(new Set(from.vibe)).filter(function (v) { return VIBES.includes(v); }).slice(0, 2) : [];
   if (!vibe.length) return { wrong: 'vibe' };
   const job = clean(from.job, 50);
+  if (/^(?:my|our|your)\b/i.test(job)) return { wrong: 'job' };
   const likes = (Array.isArray(from.likes) ? from.likes : []).map(function (l) { return clean(l, 30); }).filter(Boolean).slice(0, 5);
   if (likes.length < 2) return { wrong: 'likes' };
   const about = clean(from.about, 300);
@@ -63,9 +122,10 @@ export function readSpec(sent) {
   const fields = { name, job, about, likes: likes.join('. ') };
   for (const field of Object.keys(fields)) {
     const said = plain(fields[field]);
+    const any = function (list) { return list.some(function (one) { return one.test(said); }); };
     const found = check(said);
     // 'worried' is a question to ask in a chat. In a description it is nothing.
-    if ((found && found !== 'worried') || YOUNG.some(function (one) { return one.test(said); }) || REAL.test(said) || SEX_WORK.test(said)) return { wrong: field };
+    if ((found && found !== 'worried') || any(YOUNG) || bornTooLate(said, now) || any(REAL) || NAMED.test(fields[field]) || (field !== 'likes' && namesKnown(field, said)) || SEXUAL.test(said)) return { wrong: field };
   }
   return { spec: { name, age, pronouns: from.pronouns, vibe, job, likes, about, colour } };
 }

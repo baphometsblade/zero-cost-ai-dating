@@ -208,7 +208,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
     remember({ p_person, p_companion, p_slot, p_fact, p_cap }) {
       let row = t.memories.find((m) => m.p === p_person && m.c === p_companion && m.slot === p_slot);
       const fresh = !row;
-      if (row) { row.fact = p_fact; row.n = (tick += 1); } else {
+      if (row) { row.fact = p_fact; row.n = (tick += 1); row.at = iso(); } else {
         row = { id: nextId++, p: p_person, c: p_companion, slot: p_slot, fact: p_fact, n: (tick += 1), at: iso() };
         t.memories.push(row);
       }
@@ -246,7 +246,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
       const row = thread(p_person, p_companion);
       if (row && p_before === null && messages.length) row.readTo = Math.max(row.readTo, messages[messages.length - 1].id);
       return copy({
-        messages: messages.map(shown), memories: threadMemories(p_person, p_companion).map((m) => ({ id: m.id, slot: m.slot, fact: m.fact })),
+        messages: messages.map(shown), memories: threadMemories(p_person, p_companion).map((m) => ({ id: m.id, slot: m.slot, fact: m.fact, at: m.at })),
         summary: row ? row.summary : '', scene: row ? row.scene : null, turns: row ? row.turns : 0,
         startedAt: row ? row.startedAt : null, lastAt: row ? row.lastAt : null, dailyOn: row ? row.dailyOn : null
       });
@@ -263,7 +263,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
     edit_memory({ p_person, p_id, p_fact }) {
       const m = t.memories.find((x) => x.id === p_id && x.p === p_person);
       if (!m) return null;
-      m.fact = p_fact; m.n = (tick += 1);
+      m.fact = p_fact; m.n = (tick += 1); m.at = iso();
       return { id: m.id, slot: m.slot, fact: m.fact };
     },
     drop_memory({ p_person, p_id }) {

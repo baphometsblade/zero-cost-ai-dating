@@ -424,7 +424,7 @@
 
     // A reply that needs no model is back before the eye has moved. Half a
     // second leaves time to see your own message land first.
-    const both = await Promise.all([ZC.api.ask('/chat', { with: uid, text: words, sent: id }), ZC.util.sleep(500)]);
+    const both = await Promise.all([ZC.api.ask('/chat', { with: uid, text: words, sent: id, zone: Intl.DateTimeFormat().resolvedOptions().timeZone }), ZC.util.sleep(500)]);
     const said = both[0];
     chat.busy = false;
     if (!said.ok) giveBack(chat, words, id);
