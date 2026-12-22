@@ -1381,6 +1381,7 @@ test('the daily call proves the database is there and clears out visitors who ne
   const upset = s.visitor(); await upset.start(); await upset.call('POST', '/report', { with: WITH, reason: 'hurtful', details: 'My name is on this' });
   await s.me.say('hello');
   assert.deepEqual((await s.me.call('GET', '/health')).body, { ok: true, build: 'dev', chat: 'simple', selling: false, place: false, plans: s.PLANS });
+  assert.equal((await s.me.call('GET', '/health?country=AU')).body.place, true, 'as vercel.json writes it');
   s.clock.at = new Date('2027-03-01T10:00:00Z');
   assert.deepEqual((await s.me.call('GET', '/daily')).body, { ok: true, swept: true });
   assert.equal((await s.me.call('GET', '/daily')).body.swept, false);

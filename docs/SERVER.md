@@ -208,7 +208,8 @@ The order matters, because the pages say "could not reach the server" until it a
 4. **Look.** `GET /api/health` says which commit is running, whether replies come from a language
    model (`"chat": "ai"`) or from the written lines (`"simple"`), whether plans are on sale, and
    in `place` whether Vercel's word on where a visitor is reaches the server. If `place` is false
-   the rule in `server/where.mjs` is letting everybody through. None of that touches the database,
+   the rule in `server/where.mjs` is letting everybody through. The page a pull request gets asks
+   the same server, so this can be looked at there before merging. None of that touches the database,
    so also open `/api/daily`, which has to say `"ok": true`, and start one chat as a visitor would.
 
 A change to `server/` is not live until step 2 is done again. A change to a companion's lines is

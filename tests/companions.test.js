@@ -125,6 +125,24 @@ test('the site hands /api to the server, and the offline worker keeps none of it
   const vercel = JSON.parse(read('vercel.json'));
   const rule = vercel.rewrites.find(function (r) { return r.source === '/api/:path*'; });
   assert.match(rule.destination, /^https:\/\/[a-z]{20}\.supabase\.co\/functions\/v1\/api\/:path\*/);
+  // Vercel does not pass its place headers on, so it writes the place into the
+  // address (server/where.mjs). The first rule that fits is the one used.
+  const asks = vercel.rewrites.filter(function (r) { return r.source === '/api/:path*'; });
+  const goes = function (sent) {
+    for (const r of asks) {
+      let to = r.destination;
+      const fits = (r.has || []).every(function (h) {
+        const found = h.key in sent && new RegExp('^(?:' + h.value + ')$').exec(sent[h.key]);
+        if (found) Object.entries(found.groups || {}).forEach(function (g) { to = to.replace(':' + g[0], g[1]); });
+        return Boolean(found);
+      });
+      if (fits) { const q = new URL(to).searchParams; return [q.get('country'), q.get('region'), q.get('forceFunctionRegion')]; }
+    }
+  };
+  assert.deepEqual(goes({ 'x-vercel-ip-country': 'US', 'x-vercel-ip-country-region': 'NY' }), ['US', 'NY', 'us-east-1']);
+  assert.deepEqual(goes({ 'x-vercel-ip-country': 'US' }), ['US', null, 'us-east-1']);
+  assert.deepEqual(goes({ 'x-vercel-ip-country': 'IT', 'x-vercel-ip-country-region': 'CA' }), ['IT', null, 'us-east-1']);
+  assert.deepEqual(goes({}), [null, null, 'us-east-1']);
   const daily = vercel.schedules.daily;
   assert.equal(daily.path, '/api/daily');
   assert.equal(daily.requestMethod, 'GET', 'schedules send POST unless told otherwise');
