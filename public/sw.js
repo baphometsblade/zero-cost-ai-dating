@@ -69,6 +69,8 @@ const CORE = [
   'js/matches.js',
   'js/settings.js',
   'js/subscription.js',
+  'js/photos.js',
+  'js/plans.js',
   // Portraits of the demo profiles (scripts/build-portraits.js), so the deck
   // still has faces offline. No apostrophes in here: tests/static.test.js
   // reads this list by its quotes.
@@ -261,6 +263,9 @@ self.addEventListener('fetch', function (event) {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  // The server's answers are one person's, for this moment. A cached one could
+  // show somebody else's photo, or a plan that has ended.
+  if (url.pathname.indexOf(BASE + 'api/') === 0) return;
 
   // Network first: a live response is always preferred and refreshes the
   // cache; the cache only answers when the network fails.

@@ -86,7 +86,7 @@ function service(changes) {
     maker: { ready: true, make: async function (ask) { calls.push(ask); return { bytes: JPEG, type: 'image/jpeg' }; } },
     portraits: { async list() { return Object.keys(COMPANIONS); }, async get() { return JPEG; } },
     secret: 'a test secret',
-    selling: false
+    shop: { mode: 'off' }
   }, changes);
   return Object.assign(createPhotos(parts), { parts, calls });
 }
@@ -310,7 +310,7 @@ test('a photo that was made but not kept is given back to the person, and still 
 test('with no key, no store, no secret or no portrait, photos are off and nothing is counted', async function () {
   const off = [
     { maker: { ready: false, make: function () { throw new Error('called'); } } },
-    { store: Object.assign(memoryStore(), { ready: false }) }, { secret: '' }, 
+    { store: Object.assign(memoryStore(), { ready: false }) }, { secret: '' },
     { portraits: { async list() { return []; }, async get() { return null; } } }
   ];
   for (const change of off) {
@@ -334,6 +334,16 @@ test('the list says what is open, what is locked and what is left', async functi
     [['head', 'free', true], ['full', 'plus', false], ['action', 'action', false]]);
   assert.equal(list.scenes.length, SCENES.length);
   assert.ok(!('scene' in list.scenes[0]), 'the model\'s words are not the page\'s business');
+  assert.deepEqual([list.testing, list.plans[1].offer], [false, null]);
+
+  const offer = { price: 'A$9.99', every: 'month', plusTax: false };
+  const open = async function (mode) {
+    const shop = { mode, offers: async function () { return { plus: offer }; } };
+    const body = await (await service({ shop }).catalogue(get('/api/photos'))).json();
+    return [body.selling, body.testing, body.plans.map(function (p) { return p.offer; })];
+  };
+  assert.deepEqual(await open('live'), [true, false, [null, offer, null]]);
+  assert.deepEqual(await open('test'), [false, true, [null, offer, null]]);
 });
 
 test('every photo comes labelled as AI-generated', async function () {

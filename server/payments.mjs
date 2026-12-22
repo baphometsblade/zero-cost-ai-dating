@@ -31,6 +31,10 @@ const API_VERSION = '2026-12-16.endive';
 
 const SIGNATURE_AGE_SECONDS = 300;
 const TIMEOUT_MS = 20000;
+/** How long prices read from Stripe are shown before they are read again, and
+    how long to leave it when one could not be. */
+const PRICE_SECONDS = 600;
+const PRICE_RETRY_SECONDS = 60;
 
 /** Lowest first, so a later one is worth more. */
 const WORTH = ['free', 'plus', 'action'];
@@ -109,6 +113,25 @@ export function planFor(sub, plans) {
 }
 
 /**
+ * A Stripe price in the words the plans page shows, or null for one it must
+ * not show: archived, or not a plain amount charged every so often.
+ * @param {Object} price a Stripe price
+ * @returns {{price: string, every: string, plusTax: boolean}|null}
+ */
+export function offerFor(price) {
+  const often = price.recurring;
+  if (!price.active || !Number.isInteger(price.unit_amount) || !often || often.usage_type === 'metered') return null;
+  const money = new Intl.NumberFormat('en', { style: 'currency', currency: price.currency });
+  // Stripe counts these two in hundredths though they have no smaller coin.
+  const digits = /^(isk|ugx)$/.test(price.currency) ? 2 : money.resolvedOptions().maximumFractionDigits;
+  return {
+    price: money.format(price.unit_amount / Math.pow(10, digits)),
+    every: often.interval_count === 1 ? often.interval : often.interval_count + ' ' + often.interval + 's',
+    plusTax: price.tax_behavior === 'exclusive'
+  };
+}
+
+/**
  * @param {Object} parts
  * @param {Function} parts.whoIs    (request) -> {id, plan, account}, or null for nobody
  * @param {Function} parts.setPlan  (id, plan, until, their Stripe customer id) -> void
@@ -150,6 +173,30 @@ export function createPayments(parts) {
     const body = await res.json();
     if (!res.ok) throw new Error('Stripe answered ' + res.status + ' ' + ((body.error && body.error.code) || ''));
     return body;
+  }
+
+  let read = { until: 0, offers: {} };
+
+  /**
+   * What each plan costs, from Stripe, so the page and the charge cannot
+   * disagree. A price that cannot be read is left out, not guessed.
+   * @returns {Promise<Object>} plan id -> what offerFor returns
+   */
+  async function offers() {
+    if (mode === 'off') return {};
+    if (now() < read.until) return read.offers;
+    const found = {};
+    await Promise.all(Object.keys(prices).map(async function (plan) {
+      try {
+        const offer = offerFor(await stripe('GET', 'prices/' + encodeURIComponent(prices[plan])));
+        if (offer) found[plan] = offer;
+      } catch (err) {
+        log('reading the price of ' + plan + ' failed: ' + err.message);
+      }
+    }));
+    const all = Object.keys(found).length === Object.keys(prices).length;
+    read = { until: now() + (all ? PRICE_SECONDS : PRICE_RETRY_SECONDS), offers: found };
+    return found;
   }
 
   /** Whether this request may buy: anyone once live, the owner while testing. */
@@ -240,7 +287,7 @@ export function createPayments(parts) {
 
   return {
     mode,
-    selling: mode === 'live',
+    offers,
     checkout: guarded('checkout', checkout),
     billing: guarded('billing', billing),
     webhook: guarded('webhook', webhook)

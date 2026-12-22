@@ -12,9 +12,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 
-let createPayments, signedByStripe, planFor;
+let createPayments, signedByStripe, planFor, offerFor;
 test.before(async function () {
-  ({ createPayments, signedByStripe, planFor } = await import('../server/payments.mjs'));
+  ({ createPayments, signedByStripe, planFor, offerFor } = await import('../server/payments.mjs'));
 });
 
 const NOW = 1800000000;
@@ -81,19 +81,18 @@ test('nothing is on sale until every setting is there, and a live key alone is n
   for (const settings of off) {
     const s = service(settings);
     assert.equal(s.app.mode, 'off');
-    assert.equal(s.app.selling, false);
+    assert.deepEqual(await s.app.offers(), {});
     for (const res of [await s.app.checkout(post({ plan: 'plus' })), await s.app.billing(post({})), await s.app.webhook(event())]) {
       assert.equal(res.status, 503);
     }
     assert.equal(s.seen.length + s.plansSet.length, 0);
   }
-  assert.equal(service(LIVE_KEYS).app.selling, true);
+  assert.equal(service(LIVE_KEYS).app.mode, 'live');
 });
 
 test('with test keys only the owner can buy, because a test card costs nothing', async function () {
   const s = service(TEST_KEYS);
   assert.equal(s.app.mode, 'test');
-  assert.equal(s.app.selling, false);
   assert.equal((await s.app.checkout(post({ plan: 'plus' }))).status, 503);
   assert.equal((await s.app.checkout(post({ plan: 'plus' }, { 'x-test-code': 'open sesamE' }))).status, 503);
   assert.equal((await s.app.checkout(post({ plan: 'plus' }, { 'x-test-code': 'open sesame' }))).status, 200);
@@ -217,4 +216,46 @@ test('only a subscription in good standing is worth a plan, and a declined card 
   assert.equal(worth(priced('price_of_something_else')).plan, 'free');
   assert.equal(worth({ items: { data: [] } }).plan, 'free');
   assert.throws(function () { worth({ items: { data: [{ price: { id: 'price_plus' } }] } }); });
+});
+
+test('the page shows the price Stripe will charge, or none', async function () {
+  const monthly = {
+    active: true, unit_amount: 999, currency: 'aud', tax_behavior: 'inclusive',
+    recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' }
+  };
+  const change = function (changes) { return Object.assign({}, monthly, changes); };
+  assert.deepEqual(offerFor(monthly), { price: 'A$9.99', every: 'month', plusTax: false });
+  assert.equal(offerFor(change({ currency: 'jpy', unit_amount: 500 })).price, '\u00a5500');
+  assert.match(offerFor(change({ currency: 'isk', unit_amount: 500 })).price, /^ISK\s5$/);
+  assert.equal(offerFor(change({ tax_behavior: 'exclusive' })).plusTax, true);
+  assert.equal(offerFor(change({ recurring: { interval: 'month', interval_count: 3 } })).every, '3 months');
+  for (const wrong of [{ active: false }, { unit_amount: null }, { recurring: null },
+    { recurring: { interval: 'month', interval_count: 1, usage_type: 'metered' } }]) {
+    assert.equal(offerFor(change(wrong)), null, JSON.stringify(wrong));
+  }
+
+  let time = NOW;
+  let broken = false;
+  const asked = [];
+  const s = service(LIVE_KEYS, {
+    now: function () { return time; },
+    fetch: async function (url) {
+      asked.push(url);
+      if (broken && /price_action$/.test(url)) return new Response('{"error":{"code":"rate_limit"}}', { status: 429 });
+      return new Response(JSON.stringify(change({ unit_amount: /price_plus$/.test(url) ? 999 : 1999 })));
+    }
+  });
+  const plus = { price: 'A$9.99', every: 'month', plusTax: false };
+  assert.deepEqual(await s.app.offers(), { plus, action: Object.assign({}, plus, { price: 'A$19.99' }) });
+  assert.deepEqual(asked.sort(), ['https://api.stripe.com/v1/prices/price_action', 'https://api.stripe.com/v1/prices/price_plus']);
+  await s.app.offers();
+  assert.equal(asked.length, 2, 'kept for ten minutes');
+  broken = true;
+  time += 601;
+  assert.deepEqual(await s.app.offers(), { plus }, 'a price that cannot be read is left out');
+  await s.app.offers();
+  assert.equal(asked.length, 4, 'and Stripe is left alone for a minute');
+  broken = false;
+  time += 61;
+  assert.equal((await s.app.offers()).action.price, 'A$19.99');
 });
