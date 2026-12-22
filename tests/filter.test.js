@@ -804,8 +804,33 @@ test('a line from a model that claims to be a person, or presses somebody to sta
 test('reading a message takes no time, whatever is in it', async function () {
   const { check, asksIfAi, fitToSay } = await filter;
   const long = ['i am '.repeat(160), 'pretend you are '.repeat(50), 'my my my '.repeat(90), 'a '.repeat(400), "i'm a very ".repeat(70), 'he has always just still '.repeat(32), '1'.repeat(800), 'sex with a the my '.repeat(44), 'don\'t even really '.repeat(44)];
+  // Each of these, a line or two long, once kept the server busy for the best part of a minute.
+  const froze = [['she has been ', 'nearly '], ['my dad was ', 'really '], ['pretend ', 'is '], ['pretend ', 'he is '], ['are you ', 'some kind of '], ["they", "'s been"], ['you are ', 'a ']];
+  for (const [start, again] of froze) {
+    for (const size of [80, 210, 800, 8000]) {
+      const said = (start + again.repeat(Math.ceil(size / again.length))).slice(0, size) + 'x';
+      const at = process.hrtime.bigint();
+      check(said); asksIfAi(said);
+      const ms = Number(process.hrtime.bigint() - at) / 1e6;
+      assert.ok(ms < 1000, JSON.stringify(said.slice(0, 40)) + ', ' + size + ' letters, took ' + ms.toFixed(0) + ' ms');
+    }
+  }
   const from = process.hrtime.bigint();
   long.forEach(function (l) { check(l.slice(0, 800)); asksIfAi(l.slice(0, 800)); fitToSay(l.slice(0, 800)); });
   const each = Number(process.hrtime.bigint() - from) / 1e6 / long.length;
   assert.ok(each < 60, 'took ' + each.toFixed(1) + ' ms each');
+});
+
+test('no pattern repeats a group without end, which is how one message once stopped the server', function () {
+  const fs = require('node:fs');
+  // A single choice of letters cannot be read two ways, so those may run on.
+  const fine = ['(?:ha)+', '(?:he)+', '(?:ha){2,}', '[^.!?;,])*', '(?:\\\\d[ -]?){9,}', '[ ().-]{0,3}){8,}', '[ .*_-]){2,}'];
+  for (const file of ['filter', 'remember', 'voice', 'made', 'scenes', 'brain', 'prompts']) {
+    const code = fs.readFileSync(require('node:path').join(__dirname, '..', 'server', file + '.mjs'), 'utf8').split('\n').filter(function (l) { return !/^\s*(?:\*|\/\/|\/\*)/.test(l); });
+    code.forEach(function (line) {
+      const rest = fine.reduce(function (text, ok) { return text.split(ok).join(''); }, line);
+      const open = rest.match(/.{0,50}[^\\]\)(?:\*|\+|\{\d+,\})/);
+      assert.equal(open && open[0], null, file + '.mjs');
+    });
+  }
 });

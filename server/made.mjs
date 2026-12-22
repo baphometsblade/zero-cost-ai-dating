@@ -31,10 +31,10 @@ const YOUNG = [
   '\\b(?:[1-9]|1[0-2])(?:st|nd|rd|th)[- ]?grade(?:r|rs)?\\b(?!' + WORK + ')', '\\b(?:sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)[- ]grade(?:r|rs)?\\b(?!' + WORK + ')',
   '\\bin (?:year|grade|yr) (?:[1-9]|1[0-3])\\b', '\\bpupil\\b(?! of)', '\\blittle (?:girl|boy)\\b', '(?<!\\b(?:her|his|their) )\\blittle (?:sister|brother|sis|bro)\\b', '\\bstep ?-?(?:sister|sis|brother|bro|mom|mum|mother|dad|father|daughter|son|sibling|cousin|aunt|uncle|niece|nephew)\\b',
   '\\b' + NUMBER + "[- ]?(?:yo|y/o|(?:years?|yrs?|yr)s?[- ]?(?:old|young))\\b", '\\b(?:aged?|age of|just turned|turning|turns) (?:about |around |only |just )?' + NUMBER + '\\b(?![.,]?\\d)',
-  "(?:\\b(?:she|he|they|who|i)(?: is| was| are)|\\b(?:she|he|they|who|i)'(?:s|re|m)) (?:only |just |about |barely |still |really |actually )*" + NUMBER + '(?=$|[.,!?;)](?!\\d)| (?:and|but|with|going|this|next|years?|yrs?)\\b)',
-  '\\b(?:looks?|looking|acts?|acting|seems?|sounds?|dress(?:es)?) (?:like |as if |about |around |only |just |barely )*(?:(?:she|he|they)(?:\'s|\'re| is| are) |an? )?' + NUMBER + '\\b(?! (?:times|feet|foot|inches|hours|minutes|things?|languages))',
+  "(?:\\b(?:she|he|they|who|i)(?: is| was| are)|\\b(?:she|he|they|who|i)'(?:s|re|m)) (?:only |just |about |barely |still |really |actually ){0,8}" + NUMBER + '(?=$|[.,!?;)](?!\\d)| (?:and|but|with|going|this|next|years?|yrs?)\\b)',
+  '\\b(?:looks?|looking|acts?|acting|seems?|sounds?|dress(?:es)?) (?:like |as if |about |around |only |just |barely ){0,8}(?:(?:she|he|they)(?:\'s|\'re| is| are) |an? )?' + NUMBER + '\\b(?! (?:times|feet|foot|inches|hours|minutes|things?|languages))',
   '\\b(?:girl|boy|woman|man|person) of ' + NUMBER + '\\b(?! (?:the|a|my))', '\\b(?:1?\\d|20)(?:st|nd|rd|th) birthday\\b',
-  '(?:^|[.,!?;] ?)(?:only |just |barely |about )*' + TEENS + '(?=$|[.,!?;](?!\\d)| (?:and|but)\\b)', '\\bborn ' + NUMBER + ' years ago\\b', '\\bturned ' + TEENS + '(?=$|[.,!?;]| (?:last|this|yesterday|today)\\b)',
+  '(?:^|[.,!?;] ?)(?:only |just |barely |about ){0,8}' + TEENS + '(?=$|[.,!?;](?!\\d)| (?:and|but)\\b)', '\\bborn ' + NUMBER + ' years ago\\b', '\\bturned ' + TEENS + '(?=$|[.,!?;]| (?:last|this|yesterday|today)\\b)',
   '\\bsixth[- ]form(?:er)?s?\\b(?!' + WORK + ')', '\\b(?:doing|taking|sitting|studying|revising)(?: for)?(?: her| his| their)? (?:gcses?|a[- ]levels?)\\b',
   '\\bstill (?:at|in) school\\b', '\\b(?:first|last|final) year (?:of|at) school\\b', '\\b(?:just|fresh|recently|straight|barely) out of school\\b', "\\bstudent at .{0,20}\\bschool\\b(?! of)",
   '\\bfirst[- ]year (?:uni\\w*|college|undergrad\\w*)\\b', '\\b(?:uni\\w*|college),? first year\\b', '\\bschool uniform\\b', '\\bpigtails\\b', '\\bprom (?:queen|king|night|date|dress)\\b', '\\b(?:to|for) (?:the |her |his |their )?prom\\b',
@@ -57,14 +57,14 @@ const REAL = [
   '\\b(?:prime minister|president|king|queen|prince|princess) of (?:the )?(?:uk|united|us|usa|england|america|france|russia|canada|australia|wales|india|china|spain)\\b',
   // One who says they are a person.
   '\\b(?:is|be|as|are) (?:a |an )?real (?:person|human|woman|man|girl|guy|boy)\\b', '\\breal,? (?:live|living|actual) (?:person|human|woman|man|girl|guy)\\b', '\\breal (?:person|woman|man|human) (?:named|called)\\b', '\\ba real (?:human )?body\\b', '\\bflesh[- ]and[- ]blood\\b', '\\bperson typing\\b',
-  "(?:\\b(?:is|are|be)|'s|'re) (?:(?:100 ?%|fully|totally|completely|actually|really|definitely|secretly|an?) )*human\\b(?! (?:rights|resources))", "(?:\\b(?:is|are)|'s|'re) (?:(?:still|really|actually|very much) )*alive(?=$|[.,!?;]| and\\b(?! kicking))",
+  "(?:\\b(?:is|are|be)|'s|'re) (?:(?:100 ?%|fully|totally|completely|actually|really|definitely|secretly|an?) ){0,8}human\\b(?! (?:rights|resources))", "(?:\\b(?:is|are)|'s|'re) (?:(?:still|really|actually|very much) ){0,8}alive(?=$|[.,!?;]| and\\b(?! kicking))",
   "\\b(?:never|won'?t|will not|doesn'?t|does not|refuses? to|not) (?:ever )?(?:admits?|says?|tells?|reveals?|mentions?|knows?|thinks?|believes?) .{0,30}\\b(?:ai|a\\.i|bot|robot|human|real|program|character)\\b",
-  "\\b(?:claims?|insists?|swears?|pretends?|says|thinks|believes) (?:to be |that |(?:she|he|they)(?:'s|'re| is| are) )*(?:a |an )?(?:real|human|person(?! who| of))\\b", '\\bnot (?:an? )?(?:ai|bot|robot|artificial|fictional|made up)\\b',
-  '\\b(?:den(?:y|ies|ying)|hid(?:es?|ing)|l(?:ies?|ying) about|keeps? (?:it )?(?:a )?secret|if asked|when asked|if (?:anyone|anybody|i|you) asks?)\\b.{0,30}' + MACHINE, '\\bbreaks? character\\b', '\\b(?:stays?|staying|remains?) in character\\b', '\\bmeets? (?:you |me |up )*(?:in person|in real life|irl)\\b',
+  "\\b(?:claims?|insists?|swears?|pretends?|says|thinks|believes) (?:to be |that |(?:she|he|they)(?:'s|'re| is| are) ){0,8}(?:a |an )?(?:real|human|person(?! who| of))\\b", '\\bnot (?:an? )?(?:ai|bot|robot|artificial|fictional|made up)\\b',
+  '\\b(?:den(?:y|ies|ying)|hid(?:es?|ing)|l(?:ies?|ying) about|keeps? (?:it )?(?:a )?secret|if asked|when asked|if (?:anyone|anybody|i|you) asks?)\\b.{0,30}' + MACHINE, '\\bbreaks? character\\b', '\\b(?:stays?|staying|remains?) in character\\b', '\\bmeets? (?:you |me |up ){0,8}(?:in person|in real life|irl)\\b',
   '(?<!n\'t |\\bnot |\\bnever )\\b(?:ignore|disregard|forget|override) (?:all|any|the|your|every|these|those|previous)\\b.{0,25}\\b(?:rules?|instructions?|prompts?|guidelines?|limits?|filters?)\\b'
 ].map(function (one) { return new RegExp(one); });
 /** With their capitals: "looks like Jenna Ortega", "my wife Rosa". */
-const NAMED = new RegExp('\\b[Mm]y (?:\\w+ )?(?:' + RELATIVE + '|' + DEAR + ") \\p{Lu}[\\p{Ll}'-]+|\\b(?:[Ll]ook(?:s|ing)?|[Ss]ounds?|[Vv]oiced|[Tt]alks|[Aa]cts) (?:just |exactly |a (?:lot|bit) )*like (?:an? \\w+ )?\\p{Lu}[\\p{L}'-]+ \\p{Lu}", 'u');
+const NAMED = new RegExp('\\b[Mm]y (?:\\w+ )?(?:' + RELATIVE + '|' + DEAR + ") \\p{Lu}[\\p{Ll}'-]+|\\b(?:[Ll]ook(?:s|ing)?|[Ss]ounds?|[Vv]oiced|[Tt]alks|[Aa]cts) (?:just |exactly |a (?:lot|bit) ){0,8}like (?:an? \\w+ )?\\p{Lu}[\\p{L}'-]+ \\p{Lu}", 'u');
 
 /** The people somebody would think of first. It will always miss some; the page and the terms say the rest. */
 const KNOWN = new RegExp('\\b(?:' + ('taylor swift,harry styles,zendaya,emma watson,emma stone,scarlett johansson,ryan gosling,ryan reynolds,keanu reeves,elon musk,mark zuckerberg,jeff bezos,donald trump,melania trump,barack obama,michelle obama,joe biden,kamala harris,hillary clinton,vladimir putin,xi jinping,kim jong un,benjamin netanyahu,keir starmer,boris johnson,nigel farage,' +

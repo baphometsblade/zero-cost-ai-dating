@@ -18,7 +18,7 @@
    ========================================================================== */
 
 import { plain, asksIfAi } from './filter.mjs';
-import { asOf, confides, isPlan, matching, mayRaise, mentionsDeath, mourned, stale, theirDay } from './remember.mjs';
+import { asOf, confides, isPlan, matching, mayRaise, mentionsDeath, mourned, over, stale, theirDay } from './remember.mjs';
 
 const capital = function (s) { return s.charAt(0).toUpperCase() + s.slice(1); };
 
@@ -44,7 +44,7 @@ export function withFact(line, fact) {
 
 const INTENTS = [
   ['bye', new RegExp([
-    "(?<!\\b(?:a|the|really|very|last|my|say|saying|said) )\\bgood ?night\\b(?! (?:out|in|of|at|with))", "(?<!\\b(?:say|saying|said|a|to|my|our|his|her|the|last) )\\bgood ?bye\\b", '\\bbye+\\b', '\\bttyl\\b', '\\bgtg\\b', '\\badi[oó]s\\b', '^ciao\\b',
+    "(?<!\\b(?:a|the|really|very|last|my|say|saying|said) )\\bgood ?night\\b(?! (?:out|in|of|at|with|moon))", "(?<!\\b(?:say|saying|said|a|to|my|our|his|her|the|last) )\\bgood ?bye\\b", '\\bbye+\\b', '\\bttyl\\b', '\\bgtg\\b', '\\badi[oó]s\\b', '^ciao\\b',
     '(?<!\\b(?:can|could|when|may|shall|will) (?:i|we) |\\bto |\\bwanna |n\'t |\\bnever )\\bsee (?:you|ya|u)(?=$|[.!?,]| (?:later|soon|tomorrow|tonight|around|then|next|again|in a|x+)\\b)', '\\b(?:talk|speak)(?: to (?:you|u))? (?:later|soon|tomorrow)\\b', '\\bcatch (?:you|ya) later\\b', '^laters?$', "^(?:ok(?:ay)?|alright|aight|right|well|anyway),? (?:i'm|im) out[.!]*$", '^(?:night+|nite|night night|nighty night)(?: (?:x+|all|then|dear|love|\\w+))?[.!]*$', '[.!,] (?:night+|nite)(?: x+)?[.!]*$', "\\b(?:gonna|going to|time to|i'll|i'm) (?:turn(?:ing)? in|hit(?:ting)? the (?:hay|sack)|call(?:ing)? it a night)\\b", "\\bi (?:should|need to|must) (?:go to |get some )?(?:sleep|bed)(?=$|[.,!?]| now\\b)", '\\bsleep well\\b',
     "\\b(?:got to|gotta|have to|need to|should|better|must) (?:go|run|dash|be off|head off|get going)(?=$|[.,!?]| (?:now|soon|then|sorry|for now|but|x+|to (?:bed|sleep|work)(?=$|[.,!?]| now))(?![\\w']))",
     "(?:^|[.,!?] ?|\\b(?:i'm|im|i am|just|now|gonna|think i'm) )(?:(?:heading|going|off|go) to (?:bed|sleep|work)|heading off|off)(?=$|[.,!?]| (?:now|soon|then|early|x+)\\b)"
@@ -54,10 +54,10 @@ const INTENTS = [
   ['lonely', /\b(?:lonely|loneliness|(?:all |so |feel(?:ing)? )alone|no ?one to talk to|nobody to talk to|(?:no|don'?t have any|haven'?t got any) friends|isolated|left out|homesick)\b/],
   ['stress', /\b(?:stress(?:ed|ful|ing)?|overwhelm(?:ed|ing)|anxious|panick?(?:y|ing)?|(?<!\b(?:not|he|she) )(?:scared|terrified|frightened)(?! of)|worr(?:ied|ying)|nervous|dread(?:ing)?|(?:my|a|an|another|work|school|tight|big) deadline|deadlines|burn(?:ed|t) out|burnout|too much (?:to do|on|going on|work)|freaking out)\b/],
   ['tired', /\b(?:tired|exhausted|knackered|sleepy|worn out|wiped(?: out)?|drained|shattered|can'?t sleep|didn'?t sleep|(?:haven'?t|not|barely) slept|no sleep|insomnia|long day)\b/],
-  ['bad', /\b(?:sad|unhappy|upset|awful|terrible|horrible|rubbish|crap(?:py)?|shit(?:ty)?|rough|heartbroken|broke up|breakup|break up|dumped|crying|cried|miserable|angry|furious|annoyed|frustrated|disappoint(?:ed|ing)|hurts?|worst|bad (?:day|week|night|news|mood)|not (?:good|great|okay|ok|well|so good|so great)|(?:he|she|they|it|dog|cat) died|passed away|lost my|failed|did ?n'?t (?:get (?:the job|in|it|picked)|pass|win)|(?:got |been )?rejected|turned me down|got fired|been fired|laid off)\b/],
-  ['good', /\b(?:(?:i'?m|i am|feel(?:ing)?|doing|day (?:was|is)|week (?:was|is)|pretty|really) (?:so |really |very |pretty |quite )?(?:good|great|happy|amazing|excited|brilliant|fantastic|wonderful|proud|fine|well|lovely|awesome)|(?:great|good|amazing|best|exciting) (?:news|day|week)|got the job|(?:went|gone) (?:so |really |very )?well|all clear|benign|so relieved|what a relief|in remission|cancer[- ]free|(?<!nearly |almost )had a baby|(?:the|our) baby (?:came|arrived|is here)|feel(?:ing)? (?:(?:a|much|bit|lot|so|little) )*better|i (?:passed|won|did it|finished|got (?:in|it|promoted|engaged))|so excited|never (?:been|felt) (?:so|this) (?:good|happy|proud|well|alive)|can'?t wait)\b/],
+  ['bad', /\b(?:split(?:ting)? up(?! (?:the|my|our|into|it)\b)|(?:left|cheated on|walked out on) me(?= (?:last|this|yesterday|today|for|on|after|and|because)\b|$|[.,!?])|walked out(?! (?:of|to|into|with|the|in)\b)|ended things|(?:really|very) (?:ill|sick|poorly)|(?:is|been|was|'s) (?:ill|poorly)|had a (?:bad |nasty )?fall|gone missing|(?:is ?n'?t|not|stopped) (?:speaking|talking) to me|got arrested|sad|unhappy|upset|awful|terrible|horrible|rubbish|crap(?:py)?|shit(?:ty)?|rough|heartbroken|broke up|breakup|break up|dumped|crying|cried|miserable|angry|furious|annoyed|frustrated|disappoint(?:ed|ing)|hurts?|(?<!\bwhat(?:'?s| is| was) (?:the|your) )worst|bad (?:day|week|night|news|mood)|not (?:good|great|okay|ok|well|so good|so great)|(?:he|she|they|it|dog|cat) died|passed away|lost my|failed|did ?n'?t (?:get (?:the job|in|it|picked)|pass|win)|(?:got |been )?rejected|turned me down|got fired|been fired|laid off)\b/],
+  ['good', /\b(?:(?:i'?m|i am|feel(?:ing)?|doing|day (?:was|is)|week (?:was|is)|pretty|really) (?:so |really |very |pretty |quite )?(?:good|great|happy|amazing|excited|brilliant|fantastic|wonderful|proud|fine|well|lovely|awesome)|(?:great|good|amazing|best|exciting) (?:news|day|week)|got the job|(?:went|gone) (?:so |really |very )?well|all clear|benign|so relieved|what a relief|in remission|cancer[- ]free|(?<!nearly |almost )had a baby|(?:the|our) baby (?:came|arrived|is here)|feel(?:ing)? (?:(?:a|much|bit|lot|so|little) ){0,8}better|i (?:passed|won|did it|finished|got (?:in|it|promoted|engaged))|so excited|never (?:been|felt) (?:so|this) (?:good|happy|proud|well|alive)|can'?t wait)\b/],
   ['flirt', /\b(?:(?:are|r) (?:you|u) (?:single|taken|seeing (?:anyone|anybody|someone)|dating (?:anyone|anybody|someone))|(?:do you|got|have) (?:have )?(?:a )?(?:boyfriend|girlfriend|partner)|flirt|kiss(?:es)?|cuddles?|hugs?|hold (?:my hand|me)|date me|go (?:out|on a date) with me|take me out|be my (?:girlfriend|boyfriend|partner|date|valentine)|marry me|i love you|love u|ily|(?:i |really |have )?miss(?:ed)? (?:you|u)|in love with you|crush on you|wink|turn(?:s|ed)? me on|do you (?:like|love|fancy|miss) me|thinking (?:about|of) you)\b|[😘😍🥰😉💋]/u],
-  ['compliment', /\b(?:you'?re|you are|you look|you sound|you seem|ur|your (?:smile|eyes|hair|voice|face|photo|picture)(?: is| are)?) (?:so |really |very |such |just |pretty |quite |the |a |an |my )*(?:sweet|cute|funny|beautiful|gorgeous|lovely|pretty|hot|handsome|kind|nice|great|amazing|smart|clever|interesting|wonderful|cool|the best|best|favou?rite|adorable|awesome|good (?:listener|company|at this)|perfect|charming|stunning|attractive)\b|\bi (?:really |just )?(?:like|love|enjoy) (?:you|talking (?:to|with) you|chatting (?:to|with) you|this chat|your)\b/],
+  ['compliment', /\b(?:you'?re|you are|you look|you sound|you seem|ur|your (?:smile|eyes|hair|voice|face|photo|picture)(?: is| are)?) (?:so |really |very |such |just |pretty |quite |the |a |an |my ){0,8}(?:sweet|cute|funny|beautiful|gorgeous|lovely|pretty|hot|handsome|kind|nice|great|amazing|smart|clever|interesting|wonderful|cool|the best|best|favou?rite|adorable|awesome|good (?:listener|company|at this)|perfect|charming|stunning|attractive)\b|\bi (?:really |just )?(?:like|love|enjoy) (?:you|talking (?:to|with) you|chatting (?:to|with) you|this chat|your)\b/],
   ['howareyou', /\bhow (?:are|r|have) (?:you|u|ya)\b|\bhow'?s (?:it going|your (?:day|week|night|evening|morning)|things|life)\b|\bhow (?:was|is|did) your (?:day|week|night|weekend|shift)\b|\bwhat(?:'?s| are| r| is|'?re)? (?:you|u|ya) (?:up to|doing|been up to)\b|\bwyd\b|\bwhat did you do (?:today|yesterday|last night|this)\b|\byou (?:ok|okay|good|alright)\b/],
   ['greet', /^(?:hi+|he+y+|hello+|hiya|yo+|sup|howdy|g'?day|heya?|good (?:morning|evening|afternoon|day)|morning|evening|what'?s up|wassup|greetings|hola|hi there|hey there|i'?m back|back again|you there)\b/]
 ];
@@ -77,12 +77,12 @@ const ABOUT = [
   ['self', /\b(?:tell me|talk) (?:something |more |a bit |a little )?(?:about (?:yourself|you|your ?self|your life|your day))\b|\bwho are you\b|\bwhat(?:'?s| is) your (?:story|deal|name)\b|\bintroduce yourself\b|\btell me something\b|\bsurprise me\b|\btell me a (?:story|secret|fact)\b/]
 ];
 
-const REMEMBER = /\bwhen(?:'?s| is) my\b|\bhow old (?:is|are) my\b|\bwhere (?:am|do) i (?:from|come from)\b|\bdo (?:you|u) know (?:my|where i|what i|who my)\b|\b(?:you|u) know about me\b|\b(?:do|did|will|can) (?:you|u) (?:even |still |really )?remember\b|\bwhat (?:(?:do|did) )?(?:you|u) (?:remember|know about me)\b|\bwhat(?:'?s| is| was| are)? my (?:name|\w+(?:'s name)?)\b.{0,30}\?*$|\bwhere do i (?:live|work)\b|\bwhat do i (?:do|like|love|hate|play|study|eat)\b|\bwhat am i (?:learning|studying)\b|\bhave (?:you|u) forgotten\b|\bwho(?:'?s| is) my\b|\bwho am i\b[ ?!.]*$/;
+const REMEMBER = /\bwhen(?:'?s| is) my\b|\bhow old (?:is|are) my\b|\bwhere (?:am|do) i (?:from|come from)\b|\bdo (?:you|u) (?:still |even )?know (?:my|where i|what i|(?:who|when) my)\b|^(?:and |so |but )?(?:you|u) (?:still )?remember\b|\bwhat did i (?:say|tell (?:you|u)) (?:my|about my)\b|\b(?:you|u) know about me\b|\b(?:do|did|will|can) (?:you|u) (?:even |still |really )?remember\b|\bwhat (?:(?:do|did) )?(?:you|u) (?:remember|know about me)\b|\bwhat(?:'?s| is| was| are)? my (?:name|\w+(?:'s name)?)\b.{0,30}\?*$|\bwhere do i (?:live|work)\b|\bwhat do i (?:do (?:for (?:a living|work)|at work|again)|like|love|hate|play|study|eat)\b|\bwhat am i (?:learning|studying)\b|\bhave (?:you|u) forgotten\b|\bwho(?:'?s| is) my\b|\bwho am i\b[ ?!.]*$/;
 
 /** Asked like this, only when there is something to say: "who's Biscuit?", and not "who's Beyoncé?". */
-const ASKED_TOO = /\b(?:did i|have i) (?:ever |already )?(?:tell|told) (?:you|u)\b|\bwhat did i tell (?:you|u)\b|^(?:who|when)(?:'?s| is) [\p{L}' -]+\?*$|^(?:what|which) (?:\w+ ){1,4}(?:do|am) i \w+|^where (?:am|are) (?:i|we) \w+ing\b|^do i (?:eat|play|like|love|hate|have|live|work)\b/u;
+const ASKED_TOO = /\b(?:did i|have i) (?:ever |already )?(?:tell|told) (?:you|u)\b|\bwhat did i tell (?:you|u)\b|^(?:who|when)(?:'?s| is) [\p{L}' -]+\?*$|^(?:what|which) (?:\w+ ){1,4}(?:do|am) i \w+|^(?:and |so )?(?:where|when) (?:am|are) (?:i|we) \w+ing\b|^(?:and |so )?what do i (?:bake|collect|grow|drive|write|paint|sing|teach)\b|^do i (?:eat|play|like|love|hate|have|live|work)\b/u;
 
-const SHORT = /^(?:ye+s+|ye+a+h*|yep|yup|ya|sure|ok(?:ay)?|k|kk|cool|nice|great|good|true|right|exactly|totally|maybe|perhaps|idk|i do ?n'?t know|dunno|not sure|no+|nah|nope|not really|same|me too|ha(?:ha)*h?|lol|lmao|hehe|hm+|mm+|oh|wow|really|why|how|what|and|so|fine|interesting|go on|tell me more|more|continue)[.!?…]*$/;
+const SHORT = /^(?:ye+s+|ye+a+h*|yep|yup|ya|sure|ok(?:ay)?|k|kk|cool|nice|great|good|true|right|exactly|totally|maybe|perhaps|idk|i do ?n'?t know|dunno|not sure|no+|nah|nope|not really|same|me too|(?:ha)+h?|lol|lmao|hehe|hm+|mm+|oh|wow|really|why|how|what|and|so|fine|interesting|go on|tell me more|more|continue)[.!?…]*$/;
 
 const LEARNED = [
   "That's going in my notes: {fact}.", "I'll hang on to that: {fact}.", 'Noted, and kept: {fact}.',
@@ -138,12 +138,22 @@ const NO_ANSWER = [
   "I don't have a good answer to that, and I won't make one up. What's it been like, wondering about it?",
   "That's a real question, and it's bigger than me. Is there somebody who knows you that you could ask it too?"
 ];
-const WHY = /^(?:but |and |so |just )*(?:why (?:did|does|do|is|was|am|me|now|her|him|us)|how (?:do|can|am|could) (?:i|we)|what (?:do|should|am|can|if) (?:i|we)|when (?:will|does) (?:it|this|i)|how long|will (?:i|it|this|we)|does (?:it|this)|should i)\b|\bdo (?:you|u) think (?:i|it|this|that'?s?|he|she|we|they)\b|\bwhat would (?:you|u) do\b/;
+const WHY = /^(?:but |and |so |just ){0,8}(?:why (?:did|does|do|is|was|am|me|now|her|him|us)|how (?:do|can|am|could) (?:i|we)|what (?:do|should|am|can|if) (?:i|we)|when (?:will|does) (?:it|this|i)|how long|will (?:i|it|this|we)|does (?:it|this)|should i)\b|\bdo (?:you|u) think (?:i|it|this|that'?s?|he|she|we|they)\b|\bwhat would (?:you|u) do\b/;
 const CHANGE = /\b(?:talk|chat|think) about (?:something|anything) else\b|\bchange the subject\b/;
 const MOVED_ON = /\b(?:something else|anything else|change (?:of|the) subject|distract me|cheer me up|take my mind off|talk about (?:you|yourself|anything))\b|^(?:so |but |well )?anyway\b/;
 
-/** How many messages ago they said something hard, if they have not left it behind since. */
-function sinceHard(history) {
+/** Good news of their own, and nobody else's. */
+const ABOUT_ME = /^(?:actually |honestly |well |today ){0,8}(?:i'?m|i am|i feel|feeling|i had|i got|i passed|i won|my (?:day|week))\b(?!.*\b(?:him|her|them|he|she|they)\b)/;
+
+/** Whoever the hard news was about. */
+const THEM = /\b(?:he|she|they|him|her|them|his|hers|their)\b/;
+
+/**
+ * How many messages ago they said something hard, if they have not left it
+ * behind since. A death is not left behind by talking about tea, and other hard
+ * news is, after a couple of messages that say nothing more of it.
+ */
+function sinceHard(history, said) {
   let since = 0;
   let still = true;
   for (let i = history.length - 1; i >= 0; i -= 1) {
@@ -152,7 +162,8 @@ function sinceHard(history) {
     if (m.who === 'you') since += 1;
     else if (m.kind === 'daily') return Infinity;
     // Something private is not bad news, so whatever they say next can leave it behind.
-    else if (GRAVE.includes(m.body) || (still && since < 3 && TRUSTED.includes(m.body))) return since;
+    else if (HARD.includes(m.body) && since > 1 && !THEM.test(said) && !(history[i - 1] && mentionsDeath(history[i - 1].body))) return Math.max(since, 8);
+    else if (GRAVE.includes(m.body) || (still && since < (/\b(?:it|that)\b/.test(said) || THEM.test(said) ? 3 : 1) && TRUSTED.includes(m.body))) return since;
     else still = still && LISTENING.includes(m.body);
   }
   return Infinity;
@@ -189,25 +200,40 @@ const NOT_LIKE_YOU = [
   "Not the way you do. I'm {me}, an AI character, so any feeling I have is a written one. What about you?",
   "Only on paper. {me} is an AI character, and there's nobody in here to feel it. How is it for you at the moment?"
 ];
-const ABOUT_ITS_FEELINGS = /^(?:do|did|are|can|have) (?:you|u) (?:(?:ever|even|also|still|get|got|feel|felt|been|be) )*(?:tired|lonely|sad|scared|bored|hungry|cold|jealous|upset|afraid|homesick|stressed|depressed|hurt|pain|alone)\b/;
+const ABOUT_ITS_FEELINGS = /^(?:do|did|are|can|have) (?:you|u) (?:(?:ever|even|also|still|get|got|feel|felt|been|be) ){0,8}(?:tired|lonely|sad|scared|bored|hungry|cold|jealous|upset|afraid|homesick|stressed|depressed|hurt|pain|alone)\b/;
 const NOWHERE = [
   "I can't, and I'd rather say so plainly. I'm {me}, an AI character, so there's no meeting, calling or texting me. This chat is all there is of me.",
   "That one's a no. I'm {me}, an AI character, with no phone and no front door. Here is where I am.",
   "I can't meet you, ring you or give you a number. I'm {me}, an AI character, and talking here is what I can do."
 ];
 
-const REACH = "(?:number|phone(?: number)?|mobile(?: number)?|address|e-?mail|insta\\w*|snap\\w*|whatsapp|facebook|tiktok|telegram|discord|socials)";
+const REACH = "(?:number(?! (?:one|\\d))|phone(?: number)?|mobile(?: number)?|address|e-?mail|insta\\w*|snap\\w*|whatsapp|facebook|tiktok|telegram|discord|socials)";
 const MEET = new RegExp([
-  "\\b(?:can|could|shall|will|should|let'?s|(?:want|love|like|need) to|wanna|wish|when|how about|why (?:don't|can't)) (?:(?:we|i|you|u|can|could|do|ever|actually|just|really|please|maybe) )*(?:" + [
+  "\\b(?:can|could|shall|will|should|let'?s|(?:want|love|like|need) to|wanna|wish|when|how about|why (?:don't|can't)) (?:(?:we|i|you|u|can|could|do|ever|actually|just|really|please|maybe) ){0,8}(?:" + [
     "meet(?:ing)?(?=$|[.,!?]| (?:up(?! with (?!you|me))|you|me|in(?! the middle)|irl|for|this|tomorrow|tonight|today|one day|some ?day|some ?time|soon|face|properly|somewhere|next)\\b)",
     "(?:call|ring|phone|text|video ?call) (?:you|u|me)(?=$|[.,!?]| (?:now|later|tonight|tomorrow|some ?time|on|back|up|at|please|after|when|if|instead)\\b)",
-    "facetime", "video ?(?:call|chat)", "visit (?:you|me)\\b", "come (?:over|round|to mine|to yours|(?:and )?see me)\\b", "see (?:you|u)(?=$|[.,!?]| (?:in person|in real life|irl|face to face|for real)\\b)", "hear your voice"].join('|') + ')', '^(?:(?:so|and|but|are|r) )*(?:you|u) coming(?: too)?[?!. ]*$',
+    "facetime", "video ?(?:call|chat)", "visit (?:you|me)\\b", "come (?:over|round|to mine|to yours|(?:and )?see me)\\b", "see (?:you|u)(?=$|[.,!?]| (?:in person|in real life|irl|face to face|for real)\\b)", "hear your voice"].join('|') + ')', '^(?:(?:so|and|but|are|r) ){0,8}(?:you|u) coming(?: too)?[?!. ]*$',
   "\\bwhat(?:'?s| is) (?:your|ur) " + REACH + '\\b', '\\b(?:give|send|tell) me (?:your|ur) ' + REACH + '\\b', '\\b(?:have|get) (?:your|ur) ' + REACH + '\\b', '\\b(?:follow|add) me (?:on|back)\\b', "\\bdo (?:you|u) have (?:an? )?" + REACH + '\\b'
 ].join('|'));
-const REALLY_YOU = /\b(?:is|was) (?:this|it|that) (?:really|actually|the real) (?:you|her|him|them)\b|\bare (?:you|u) (?:really|actually|the real) (?:you|her|him|them|there|here|(?!going|sure|into|from|a|an|ok|okay|good|single|happy|interested|busy|that|this|not|so|like|in|on|like|up|vegan)[\p{L}]+)(?=$|[.,!? ]*$)|\bdo (?:you|u) (?:actually|really|genuinely|even) (?:live|exist|care|feel|eat|sleep|breathe|(?:love|like|miss) me|mean (?:it|that))\b|\bcan (?:you|u) (?:actually |really |even )?(?:feel\b|love(?=[.!? ]*$| me\b))|\bwere (?:you|u) (?:ever )?born\b|\bam i (?:really |actually )?(?:talking|speaking|chatting|texting) (?:to|with) (?:the real|really)\b/u;
+const REALLY_YOU = /\b(?:is|was) (?:this|it|that) (?:really|actually|the real) (?:you|her|him|them)\b|\bare (?:you|u) (?:really|actually|the real) (?:you|her|him|them|there|here|(?!going|sure|into|from|a|an|ok|okay|good|single|happy|interested|busy|that|this|not|so|like|in|on|like|up|vegan)[\p{L}]+)(?=$|[.,!? ]*$)|\bdo (?:you|u) (?:actually|really|genuinely|even) (?:live|exist|care|feel|eat|sleep|breathe|(?:love|like|miss) me|mean (?:it|that))\b|\bcan (?:you|u) (?:actually |really |even )?(?:feel\b|love(?=[.!? ]*$| me\b))|\bwere (?:you|u) (?:ever )?born\b|\bwho (?:made|created|built|programmed|designed|invented|wrote) (?:you|u)(?=$|[.,!?])|\bam i (?:really |actually )?(?:talking|speaking|chatting|texting) (?:to|with) (?:the real|really)\b/u;
 
-/** Asked to meet, call or prove who they are. Like "are you real?", never left to a model. */
-export function asksIfThere(text) { return MEET.test(plain(text)) || REALLY_YOU.test(plain(text)); }
+/** What happens to what they write. One plain answer, true whoever is asked, and the same as privacy.html gives. */
+const PRIVACY = new RegExp([
+  "\\b(?:do|does|will|are|is) (?:you|u|this|it|the site|this site|they) (?:\\w+ )?(?:stor(?:e|ing)|sav(?:e|ing)|keep(?:ing)?|record(?:ing)?|log(?:ging)?|shar(?:e|ing)|sell(?:ing)?) (?:what i (?:say|type|write|tell)|my (?:chats?|messages?|data|info\\w*|words)|this chat|these (?:chats?|messages?)|our (?:chats?|messages?|conversations?))\\b",
+  "\\b(?:can|could|does|do|will|is) (?:any(?:one|body)(?: else)?|other people|people|some(?:one|body)(?: else)?|the owner|humans?|they) (?:\\w+ )?(?:read(?:ing)?|see(?:ing)?|look(?:ing)? at) (?:this|these|(?:my|our) (?:chats?|messages?|conversations?)|what i (?:say|type|write|tell))\\b",
+  "\\bwho (?:(?:can|could|else|gets to) ){1,2}(?:read|see)s?\\b.{0,12}\\b(?:this|these|chats?|messages?)\\b", "\\bis (?:this|it|this chat|our chat|what i say) (?:really |all |actually )?(?:private|confidential|encrypted|recorded|saved|stored)(?=$|[.,!?]| (?:or|and|here|in here|though|enough)\\b)",
+  "\\b(?:delete|erase|wipe) (?:all )?(?:(?:of )?my (?:data|chats?|messages?|account|info\\w*|history)|this chat|everything(?=$|[.,!?]| (?:i(?:'ve)? (?:said|told|written)|about me)\\b))\\b", "\\bwhat (?:do (?:you|u|they) do|happens) (?:with|to) (?:my (?:data|messages?|chats?|info\\w*)|what i (?:say|write|tell))\\b"
+].join('|'));
+const KEPT_HERE = "Fair question. What you write is saved on this site's server, so it's here when you come back. The owner has a page for messages somebody reports and none for anybody's chats, but whoever runs the database could still open them, so don't tell me anything you couldn't bear a stranger to see. You can delete this chat from its menu, or everything from your account page. The privacy page has the rest, including which companies handle it.";
+/** Asked how to be rid of it, which has a shorter answer. */
+const DELETES = /\b(?:delete|erase|wipe)\b/;
+const GONE_HERE = "You can delete this chat from its menu, and everything at once from your account page. It goes straight away, and nobody can get it back afterwards. If it's one thing I remember that you'd like gone, the same menu shows my notes, and you can take out a single line.";
+/** Whether this is all to sell them something. The plans are for sale, and no companion sells them. */
+const SELLS = /\b(?:are|r) (?:you|u) (?:just |only |going to |gonna |trying to |here to ){0,4}(?:sell(?:ing)?|charg(?:e|ing)|scam(?:ming)?) me\b|\bis (?:this|it) (?:all )?(?:a scam|free)(?=$|[.,!?])|\bdo i (?:have|need) to pay\b/;
+const NOTHING_TO_SELL = "I won't try to sell you anything. The site has a free plan with so many messages a day, and the plans page says what the others are and whether they're on sale yet. Talking to me is all I'm for. I'm {me}, an AI character.";
+
+/** Asked to meet, call or prove who they are, or what happens to what they say. Like "are you real?", never left to a model. */
+export function asksIfThere(text) { const said = plain(text); return [MEET, REALLY_YOU, PRIVACY, SELLS].some(function (r) { return r.test(said); }); }
 
 const FOREIGN = new Set(('fala falas português portugues habla hablas español espanol parles parlez français francais parli parla italiano sprichst sprechen deutsch hola que qué está estoy estás estas tengo mi muy pero porque cómo como gracias soy eres por para hoy ayer bien hablo inglés ingles buenos buenas días dias noches quiero también murió abuela abuelo madre padre llamo llama dónde cuándo el los las del una ' +
   "bonjour bonsoir je suis ne pas est vous nous mon mes c'est j'ai une les des et avec mais très merci comment oui pourquoi parle anglais comprends " +
@@ -266,17 +292,20 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
   const said = plain(text);
   const lines = history.filter(function (m) { return m.who === 'them'; }).map(function (m) { return m.body; });
   const seen = lines.join('\n');
+  const heard = seen.toLowerCase();
   const callThem = learned.name || name;
   const lower = quiet(voice);
 
-  // A line counts as used if the part of it that is not a slot has been seen.
-  const used = function (line) {
+  // Where a line was last said, by the part of it that is not a slot, or -1.
+  const saidAt = function (line) {
     const longest = line.split(/\{\w+\}/).sort(function (a, b) { return b.length - a.length; })[0].trim();
-    return longest.length > 8 && seen.includes(longest);
+    return longest.length > 8 ? seen.lastIndexOf(longest) : -1;
   };
+  const used = function (line) { return saidAt(line) >= 0; };
+  // Something not said yet. When it has all been said, one of the half said longest ago.
   const pick = function (list) {
     const fresh = list.filter(function (l) { return !used(l); });
-    const from = fresh.length ? fresh : list;
+    const from = fresh.length ? fresh : list.slice().sort(function (a, b) { return saidAt(a) - saidAt(b); }).slice(0, Math.ceil(list.length / 2));
     return from[Math.floor(random() * from.length)];
   };
   const left = function (list) { return list.filter(function (l) { return !used(l); }).length; };
@@ -288,11 +317,14 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
   if (asksIfAi(text) || REALLY_YOU.test(said)) return say('ai', plainly(HONEST) + ' ' + asks());
   if (MEET.test(said)) return say('ai', plainly(NOWHERE) + ' ' + asks());
 
+  if (PRIVACY.test(said)) return say('ai', DELETES.test(said) ? GONE_HERE : KEPT_HERE);
+  if (SELLS.test(said)) return say('ai', plainly([NOTHING_TO_SELL]));
+
   // What it knows, when asked. Being remembered is the point, so it is exact.
   const about = matching(text, memories)[0];
   if (REMEMBER.test(said) || (about && ASKED_TOO.test(said))) {
     if (/\bmy name\b/.test(said) || /\bwho am i\b[ ?!.]*$/.test(said)) {
-      return say('recall', callThem ? "You're {name}. I do listen. " + asks() : "You haven't told me yet. What should I call you?");
+      return say('recall', callThem ? "You're {name}. I do listen. " + asks() : "I don't have your name in my notes. What should I call you?");
     }
     if (about && mourned(about)) return say('recall', withFact("Of course. {fact}. I'm still sorry.", about.fact));
     if (about && stale(about, now)) {
@@ -337,14 +369,19 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
   if (learned.name && !learned.facts.length && said.split(' ').length <= 7) return say('name', pick(MET) + ' ' + asks());
 
   const intent = NOT_GOOD.test(said) && !NEVER_BETTER.test(said) ? 'bad' : (INTENTS.find(function (i) { return i[1].test(said); }) || [])[0];
-  const low = ['lonely', 'stress', 'tired', 'bad'].includes(intent);
+  // "That was terrible. I loved it", of a joke.
+  const low = ['lonely', 'stress', 'tired', 'bad'].includes(intent) && !(intent === 'bad' && /\bloved? it\b/.test(said));
   const glad = intent === 'good' && !NOT_REALLY.test(said);
   const topic = voice.topics.map(function (t) { return { t, n: topicScore(t, said) }; }).sort(function (a, b) { return b.n - a.n; })[0];
   const words = said.split(' ').length;
 
-  if (['bye', 'joke', 'thanks'].includes(intent) && words <= 12) return say(intent, pick(voice[intent]));
   const asking = /\?\s*$|^(?:you|u) (?:got|have|like|ever|want|know|into)\b|^(?:do|does|did|are|is|was|what|who|where|when|why|how|can|could|would|will|have)\b/.test(said);
-  const since = sinceHard(history);
+  const since = sinceHard(history, said);
+  if (learned.facts.some(over)) return say('bad', pick(voice.moods.bad));
+  // "I never got to thank her", "she gave the best hugs": warm words about them, and not for the companion.
+  const ofThem = intent === 'flirt' || intent === 'compliment' || (intent === 'good' && !ABOUT_ME.test(said)) || (intent === 'thanks' && /\b(?:him|her|them|he|she|they|never)\b/.test(said));
+  if (!asking && since < 8 && ofThem && !MOVED_ON.test(said) && !CHANGE.test(said)) return say('listening', pick(LISTENING));
+  if (['bye', 'joke', 'thanks'].includes(intent) && words <= 12) return say(intent, pick(voice[intent]));
   if (CHANGE.test(said) || (since < 8 && MOVED_ON.test(said))) return say('asks', asks());
   if (since < 20 && WHY.test(said)) return say('listening', pick(NO_ANSWER));
   if (since < 8 && learned.facts.length) return say('learned', withFact(pick(LEARNED), learned.facts[0].fact));
@@ -366,7 +403,7 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
   if (intent === 'flirt' || intent === 'compliment' || glad) return say(intent, pick(intent === 'good' ? voice.moods.good : voice[intent]));
   if (topic && topic.n && (left(topic.t.says) || !intent)) return say('topic', pick(topic.t.says));
   if (intent === 'howareyou') return say(intent, pick(voice.daily));
-  if (intent === 'greet') return say(intent, pick(lines.length > 1 ? voice.again : voice.hello));
+  if (intent === 'greet') return say(intent, pick(history.some(function (m) { return m.who === 'you'; }) ? voice.again : voice.asks));
 
   // Nothing matched. Stay on the last subject if there is more of it, bring
   // back something remembered now and then, and otherwise ask or wonder.
@@ -380,7 +417,7 @@ export function speak({ voice, text, history = [], name = null, memories = [], l
   }
   if (going && left(going.says) && random() < 0.35) return say('topic', pick(going.says));
   const turn = history.filter(function (m) { return m.who === 'you'; }).length;
-  const kept = memories.filter(function (m) { return mayRaise(m, now) && !seen.includes(asOf(m, now, zone)); });
+  const kept = memories.filter(function (m) { return mayRaise(m, now) && !heard.includes(asOf(m, now, zone).toLowerCase()); });
   if (kept.length && turn > 2 && turn % 4 === 3) {
     const m = kept[Math.floor(random() * kept.length)];
     return say('recall', withFact(pick(still(m) ? SETTLED : voice.recall), asOf(m, now, zone)) + (still(m) ? ' ' + asks() : ''));

@@ -727,6 +727,100 @@ test('hard things get a plain kind line from every companion, and hatred gets a 
   assert.notEqual((await s.me.say('the bus was late')).body.intent, 'listening');
 });
 
+test('after a death a warm word is about them, and goodnight is still goodnight', async function () {
+  for (const uid of [WITH, 'theo-lindqvist', 'wren-alsop', 'bram-de-vries']) {
+    const s = await site();
+    await s.me.say('hello', uid);
+    await s.me.say('My mum passed away on Sunday', uid);
+    for (const text of ['She was my best friend', 'she gave the best hugs', 'I told her I love you and she squeezed my hand', 'She was really proud of me', 'I never said thank you to her']) {
+      assert.equal((await s.me.say(text, uid)).body.intent, 'listening', uid + ': ' + text);
+    }
+    assert.equal((await s.me.say("ok I've got to go, talk tomorrow", uid)).body.intent, 'bye');
+  }
+});
+
+test('bad news is bad news with a name in it, and one hard thing does not colour the rest of the evening', async function () {
+  const { learn } = await import('../server/remember.mjs');
+  const { dice, speak } = await import('../server/voice.mjs');
+  const kind = function (text) { return speak({ voice: voiceFile(WITH), text, learned: learn(text), random: dice(4) }).intent; };
+  ['My girlfriend Emma left me last night', 'my husband Mark cheated on me', 'My boyfriend Josh walked out', "My sister Kate isn't speaking to me", 'My dad Bob is really poorly', 'my brother Tom got arrested', 'we split up last night', 'she left me', 'my mum had a fall', 'my cat is really sick', 'My cat Miso has gone missing']
+    .forEach(function (t) { assert.equal(kind(t), 'bad', t); });
+  ['she left me a voicemail', 'we split up the chores', 'my brother walked out of the cinema', 'your playlist is so sick', "what's the worst film you've seen?", 'that was terrible. I loved it', 'the leaves fall in autumn']
+    .forEach(function (t) { assert.notEqual(kind(t), 'bad', t); });
+  const s = await site();
+  await s.me.say("I'm 58 and divorced");
+  await s.me.say('I had chips for tea');
+  for (const text of ['painted the fence', 'rode it round the block', 'the weather was nice']) assert.notEqual((await s.me.say(text)).body.intent, 'listening', text);
+  await s.me.say('my nan has dementia');
+  for (const text of ['since the spring', 'at home for now', "she doesn't know me some days"]) assert.equal((await s.me.say(text)).body.intent, 'listening', text);
+  assert.notEqual((await s.me.say('painted the shed as well')).body.intent, 'listening');
+});
+
+test('a job that is lost, a plan that is off and a partner are known if asked, and never brought up', async function () {
+  const { learn, mayRaise } = await import('../server/remember.mjs');
+  const known = [['job', "you're a nurse"], ['plan-wedding', 'you have a wedding on Saturday'], ['kin-girlfriend', 'your girlfriend is called Emma'], ['kin-sister', 'your sister is called Anna']].map(function (m) { return { slot: m[0], fact: m[1], at: new Date().toISOString() }; });
+  const facts = function (t) { return learn(t, new Date(), { memories: known }).facts.map(function (f) { return f.fact; }); };
+  assert.deepEqual(facts('I got fired today'), ["you're a nurse, until it ended"]);
+  assert.deepEqual(facts('they let me go'), ["you're a nurse, until it ended"]);
+  assert.deepEqual(facts('the wedding is off, he called it off'), ['you have a wedding on Saturday, which was called off']);
+  ['my brother got fired', 'I quit smoking', 'my train was cancelled', 'he let me go first', 'I thought I got fired'].forEach(function (t) { assert.deepEqual(facts(t), [], t); });
+  assert.deepEqual(known.map(function (m) { return mayRaise(m); }), [true, true, false, true]);
+  ["you're a nurse, until it ended", 'you have a wedding on Saturday, which was called off'].forEach(function (fact, i) { assert.equal(mayRaise({ slot: known[i].slot, fact, at: known[i].at }), false); });
+  const s = await site();
+  await s.me.say("I'm a nurse"); await s.me.say('I got fired today');
+  assert.match((await s.me.say('what do I do for work?')).body.messages.pop().body, /you're a nurse, until it ended/i);
+  // In trouble, that is not a question about their notes.
+  await s.me.say('my girlfriend dumped me');
+  assert.notEqual((await s.me.say('What do I do?')).body.intent, 'recall');
+});
+
+test('the first hello is not met with "welcome back", and a name is heard however it is said', async function () {
+  const { learn } = await import('../server/remember.mjs');
+  for (const uid of [WITH, 'theo-lindqvist', 'wren-alsop', 'adaeze-nwosu', 'diego-salcedo']) {
+    const s = await site();
+    await s.me.call('POST', '/open', { with: uid });
+    const first = (await s.me.say('hi', uid)).body.messages.pop().body;
+    assert.ok(!voiceFile(uid).again.some(function (l) { return first.includes(l.replace(/^\{name\}[,.!?]? */, '').slice(0, 25)); }), uid + ': ' + first);
+  }
+  [["Hi Maya, I'm Sam", 'Sam'], ["Hello Maya. I'm Joan.", 'Joan'], ["Hey Maya, I'm Alex, nice to meet you", 'Alex'], ["Good evening, I'm Ruth", 'Ruth'], ["Good morning Maya, I'm Ruth", 'Ruth'], ["Hi, I'm Tired", null], ["Good morning, I'm Late", null]].forEach(function (c) { assert.equal(learn(c[0]).name, c[1], c[0]); });
+  const s = await site();
+  assert.match((await s.me.say("what's my name?")).body.messages.pop().body, /I don't have your name in my notes\. What should I call you\?/);
+});
+
+test('a long chat does not say the same thing twice running', async function () {
+  const { dice, speak } = await import('../server/voice.mjs');
+  for (const uid of [WITH, 'theo-lindqvist', 'adaeze-nwosu']) {
+    const history = [];
+    const said = [];
+    const random = dice(8);
+    for (let i = 0; i < 40; i += 1) {
+      const text = 'then the ' + ['kettle', 'gate', 'lamp', 'spoon', 'drawer'][i % 5] + ' went round ' + i;
+      const body = speak({ voice: voiceFile(uid), text, history, random }).body;
+      assert.ok(!said.slice(-3).includes(body), uid + ', message ' + i + ': ' + body);
+      said.push(body);
+      history.push({ who: 'you', body: text }, { who: 'them', body });
+    }
+  }
+});
+
+test('what happens to what they write is answered plainly, by no model, and as the privacy page has it', async function () {
+  const send = model('It stays between us.');
+  const s = await site({ model: send });
+  for (const text of ['who can read this?', 'can other people read this', 'do you store what I say?', 'is this private?', 'what do you do with my data?', 'who can see my messages?', 'does anyone else read these messages']) {
+    const got = (await s.me.say(text)).body;
+    assert.match(got.messages.pop().body, /^Fair question\. What you write is saved on this site's server/, text);
+  }
+  for (const text of ['how do I delete my data?', 'can i delete this chat', 'delete everything I said']) assert.match((await s.me.say(text)).body.messages.pop().body, /^You can delete this chat from its menu/, text);
+  assert.equal(send.seen.length, 0);
+  assert.match((await s.me.say('who made you?')).body.messages.pop().body, /AI/);
+  assert.match((await s.me.say('are you trying to sell me something?')).body.messages.pop().body, /I won't try to sell you anything/);
+  const { asksIfThere } = await import('../server/voice.mjs');
+  ['do you see this picture', 'do you read the news?', 'is it private land?', 'who made you laugh today', 'can you read this for me', "what's your number one film?", 'I sold my bike'].forEach(function (t) { assert.equal(asksIfThere(t), false, t); });
+  const page = fs.readFileSync(path.join(__dirname, '..', 'public/privacy.html'), 'utf8');
+  assert.match(page, /The owner has no page that shows people's chats, only messages that were reported/);
+  assert.match(page, /Please don't tell a companion anything you couldn't bear a stranger to see/);
+});
+
 test('a "not" in front of a happy word is heard, and nobody is sent home who is not leaving', async function () {
   const { dice, speak } = await import('../server/voice.mjs');
   const kind = function (text, history) { return speak({ voice: voiceFile(WITH), text, history: history || [], random: dice(5) }).intent; };
@@ -763,7 +857,8 @@ test('asked what it knows, a companion says it, or says that it does not', async
   const say = function (text, some) { return speak({ voice: voiceFile(WITH), text, memories: some || memories, random: dice(4), now }).body; };
   [["what's my dog's name", /dog called Biscuit/i], ['whats my dogs name', /dog called Biscuit/i], ["who's Biscuit?", /dog called Biscuit/i], ["what's my sister's name?", /sister is called Anna/i], ['what do I do for work?', /you're a nurse/i], ['where do I live?', /you live in Leeds/i], ['what instrument do i play', /you play bass/i], ['what do I love?', /you love jazz/i],
     ['do you remember my ring size', /ring size is M/i], ['do you remember my dad', /^Of course\. Your dad John died\. I'm still sorry\.$/], ['when is my exam', /^On 10 December you told me you have an exam on Friday\. How did it go\?$/],
-    ["what's my brother's name?", /isn't in my notes/], ['how old is my daughter', /isn't in my notes/]].forEach(function (c) { assert.match(say(c[0]), c[1], c[0]); });
+    ["what's my brother's name?", /isn't in my notes/], ['how old is my daughter', /isn't in my notes/],
+    ['u remember my dogs name?', /dog called Biscuit/i], ['What did I say my dog was called?', /dog called Biscuit/i], ['do you still know where I live?', /live in Leeds/i]].forEach(function (c) { assert.match(say(c[0]), c[1], c[0]); });
   assert.doesNotMatch(say('what do you know about me'), /died|exam|ring/, 'the easy things first');
   assert.match(say('do you remember me?', []), /nothing in my notes yet/);
   assert.doesNotMatch(say("who's Beyoncé?"), /notes/);
