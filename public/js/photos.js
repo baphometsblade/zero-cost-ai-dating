@@ -228,6 +228,8 @@
    * @returns {string}
    */
   function problemText(error, said, scene) {
+    // The server knows where it is not offered, so the words are its own.
+    if (error === 'where' && said.message) return said.message;
     if (error === 'off') return 'Companion photos are not switched on yet.';
     if (error === 'day') return 'You have had today\'s ' + count(said.perDay) + '. More at ' + resetTime() + '.';
     if (error === 'site') return 'Today\'s photos have all been made, for everyone. More at ' + resetTime() + '.';

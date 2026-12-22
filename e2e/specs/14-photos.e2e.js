@@ -46,12 +46,13 @@ async function startApi(base) {
   const load = function (name) { return import(pathToFileURL(path.join(__dirname, '..', '..', 'server', name)).href); };
   const { createPhotos } = await load('photos.mjs');
   const { createPayments } = await load('payments.mjs');
+  const { refuseHere, CLOSED_FROM } = await load('where.mjs');
 
   const who = { id: 'visitor', plan: 'free', account: true };
   const spent = [];
   const kept = new Map();
   const made = [];
-  const api = { who: who, made: made, settings: {}, refused: [] };
+  const api = { who: who, made: made, settings: {}, refused: [], state: '' };
 
   const whoIs = async function (request) {
     return request.headers.get('authorization') === 'Bearer visitor' ? Object.assign({}, who) : null;
@@ -75,6 +76,11 @@ async function startApi(base) {
     const asked = new Request(url, {
       method: request.method(), headers: await request.allHeaders(), body: request.postData() || undefined
     });
+    // Where the visitor is, on the first day some places are closed. Only what
+    // offers a companion or sells a plan is; /api/billing is how to cancel.
+    const from = new Request(url, { headers: { 'x-vercel-ip-country': 'US', 'x-vercel-ip-country-region': api.state } });
+    const offers = ['POST /api/photo', 'POST /api/checkout'].includes(request.method() + ' ' + url.pathname);
+    const closed = offers && refuseHere(from, CLOSED_FROM);
     const payments = createPayments({
       whoIs: whoIs, setPlan: async function () {}, customer: async function () { return null; },
       settings: api.settings, site: base, fetch: stripe
@@ -103,7 +109,7 @@ async function startApi(base) {
       'GET /api/photos': photos.catalogue, 'POST /api/photo': photos.ask, 'GET /api/photo': photos.picture,
       'POST /api/checkout': payments.checkout, 'POST /api/billing': payments.billing
     }[request.method() + ' ' + url.pathname];
-    const res = await route(asked);
+    const res = closed || await route(asked);
     if (!res.ok) api.refused.push(url.pathname + ' ' + res.status);
     return {
       status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer())
@@ -225,6 +231,11 @@ module.exports = {
     t.check('a full-body photo is refused on Free by the server, in words, with the way to the plans',
       /Full-body photos come with the Plus plan, which is not on sale yet/.test(locked.problem || '') && !!locked.plans &&
         api.refused.join() === '/api/photo 403' && api.made.length === 2, JSON.stringify(locked));
+    api.state = 'NY';
+    const away = await askFor('cafe');
+    api.state = '';
+    t.check('where companions are not offered, asking for a photo says so',
+      /not available in New York or California/.test(away.problem || '') && api.made.length === 2, JSON.stringify(away));
     await askFor('cafe');
     const over = await askFor('cafe', ['cafe/0']);
     t.check('the fourth photo of the day is refused, and says when there are more',
@@ -274,9 +285,15 @@ module.exports = {
     const told = (await text('.toast')).join(' ');
     t.check('somebody who could not sign back in is told to, not sent to pay',
       /Sign in first/.test(told) && api.who.plan === 'free' && !/paid=1/.test(page.url()), told);
+    api.who.account = true;
+    api.state = 'CA';
+    await cta('plus').click();
+    await page.waitForFunction(function () { return /not available in New York or California/.test(document.body.textContent); });
+    t.check('and where companions are not offered, no plan is sold',
+      api.who.plan === 'free' && !/paid=1/.test(page.url()), api.who.plan);
+    api.state = '';
     ctx.session.expectNetworkErrors(false);
 
-    api.who.account = true;
     await cta('plus').click();
     await page.waitForURL(/paid=1/);
     await page.waitForSelector('#companion-plan-cards .plan.is-current');

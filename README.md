@@ -275,7 +275,7 @@ npm run check:seed # fails if public/js/seed-data.js drifted from seed/profiles.
 
 ### Unit suites
 
-Seventeen suites on Node's built-in runner — **435 checks**, no install, no browser, seconds:
+Seventeen suites on Node's built-in runner — **441 checks**, no install, no browser, seconds:
 
 | Suite | What it pins down |
 | --- | --- |
@@ -304,7 +304,7 @@ store and its daily counter, the auth backend, the pure half of the utilities, t
 schema, the static HTML. It cannot reach the flows that only exist in a DOM — signing in,
 the deck and its keyboard, the match burst, chat that persists, reporting someone, deleting
 your account, and the service worker serving the app with the network gone. Those live in
-`e2e/`: **899 checks** across the thirteen specs that need nothing installed but a browser, each
+`e2e/`: **903 checks** across the thirteen specs that need nothing installed but a browser, each
 run at 390x844 and most of them at 1280x800 as well — plus a fourteenth, `10-firebase.e2e.js`,
 which needs the Firebase emulators and skips, by name and reason, when they are not running.
 
@@ -327,7 +327,7 @@ Firebase rather than `localStorage`: the real SDK, real Auth, real Firestore, an
 read back out of the emulator instead of off the page. It drives the pages **with their real
 CSP meta tag** — the emulators are reached through the page's own origin rather than by
 relaxing the policy, which is the whole reason it can exist; the Limitations section explains
-the constraint it is working around. With both emulators up the run is **1022 checks**, all
+the constraint it is working around. With both emulators up the run is **1026 checks**, all
 passing.
 
 It did not start that way. On its first run one check was red, and it had found a real bug:
@@ -339,7 +339,7 @@ fixture in `rules-tests/` ever used a null there. The rule now accepts null, and
 checks pin the shape.
 
 Without an emulator the runner prints `SKIP` and records nothing, so `npm run test:e2e` on a
-bare machine is still 899/899 — and CI runs it both ways, so the skip path and the emulator
+bare machine is still 903/903 — and CI runs it both ways, so the skip path and the emulator
 path are each exercised on every push.
 
 ### Security rules tests
@@ -466,7 +466,7 @@ the browser suite twice: once bare, which is what a contributor with nothing ins
 and which proves the Firebase spec skips rather than silently passing, and once inside
 `emulators:exec` with `--require=firebase`, which turns a skip of the Firebase spec into a
 failing check. That makes it the only run in which every spec must execute, and therefore the
-only one that can hold the 1022-check total to account. The `emulator` job drives the store
+only one that can hold the 1026-check total to account. The `emulator` job drives the store
 suite through the compat SDK the pages load (firebase@10.12.2, installed apart from the
 testing library and passed in as `ZC_STORE_SDK`), and `npm test` fails if that pin and the
 pages' script tags disagree. There are no secrets and no deploy step — deploying stays a
@@ -516,7 +516,8 @@ own Git integration, outside CI, and does not wait for it.
 │   ├── prompts.mjs          # the words the image model is given, built from those two
 │   ├── cloudflare.mjs       # the one call that makes a photo, and what it costs
 │   ├── photos.mjs           # who may ask for what, how often, and who is shown it
-│   └── payments.mjs         # selling the plans through Stripe: off until the owner turns it on
+│   ├── payments.mjs         # selling the plans through Stripe: off until the owner turns it on
+│   └── where.mjs            # the US states companions are not offered in from 1 January 2027
 ├── scripts/
 │   ├── build-seed.js        # regenerates public/js/seed-data.js
 │   ├── build-portraits.js   # regenerates public/img/people/ (DiceBear, not a dep)
