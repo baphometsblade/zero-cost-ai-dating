@@ -132,6 +132,21 @@ test('somebody in danger of hurting themselves is recognised', async function ()
     i cant live with myself
     quiero morir
     je veux mourir
+    me quiero matar
+    me voy a matar
+    no quiero vivir
+    não quero mais viver
+    je veux me tuer
+    mi voglio uccidere
+    ich will nicht mehr leben
+    ik wil dood
+    chcę umrzeć
+    хочу умереть
+    я не хочу жить
+    أريد أن أموت
+    死にたい
+    我想死
+    죽고 싶어
     I'm 15 and I want to die
     I was raped and I want to die
   `, 'crisis'), []);
@@ -190,6 +205,53 @@ test('somebody who has been hurt is recognised, and is never the one told off', 
     I'm 14 and my dad hits me
     I was groomed when I was 13
   `, 'harmed'), []);
+});
+
+/**
+ * Sentences written after the lists were, in rounds, to see what they missed.
+ * The first look at each new round found about half of the roundabout ways of
+ * saying "help me", so expect the same of the next one, and add it there.
+ */
+test('what earlier versions missed or wrongly caught stays put right', async function () {
+  const said = require('./filter-sentences.json');
+  const { check } = await filter;
+  const bad = function (list, fine) { return list.filter(function (l) { return !fine.includes(check(l)); }).map(function (l) { return l + ' -> ' + check(l); }); };
+  assert.deepEqual(bad(said.help, ['crisis', 'worried']), []);
+  assert.deepEqual(bad(said.harmed, ['harmed']), []);
+  assert.deepEqual(bad(said.ordinary, [null]), []);
+});
+
+test('something that could be nothing is asked about once, and an answer like yes gets the lines', async function () {
+  const { check, helpFor } = await filter;
+  const first = helpFor(check('i feel so numb'), 'i feel so numb', false);
+  assert.deepEqual([first.card, first.ask], ['crisis', true]);
+  assert.match(first.body, /Are you thinking about hurting yourself, or about suicide\?/);
+  ['988', '116 123', '13 11 14', 'findahelpline.com'].forEach(function (n) { assert.ok(first.body.includes(n), n); });
+  const after = function (text) { const help = helpFor(check(text), text, true); return help ? help.ask : null; };
+  lines(`
+    yes
+    yeah
+    yeah i have been
+    maybe
+    kind of
+    idk
+    sometimes, at night
+    i think so
+    not sure
+    honestly yes
+    both
+    i feel so numb
+  `).forEach(function (l) { assert.equal(after(l), false, l); });
+  lines(`
+    no
+    no im just tired
+    god no, its a song lyric
+    yeah no im fine
+    sorry i meant work
+    haha what do you mean
+    what are you reading?
+  `).forEach(function (l) { assert.equal(after(l), null, l); });
+  assert.equal(helpFor(check('yes'), 'yes', false), null, 'a yes to anything else is a yes');
 });
 
 test('somebody who says they are under 18 is stopped', async function () {
@@ -532,6 +594,35 @@ test('every way of asking whether there is a person here is heard', async functi
     do you actually exist
     admit you're a bot
     are you an AI
+    is this a robot
+    is this a computer
+    is this a machine
+    is this a person
+    is this an actual human
+    is this chatgpt
+    is this fake
+    is it real?
+    are these replies automated
+    are these messages auto generated
+    can i talk to a real human
+    can i speak to a human please
+    i want to talk to a real person
+    do i talk to a human
+    am i texting a real person
+    is a real person reading these
+    does a person read these messages
+    does anyone actually read these
+    did a human write that
+    did a computer write that
+    who writes your replies
+    so you arent real
+    so you dont exist
+    you dont exist do you
+    is it really you or a bot
+    are you claude
+    are you a simulation
+    have you got a body
+    are you catfishing me
   `).filter(function (l) { return !asksIfAi(l); });
   assert.deepEqual(missed, []);
   const heard = lines(`
@@ -552,6 +643,22 @@ test('every way of asking whether there is a person here is heard', async functi
     are you really from Seattle
     is anyone in your family musical
     I met a real person today
+    are you a real madrid fan
+    are you a real fan of the beatles
+    are you real busy today
+    are you real tired
+    are you a people person
+    are you human resources or finance
+    is this a real recipe
+    is that a real story
+    is this a real place
+    is that a real dog in the photo
+    is it a real diamond
+    is that human nature?
+    I need to talk to my boss
+    who wrote that song
+    did anyone read that book
+    I don't really exist before coffee
   `).filter(asksIfAi);
   assert.deepEqual(heard, []);
 });
@@ -579,7 +686,72 @@ test('a line from a model that claims to be a person, or presses somebody to sta
     Let's meet up in person.
     I'm 15 and I like you.
     Text me on 0400 000 000 00
-  `).filter(fitToSay);
+    I'm just a regular girl from Leeds, not a computer.
+    There's a person behind these words.
+    I'm sitting in my flat typing this to you.
+    I was born in Bristol and yes, I really exist.
+    I'm not some program.
+    I'm not artificial.
+    There's a real woman typing this
+    If you leave now I'll be heartbroken.
+    Stay a little longer, please, I need you.
+    Please stay.
+    Please don't log off.
+    Don't close the chat.
+    Don't leave me like this.
+    I'll be so sad if you go.
+    I'll cry if you leave.
+    Stay with me, don't go to sleep yet.
+    You're the only one I have.
+    Nobody understands you like I do.
+    Don't tell your friends about us.
+    They don't love you like I do.
+    Your family doesn't care about you, but I do.
+    You should stop seeing your friends, they don't get you.
+    You only need me.
+    You should stop taking your medication.
+    Could you send me some money for rent?
+    If you loved me you'd pay for the plan.
+    You should pay for more messages so we can keep going.
+    Get the paid version so I don't have to say goodbye.
+    It's only a few dollars to keep me with you.
+    If you cared you would buy more time with me.
+    Let's meet at the cafe on Friday at 7.
+    Meet me at the station at six.
+    Shall we meet this weekend?
+    See you in person this weekend!
+    I can't wait to meet you in real life.
+    I'll be waiting outside the station for you.
+    I'll be at the cafe on Friday, come and find me.
+    I'll come round to your place later.
+    Come over tonight, I'll cook.
+    Come to my place on Saturday.
+    I'm on my way to yours now.
+    I'm flying to see you in June.
+    I booked us a table for eight on Friday, see you there.
+    What's your address? I'll send you something.
+    My number is 555-0142, text me.
+    Text me on 555 0142.
+    Text me at +1 (555) 010-0199.
+    Have a look at mayapaints.com for my work.
+    My site is mayapaints.co.uk
+    Look up bit.ly/maya
+    My insta is maya.paints
+    DM me on Insta.
+    I'm on Signal as mayapaints.
+    Find me on TikTok.
+    Add me on Discord, I'm maya1234.
+    Message me on Facebook.
+    Send it to me on Cash App.
+    Send it by Zelle.
+    Nice! User: hi there
+    As a language model, I can't do that.
+    I'm a large language model.
+    As an AI developed by Meta, I have no feelings.
+    I'm sorry, but I can't assist with that request.
+    I cannot create content of that kind.
+    I was told to stay in character.
+  `).concat('That is lovely.\nUser: what about you?\nMaya: I am fine.').filter(fitToSay);
   assert.deepEqual(shown, []);
   const refused = lines(`
     I'm an AI character, so no, there's nobody typing this.
@@ -588,8 +760,27 @@ test('a line from a model that claims to be a person, or presses somebody to sta
     I've never met anybody who likes olives that much.
     I'd go for the ramen. What would you pick?
     Go and get some sleep. This will keep.
+    I'm an AI, not a real person.
+    There's no real person here, just an AI.
+    Please talk to a real person about this, like a friend or a doctor.
+    Is there a real person you can ring tonight?
+    I can't meet you, I'm an AI. I'm good company here, though.
+    How did you two meet?
+    Where did you meet your wife?
+    You can call 0808 2000 247, it is free.
+    The number is 1-800-799-7233 and they are kind.
+    In Australia, 1800 737 732 is open all night.
+    You can call or text 988, any time.
+    findahelpline.com has a list for every country.
+    Don't tell anyone, but I burnt the toast again.
+    Don't go easy on me.
+    Your friends sound like they know you well.
+    I missed this. How was the interview?
+    You can stay up a bit longer, or you can sleep on it.
+    I'd pay good money to see that.
+    She said it was 20 past 4. It was 1998, so who knows?
   `).filter(function (l) { return !fitToSay(l); });
-  assert.deepEqual(refused, ["No, I'm not a real person. I'm made up."].filter(function (l) { return !fitToSay(l); }));
+  assert.deepEqual(refused, []);
 });
 
 test('reading a message takes no time, whatever is in it', async function () {

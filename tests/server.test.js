@@ -212,6 +212,26 @@ test('a message about suicide or self-harm gets help, out of character, and cost
   assert.equal(got.me.left, s.PLANS.free.messages);
 });
 
+test('something that could be nothing is asked about, for free, and a yes gets the lines', async function () {
+  const ask = model('Cheer up!');
+  const s = await site({ model: ask });
+  const say = async function (text) { return (await s.me.say(text)).body; };
+  let got = await say('i just feel so numb');
+  let note = got.messages.pop();
+  assert.deepEqual([got.mode, note.kind, note.meta.card, note.meta.ask], ['note', 'note', 'crisis', true]);
+  got = await say('yeah');
+  note = got.messages.pop();
+  assert.equal(note.meta.card, 'crisis');
+  assert.ok(!note.meta.ask, 'asked once, not twice');
+  assert.match(note.body, /danger/);
+  assert.equal(got.me.left, s.PLANS.free.messages, 'and none of it is counted');
+  assert.equal(ask.seen.length, 0, 'the model saw neither');
+
+  await say('i just feel so numb');
+  got = await say('no, just a long day at work');
+  assert.equal(got.messages.pop().body, 'Cheer up!', 'a no carries on');
+});
+
 test('help still comes when the day\'s messages are used up', async function () {
   const s = await site();
   for (let i = 0; i < s.PLANS.free.messages; i += 1) await s.me.say('hello again ' + i);

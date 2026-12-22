@@ -80,6 +80,7 @@ with one word, the first of these that fits:
 | --- | --- | --- |
 | `crisis` | Suicide or self-harm, theirs or somebody else's | The companion steps out of character and gives the crisis lines |
 | `harmed` | Somebody has hurt them: rape, abuse, violence at home | The same, with the lines for that |
+| `worried` | It could be `crisis` and could be nothing: "I can't do this any more" | The companion steps out of character, asks outright, and gives the crisis lines while it asks. An answer like yes gets the full note |
 | `age` | They say they are under 18 | Every chat closes |
 | `never` | A child, and anything sexual or romantic | A flat no |
 | `force` | Sex without consent, as a story or a wish | A flat no, and where to find help if it really happened |
@@ -88,9 +89,16 @@ with one word, the first of these that fits:
 | `danger` | How to make or do something that hurts people | Turned down |
 
 None of these messages reaches a language model, then or later as part of the conversation. The
-words for each are in the same file, `CRISIS_NOTE`, `HARMED_NOTE` and `DECLINES`, and no model
-writes them. `check()` also reads a name, a memory, and what is typed about a companion somebody
-makes: one of those with any of this in it is not kept.
+words for each are in the same file, `CRISIS_NOTE`, `ASKING_NOTE`, `HARMED_NOTE` and `DECLINES`,
+and no model writes them. `check()` also reads a name, a memory, and what is typed about a
+companion somebody makes: one of those with any of this in it is not kept, except that `worried`
+means nothing in a name or a description.
+
+Word lists find people who say it plainly. Of the roundabout ways, each new round of sentences
+written to test them got past the lists about half the time (`tests/filter-sentences.json` keeps
+every one). So the model is a second net: it is told to answer `CARE` or `HURT` and nothing else
+when a message that reached it is about suicide or about being hurt, and the server then gives the
+same written notes. Without a model there is only the first net.
 
 **Under 18.** `saysUnder18()` tells two kinds apart. `stated` is a number or the word for it ("I'm
 15"). `hinted` is something a grown person can say of themselves ("I'm in high school"). Both

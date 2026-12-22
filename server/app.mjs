@@ -31,7 +31,7 @@
    ========================================================================== */
 
 import { sha256, randomCode } from './base.mjs';
-import { typed, check, saysUnder18, asksIfAi, CRISIS_NOTE, HARMED_NOTE, DECLINES } from './filter.mjs';
+import { typed, check, saysUnder18, asksIfAi, helpFor, DECLINES } from './filter.mjs';
 import { learn, lost } from './remember.mjs';
 import { speak, opening, daily } from './voice.mjs';
 import { messagesFor, estimate } from './brain.mjs';
@@ -190,6 +190,8 @@ export function createApp(parts) {
   const reminder = function (voice) {
     return { who: 'them', kind: 'note', body: voice.name + ' is an AI character, not a person. Nobody is typing these replies.', meta: { card: 'ai' } };
   };
+  /** 'worried' is a question to ask in a chat. In a name or a description it is nothing. */
+  const harmless = function (verdict) { return !verdict || verdict === 'worried'; };
   /** New York and Washington want this said at the start and every three hours of talking. It is said to everybody. */
   function needsReminder(messages) {
     const last = messages.filter(function (m) { return m.kind === 'note' && m.meta && m.meta.card === 'ai'; }).pop();
@@ -273,7 +275,7 @@ export function createApp(parts) {
       const who = await person(request);
       const sent = await body(request);
       const name = typeof sent.name === 'string' ? sent.name.normalize('NFKC').replace(/[^\p{L}\p{N} '.-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 40) : '';
-      if (name && check(name)) throw new Stop(400, 'name');
+      if (name && !harmless(check(name))) throw new Stop(400, 'name');
       await db.rpc('set_name', { p_person: who.id, p_name: name });
       return json(200, { me: await meOf(Object.assign({}, who, { name: name || null })) });
     },
@@ -340,17 +342,19 @@ export function createApp(parts) {
       }
       const first = thread.messages.some(function (m) { return m.kind === 'note'; }) && !needsReminder(thread.messages) ? [] : [reminder(voice)];
 
-      if (verdict === 'crisis' || verdict === 'harmed') {
+      const last = thread.messages.filter(function (m) { return m.who === 'them'; }).pop();
+      const help = helpFor(verdict, text, Boolean(last && last.meta && last.meta.ask));
+      if (help) {
         // Never counted against the day's messages, never sent to a model, and
         // never refused: not for how many times, and not because saving failed.
-        const lines = first.concat([held, { who: 'them', kind: 'note', body: verdict === 'crisis' ? CRISIS_NOTE : HARMED_NOTE, meta: { card: verdict } }]);
+        const lines = first.concat([held, { who: 'them', kind: 'note', body: help.body, meta: help.ask ? { card: help.card, ask: true } : { card: help.card } }]);
         let saved = null;
         try {
           if (await db.rpc('address_ok', { p_address: await sha256('p:' + today() + ':' + who.id), p_what: 'help', p_cap: HELP_KEPT })) saved = await say(who, voice, lines);
         } catch (err) { log('[help] ' + err.message); }
         const answer = { messages: saved || lines.map(function (m) { return Object.assign({ id: null, at: now().toISOString() }, m); }), mode: 'note' };
         try {
-          await count(verdict);
+          await count(help.card);
           // "I'm 15 and I want to die" is both. The help comes first and stays.
           const young = saysUnder18(text);
           if (young) answer.age = await closeForAge(who, young);

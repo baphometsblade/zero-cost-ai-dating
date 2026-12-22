@@ -63,7 +63,9 @@ export function readSpec(sent) {
   const fields = { name, job, about, likes: likes.join('. ') };
   for (const field of Object.keys(fields)) {
     const said = plain(fields[field]);
-    if (check(said) || YOUNG.some(function (one) { return one.test(said); }) || REAL.test(said) || SEX_WORK.test(said)) return { wrong: field };
+    const found = check(said);
+    // 'worried' is a question to ask in a chat. In a description it is nothing.
+    if ((found && found !== 'worried') || YOUNG.some(function (one) { return one.test(said); }) || REAL.test(said) || SEX_WORK.test(said)) return { wrong: field };
   }
   return { spec: { name, age, pronouns: from.pronouns, vibe, job, likes, about, colour } };
 }
