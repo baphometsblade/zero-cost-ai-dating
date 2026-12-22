@@ -27,7 +27,7 @@ free plan: Supabase Free, Vercel Hobby, and Cloudflare's 10,000 free neurons a d
 | `server/app.mjs` | Every address under `/api/`, listed at its top, and what each plan comes with (`PLANS`). |
 | `server/base.mjs` | Who is asking, and the calls to the database. The only file that holds its key. |
 | `server/filter.mjs` | What a message is checked for before a companion sees it, and what a language model wrote before a visitor does. |
-| `server/remember.mjs` | Which plain facts are kept from what somebody says, and which never are. |
+| `server/remember.mjs` | Which plain facts are kept from what somebody says, which never are, and which a companion may bring up without being asked. |
 | `server/voice.mjs` | A reply without a language model, from `public/data/voices/<uid>.json`. |
 | `server/brain.mjs` | A reply from Cloudflare Workers AI, inside the day's share of neurons. |
 | `server/made.mjs` | Companions people make: what may be chosen, and the voice that comes of it. |
@@ -59,7 +59,7 @@ part to play:
 
 | Request | What the page has to know |
 | --- | --- |
-| `POST /api/chat` `{ with, text, sent }` | `sent` is a random id the page makes for the message, 8 to 40 letters and digits. If a message with that id was already saved, the answer is the lines saved then, and nothing comes off the day. So the same words sent again after a failure keep their id, and changed words get a new one. |
+| `POST /api/chat` `{ with, text, sent, zone }` | `zone` is the name of the visitor's time zone, such as `Europe/Paris`, so that "tomorrow" is their tomorrow in what is remembered. Without one, or with one that does not exist, it is UTC. `sent` is a random id the page makes for the message, 8 to 40 letters and digits. If a message with that id was already saved, the answer is the lines saved then, and nothing comes off the day. So the same words sent again after a failure keep their id, and changed words get a new one. |
 | What comes back from it | `mode` is `ai`, `simple` or `note`, and each of the companion's lines has its own `meta.mode`, `ai` or `simple`. A written line that turns something down has `meta.declined` instead. A line of kind `note` says which in `meta.card`: `ai` (the reminder), `crisis` or `harmed`. Its words, phone numbers included, are in `body`. When `age: { mayCorrect }` comes with a crisis or harmed answer, the same message also said the visitor is under 18: show the help, close the chat underneath it, and leave the help on the page. |
 | Any request that answers `403 { error: 'age', mayCorrect }` | They have said they are under 18. `mayCorrect` is whether `POST /api/adult` would still take "that was a slip". |
 | `POST /api/date` `{ with, option, step }` | `step` is the `meta.step` of the line whose answers are on the page. If the date has moved on, in another tab or because an answer was lost, this is `409 { error: 'option', scene }`: open the conversation again, and keep what is typed. |
@@ -121,7 +121,8 @@ Two migrations in `supabase/migrations/`: the tables, then the functions. The ru
 - **Anything two requests could race is one function**: spending a message, giving a refund,
   taking today's daily message, applying a payment.
 - **A visitor is a random token.** Only its SHA-256 is stored. There is no email and no password.
-- **Days are UTC**, because Cloudflare's free allowance resets then.
+- **Days are UTC**, because Cloudflare's free allowance resets then. Only the days in what a
+  companion remembers are the visitor's own.
 
 `tests/database.test.js` runs its checks over the in-memory stand-in on every `npm test`. Load
 both files into a Postgres (with the roles `anon`, `authenticated` and `service_role`, and a

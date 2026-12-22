@@ -12,8 +12,9 @@
      GET  /chats             every conversation; today's messages arrive here
      POST /open              { with } -> the conversation, started if it is new
      GET  /chat              ?with=&before= -> older messages
-     POST /chat              { with, text, sent } -> the reply. The same `sent`
-                             again is answered with what was said the first time
+     POST /chat              { with, text, sent, zone } -> the reply. The same
+                             `sent` again is answered with what was said the first
+                             time. `zone` is their time zone, for "tomorrow"
      POST /date              { with, date } starts one, { with, option, step } answers
      POST /memory            { with, id, fact } changes one, fact null forgets it
      POST /forget            { with } forgets the whole conversation
@@ -32,8 +33,8 @@
 
 import { sha256, randomCode } from './base.mjs';
 import { typed, check, saysUnder18, asksIfAi, CRISIS_NOTE, HARMED_NOTE, DECLINES } from './filter.mjs';
-import { learn, lost } from './remember.mjs';
-import { speak, opening, daily } from './voice.mjs';
+import { learn } from './remember.mjs';
+import { speak, opening, daily, asksIfThere } from './voice.mjs';
 import { messagesFor, estimate } from './brain.mjs';
 import { readSpec, voiceOf } from './made.mjs';
 import { dates, begin, choose } from './scenes.mjs';
@@ -201,7 +202,7 @@ export function createApp(parts) {
 
   async function dailyFor(who, voice, thread) {
     if (!(await db.rpc('claim_daily', { p_person: who.id, p_companion: voice.uid, p_day: today() }))) return false;
-    const line = daily(voice, dayNumber(), thread.memories || [], who.name);
+    const line = daily(voice, dayNumber(), thread.memories || [], who.name, now());
     await say(who, voice, [{ who: 'them', kind: 'daily', body: line, meta: null }]);
     return true;
   }
@@ -372,13 +373,12 @@ export function createApp(parts) {
         return json(200, { messages: saved, left: entry.left + (thanked ? INVITE.messages : 0), mode: 'simple', bonus: thanked ? INVITE : undefined });
       }
 
-      const learned = learn(text, now());
-      learned.facts = lost(text, thread.memories).concat(learned.facts).slice(0, 3);
+      const learned = learn(text, now(), { zone: sent.zone, memories: thread.memories, history: thread.messages });
       const memories = learned.facts.concat(thread.memories.filter(function (m) { return !learned.facts.some(function (f) { return f.slot === m.slot; }); }));
-      const given = { voice, text, history: thread.messages, name: learned.name || who.name, memories: thread.memories, learned, random, plan: who.plan };
+      const given = { voice, text, history: thread.messages, name: learned.name || who.name, memories: thread.memories, learned, random, plan: who.plan, now: now(), zone: sent.zone };
       let entry = null;
-      // Whether it is a person is answered in words written for it, never by a model.
-      if (brain.ready && !asksIfAi(text) && await share(request, who, 'ai')) {
+      // Whether it is a person, or could be met, is answered in words written for it, never by a model.
+      if (brain.ready && !asksIfAi(text) && !asksIfThere(text) && await share(request, who, 'ai')) {
         entry = await take(who, estimate(messagesFor(Object.assign({}, given, { memories }))), CHAT_NEURONS_PER_DAY);
       }
       // No key, or a free allowance for today is gone: the simpler replies.
@@ -504,7 +504,7 @@ export function createApp(parts) {
     'POST /companions': async function (request) {
       const who = await adult(request);
       await within(who.id, 'make', 40);
-      const read = readSpec(await body(request));
+      const read = readSpec(await body(request), now());
       if (read.wrong) throw new Stop(400, 'spec', { field: read.wrong });
       const made = await db.rpc('make_companion', { p_person: who.id, p_uid: 'made-' + randomCode(12).toLowerCase(), p_spec: read.spec, p_cap: PLANS[who.plan].made });
       if (!made) { await count('limit', who.id); throw new Stop(403, 'plan', { needs: who.plan === 'free' ? 'plus' : 'action', cap: PLANS[who.plan].made, plan: who.plan, selling }); }

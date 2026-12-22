@@ -234,6 +234,8 @@ function checks(label, open) {
     await keep('job', 'you are a nurse'); await keep('pet', 'you have a dog'); await keep('job', 'you are a pilot');
     let facts = (await db.rpc('thread_view', { p_person: p.id, p_companion: 'a-b' })).memories;
     assert.deepEqual(facts.map(function (m) { return m.fact; }), ['you are a pilot', 'you have a dog']);
+    assert.ok(facts.every(function (m) { return Math.abs(Date.now() - Date.parse(m.at)) < 600000; }), 'each with when it was last written');
+    assert.ok(Date.parse(facts[0].at) >= Date.parse(facts[1].at));
     await keep('home', 'you live in Cork'); await keep('food', 'you like soup');
     facts = (await db.rpc('thread_view', { p_person: p.id, p_companion: 'a-b' })).memories;
     assert.deepEqual(facts.map(function (m) { return m.slot; }), ['food', 'home', 'job']);

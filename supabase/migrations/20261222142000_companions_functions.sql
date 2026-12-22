@@ -404,7 +404,7 @@ begin
   select * into t from public.threads where person_id = p_person and companion = p_companion;
   return jsonb_build_object(
     'messages', v_messages,
-    'memories', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'slot', slot, 'fact', fact) order by updated_at desc, id desc), '[]'::jsonb)
+    'memories', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'slot', slot, 'fact', fact, 'at', updated_at) order by updated_at desc, id desc), '[]'::jsonb)
                  from public.memories where person_id = p_person and companion = p_companion),
     'summary', coalesce(t.summary, ''), 'scene', t.scene, 'turns', coalesce(t.turns, 0),
     'startedAt', t.started_at, 'lastAt', t.last_at, 'dailyOn', t.daily_on);
