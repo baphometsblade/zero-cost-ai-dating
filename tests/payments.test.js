@@ -1,0 +1,220 @@
+/* ==========================================================================
+   Zero Cost AI Dating — payment checks
+
+   Nobody has to have a Stripe account for these: Stripe stands in as a table
+   of subscriptions. What is checked is the part that would cost somebody
+   money or give a plan away: who is believed, what an unsigned, stale or
+   repeated message does, and that nothing is on sale until the owner says so.
+   ========================================================================== */
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+
+let createPayments, signedByStripe, planFor;
+test.before(async function () {
+  ({ createPayments, signedByStripe, planFor } = await import('../server/payments.mjs'));
+});
+
+const NOW = 1800000000;
+const DAY = 86400;
+const SECRET = 'whsec_stand_in';
+const TEST_KEYS = { key: 'sk_test_x', webhookSecret: SECRET, plus: 'price_plus', action: 'price_action', testCode: 'open sesame' };
+const LIVE_KEYS = Object.assign({}, TEST_KEYS, { key: 'rk_live_x', live: 'yes' });
+
+function subscription(changes) {
+  return Object.assign({
+    id: 'sub_1', customer: 'cus_1', status: 'active', metadata: { person: 'person-1' },
+    items: { data: [{ price: { id: 'price_plus' }, current_period_start: NOW - DAY, current_period_end: NOW + 29 * DAY }] }
+  }, changes);
+}
+
+/** The service, with a stand-in Stripe that records what it was asked. */
+function service(settings, changes) {
+  const seen = [];
+  const plansSet = [];
+  const subs = { sub_1: subscription() };
+  const who = { id: 'person-1', plan: 'free', account: true };
+  const app = createPayments(Object.assign({
+    whoIs: async function () { return who; },
+    setPlan: async function (id, plan, until, source) { plansSet.push([id, plan, until, source]); },
+    customer: async function () { return null; },
+    settings, site: 'https://app.example',
+    now: function () { return NOW; },
+    fetch: async function (url, init) {
+      seen.push({ url, method: init.method, headers: init.headers, fields: new URLSearchParams(init.body || '') });
+      if (!/\/v1\/subscriptions\?/.test(url)) return new Response(JSON.stringify({ url: 'https://stripe.example/page' }));
+      const q = new URL(url).searchParams;
+      if (q.get('customer') === 'cus_gone') return new Response(JSON.stringify({ error: { code: 'resource_missing' } }), { status: 404 });
+      return new Response(JSON.stringify({
+        data: Object.values(subs).filter(function (sub) { return sub.customer === q.get('customer'); })
+      }));
+    }
+  }, changes));
+  return { app, seen, plansSet, subs, who };
+}
+
+function post(body, headers) {
+  return new Request('https://app.example/api/x', { method: 'POST', headers: headers || {}, body: JSON.stringify(body) });
+}
+
+function signature(raw, secret, at) {
+  return crypto.createHmac('sha256', secret).update(at + '.' + raw).digest('hex');
+}
+
+function event(changes, sign) {
+  const how = Object.assign({ secret: SECRET, at: NOW }, sign);
+  const raw = JSON.stringify(Object.assign({
+    type: 'customer.subscription.updated', livemode: true, data: { object: subscription() }
+  }, changes));
+  return new Request('https://app.example/api/stripe', {
+    method: 'POST', body: how.body || raw,
+    headers: { 'stripe-signature': how.header || 't=' + how.at + ',v1=' + signature(raw, how.secret, how.at) }
+  });
+}
+
+test('nothing is on sale until every setting is there, and a live key alone is not enough', async function () {
+  const off = [{}, { key: 'sk_test_x' }, Object.assign({}, TEST_KEYS, { webhookSecret: '' }),
+    Object.assign({}, TEST_KEYS, { action: '' }), Object.assign({}, TEST_KEYS, { key: 'pk_test_x' }),
+    Object.assign({}, LIVE_KEYS, { live: undefined }), Object.assign({}, LIVE_KEYS, { live: 'true' })];
+  for (const settings of off) {
+    const s = service(settings);
+    assert.equal(s.app.mode, 'off');
+    assert.equal(s.app.selling, false);
+    for (const res of [await s.app.checkout(post({ plan: 'plus' })), await s.app.billing(post({})), await s.app.webhook(event())]) {
+      assert.equal(res.status, 503);
+    }
+    assert.equal(s.seen.length + s.plansSet.length, 0);
+  }
+  assert.equal(service(LIVE_KEYS).app.selling, true);
+});
+
+test('with test keys only the owner can buy, because a test card costs nothing', async function () {
+  const s = service(TEST_KEYS);
+  assert.equal(s.app.mode, 'test');
+  assert.equal(s.app.selling, false);
+  assert.equal((await s.app.checkout(post({ plan: 'plus' }))).status, 503);
+  assert.equal((await s.app.checkout(post({ plan: 'plus' }, { 'x-test-code': 'open sesamE' }))).status, 503);
+  assert.equal((await s.app.checkout(post({ plan: 'plus' }, { 'x-test-code': 'open sesame' }))).status, 200);
+  const noCode = service(Object.assign({}, TEST_KEYS, { testCode: '' }));
+  assert.equal((await noCode.app.checkout(post({ plan: 'plus' }, { 'x-test-code': '' }))).status, 503);
+});
+
+test('buying sends the person to Stripe with the price of the plan they chose', async function () {
+  const s = service(LIVE_KEYS);
+  const res = await s.app.checkout(post({ plan: 'action', price: 'price_plus', person: 'someone-else' }));
+  assert.deepEqual(await res.json(), { url: 'https://stripe.example/page' });
+  const sent = s.seen[0];
+  assert.equal(sent.url, 'https://api.stripe.com/v1/checkout/sessions');
+  assert.equal(sent.headers.authorization, 'Bearer rk_live_x');
+  assert.deepEqual(Object.fromEntries(sent.fields), {
+    mode: 'subscription', 'line_items[0][price]': 'price_action', 'line_items[0][quantity]': '1',
+    client_reference_id: 'person-1', 'subscription_data[metadata][person]': 'person-1',
+    success_url: 'https://app.example/subscription.html?paid=1', cancel_url: 'https://app.example/subscription.html'
+  });
+  assert.equal(s.plansSet.length, 0, 'asking to buy is not buying');
+});
+
+test('nobody is sent to pay for a plan they would lose or already have', async function () {
+  const s = service(LIVE_KEYS);
+  for (const plan of ['free', 'premium', 'constructor', undefined, 7]) {
+    assert.equal((await s.app.checkout(post({ plan }))).status, 400, String(plan));
+  }
+  s.who.account = false;
+  assert.equal((await s.app.checkout(post({ plan: 'plus' }))).status, 403);
+  s.who.account = true;
+  s.who.plan = 'plus';
+  assert.equal((await s.app.checkout(post({ plan: 'action' }))).status, 409);
+  assert.equal((await service(LIVE_KEYS, { whoIs: async function () { return null; } }).app.checkout(post({ plan: 'plus' }))).status, 401);
+  assert.equal(s.seen.length, 0);
+});
+
+test('Stripe\'s own page is where a card is changed or a plan cancelled', async function () {
+  const none = service(LIVE_KEYS);
+  assert.equal((await none.app.billing(post({}))).status, 404);
+  const s = service(LIVE_KEYS, { customer: async function (id) { return id === 'person-1' ? 'cus_1' : null; } });
+  assert.equal((await s.app.billing(post({ customer: 'cus_other' }))).status, 200);
+  assert.equal(s.seen[0].url, 'https://api.stripe.com/v1/billing_portal/sessions');
+  assert.equal(s.seen[0].fields.get('customer'), 'cus_1');
+});
+
+test('a signed message sets the plan to what the subscription is now, however often it comes', async function () {
+  const s = service(LIVE_KEYS);
+  const paid = ['person-1', 'plus', NOW + 30 * DAY, 'cus_1'];
+  assert.equal((await s.app.webhook(event({ type: 'customer.subscription.created' }))).status, 200);
+  assert.equal((await s.app.webhook(event())).status, 200);
+  assert.deepEqual(s.plansSet, [paid, paid]);
+
+  // Cancelled at Stripe, and then an old "created" turns up late.
+  s.subs.sub_1.status = 'canceled';
+  await s.app.webhook(event({ type: 'customer.subscription.deleted' }));
+  await s.app.webhook(event({ type: 'customer.subscription.created' }));
+  assert.deepEqual(s.plansSet.slice(2).map(function (p) { return p[1]; }), ['free', 'free']);
+});
+
+test('of several subscriptions the best counts, and somebody else\'s never does', async function () {
+  const s = service(LIVE_KEYS);
+  s.subs.sub_1.status = 'canceled';
+  s.subs.sub_2 = subscription({
+    id: 'sub_2', items: { data: [{ price: { id: 'price_action' }, current_period_start: NOW, current_period_end: NOW + 30 * DAY }] }
+  });
+  s.subs.sub_3 = subscription({ id: 'sub_3' });
+  await s.app.webhook(event({ type: 'customer.subscription.deleted' }));
+  assert.deepEqual(s.plansSet, [['person-1', 'action', NOW + 31 * DAY, 'cus_1']]);
+  s.subs.sub_2.metadata = { person: 'person-2' };
+  await s.app.webhook(event());
+  assert.equal(s.plansSet[1][1], 'plus');
+});
+
+test('a message Stripe did not sign, or signed long ago, changes nothing', async function () {
+  const s = service(LIVE_KEYS);
+  const bad = [
+    event({}, { secret: 'whsec_other' }), event({}, { at: NOW - 301 }), event({}, { at: NOW + 301 }),
+    event({}, { header: 't=' + NOW }), event({}, { header: 'v1=abc' }), event({}, { header: 'nonsense' }),
+    event({}, { body: JSON.stringify({ type: 'customer.subscription.updated', livemode: true, data: { object: subscription() } }) + ' ' }),
+    new Request('https://app.example/api/stripe', { method: 'POST', body: '{}' })
+  ];
+  for (const request of bad) assert.equal((await s.app.webhook(request)).status, 400);
+  assert.equal(s.seen.length + s.plansSet.length, 0);
+});
+
+test('while the signing secret is being changed, either signature will do', async function () {
+  const raw = '{"a":1}';
+  const header = 't=' + NOW + ',v1=' + signature(raw, 'whsec_old', NOW) + ',v1=' + signature(raw, SECRET, NOW) + ',v0=x';
+  assert.equal(await signedByStripe(raw, header, SECRET, NOW), true);
+  assert.equal(await signedByStripe(raw, header, 'whsec_third', NOW), false);
+  assert.equal(await signedByStripe(raw, header, '', NOW), false);
+});
+
+test('a test-mode message cannot give a plan on the live site, and other news is let go', async function () {
+  const s = service(LIVE_KEYS);
+  assert.deepEqual(await (await s.app.webhook(event({ livemode: false }))).json(), { ignored: 'mode' });
+  assert.deepEqual(await (await s.app.webhook(event({ type: 'invoice.paid' }))).json(), { ignored: 'type' });
+  const nobody = event({ data: { object: subscription({ metadata: {} }) } });
+  assert.deepEqual(await (await s.app.webhook(nobody)).json(), { ignored: 'person' });
+  assert.equal(s.plansSet.length, 0);
+});
+
+test('a message that could not be acted on is refused, so Stripe sends it again', async function () {
+  const missing = service(LIVE_KEYS);
+  assert.equal((await missing.app.webhook(event({ data: { object: subscription({ customer: 'cus_gone' }) } }))).status, 503);
+  const down = service(LIVE_KEYS, { setPlan: async function () { throw new Error('database down'); } });
+  assert.equal((await down.app.webhook(event())).status, 503);
+});
+
+test('only a subscription in good standing is worth a plan, and a declined card has a week', function () {
+  const plans = { price_plus: 'plus', price_action: 'action' };
+  const worth = function (changes) { return planFor(subscription(changes), plans); };
+  assert.deepEqual(worth(), { plan: 'plus', until: NOW + 30 * DAY });
+  assert.equal(worth({ status: 'trialing' }).plan, 'plus');
+  assert.deepEqual(worth({ status: 'past_due' }), { plan: 'plus', until: NOW + 6 * DAY });
+  ['canceled', 'unpaid', 'incomplete', 'incomplete_expired', 'paused', 'something new'].forEach(function (status) {
+    assert.deepEqual(worth({ status }), { plan: 'free', until: null }, status);
+  });
+  const priced = function (id) { return { items: { data: [{ price: { id }, current_period_start: 1, current_period_end: 2 }] } }; };
+  assert.equal(worth(priced('price_action')).plan, 'action');
+  assert.equal(worth(priced('price_of_something_else')).plan, 'free');
+  assert.equal(worth({ items: { data: [] } }).plan, 'free');
+  assert.throws(function () { worth({ items: { data: [{ price: { id: 'price_plus' } }] } }); });
+});
