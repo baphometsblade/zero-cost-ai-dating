@@ -334,12 +334,62 @@ test('somebody with none left, or a store that fails, does not hold up the next 
   assert.deepEqual(all.map(function (res) { return res.status; }), [429, 200, 200]);
   assert.equal(app.calls.length - before, 1, 'and those behind them still share one');
 
+  // Nor does somebody with none left wait for a photo they could not have.
+  const maker = slowMaker();
+  const busy = service({ maker, ledger: app.parts.ledger });
+  const first = busy.ask(post(want('park'), { 'x-test-id': 'z' }));
+  await settle();
+  const none = await Promise.race([busy.ask(post(want('park'), { 'x-test-id': 'a' })), settle()]);
+  assert.ok(none, 'told at once, while the photo is still being made');
+  assert.deepEqual(await none.json(), { error: 'day', perDay: PER_DAY.free });
+  maker.waiting[0].resolve({ bytes: JPEG, type: 'image/jpeg' });
+  assert.equal((await first).status, 200);
+
   const store = memoryStore();
   const has = store.has;
   store.has = async function () { store.has = has; throw new Error('down'); };
   const shaky = service({ store });
   assert.equal((await shaky.ask(post(want('cafe')))).status, 503);
   assert.equal((await shaky.ask(post(want('cafe')))).status, 200);
+});
+
+test('a call that never answers holds a photo up for a minute or so, not for good', async function (t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const breathe = async function () { for (let i = 0; i < 50; i += 1) await new Promise(setImmediate); };
+  const store = memoryStore();
+  const put = store.put;
+  store.put = function () { store.put = put; return new Promise(function () {}); };
+  const app = service({ store });
+  app.ask(post(want('cafe'), { 'x-test-id': 'a' }));
+  await breathe();
+  let answer = null;
+  const second = app.ask(post(want('cafe'), { 'x-test-id': 'b' })).then(function (res) { answer = res; });
+  t.mock.timers.tick(60000);
+  await breathe();
+  assert.equal(answer, null, 'the first could still be making it');
+  t.mock.timers.tick(10000);
+  await second;
+  assert.equal(answer.status, 200);
+
+  // And one that is already made waits for nobody.
+  const ledger = memoryLedger();
+  const spend = ledger.spend;
+  const kept = service({ store, ledger });
+  ledger.spend = function () { ledger.spend = spend; return new Promise(function () {}); };
+  kept.ask(post(want('cafe'), { 'x-test-id': 'a' }));
+  await breathe();
+  assert.equal((await kept.ask(post(want('cafe'), { 'x-test-id': 'b' }))).status, 200);
+});
+
+test('a photo that can be neither kept nor given back is not made over again for those waiting', async function () {
+  const ledger = memoryLedger();
+  ledger.refund = async function () { throw new Error('down'); };
+  const store = memoryStore();
+  store.put = async function () { throw new Error('full'); };
+  const app = service({ store, ledger });
+  const asks = ['a', 'b', 'c'].map(function (id) { return app.ask(post(want('cafe'), { 'x-test-id': id })); });
+  for (const res of await Promise.all(asks)) assert.deepEqual([res.status, await res.json()], [503, { error: 'failed' }]);
+  assert.equal(app.calls.length, 1);
 });
 
 test('the whole site stops inside the free allowance', async function () {

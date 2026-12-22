@@ -52,6 +52,9 @@ export const LABEL = 'AI-generated';
 
 const BODY_LIMIT = 1024;
 
+/** Longest one request may keep others waiting for a photo: making one takes up to 55 s. */
+const TURN_MS = 70000;
+
 const text = new TextEncoder();
 
 function json(status, body) {
@@ -132,8 +135,17 @@ export function createPhotos(parts) {
       // The one before never got as far as making it. Somebody else's turn.
     }
     let tell;
-    making.set(key, new Promise(function (resolve) { tell = resolve; }));
-    return { done: function (went) { making.delete(key); tell(went); } };
+    const turn = new Promise(function (resolve) { tell = resolve; });
+    const done = function (went) {
+      clearTimeout(late);
+      // A turn that ran out is not this request's to end any more.
+      if (making.get(key) === turn) making.delete(key);
+      tell(went);
+    };
+    // A database call that never answers must not hold a photo up for good.
+    const late = setTimeout(function () { done({ made: false }); }, TURN_MS);
+    making.set(key, turn);
+    return { done };
   }
 
   /** Runs one of the three, and answers for anything that goes wrong in it. */
@@ -191,7 +203,12 @@ export function createPhotos(parts) {
       log('making ' + key + ' failed: ' + (err.why || err.name) + ' ' + err.message);
       // Once the model has answered, the neurons are gone whatever happens
       // next: the person gets their photo back, the site does not.
-      await ledger.refund(entryId, { keepCost: made });
+      try {
+        await ledger.refund(entryId, { keepCost: made });
+      } catch (lost) {
+        // Said here and not thrown, so those waiting do not each try to make it.
+        log('giving ' + key + ' back failed: ' + lost.name + ' ' + lost.message);
+      }
       return err.why === 'used-up' ? { status: 429, error: 'site' } : { status: 503, error: 'failed' };
     }
   }
@@ -223,19 +240,26 @@ export function createPhotos(parts) {
     if (!reference) return json(503, { error: 'off' });
 
     const key = companion + '/' + scene.id + '/' + take;
-    const turn = await turnAt(key);
+    const perDay = PER_DAY[who.plan];
+    let kept = await store.has(key);
+    // Nobody waits for a photo they have no room for today.
+    if (!kept && making.has(key) && await ledger.usedToday({ id: who.id, kind: 'photo' }) >= perDay) {
+      return json(429, { error: 'day', perDay });
+    }
+    const turn = kept ? { made: true } : await turnAt(key);
     if (turn.error) return json(turn.status, { error: turn.error });
     const went = { made: Boolean(turn.made) };
     let entry;
     try {
-      const kept = went.made || await store.has(key);
+      // Looked for again: it may have been kept between the look above and this turn.
+      kept = went.made || await store.has(key);
       went.made = kept;
       const neurons = kept ? 0 : neuronsFor({ width: SIZE.width, height: SIZE.height, references: 1 });
       entry = await ledger.spend({
         id: who.id, kind: 'photo', units: 1, cost: neurons, micros: microDollars(neurons),
-        personCap: PER_DAY[who.plan], siteCap: SITE_NEURONS_PER_DAY
+        personCap: perDay, siteCap: SITE_NEURONS_PER_DAY
       });
-      if (!entry.ok) return json(429, { error: entry.why === 'site' ? 'site' : 'day', perDay: PER_DAY[who.plan] });
+      if (!entry.ok) return json(429, { error: entry.why === 'site' ? 'site' : 'day', perDay });
       if (!kept) {
         const problem = await makeOne(key, scenePrompt(companion, scene), reference, entry.entryId);
         if (problem) {
