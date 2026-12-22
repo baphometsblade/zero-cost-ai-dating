@@ -282,8 +282,12 @@ function slowMaker() {
   };
 }
 
-/** Lets everything that can run without the maker do so. */
-const settle = function () { return new Promise(function (resolve) { setTimeout(resolve, 5); }); };
+const pause = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
+/** Waits until the maker has been asked so many times, however busy the machine is, and a little longer for one too many. */
+const settle = async function (maker, times) {
+  for (let i = 0; i < 1000 && maker.waiting.length < times; i += 1) await pause(5);
+  await pause(5);
+};
 
 test('people asking for the same new photo at once pay for it once', async function () {
   const maker = slowMaker();
@@ -293,7 +297,7 @@ test('people asking for the same new photo at once pay for it once', async funct
   const app = service({ maker, store });
   const asks = ['a', 'b', 'c'].map(function (id) { return app.ask(post(want('cafe'), { 'x-test-id': id })); });
   const other = app.ask(post(want('beach'), { 'x-test-id': 'd', 'x-test-plan': 'action' }));
-  await settle();
+  await settle(maker, 2);
   assert.equal(maker.waiting.length, 2, 'one for the photo three people want, and one for the other');
   maker.waiting.forEach(function (one) { one.resolve({ bytes: JPEG, type: 'image/jpeg' }); });
   const answers = await Promise.all(asks.concat(other));
@@ -310,7 +314,8 @@ test('when a photo others are waiting for cannot be made, they are told, and the
   const maker = slowMaker();
   const app = service({ maker });
   const asks = ['a', 'b'].map(function (id) { return app.ask(post(want('cafe'), { 'x-test-id': id })); });
-  await settle();
+  await settle(maker, 1);
+  await pause(20);
   maker.waiting[0].reject(new PhotoError('used-up', 'no'));
   for (const res of await Promise.all(asks)) {
     assert.equal(res.status, 429);
@@ -320,7 +325,7 @@ test('when a photo others are waiting for cannot be made, they are told, and the
   assert.equal(await app.parts.ledger.usedToday({ id: 'b', kind: 'photo' }), 0);
 
   const later = app.ask(post(want('cafe'), { 'x-test-id': 'b' }));
-  await settle();
+  await settle(maker, 2);
   maker.waiting[1].resolve({ bytes: JPEG, type: 'image/jpeg' });
   assert.equal((await later).status, 200);
 });
@@ -338,8 +343,8 @@ test('somebody with none left, or a store that fails, does not hold up the next 
   const maker = slowMaker();
   const busy = service({ maker, ledger: app.parts.ledger });
   const first = busy.ask(post(want('park'), { 'x-test-id': 'z' }));
-  await settle();
-  const none = await Promise.race([busy.ask(post(want('park'), { 'x-test-id': 'a' })), settle()]);
+  await settle(maker, 1);
+  const none = await Promise.race([busy.ask(post(want('park'), { 'x-test-id': 'a' })), new Promise(function (resolve) { setTimeout(resolve, 5000, null).unref(); })]);
   assert.ok(none, 'told at once, while the photo is still being made');
   assert.deepEqual(await none.json(), { error: 'day', perDay: PER_DAY.free });
   maker.waiting[0].resolve({ bytes: JPEG, type: 'image/jpeg' });
@@ -355,7 +360,7 @@ test('somebody with none left, or a store that fails, does not hold up the next 
 
 test('a call that never answers holds a photo up for a minute or so, not for good', async function (t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const breathe = async function () { for (let i = 0; i < 50; i += 1) await new Promise(setImmediate); };
+  const breathe = async function () { for (const end = performance.now() + 60; performance.now() < end;) await new Promise(setImmediate); };
   const store = memoryStore();
   const put = store.put;
   store.put = function () { store.put = put; return new Promise(function () {}); };

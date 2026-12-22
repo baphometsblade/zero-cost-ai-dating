@@ -1077,7 +1077,7 @@ test('an email given in a browser whose visitor has been deleted is still somebo
     });
     return window.ZC.api;
   };
-  const settled = async function () { for (let i = 0; i < 50; i += 1) await new Promise(setImmediate); };
+  const gone = async function (key) { for (const end = Date.now() + 5000; kept.has(key) && Date.now() < end;) await new Promise(setImmediate); };
   const api = open();
   assert.equal((await api.join('sam@example.com', 'plus')).ok, true);
   assert.equal(api.known(), false);
@@ -1086,10 +1086,10 @@ test('an email given in a browser whose visitor has been deleted is still somebo
 
   // Nor is the key thrown away because of a token that has stopped working.
   kept.set('zc.companion.token', s.me.token);
-  open(); await settled();
+  open(); await gone('zc.companion.token');
   assert.deepEqual([kept.has('zc.companion.token'), kept.has('zc.companion.waiting')], [false, true]);
 
-  await api.start(); await settled();
+  await api.start(); await gone('zc.companion.waiting');
   assert.equal(kept.has('zc.companion.waiting'), false);
   assert.equal((await api.ask('/export')).waitlist.length, 1);
   await api.ask('/delete', { sure: true });
