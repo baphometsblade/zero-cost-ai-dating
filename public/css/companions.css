@@ -357,7 +357,10 @@
   }
 }
 
+/* It scrolls sideways, so it may be made as low as its padding, and the
+   messages above it are what would push: it keeps its height. */
 .chat-chips {
+  flex: 0 0 auto;
   display: flex;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-3) 0;
