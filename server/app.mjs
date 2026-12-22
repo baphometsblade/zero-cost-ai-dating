@@ -36,6 +36,10 @@ import { speak, opening, daily } from './voice.mjs';
 import { messagesFor, estimate } from './brain.mjs';
 import { readSpec, voiceOf } from './made.mjs';
 import { dates, begin, choose } from './scenes.mjs';
+import { closedHere, refuseHere } from './where.mjs';
+
+/** Not offered where companions are closed (where.mjs). Everything else is: leaving, deleting and taking a copy are for everybody. */
+const COMPANY = ['POST /start', 'POST /open', 'POST /chat', 'POST /date', 'POST /companions', 'POST /photo', 'POST /checkout'];
 
 /** What each plan comes with. The page is told these; it never decides them. */
 export const PLANS = {
@@ -187,11 +191,15 @@ export function createApp(parts) {
 
   const routes = {
     'GET /health': async function (request) {
-      // Asked for once a day by vercel.json: it proves the database answers,
-      // clears out what is past keeping, and stops a quiet project being paused.
-      const deep = new URL(request.url).searchParams.has('deep') ? { database: true, swept: await db.rpc('sweep') } : {};
-      return json(200, Object.assign({ ok: true, build: parts.build || 'dev', chat: brain.ready ? 'ai' : 'simple', selling, plans: PLANS }, deep));
+      // `place`: whether Vercel's word on where a visitor is got this far, which
+      // where.mjs depends on. Never what it said.
+      return json(200, { ok: true, build: parts.build || 'dev', chat: brain.ready ? 'ai' : 'simple', selling, place: request.headers.has('x-vercel-ip-country'), plans: PLANS });
     },
+
+    // Asked for once a day by vercel.json: it proves the database answers,
+    // clears out what is past keeping, and stops a quiet project being paused.
+    // Anybody may ask. It tells them nothing, and clears out once a day at most.
+    'GET /daily': async function () { return json(200, { ok: true, swept: await db.rpc('sweep') }); },
 
     'POST /start': async function (request) {
       const sent = await body(request);
@@ -221,7 +229,7 @@ export function createApp(parts) {
       const who = await adult(request);
       let chats = await db.rpc('chats_view', { p_person: who.id });
       const had = chats.filter(function (c) { return c.dailyOn === today(); }).length;
-      const due = chats.filter(function (c) { return c.dailyOn !== today() && String(c.at).slice(0, 10) < today(); }).slice(0, Math.max(0, PLANS[who.plan].daily - had));
+      const due = closedHere(request.headers, now().getTime()) ? [] : chats.filter(function (c) { return c.dailyOn !== today() && String(c.at).slice(0, 10) < today(); }).slice(0, Math.max(0, PLANS[who.plan].daily - had));
       for (const c of due) {
         try {
           const voice = await companion(who, c.with);
@@ -264,6 +272,8 @@ export function createApp(parts) {
       if (!text || text.length > TEXT_MAX) throw new Stop(400, 'text', { max: TEXT_MAX });
       const voice = await companion(who, sent.with);
       const yours = { who: 'you', kind: 'chat', body: text, meta: null };
+      // Kept in the chat, and never part of what a model is given later either.
+      const held = Object.assign({}, yours, { meta: { held: true } });
       const verdict = check(text);
 
       if (verdict === 'age') {
@@ -278,7 +288,7 @@ export function createApp(parts) {
       if (verdict === 'crisis') {
         // Never counted against the day's messages, and never sent to a model.
         await within(who.id, 'crisis', 300);
-        const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'note', body: CRISIS_NOTE, meta: { card: 'crisis' } }]));
+        const saved = await say(who, voice, first.concat([held, { who: 'them', kind: 'note', body: CRISIS_NOTE, meta: { card: 'crisis' } }]));
         await count('crisis');
         return json(200, { messages: saved, me: await meOf(who), mode: 'note' });
       }
@@ -286,7 +296,7 @@ export function createApp(parts) {
       if (verdict) {
         const entry = await take(who, 0, null);
         const lines = DECLINES[verdict];
-        const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'chat', body: lines[Math.floor(random() * lines.length)], meta: { declined: verdict } }]));
+        const saved = await say(who, voice, first.concat([held, { who: 'them', kind: 'chat', body: lines[Math.floor(random() * lines.length)], meta: { declined: verdict } }]));
         await count('declined');
         return json(200, { messages: saved, left: entry.left, mode: 'simple' });
       }
@@ -570,6 +580,8 @@ export function createApp(parts) {
     try {
       const own = Object.hasOwn(routes, key) ? routes[key] : (Object.hasOwn(more, key) ? more[key] : null);
       if (!own) return json(404, { error: 'path' });
+      const closed = COMPANY.includes(key) && refuseHere(request, now().getTime());
+      if (closed) return closed;
       return key === 'POST /photo' ? await photo(request, own) : await own(request);
     } catch (err) {
       if (err instanceof Stop) return json(err.answer[0], err.answer[1]);

@@ -71,7 +71,8 @@ export function main({ env, build, voices }) {
   });
 
   // The secret that signs photo addresses is in the database, so photos are
-  // put together on the first request that wants one.
+  // put together on the first request that wants one, and once: photos.mjs
+  // remembers which are being made, so that nobody pays for the same one twice.
   let photos = null;
   const photo = function (name) {
     return async function (request) {
@@ -88,7 +89,9 @@ export function main({ env, build, voices }) {
           }
         });
       });
-      try { return await (await photos)[name](request); } catch (err) { photos = null; throw err; }
+      let ready;
+      try { ready = await photos; } catch (err) { photos = null; throw err; }
+      return ready[name](request);
     };
   };
 

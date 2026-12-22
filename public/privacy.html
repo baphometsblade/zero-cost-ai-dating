@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- The firebase.json CSP header, repeated here minus frame-ancestors (ignored in meta delivery) because GitHub Pages cannot set headers. tests/csp-sync.test.js keeps the two copies in lockstep. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-hLOYNm57xAg2n/Z01Pi9qiT3MSokGFN3uN7cWS3V/AE=' https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://*.firebaseapp.com https://accounts.google.com; base-uri 'self'; form-action 'self'; object-src 'none'">
+  <title>Privacy · Zero Cost AI Dating</title>
+  <meta name="description" content="What Zero Cost AI Dating keeps about you, where it is, who else handles it, and how to download or delete all of it.">
+  <link rel="canonical" href="https://zero-cost-ai-dating.vercel.app/privacy.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Zero Cost AI Dating">
+  <meta property="og:title" content="Privacy · Zero Cost AI Dating">
+  <meta property="og:description" content="What Zero Cost AI Dating keeps about you, where it is, who else handles it, and how to download or delete all of it.">
+  <meta property="og:url" content="https://zero-cost-ai-dating.vercel.app/privacy.html">
+  <meta property="og:image" content="https://zero-cost-ai-dating.vercel.app/img/share/companions.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="A row of drawn faces above the words: None of them are real. They'll still ask how your day went.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Privacy · Zero Cost AI Dating">
+  <meta name="twitter:description" content="What Zero Cost AI Dating keeps about you, where it is, who else handles it, and how to download or delete all of it.">
+  <meta name="twitter:image" content="https://zero-cost-ai-dating.vercel.app/img/share/companions.jpg">
+  <meta name="twitter:image:alt" content="A row of drawn faces above the words: None of them are real. They'll still ask how your day went.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="apple-touch-icon" href="img/icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#e8446a">
+  <script src="js/theme-boot.js"></script>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/companions.css">
+</head>
+<body class="app-shell co">
+  <main class="container page-col" id="main">
+    <article class="words">
+      <header class="browse-head">
+        <h1>Privacy</h1>
+        <p>What we keep, where it is, and how to get rid of it.</p>
+      </header>
+      <h2>The short version</h2>
+      <ul>
+        <li>No email, password or phone number is needed.</li>
+        <li>Your chats are kept so your companions can carry on where you left off. You can download or delete them on your <a href="account.html">account page</a>.</li>
+        <li>There are no ads and no trackers, and we don't sell anything about you.</li>
+      </ul>
+
+      <h2>What we keep</h2>
+      <dl>
+        <dt>Your chats</dt>
+        <dd>What you and your companions said, what each one remembers about you, any companions you made, and the name you asked to be called. They're kept until you delete them.</dd>
+        <dt>Your plan and how much you used</dt>
+        <dd>Which plan you're on, when it ends, and how many messages and photos you used each day.</dd>
+        <dt>Which steps you've taken</dt>
+        <dd>The first time you do something like opening a chat or reaching a limit, so we can see where people give up. What you wrote isn't part of it.</dd>
+        <dt>Reports</dt>
+        <dd>If you report a message, a copy of it, your reason and anything you add.</dd>
+        <dt>Your email, if you join the waiting list</dt>
+        <dd>Used once, to tell you the plans are open.</dd>
+        <dt>Your internet address, scrambled</dt>
+        <dd>A code made from it, which changes every day, stops one address starting thousands of chats. It's deleted after about three days.</dd>
+      </dl>
+      <p>Your companions are written to skip some things when they choose what to remember: health, religion, politics, passwords and card numbers. It isn't perfect. You can see and change what one remembers from the menu in its chat.</p>
+
+      <h2>What this browser keeps</h2>
+      <p>One random key that opens your chats, and a few settings. They're in the browser's own storage, not in cookies. If you clear it, the chats can only be opened with a private code from your account page. Reading a message aloud uses a voice that's already on your device, so the words aren't sent anywhere for that.</p>
+
+      <h2>Who can read your chats</h2>
+      <p>The owner has no page that shows people's chats, only messages that were reported. Whoever runs the database could still open it, as with any site that isn't end-to-end encrypted. We'll only do that to look into a report, to fix a fault, or if the law makes us. Please don't tell a companion anything you couldn't bear a stranger to see.</p>
+
+      <h2>Other companies that handle it</h2>
+      <ul>
+        <li><strong>Supabase</strong> keeps the database, in the United States.</li>
+        <li><strong>Vercel</strong> serves the pages and passes your messages on. Like any web host, it sees your internet address, and tells us roughly where it is.</li>
+        <li><strong>Cloudflare</strong> runs the AI that writes replies and photos, when it's switched on. It's sent the recent part of your chat, what that companion remembers and your name. Cloudflare says it doesn't keep these or <a href="https://developers.cloudflare.com/workers-ai/platform/data-usage/" rel="noopener">train AI on them</a>.</li>
+        <li><strong>Stripe</strong> will take payments once plans are on sale. Card details go to Stripe and never reach us.</li>
+      </ul>
+      <p>These companies keep technical logs of their own for a while, which can include internet addresses.</p>
+
+      <h2>Deleting it</h2>
+      <p>"Delete everything" on your <a href="account.html">account page</a> removes your chats, what was remembered, your companions, your plan, your reports and your place on the waiting list from our database straight away. We can't get it back. Counts that don't say who they were about stay, and so do Stripe's own records of any payments.</p>
+      <p>If you never say anything to a companion, what we hold is deleted after about 60 days.</p>
+
+      <h2>Your rights</h2>
+      <p>Depending on where you live, the law may let you see, correct, move, delete or object to the use of what's held about you. You can do most of it yourself on your account page. For anything else, or if you joined the waiting list without starting a chat, write to us.</p>
+
+      <h2>The matching demo</h2>
+      <p>The older <a href="swipe.html">matching demo</a> keeps its profiles and chats only in your browser. None of it comes to us.</p>
+
+      <h2 id="who">Who runs this</h2>
+      <dl>
+        <dt>Name of the business</dt>
+        <dd><span class="missing" data-missing="name">Not filled in yet</span></dd>
+        <dt>How to reach us</dt>
+        <dd><span class="missing" data-missing="contact">Not filled in yet</span></dd>
+      </dl>
+      <p>Both will be here before plans go on sale.</p>
+      <p class="text-muted">Last changed on 22 December 2026.</p>
+    </article>
+  </main>
+  <footer class="site-foot" data-foot></footer>
+
+  <script src="js/loader.js" data-scripts="js/utils.js js/api.js js/shell.js"></script>
+</body>
+</html>

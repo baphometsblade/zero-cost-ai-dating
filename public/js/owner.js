@@ -94,7 +94,7 @@
           ? el('p', { text: 'Replies are written by AI. Today they have used ' + num(Math.round(now.cost)) + ' of the ' + num(said.neurons) + ' free units set aside for chat; past that, the simple replies take over until midnight UTC.' })
           : el('p', { class: 'notice notice-warn', text: 'Replies are the simple ones: no AI key is set on the server.' }),
         part('Where people stop', [
-          el('p', { class: 'text-muted', text: 'The first three are counted once a day for each browser. From "Tapped start" on they are counted when they happen.' }), bars(ROAD, said.steps)
+          el('p', { class: 'text-muted', text: 'Visits to pages, and looking at bigger plans, are counted once a day for each browser. The rest are counted every time.' }), bars(ROAD, said.steps)
         ]),
         part('What else they did', [bars(ALSO, said.steps)]),
         part('Who gets talked to', [said.companions.length ? bars(said.companions.map(function (c) { return [c.uid, c.uid + ', ' + num(c.people) + (Number(c.people) === 1 ? ' person' : ' people')]; }),

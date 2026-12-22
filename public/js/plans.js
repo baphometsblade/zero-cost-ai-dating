@@ -1,12 +1,12 @@
 /* ==========================================================================
    Zero Cost AI Dating — the companion plans
 
-   Free, Plus and Action, on the plans page. Unlike the simulated Premium
-   above them these are kept by the server, so everything here is what it
-   answered: which plan this person is on, what each one includes, what it
-   costs, and whether any of it is for sale. A plan that is not for sale says
-   so and has no button that works. With no server the section stays hidden,
-   because there would be nothing true to put in it.
+   Free, Plus and Action, on plans.html. Unlike the simulated Premium of the
+   matching demo (subscription.html) these are kept by the server, so
+   everything here is what it answered: which plan this person is on, what
+   each one includes, what it costs, and whether any of it is for sale. A plan
+   that is not for sale says so and has no button that buys it. With no server
+   the section stays hidden, because there would be nothing true to put in it.
 
    Paying, changing a card and cancelling all happen on Stripe's pages.
    ========================================================================== */
@@ -20,11 +20,14 @@
   const el = ZC.util.el;
   const cards = document.getElementById('companion-plan-cards');
   const status = document.getElementById('companion-plans-status');
+  const waiting = document.getElementById('companion-plans-wait');
   /** Looks for a new plan this many seconds after coming back from paying. */
   const LOOK_AGAIN = [2, 4, 8, 16];
 
   /** The owner's code, while the shop is on Stripe's test keys. Kept for this page only. */
   let testCode = '';
+  /** What each plan allows in the chats, by plan, from /api/health. */
+  let limits = {};
 
   function wait(seconds) {
     return new Promise(function (resolve) { setTimeout(resolve, seconds * 1000); });
@@ -34,11 +37,20 @@
   function refusal(said) {
     const error = said.error;
     if (error === 'where' && said.message) return said.message;
-    if (error === 'account') return 'Sign in first, so the plan is yours on any device and not lost with this browser.';
     if (error === 'subscribed') return 'You already have a plan. Change it with the button on your plan.';
     if (error === 'not-selling') return testCode ? 'That code did not work.' : 'The plans are not on sale yet.';
     if (error === 'no-subscription') return 'There is no subscription to change.';
     return 'The payment page did not open, and nothing was charged. Try again in a moment.';
+  }
+
+  /** A plan bought by a browser that has no code would be lost with it. */
+  async function codeFirst() {
+    const answer = await ZC.ui.modal({
+      title: 'Make a private code first',
+      body: el('p', { text: 'The code is how you open your plan and your chats on another phone or computer, or after this browser is cleared. Without one, what you paid for could be lost.' }),
+      actions: [{ id: 'close', label: 'Not now' }, { id: 'code', label: 'Make a code', variant: 'primary' }]
+    });
+    if (answer === 'code') window.location.href = 'account.html#code';
   }
 
   /**
@@ -64,6 +76,7 @@
       return;
     }
     ZC.ui.setBusy(button, false);
+    if (said.error === 'account' || said.error === 'who') { await codeFirst(); return; }
     ZC.ui.toast(refusal(said), 'error');
   }
 
@@ -106,9 +119,11 @@
       mine ? el('span', { class: 'plan-ribbon', text: 'Your plan' }) : null,
       el('h3', { class: 'plan-name', text: plan.label, attrs: { id: nameId } }),
       price(plan, shop),
-      el('ul', { class: 'plan-features' }, shop.shots.map(function (shot) {
+      el('ul', { class: 'plan-features' }, (limits[plan.id] ? ZC.shell.planLines(limits[plan.id]) : []).map(function (line) {
+        return el('li', { class: 'plan-feature', text: line });
+      }).concat(shop.shots.map(function (shot) {
         return el('li', { class: 'plan-feature' + (plan.shots.indexOf(shot.id) === -1 ? ' is-off' : ''), text: shot.label });
-      }).concat(el('li', { class: 'plan-feature', text: plan.perDay + ' photos a day' }))),
+      }), el('li', { class: 'plan-feature', text: plan.perDay + ' photos a day' }))),
       el('div', { class: 'plan-cta' }, [action(plan, shop)])
     ]);
   }
@@ -142,7 +157,13 @@
         on: { click: function () { askForCode(shop); } }
       }));
     }
+    if (!shop.selling && !shop.testing) {
+      status.append(' ', el('button', {
+        class: 'btn btn-secondary btn-sm', text: 'Tell me when they open', attrs: { type: 'button' }, on: { click: function () { ZC.shell.offer(); } }
+      }));
+    }
     section.classList.remove('hidden');
+    waiting.classList.add('hidden');
   }
 
   /**
@@ -167,11 +188,15 @@
     }
   }
 
-  ZC.photos.list().then(function (shop) {
-    if (!shop) return;
+  ZC.api.count('plans');
+  Promise.all([ZC.photos.list(), ZC.api.ask('/health')]).then(function (answers) {
+    const shop = answers[0];
+    if (answers[1].ok && answers[1].plans) limits = answers[1].plans;
+    if (!shop) {
+      waiting.textContent = ZC.api.why({ error: 'offline' });
+      return;
+    }
     draw(shop);
-    // The section was not there when the browser looked for the address's #.
-    if (window.location.hash === '#companion-plans') section.scrollIntoView();
     if (new URLSearchParams(window.location.search).get('paid') === '1') confirmPaid(shop);
   });
 })();

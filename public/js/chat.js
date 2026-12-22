@@ -166,7 +166,7 @@
   /** The crisis lines, big enough to press. The words above them come from the server. */
   function helpLinks() {
     return el('div', { class: 'row' }, [
-      el('a', { class: 'btn btn-secondary btn-sm', text: 'Find a free line near you', attrs: { href: 'https://findahelpline.com', target: '_blank', rel: 'noopener noreferrer' } }),
+      el('a', { class: 'btn btn-secondary btn-sm', text: 'Find a crisis line near you', attrs: { href: 'https://findahelpline.com', target: '_blank', rel: 'noopener noreferrer' } }),
       el('a', { class: 'btn btn-ghost btn-sm', text: 'How we handle this', attrs: { href: 'safety.html' } })
     ]);
   }
@@ -599,7 +599,7 @@
           else ZC.ui.toast(ZC.api.why(said), 'error');
         } }
       }) : null,
-      el('p', { class: 'field-hint', text: 'If you want somebody to talk to, findahelpline.com lists free lines for young people by country.' })
+      el('p', { class: 'field-hint', text: 'If you want somebody to talk to, findahelpline.com lists crisis lines by country.' })
     ]);
   }
 

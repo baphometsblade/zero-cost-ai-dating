@@ -241,8 +241,8 @@ export function createPayments(parts) {
       client_reference_id: who.id,
       'subscription_data[metadata][person]': who.id,
       ...(known ? { customer: known } : {}),
-      success_url: site + '/subscription.html?paid=1',
-      cancel_url: site + '/subscription.html'
+      success_url: site + '/plans.html?paid=1',
+      cancel_url: site + '/plans.html'
     });
     return json(200, { url: session.url });
   }
@@ -255,7 +255,7 @@ export function createPayments(parts) {
     const known = await customer(who.id);
     if (!known) return json(404, { error: 'no-subscription' });
     const session = await stripe('POST', 'billing_portal/sessions', {
-      customer: known, return_url: site + '/subscription.html'
+      customer: known, return_url: site + '/plans.html'
     });
     return json(200, { url: session.url });
   }

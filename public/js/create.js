@@ -39,7 +39,7 @@
     $('#make-card').className = 'person of-' + now.colour;
     $('#make-face').textContent = Array.from(now.name || '?')[0].toUpperCase();
     $('#make-title').textContent = (now.name || 'Somebody') + ', ' + (now.age || 30);
-    const says = [now.vibe.length ? now.vibe.join(' and ') : '', now.job, now.likes.length ? 'loves ' + now.likes.join(', ') : ''].filter(Boolean).join('. ');
+    const says = [now.vibe.length ? now.vibe.join(' and ') : '', now.job, now.likes.length ? 'Loves ' + now.likes.join(', ') : ''].filter(Boolean).join('. ');
     $('#make-line').textContent = says ? says.charAt(0).toUpperCase() + says.slice(1) + '.' : 'Fill in the form and they take shape here.';
   }
 

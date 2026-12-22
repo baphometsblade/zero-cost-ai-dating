@@ -1163,14 +1163,16 @@
   gap: var(--space-4);
 }
 
+/* On a phone the colours are right there, and the card would be a screen away. */
 .make-look {
-  max-width: 260px;
+  display: none;
 }
 
 .swatches {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3);
+  padding-top: var(--space-2);
 }
 
 .swatch {
@@ -1253,6 +1255,11 @@
   font-weight: 700;
   overflow-wrap: anywhere;
   user-select: all;
+}
+
+/* Three across in this narrower column. */
+.page-col .plans {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
 }
 
 .plan-now {
@@ -1355,6 +1362,7 @@
   }
 
   .make-look {
+    display: block;
     position: sticky;
     top: calc(var(--nav-h) + var(--space-5));
     align-self: start;

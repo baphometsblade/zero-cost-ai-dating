@@ -163,6 +163,11 @@ test('a message about suicide or self-harm gets help, out of character, and cost
   assert.equal(note.meta.card, 'crisis');
   ['988', '116 123', '13 11 14', 'findahelpline.com'].forEach(function (n) { assert.ok(note.body.includes(n), n); });
   assert.equal(ask.seen.length, 0, 'the model was never asked');
+  // Nor is it told later, as part of what was said before. safety.html promises so.
+  await s.me.say('send nudes');
+  await s.me.say('hello again, what are you reading?');
+  assert.equal(ask.seen.length, 1);
+  assert.doesNotMatch(JSON.stringify(ask.seen[0].body), /kill|nudes/);
   assert.equal(got.me.left, s.PLANS.free.messages);
 });
 
@@ -470,10 +475,10 @@ test('the daily call proves the database is there and clears out visitors who ne
   const quiet = s.visitor(); await quiet.start();
   const kept = s.visitor(); await kept.start(); await kept.call('POST', '/backup', {});
   await s.me.say('hello');
-  assert.equal((await s.me.call('GET', '/health')).body.database, undefined);
+  assert.deepEqual((await s.me.call('GET', '/health')).body, { ok: true, build: 'dev', chat: 'simple', selling: false, place: false, plans: s.PLANS });
   s.clock.at = new Date('2027-03-01T10:00:00Z');
-  assert.deepEqual((await s.me.call('GET', '/health?deep=1')).body, { ok: true, build: 'dev', chat: 'simple', selling: false, database: true, swept: true });
-  assert.equal((await s.me.call('GET', '/health?deep=1')).body.swept, false);
+  assert.deepEqual((await s.me.call('GET', '/daily')).body, { ok: true, swept: true });
+  assert.equal((await s.me.call('GET', '/daily')).body.swept, false);
   assert.equal((await quiet.call('GET', '/me')).status, 401);
   assert.equal((await kept.call('GET', '/me')).status, 200);
   assert.equal((await s.me.call('GET', '/me')).status, 200);
@@ -487,6 +492,37 @@ test('photos and payments answer under the same roof', async function () {
   for (const path of ['/api/health', '/functions/v1/api/health', '/api', '/functions/v1/api/']) {
     assert.equal((await (await s.handle(new Request('https://x' + path))).json()).ok, true, path);
   }
+});
+
+test('a photo sent in a chat is still there after a reload, and what is left of the day is not kept with it', async function () {
+  const sent = { url: '/api/photo?k=1', companion: WITH, caption: 'At the lake', alt: 'Rin at the lake', left: 4 };
+  const s = await site({ parts: { more: { 'POST /photo': async function () { return new Response(JSON.stringify(sent), { status: 200 }); } } } });
+  await s.me.say('hello');
+  assert.deepEqual((await s.me.call('POST', '/photo', {})).body, sent);
+  const last = (await s.me.call('POST', '/open', { with: WITH })).body.thread.messages.pop();
+  assert.deepEqual([last.who, last.kind, last.body, last.meta], ['them', 'photo', 'At the lake', { url: sent.url, companion: WITH, caption: 'At the lake', alt: sent.alt }]);
+});
+
+test('where companions are not offered nothing talks, and everything needed to leave still works', async function () {
+  const s = await site({ parts: { more: { 'POST /photo': async function () { return new Response('{}'); }, 'POST /checkout': async function () { return new Response('{}'); } } } });
+  await s.me.say('hello');
+  s.clock.at = new Date('2027-01-02T10:00:00Z');
+  s.me.headers = { 'x-vercel-ip-country': 'US', 'x-vercel-ip-country-region': 'NY' };
+  for (const path of ['/start', '/open', '/chat', '/date', '/companions', '/photo', '/checkout']) {
+    const got = await s.me.call('POST', path, { adult: true, with: WITH, text: 'hi' });
+    assert.deepEqual([got.status, got.body.error], [451, 'where'], path);
+  }
+  const chats = (await s.me.call('GET', '/chats')).body.chats;
+  assert.equal(chats.length, 1);
+  assert.notEqual(chats[0].dailyOn, '2027-01-02');
+  assert.equal((await s.me.call('GET', '/export')).status, 200);
+  assert.equal((await s.me.call('POST', '/backup', {})).status, 200);
+  assert.equal((await s.me.call('POST', '/cancel', {})).status, 409);
+  assert.equal((await s.me.call('POST', '/delete', { sure: true })).status, 200);
+  // A state further along the same coast is as it was.
+  s.me.headers['x-vercel-ip-country-region'] = 'NJ';
+  await s.me.start();
+  assert.equal((await s.me.say('hello')).status, 200);
 });
 
 test('health, health and nothing about the person: what a memory may not hold', async function () {

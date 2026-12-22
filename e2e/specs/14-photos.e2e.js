@@ -68,7 +68,7 @@ async function startApi(base) {
     }
     const asked = new URLSearchParams(init.body);
     who.plan = asked.get('line_items[0][price]') === 'price_plus' ? 'plus' : 'action';
-    return new Response(JSON.stringify({ url: base + '/subscription.html?paid=1' }));
+    return new Response(JSON.stringify({ url: base + '/plans.html?paid=1' }));
   };
 
   api.answer = async function (request) {
@@ -130,7 +130,7 @@ module.exports = {
       });
     };
     const openPlans = async function () {
-      await page.goto(ctx.base + '/subscription.html', { waitUntil: 'load' });
+      await page.goto(ctx.base + '/plans.html', { waitUntil: 'load' });
       await page.waitForSelector('#companion-plan-cards .plan');
     };
     const cta = function (plan) { return page.locator('article[aria-labelledby="companion-plan-' + plan + '"] .btn'); };
@@ -138,7 +138,7 @@ module.exports = {
     /* ---- no server ---- */
 
     await h.signIn(page, ctx.base);
-    await page.goto(ctx.base + '/subscription.html', { waitUntil: 'load' });
+    await page.goto(ctx.base + '/plans.html', { waitUntil: 'load' });
     await page.waitForSelector('#usage-list[aria-busy="false"]');
     const alone = await page.evaluate(async function () {
       const answer = await window.ZC.photos.list();

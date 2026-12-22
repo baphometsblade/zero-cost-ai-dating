@@ -27,7 +27,7 @@
   }
   const el = ZC.util.el;
 
-  const PLANS_PAGE = 'subscription.html#companion-plans';
+  const PLANS_PAGE = 'plans.html';
 
   /** The last answer to `list`, kept so `wants` can read it without waiting. */
   let known = null;

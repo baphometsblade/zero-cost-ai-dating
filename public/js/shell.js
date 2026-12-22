@@ -49,7 +49,7 @@
     { key: 'account', href: 'account.html', label: 'Account', icon: '🔑' }
   ];
   const FOOT = [
-    ['terms.html', 'Terms'], ['privacy.html', 'Privacy'], ['refunds.html', 'Refunds and cancelling'],
+    ['plans.html', 'Plans'], ['terms.html', 'Terms'], ['privacy.html', 'Privacy'], ['refunds.html', 'Refunds and cancelling'],
     ['safety.html', 'Safety'], ['swipe.html', 'The matching demo']
   ];
 
@@ -287,7 +287,7 @@
         ? [{ id: 'close', label: 'Not now' }, { id: 'plans', label: 'See prices', variant: 'primary' }]
         : [{ id: 'close', label: 'Close', variant: 'primary' }]
     });
-    if (answer === 'plans') window.location.href = url('subscription.html#companion-plans');
+    if (answer === 'plans') window.location.href = url('plans.html');
   }
 
   /** "Tuesday 5 January", in this visitor's own words and clock. */

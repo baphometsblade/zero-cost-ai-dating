@@ -653,7 +653,7 @@ function pageUrl(name) {
  * @returns {Promise<void>}
  */
 async function signIn(page, base) {
-  await page.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
+  await page.goto(base + '/swipe.html', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-cta="demo"]:not(.hidden)');
   await page.click('[data-cta="demo"]');
   await page.waitForURL(pageUrl('dashboard'));

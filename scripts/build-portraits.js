@@ -109,6 +109,18 @@ function face(dice, uid, row) {
   return dice.core.createAvatar(dice.collection.lorelei, opts).toString();
 }
 
+/**
+ * The same top for the large cut-out, whose neckline starts where the drawing's
+ * neck ends and shows skin inside it. In the smaller two the neck stops short
+ * of the collar, which only this size is big enough to show.
+ */
+function shouldersCut(color, skin) {
+  const line = 'M266 858C322 985 405 1050 484 1056C566 1050 650 985 704 858';
+  return '<path d="M20 2000L20 1190C20 1045 150 940 266 858L704 858C815 930 950 1045 950 1190L950 2000Z" fill="#' + color + '"/>' +
+    '<path d="' + line + 'Z" fill="#' + skin + '"/>' +
+    '<path d="' + line + '" stroke="#000000" stroke-opacity="0.16" stroke-width="12" fill="none"/>';
+}
+
 /** Shoulders and a plain top, in Lorelei's frame, drawn under the face so its neck sits in the neckline. */
 function shoulders(color) {
   return '<path d="M20 2000L20 1190C20 1075 190 990 355 936L615 936C780 990 950 1075 950 1190L950 2000Z" fill="#' + color + '"/>' +
@@ -138,7 +150,7 @@ function compose(uid, row, faceSvg, frame) {
     '<circle cx="' + fmt(frame.w * 0.82) + '" cy="' + fmt(frame.h * 0.14) + '" r="' + fmt(frame.w * 0.36) + '" fill="#ffffff" opacity="0.28"/>' +
     '<circle cx="' + fmt(frame.w * 0.12) + '" cy="' + fmt(frame.h * 0.62) + '" r="' + fmt(frame.w * 0.3) + '" fill="#ffffff" opacity="0.16"/>';
   return '<svg xmlns="http://www.w3.org/2000/svg" width="' + frame.w + '" height="' + frame.h + '" viewBox="0 0 ' + frame.w + ' ' + frame.h + '">' + backdrop +
-    '<g transform="translate(' + fmt(x) + ' ' + fmt(y) + ') scale(' + fmt(scale) + ')">' + shoulders(row.top) + '</g>' +
+    '<g transform="translate(' + fmt(x) + ' ' + fmt(y) + ') scale(' + fmt(scale) + ')">' + (frame.bare ? shouldersCut(row.top, row.skin) : shoulders(row.top)) + '</g>' +
     nested +
     '</svg>\n';
 }

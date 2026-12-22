@@ -110,7 +110,7 @@ test('buying sends the person to Stripe with the price of the plan they chose', 
   assert.deepEqual(Object.fromEntries(sent.fields), {
     mode: 'subscription', 'line_items[0][price]': 'price_action', 'line_items[0][quantity]': '1',
     client_reference_id: 'person-1', 'subscription_data[metadata][person]': 'person-1',
-    success_url: 'https://app.example/subscription.html?paid=1', cancel_url: 'https://app.example/subscription.html'
+    success_url: 'https://app.example/plans.html?paid=1', cancel_url: 'https://app.example/plans.html'
   });
   assert.equal(s.plansSet.length, 0, 'asking to buy is not buying');
 });

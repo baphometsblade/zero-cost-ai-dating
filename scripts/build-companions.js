@@ -44,7 +44,7 @@ const MADE = {
 };
 
 /** Every page a search engine should know, beside the companions' own. */
-const PAGES = ['', 'companions.html', 'create.html', 'swipe.html', 'terms.html', 'privacy.html', 'refunds.html', 'safety.html'];
+const PAGES = ['', 'companions.html', 'create.html', 'plans.html', 'swipe.html', 'terms.html', 'privacy.html', 'refunds.html', 'safety.html'];
 
 const read = function (file) { return fs.readFileSync(path.join(ROOT, file), 'utf8'); };
 const esc = function (text) {

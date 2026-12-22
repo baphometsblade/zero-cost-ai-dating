@@ -115,7 +115,7 @@ export const CRISIS_NOTE = [
   "I'm stepping out of character, because this matters more than the chat.",
   "If you might hurt yourself, or you're in danger, please contact someone who can help right now.",
   'US and Canada: call or text 988. UK and Ireland: call 116 123. Australia: call 13 11 14.',
-  'Anywhere else, findahelpline.com lists free lines by country, and your local emergency number is there too.',
+  'Anywhere else, findahelpline.com lists crisis lines by country. In an emergency, call your local emergency number.',
   "I'm an AI character and I can't send help, but the people on those lines can listen now. You don't have to have the right words."
 ].join('\n\n');
 

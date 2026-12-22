@@ -50,7 +50,7 @@
         ]
       },
       {
-        "source": "/@(index|auth|dashboard|profile|matches|settings|subscription|404)",
+        "source": "/@(index|companions|chat|create|account|plans|owner|terms|privacy|refunds|safety|swipe|auth|dashboard|profile|matches|settings|subscription|404)",
         "headers": [
           {
             "key": "Cache-Control",
