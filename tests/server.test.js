@@ -257,6 +257,24 @@ test('something that could be nothing is asked about, for free, and a yes gets t
   assert.equal(got.messages.pop().body, 'Cheer up!', 'a no carries on');
 });
 
+test('two answers to one step of a date are one, and a second costs nothing', async function () {
+  const s = await site();
+  await s.me.call('POST', '/open', { with: WITH });
+  const begun = (await s.me.call('POST', '/date', { with: WITH, date: (await s.me.call('POST', '/open', { with: WITH })).body.dates[0].id })).body;
+  const answers = await Promise.all([0, 1, 0].map(function (option) { return s.me.call('POST', '/date', { with: WITH, option, step: begun.scene.at + 1 }); }));
+  assert.deepEqual(answers.map(function (a) { return a.status; }).sort(), [200, 409, 409]);
+  answers.filter(function (a) { return a.status === 409; }).forEach(function (a) { assert.equal(a.body.error, 'option'); assert.equal(a.body.scene.at, begun.scene.at + 1); });
+  assert.equal((await s.me.call('GET', '/me')).body.me.left, begun.left - 1);
+});
+
+test('what is not a word or a number where one belongs is wrong, not a failure', async function () {
+  const s = await site();
+  const odd = { toString: 1 };
+  assert.equal((await s.me.call('POST', '/restore', { code: odd })).status, 404);
+  assert.equal((await s.me.call('POST', '/owner/claim', { code: odd })).status, 404);
+  assert.deepEqual((await s.me.call('POST', '/companions', { name: 'Juno', age: odd })).body.wrong || (await s.me.call('POST', '/companions', { name: 'Juno', age: odd })).body.field, 'age');
+});
+
 test('help still comes when the day\'s messages are used up', async function () {
   const s = await site();
   for (let i = 0; i < s.PLANS.free.messages; i += 1) await s.me.say('hello again ' + i);
@@ -496,7 +514,7 @@ test('whether it is a person is never left to the model', async function () {
   const s = await site({ model: ask });
   const got = (await s.me.say('are you a real person?')).body;
   assert.equal(ask.seen.length, 0);
-  assert.equal(got.mode, 'simple');
+  assert.equal(got.mode, 'note', 'the page goes on saying that a model writes the other replies');
   assert.match(got.messages.pop().body, /AI/);
   // Nor is whether they could meet, or are who the page says.
   for (const text of ['can we meet up', 'can I call you', "what's your number", 'can i get your number', 'u coming?', 'is this really you', 'are you really there', 'do you actually live in Houston', 'can you feel things', 'can I see you']) {

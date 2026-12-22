@@ -11,6 +11,7 @@
    ========================================================================== */
 
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 /** @param {{now?: Function}} [options] */
 export function memoryDb({ now = () => new Date() } = {}) {
@@ -259,6 +260,12 @@ export function memoryDb({ now = () => new Date() } = {}) {
       }));
     },
     set_scene({ p_person, p_companion, p_scene }) { const r = thread(p_person, p_companion); if (r) r.scene = copy(p_scene); return null; },
+    move_scene({ p_person, p_companion, p_from, p_scene }) {
+      const r = thread(p_person, p_companion);
+      if (!r || !r.scene || !isDeepStrictEqual(copy(r.scene), copy(p_from))) return false;
+      r.scene = copy(p_scene);
+      return true;
+    },
     set_summary({ p_person, p_companion, p_summary }) { const r = thread(p_person, p_companion); if (r) r.summary = p_summary.slice(0, 1200); return null; },
     edit_memory({ p_person, p_id, p_fact }) {
       const m = t.memories.find((x) => x.id === p_id && x.p === p_person);

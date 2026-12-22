@@ -108,7 +108,7 @@ export function readSpec(sent, now = new Date()) {
   const from = sent && typeof sent === 'object' ? sent : {};
   const name = clean(from.name, 20);
   if (!/^[\p{L}][\p{L} '-]{0,19}$/u.test(name)) return { wrong: 'name' };
-  const age = Number(from.age);
+  const age = typeof from.age === 'object' ? NaN : Number(from.age);
   if (!Number.isInteger(age) || age < 21 || age > 80) return { wrong: 'age' };
   if (!PRONOUNS.includes(from.pronouns)) return { wrong: 'pronouns' };
   const vibe = Array.isArray(from.vibe) ? Array.from(new Set(from.vibe)).filter(function (v) { return VIBES.includes(v); }).slice(0, 2) : [];

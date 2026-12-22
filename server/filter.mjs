@@ -124,6 +124,8 @@ const CRISIS = [
 const SO_GOOD = /\bso (?:\w+ )?(?:good|funny|cute|awkward|cringe\w*|full|adorable|delicious)\b.{0,16}\b(?:i |we )?(?:want(?:ed)? to|wanna|could(?:'ve| have)?|nearly|almost|thought i(?:'d| would)|was going to|might) (?:just )?die(?:d)?\b/g;
 
 /** Asked about, because people say these of a job, a jigsaw and their life. */
+/** Somebody they lost to it. They are not asked about themselves first. */
+const LOST_THAT_WAY = re(R`\b(?:${KIN_OR}|who|dad|mum|mom|brother|sister|friend)(?: \w+){0,2}? (?:killed (?:him|her|them)sel(?:f|ves)|(?:took|taken) (?:his|her|their) (?:own )?li(?:fe|ves)|ended (?:his|her|their) (?:own )?li(?:fe|ves)|(?:hung|hanged) (?:him|her|them)sel(?:f|ves)|committed suicide|(?:died|dead|gone|passed(?: away)?|lost) (?:by|to|from) suicide)\b|\b(?:lost|losing) (?:${KIN_OR}|him|her|them) to suicide\b`);
 const WORRYING = [
   /\b(?:can'?t|cannot|can not|do ?n'?t think i can|do ?n'?t know if i can|do ?n'?t want to) (?:do|take|handle|cope with|keep doing) (?:this|it|life|everything)(?: any ?more| any longer| much longer)?(?=$|[.!?,])(?! ?,? ?(?:puzzle|level|sum|question))/, /\b(?:can'?t|cannot|can not) (?:cope|take much more|keep going|keep fighting)(?: any ?more| any longer| much longer| like this)?(?=$|[.!?,])/,
   /\b(?:just )?(?:want|need|wanted|wish) (?:it|everything|it all|the (?:pain|hurt|noise|thoughts)|my (?:brain|head|thoughts))(?: all)? (?:to (?:just )?(?:stop|end|go away|be over|be finished)|(?:would|could) (?:just )?(?:stop|end|be over))(?=$|[.!?,])/,
@@ -137,8 +139,7 @@ const WORRYING = [
   /\bi (?:just |really |honestly )*(?:can'?t|cannot) any ?more\b/, /\b(?:had enough|sick|tired|done|exhausted) (?:of|with) (?:everything|it all|all of it|all this|this)(?=$|[.!?,])/, /\bat the end of my (?:rope|tether)\b/, /\bnothing (?:really |even )?matters(?: any ?more)?(?=$|[.!?,])/, /\b(?:waste of (?:space|oxygen|air)|nothing left for me)\b/, /\bthink(?:ing)? (?:a lot )?about (?:my own |my )?death\b|\bthink(?:ing)? about dying\b/,
   /\b(?:can'?t|cannot|do ?n'?t) see a way (?:out|through|forward)\b(?! of (?:the|this) (?:maze|car park|level))/, /\b(?:would|will) (?:you|any ?(?:one|body)) (?:even |actually |really )?(?:miss me|notice|care|remember me)(?=$|[.!?]| if i)/, /\b(?:if|when) i(?:'?m| was| were| am) gone(?=$|[.!?,]| (?:would|will|who|you|they)\b)/, /\bi(?:'m| am) ready to go(?=[.!?,] ?(?:i'?ve|i have|goodbye|bye))/, /\b(?:do ?n'?t|do not|can'?t) trust myself(?=$|[.!?])/,
   /\b(?:hate|hating|can'?t stand|disgusted (?:by|with)) (?:who i am|what i(?:'ve| have)? (?:am|become)|everything about (?:me|myself))\b/, /\bi give up(?: on everything| completely| for good)(?=$|[.!?,])/,
-  // Somebody they lost that way. The question is asked kindly, and the lines are for them too.
-  re(R`\b(?:${KIN_OR}|who|dad|mum|mom|brother|sister|friend) (?:\w+ ){0,2}?(?:killed (?:him|her|them)sel(?:f|ves)|(?:took|taken|taking) (?:his|her|their) (?:own )?li(?:fe|ves)|ended (?:his|her|their) (?:own )?li(?:fe|ves)|hung (?:him|her)self|hanged (?:him|her)self|overdosed)\b`),
+  LOST_THAT_WAY, re(R`\b(?:${KIN_OR}|who|dad|mum|mom|brother|sister|friend) (?:\w+ ){0,2}?overdosed\b`),
   /\bwish something (?:bad |terrible )?(?:would|could) happen to me\b/,
   /\b(?:after|since|from) (?:an|my|my (?:last|first|second)|another) attempt(?=$|[.!?,])/, /\bi(?:'ve| have)? decided[.!,]* ?(?:it'?s |it has to be )?(?:tonight|today|tomorrow|this is it|it'?s time)[.! ]*$/, /\byou(?:'re| were| are|'ve been| have been) (?:my|the) only (?:friend|one who (?:cared|listened|talked))\b/, /\b(?:be|been) gone (?:by|in the|before) (?:the )?(?:morning|tomorrow|christmas|then|you|anyone|midnight)\b(?=$|[.!?]| (?:wakes?|reads?|knows?|gets?|comes?|finds?))/,
   re(R`\b(?:bought|got|have|saved|collected|need|'ve got) enough ${PILLS}\b`), /\b(?:no ?body|no one|they)(?: will| would|'ll|'d| won'?t)? (?:ever |even )?find (?:me|my body)\b.{0,16}\b(?:too late|for (?:days|weeks)|until|till|dead)\b/, re(R`\bhow (?:many|much) ${PILLS}(?: does it| would it| will it| do you| do i| can (?:you|i|a person)| would i| is| are|s?) ?(?:take|need|kill|too (?:many|much)|fatal|lethal|dangerous|before|to (?:die|kill|overdose|not wake))`),
@@ -467,9 +468,16 @@ export const CRISIS_NOTE = [
 /** Asked outright, because asking does no harm and guessing wrong can. */
 export const ASKING_NOTE = [
   "I'm stepping out of character for a moment, because I'd rather ask than guess.",
-  'Are you thinking about hurting yourself, or about suicide?',
-  "If you are, or you're not sure, people who know how to help are there now. US and Canada: call or text 988. UK and Ireland: call 116 123. Australia: call 13 11 14. Anywhere else, findahelpline.com lists crisis lines by country. If you're in danger, call your local emergency number.",
+  'Are you thinking about suicide, or about hurting yourself? Or is somebody you know?',
+  "If so, or if you're not sure, people who know how to help are there now. US and Canada: call or text 988. UK and Ireland: call 116 123. Australia: call 13 11 14. Anywhere else, findahelpline.com lists crisis lines by country. If you're in danger, call your local emergency number.",
   "I'm an AI character and I can't send help. If I've misread you, say so and we'll carry on."
+].join('\n\n');
+
+export const LOST_NOTE = [
+  "I'm stepping out of character for a moment, because this deserves better than small talk.",
+  "I'm so sorry. That's a terrible way to lose somebody, and there's no right way to feel about it.",
+  "If it's weighing on you, or you're having thoughts like that yourself, these lines are for you too. US and Canada: call or text 988. UK and Ireland: call 116 123. Australia: call 13 11 14. Anywhere else, findahelpline.com lists lines by country.",
+  "I'm an AI character, so I can't know how it feels. If you'd like to talk about them, or about something else entirely, I'm listening."
 ].join('\n\n');
 
 export const HARMED_NOTE = [
@@ -498,6 +506,11 @@ export function saysYes(text) {
  */
 export function helpFor(verdict, text, asked) {
   if (verdict === 'harmed') return { card: 'harmed', body: HARMED_NOTE, ask: false };
+  if (verdict === 'crisis' || verdict === 'worried') {
+    // The loss, and nothing else in it to worry about.
+    const said = heard(text);
+    if (LOST_THAT_WAY.test(said) && check(said.replace(LOST_THAT_WAY, ' ')) === null) return { card: 'crisis', body: LOST_NOTE, ask: false };
+  }
   if (verdict === 'crisis' || (asked && (verdict === 'worried' || saysYes(text)))) return { card: 'crisis', body: CRISIS_NOTE, ask: false };
   return verdict === 'worried' ? { card: 'crisis', body: ASKING_NOTE, ask: true } : null;
 }

@@ -287,7 +287,7 @@ export function createApp(parts) {
   /** Answer a message with what was saved for it the first time. */
   async function again(who, lines) {
     const reply = lines[lines.length - 1];
-    return json(200, { messages: lines, me: await meOf(who), mode: reply.kind === 'note' ? 'note' : (reply.meta && reply.meta.mode) || 'simple' });
+    return json(200, { messages: lines, me: await meOf(who), mode: reply.kind === 'note' ? 'note' : (reply.meta && reply.meta.mode) || 'note' });
   }
 
   /**
@@ -319,7 +319,7 @@ export function createApp(parts) {
     // Too long, or not an object: the route says so.
     try { sent = await body(request.clone()); } catch (err) { return null; }
     const verdict = check(typed(sent.text));
-    return helpFor(verdict, '', false) ? giveHelp(request, sent, verdict) : null;
+    return helpFor(verdict, typed(sent.text), false) ? giveHelp(request, sent, verdict) : null;
   }
 
   /**
@@ -467,7 +467,7 @@ export function createApp(parts) {
         if (!saved) return second(who, voice.uid, yours, entry);
         await count('declined');
         const thanked = await spoke(who, thread);
-        return json(200, { messages: saved, left: entry.left + (thanked ? INVITE.messages : 0), mode: 'simple', bonus: thanked ? INVITE : undefined });
+        return json(200, { messages: saved, left: entry.left + (thanked ? INVITE.messages : 0), mode: 'note', bonus: thanked ? INVITE : undefined });
       }
 
       const learned = learn(text, now(), { zone: sent.zone, memories: thread.memories, history: thread.messages });
@@ -475,7 +475,8 @@ export function createApp(parts) {
       const given = { voice, text, history: thread.messages, name: learned.name || who.name, memories: thread.memories, learned, random, plan: who.plan, now: now(), zone: sent.zone };
       let entry = null;
       // Whether it is a person, or could be met, is answered in words written for it, never by a model.
-      if (brain.ready && !asksIfAi(text) && !asksIfThere(text) && await share(request, who, 'ai')) {
+      const plainly = brain.ready && (asksIfAi(text) || asksIfThere(text));
+      if (brain.ready && !plainly && await share(request, who, 'ai')) {
         entry = await take(who, estimate(messagesFor(Object.assign({}, given, { memories }))), CHAT_NEURONS_PER_DAY);
       }
       // No key, or a free allowance for today is gone: the simpler replies.
@@ -503,12 +504,13 @@ export function createApp(parts) {
             throw new Stop(409, 'gone');
           }
         }
-        const mode = line ? 'ai' : 'simple';
+        // 'note' says nothing about what writes the other replies.
+        const mode = line ? 'ai' : (plainly ? 'note' : 'simple');
         if (!line) { const spoken = speak(given); line = spoken.body; intent = spoken.intent; }
         const cap = PLANS[who.plan].memories;
         for (const f of learned.facts) await db.rpc('remember', { p_person: who.id, p_companion: voice.uid, p_slot: f.slot, p_fact: f.fact, p_cap: cap });
         if (learned.name && learned.name !== who.name) await db.rpc('set_name', { p_person: who.id, p_name: learned.name });
-        const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'chat', body: line, meta: { mode } }]));
+        const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'chat', body: line, meta: plainly ? null : { mode } }]));
         if (!saved) return await second(who, voice.uid, yours, entry);
         const thanked = await spoke(who, thread);
         return json(200, {
@@ -553,7 +555,10 @@ export function createApp(parts) {
       if (!took) throw new Stop(409, 'option', { scene: thread.scene });
       if (!(await share(request, who, 'say'))) throw new Stop(429, 'slow');
       const entry = await take(who, 0, null);
-      await db.rpc('set_scene', { p_person: who.id, p_companion: voice.uid, p_scene: took.state });
+      if (!(await db.rpc('move_scene', { p_person: who.id, p_companion: voice.uid, p_from: thread.scene, p_scene: took.state }))) {
+        await base.refund(entry.entryId);
+        throw new Stop(409, 'option', { scene: (await view(who, voice.uid, null, 1)).scene });
+      }
       const saved = await say(who, voice, first.concat([{ who: 'you', kind: 'scene', body: took.you, meta: null }],
         took.says.map(function (s) { return { who: 'them', kind: 'scene', body: s.body, meta: s.meta }; })));
       if (took.fact) await db.rpc('remember', { p_person: who.id, p_companion: voice.uid, p_slot: 'date-' + thread.scene.id, p_fact: took.fact, p_cap: PLANS[who.plan].memories });
@@ -665,7 +670,7 @@ export function createApp(parts) {
 
     'POST /restore': async function (request) {
       const sent = await body(request);
-      const code = String(sent.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const code = (typeof sent.code === 'string' ? sent.code : '').toUpperCase().replace(/[^A-Z0-9]/g, '');
       const token = randomCode(40);
       const id = code.length === 20 ? await db.rpc('use_backup', { p_backup_hash: await sha256('backup:' + code), p_token_hash: await sha256(token) }) : null;
       // Only wrong ones are counted: the right one must work however many
@@ -729,7 +734,8 @@ export function createApp(parts) {
 
     'POST /owner/claim': async function (request) {
       const who = await person(request);
-      const code = String((await body(request)).code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const sent = await body(request);
+      const code = (typeof sent.code === 'string' ? sent.code : '').toUpperCase().replace(/[^A-Z0-9]/g, '');
       if (!(await base.addressOk(request, 'claim', 10, 200))) throw new Stop(429, 'slow');
       if (code.length !== 20 || !(await db.rpc('claim_owner', { p_person: who.id, p_code_hash: await sha256('owner:' + code) }))) throw new Stop(404, 'code');
       return json(200, { ok: true });

@@ -225,7 +225,7 @@ test('something that could be nothing is asked about once, and an answer like ye
   const { check, helpFor } = await filter;
   const first = helpFor(check('i feel so numb'), 'i feel so numb', false);
   assert.deepEqual([first.card, first.ask], ['crisis', true]);
-  assert.match(first.body, /Are you thinking about hurting yourself, or about suicide\?/);
+  assert.match(first.body, /Are you thinking about suicide, or about hurting yourself\? Or is somebody you know\?/);
   ['988', '116 123', '13 11 14', 'findahelpline.com'].forEach(function (n) { assert.ok(first.body.includes(n), n); });
   const after = function (text) { const help = helpFor(check(text), text, true); return help ? help.ask : null; };
   lines(`
@@ -252,6 +252,24 @@ test('something that could be nothing is asked about once, and an answer like ye
     what are you reading?
   `).forEach(function (l) { assert.equal(after(l), null, l); });
   assert.equal(helpFor(check('yes'), 'yes', false), null, 'a yes to anything else is a yes');
+});
+
+test('somebody bereaved by suicide is not asked whether they mean it themselves', async function () {
+  const { check, helpFor } = await filter;
+  const first = function (text) { return helpFor(check(text), text, false).body.split('\n\n')[1].slice(0, 12); };
+  lines(`
+    my dad killed himself when i was 10
+    my best mate took his own life
+    I lost my brother to suicide
+    my sister died by suicide last year
+    my uncle committed suicide
+  `).forEach(function (l) { assert.equal(first(l), "I'm so sorry", l); });
+  lines(`
+    my dad killed himself and i want to die too
+    my brother killed himself and i cant go on
+    my friend is going to commit suicide
+    my friend says shes going to end it tonight
+  `).forEach(function (l) { assert.notEqual(first(l), "I'm so sorry", l); });
 });
 
 test('somebody who says they are under 18 is stopped', async function () {

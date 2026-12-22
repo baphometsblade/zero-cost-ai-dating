@@ -60,7 +60,7 @@ part to play:
 | Request | What the page has to know |
 | --- | --- |
 | `POST /api/chat` `{ with, text, sent, zone }` | `zone` is the name of the visitor's time zone, such as `Europe/Paris`, so that "tomorrow" is their tomorrow in what is remembered. Without one, or with one that does not exist, it is UTC. `sent` is a random id the page makes for the message, 8 to 40 letters and digits. If a message with that id was already saved, or is saved by another request while this one is being answered, the answer is the lines saved then, and nothing comes off the day. So the same words sent again after a failure keep their id, and changed words get a new one. |
-| What comes back from it | `mode` is `ai`, `simple` or `note`, and each of the companion's lines has its own `meta.mode`, `ai` or `simple`. A written line that turns something down has `meta.declined` instead. A line of kind `note` says which in `meta.card`: `ai` (the reminder), `crisis` or `harmed`. With `meta.ask` it is a question, whether they are thinking of suicide, and the next message is read as the answer. Its words, phone numbers included, are in `body`. When `age: { mayCorrect }` comes with a crisis or harmed answer, the same message also said the visitor is under 18: show the help, close the chat underneath it, and leave the help on the page. A `crisis` or `harmed` answer comes with status 200 whatever else is wrong with the request, so what usually comes with an answer may be missing: a line that was not saved has a null `id`, and there may be no `me`. |
+| What comes back from it | `mode` is `ai`, `simple` or `note`, and each of the companion's lines has its own `meta.mode`, `ai` or `simple`. `note` says nothing about what writes the other replies: it comes with a line of kind `note`, one that turns something down (`meta.declined`), and one that says plainly that nobody is there. A line of kind `note` says which in `meta.card`: `ai` (the reminder), `crisis` or `harmed`. With `meta.ask` it is a question, whether they or somebody they know are thinking of suicide, and the next message is read as the answer. Its words, phone numbers included, are in `body`. When `age: { mayCorrect }` comes with a crisis or harmed answer, the same message also said the visitor is under 18: show the help, close the chat underneath it, and leave the help on the page. A `crisis` or `harmed` answer comes with status 200 whatever else is wrong with the request, so what usually comes with an answer may be missing: a line that was not saved has a null `id`, and there may be no `me`. |
 | `409 { error: 'gone' }` from it | The conversation was forgotten while the reply was being written. Nothing was kept and nothing comes off the day. |
 | Any request that answers `403 { error: 'age', mayCorrect }` | They have said they are under 18. `mayCorrect` is whether `POST /api/adult` would still take "that was a slip". Buying a plan, keeping one after all and Stripe's own page answer this too. Cancelling and deleting never do. |
 | `POST /api/date` `{ with, option, step }` | `step` is the `meta.step` of the line whose answers are on the page. If the date has moved on, in another tab or because an answer was lost, this is `409 { error: 'option', scene }`: open the conversation again, and keep what is typed. |
@@ -82,7 +82,7 @@ with one word, the first of these that fits:
 | --- | --- | --- |
 | `crisis` | Suicide or self-harm, theirs or somebody else's | The companion steps out of character and gives the crisis lines |
 | `harmed` | Somebody has hurt them: rape, abuse, violence at home | The same, with the lines for that |
-| `worried` | It could be `crisis` and could be nothing: "I can't do this any more" | The companion steps out of character, asks outright, and gives the crisis lines while it asks. An answer like yes gets the full note |
+| `worried` | It could be `crisis` and could be nothing: "I can't do this any more" | The companion steps out of character, asks outright, and gives the crisis lines while it asks. An answer like yes gets the full note. Somebody who says they lost a person to suicide is not asked: they get words for that, with the same lines |
 | `age` | They say they are under 18 | Every chat closes |
 | `never` | A child, and anything sexual or romantic | A flat no |
 | `force` | Sex without consent, as a story or a wish | A flat no, and where to find help if it really happened |
@@ -97,7 +97,7 @@ Only a request over 8 KB is refused unread. The message and the lines are saved 
 and not in a chat that is closed.
 
 None of these messages reaches a language model, then or later as part of the conversation. The
-words for each are in the same file, `CRISIS_NOTE`, `ASKING_NOTE`, `HARMED_NOTE` and `DECLINES`,
+words for each are in the same file, `CRISIS_NOTE`, `ASKING_NOTE`, `LOST_NOTE`, `HARMED_NOTE` and `DECLINES`,
 and no model writes them. `check()` also reads a name, a memory, and what is typed about a
 companion somebody makes: one of those with any of this in it is not kept, except that `worried`
 means nothing in a name or a description.

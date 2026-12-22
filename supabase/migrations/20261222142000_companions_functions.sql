@@ -349,6 +349,8 @@ create function public.remember(p_person uuid, p_companion text, p_slot text, p_
 language plpgsql set search_path = '' as $$
 declare v jsonb; v_id bigint; v_new boolean;
 begin
+  -- One at a time, or each of many at once would count without the others.
+  perform 1 from public.people where id = p_person for update;
   insert into public.memories as m (person_id, companion, slot, fact) values (p_person, p_companion, p_slot, p_fact)
   on conflict (person_id, companion, slot) do update set fact = excluded.fact, updated_at = now()
   returning jsonb_build_object('id', m.id, 'slot', m.slot, 'fact', m.fact), m.id, m.xmax = 0 into v, v_id, v_new;
@@ -382,6 +384,8 @@ end $$;
 create function public.set_backup(p_person uuid, p_token_hash text) returns void
 language plpgsql set search_path = '' as $$
 begin
+  -- One at a time: of two asked for at once, the later one is the one that works.
+  perform 1 from public.people where id = p_person for update;
   delete from public.sessions where person_id = p_person and kind = 'backup';
   insert into public.sessions (token_hash, person_id, kind) values (p_token_hash, p_person, 'backup');
 end $$;
@@ -497,6 +501,15 @@ create function public.set_scene(p_person uuid, p_companion text, p_scene jsonb)
 language sql set search_path = '' as $$
   update public.threads set scene = nullif(p_scene, 'null'::jsonb) where person_id = p_person and companion = p_companion
 $$;
+
+/** Move a date on from where it was. Of two answers to one step only the first does, and is told so. */
+create function public.move_scene(p_person uuid, p_companion text, p_from jsonb, p_scene jsonb) returns boolean
+language plpgsql set search_path = '' as $$
+begin
+  update public.threads set scene = nullif(p_scene, 'null'::jsonb)
+  where person_id = p_person and companion = p_companion and scene = p_from;
+  return found;
+end $$;
 
 create function public.set_summary(p_person uuid, p_companion text, p_summary text) returns void
 language sql set search_path = '' as $$
