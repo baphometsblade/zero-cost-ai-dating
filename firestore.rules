@@ -970,6 +970,18 @@ service cloud.firestore {
       // account's own messages by what they are, wherever they are stored,
       // which nobody can take out of its reach but by deleting them: see the
       // collection-group rule after this block.
+      //
+      // A match that is already gone is refused, to its own two people as to
+      // anybody: `resource` is null for it, and this reads `resource.data`.
+      // Two people ending the same conversation at once meet that, the slower
+      // delete landing after the faster: measured against the emulator in
+      // round 31, each of 22 unmatches started 0 to 30 ms after the other
+      // person's was refused here. unmatch takes the refusal, with a read
+      // that finds the match gone, as the end it asked for having happened,
+      // and answers as for a match already ended (data-store.js). Allowed to
+      // the pair, as the swipe rule allows a missing swipe to its author, that
+      // delete would succeed, and unmatch could not tell the end it made from
+      // the other person's without a read more on every unmatch.
       allow delete: if isSignedIn() && request.auth.uid in resource.data.users;
 
       // -------------------------------------------------------------------------

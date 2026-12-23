@@ -53,13 +53,21 @@
    by one of them, left messages under the deleted match that neither of them
    could read or delete. And an unmatch stands once its match is deleted
    (section 11): with no connection for its look after that delete, it
-   rejected over a conversation that had ended.
+   rejected over a conversation that had ended. And an unmatch the other
+   person's unmatch beats to the delete still ends the conversation (section
+   12): of two people ending one conversation at once, the slower was refused
+   the delete of a match already gone and rejected, and "Block and unmatch"
+   saved no block.
 
    The window in (1) is deliberately exceeded here rather than assumed. A test
    that seeds ten messages passes against both the broken and the fixed
    listener.
    ========================================================================== */
 'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
 
 /**
  * Past BOTH the current window (LIVE_MESSAGE_WINDOW, 200) and the 500 the
@@ -826,5 +834,157 @@ module.exports = {
       afterState.left.length === 1 && !!askedAgain && askedAgain.ok === true && askedAgain.removed === false &&
         againLeft.length === 0,
       'unmatch ' + k.show(askedAgain) + '; before it ' + k.show(afterState.left) + '; left ' + k.show(againLeft));
+
+    /* ---- 12. both people end it at once -------------------------------- */
+
+    // Each of two people ending the same conversation reads the match, records
+    // their pass and looks at the conversation before deleting the match, so
+    // the slower delete lands on a match the faster one has deleted, and the
+    // rules refuse a delete of a match that is gone. unmatch rejected with
+    // that refusal over a conversation that had ended. Measured in round 31
+    // with two copies of the shipped store, one per person, under these rules:
+    // started 0 to 30 ms apart, the slower rejected permission-denied in each
+    // of 22 tries, the match gone. In a page, matches.js said "That did not go
+    // through. Please try again." and returned before the block "Block and
+    // unmatch" had asked for (e2e/specs/10-firebase runs that page). The
+    // slower now answers as an unmatch asked for once the match has gone
+    // does: { ok: true, removed: false }.
+    //
+    // First at exactly that point, as section 9 lands its reply: the slower
+    // person's pass is held until the other person's unmatch, through the
+    // shipped store on a client of their own, has run to its end.
+    const passOf = async function (from, to) {
+      return ((await stored('swipes/' + from + '_' + to)) || {}).action || null;
+    };
+    const firstUid = 'conv-both-first';
+    const slowUid = 'conv-both-slow';
+    const bothPair = await seedMatched(firstUid, slowUid);
+    let firstEnd = null;
+    const slowHeld = holdOnce(signedIn(slowUid), 'swipes/' + slowUid + '_' + firstUid, 'set', async function () {
+      k.ctx.ZC.firebase.db = signedIn(firstUid);
+      try {
+        firstEnd = await k.store.unmatch(bothPair, firstUid).catch(answer);
+      } finally {
+        k.ctx.ZC.firebase.db = slowHeld;
+      }
+    });
+    let slowEnd = null;
+    try {
+      k.ctx.ZC.firebase.db = slowHeld;
+      slowEnd = await k.store.unmatch(bothPair, slowUid).catch(answer);
+    } finally {
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    const bothAfter = {
+      match: (await stored('matches/' + bothPair)) !== null,
+      left: await leftUnder(bothPair),
+      first: await passOf(firstUid, slowUid),
+      slow: await passOf(slowUid, firstUid)
+    };
+
+    t.check('an unmatch whose match the other person\'s unmatch deletes first answers as one asked for once the match has gone, and leaves nothing, both passes on record',
+      !!firstEnd && firstEnd.removed === true && !!slowEnd && slowEnd.ok === true && slowEnd.removed === false &&
+        !bothAfter.match && bothAfter.left.length === 0 && bothAfter.first === 'pass' && bothAfter.slow === 'pass',
+      'first ' + k.show(firstEnd) + '; then ' + k.show(slowEnd) + '; left ' + k.show(bothAfter));
+
+    // And at no chosen point: both unmatches started together, a few
+    // milliseconds apart at most, each from a copy of the shipped store of its
+    // own over a signed-in client of its own, as two people's pages run them.
+    // A copy is evaluated as a page evaluates the store, with a ZC of its own,
+    // so the two share nothing but the emulator. Whichever is slower, both
+    // resolve, and one of the two answers that it removed the match.
+    const pageStore = function (client) {
+      const kept = globalThis.window.ZC;
+      const zc = {};
+      globalThis.window.ZC = zc;
+      try {
+        const load = function (file) {
+          const full = path.join(k.h.ROOT, 'public', 'js', file);
+          vm.runInThisContext(fs.readFileSync(full, 'utf8'), { filename: full });
+        };
+        load('utils.js');
+        load('seed-data.js');
+        zc.config = k.ctx.ZC.config;
+        zc.firebase = { db: client };
+        load('data-store.js');
+        return zc.store;
+      } finally {
+        globalThis.window.ZC = kept;
+      }
+    };
+    const raceA = 'conv-both-a';
+    const raceB = 'conv-both-b';
+    const pageA = pageStore(signedIn(raceA));
+    const pageB = pageStore(signedIn(raceB));
+    const apart = [0, 0, 0, 0, 0, 5, 10, 20];
+    const raced = [];
+    for (let i = 0; i < apart.length; i += 1) {
+      const pair = await seedMatched(raceA, raceB);
+      const endA = pageA.unmatch(pair, raceA).catch(answer);
+      if (apart[i]) await new Promise(function (resolve) { setTimeout(resolve, apart[i]); });
+      const endB = pageB.unmatch(pair, raceB).catch(answer);
+      const ends = await Promise.all([endA, endB]);
+      raced.push({
+        apart: apart[i], a: ends[0], b: ends[1],
+        match: (await stored('matches/' + pair)) !== null,
+        left: (await leftUnder(pair)).length
+      });
+    }
+    k.ctx.drainWarnings();
+    const unclean = raced.filter(function (one) {
+      const ends = [one.a, one.b];
+      return !ends.every(function (end) { return !!end && end.ok === true; }) ||
+        ends.filter(function (end) { return end.removed === true; }).length !== 1 ||
+        one.match || one.left !== 0;
+    });
+
+    t.check('and two unmatches of one conversation started together from two copies of the shipped store both resolve, one of them as the end that removed it, and leave nothing',
+      raced.length === apart.length && unclean.length === 0,
+      (raced.length - unclean.length) + ' of ' + raced.length + ' clean' + (unclean.length ? ', e.g. ' + k.show(unclean[0]) : ''));
+
+    // And "Block and unmatch" against the other person's plain unmatch, held
+    // the same way. matches.js saves the block once the unmatch has answered,
+    // and only then, so that a block never lands on its own; with the unmatch
+    // rejected, the block that person had asked for was never saved. Done
+    // here as matches.js does it, as the account blocking, under these rules:
+    // the unmatch, then its own document read again and its list saved with
+    // the other person on it.
+    const blockerUid = 'conv-both-blocker';
+    const enderUid = 'conv-both-ender';
+    const blockPair = await seedMatched(blockerUid, enderUid);
+    let enderEnd = null;
+    const blockerHeld = holdOnce(signedIn(blockerUid), 'swipes/' + blockerUid + '_' + enderUid, 'set', async function () {
+      k.ctx.ZC.firebase.db = signedIn(enderUid);
+      try {
+        enderEnd = await k.store.unmatch(blockPair, enderUid).catch(answer);
+      } finally {
+        k.ctx.ZC.firebase.db = blockerHeld;
+      }
+    });
+    const blocking = {};
+    try {
+      k.ctx.ZC.firebase.db = blockerHeld;
+      blocking.end = await k.store.unmatch(blockPair, blockerUid).catch(answer);
+      if (blocking.end && !blocking.end.rejected) {
+        const me = await k.store.getUser(blockerUid);
+        const list = me && Array.isArray(me.blocked) ? me.blocked.slice() : [];
+        if (list.indexOf(enderUid) === -1) list.push(enderUid);
+        blocking.saved = await k.store.updateUser(blockerUid, { blocked: list })
+          .then(function () { return 'saved'; }, answer);
+      }
+    } finally {
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    const blockerDoc = await stored('users/' + blockerUid);
+    const blockMatch = await stored('matches/' + blockPair);
+
+    t.check('and a "Block and unmatch" whose match the other person\'s unmatch deletes first resolves as that end, and its block is saved',
+      !!enderEnd && enderEnd.removed === true && !!blocking.end && blocking.end.ok === true && blocking.end.removed === false &&
+        blocking.saved === 'saved' && blockMatch === null &&
+        !!blockerDoc && Array.isArray(blockerDoc.blocked) && blockerDoc.blocked.indexOf(enderUid) !== -1,
+      'other ' + k.show(enderEnd) + '; unmatch ' + k.show(blocking.end) + '; block ' + k.show(blocking.saved || null) +
+        '; stored ' + k.show(blockerDoc && blockerDoc.blocked) + '; match ' + (blockMatch === null ? 'gone' : 'still there'));
   }
 };

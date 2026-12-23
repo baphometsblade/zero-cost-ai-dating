@@ -3894,7 +3894,34 @@
       // readable and deletable by both people the id names, and is looked for
       // again by an end asked for again (above) and by account deletion.
       await deleteMatchMessages(ref);
-      await ref.delete();
+      try {
+        await ref.delete();
+      } catch (err) {
+        // Ended by the other person while this ran. Two people ending the
+        // same conversation at once each read the match, record their pass
+        // and look at the conversation before this delete, so the slower
+        // delete lands on a match the faster one has already deleted, and
+        // firestore.rules refuses a delete of a match that is gone, to its
+        // own two people too. Measured against the emulator in round 31 with
+        // two copies of the shipped store, one per person, under the real
+        // rules: started 0 to 30 ms apart, the slower rejected
+        // permission-denied in each of 22 tries, the match gone; only from
+        // 40 ms apart did it find the match gone at its first read and answer
+        // removed: false. In a page, matches.js then said "That did not go
+        // through. Please try again." and returned before the block "Block
+        // and unmatch" had asked for, in 4 of 4 tries at 1280x800. So a
+        // refusal is followed by a read of the match, and a match the server
+        // says is gone is an end that has happened: it is answered as an end
+        // asked for once the match has gone is (above), with the same look
+        // under the id. An answer from the cache, or none, says nothing
+        // either way, and the refusal stands. The read is spent only when
+        // the delete is refused.
+        if (!isPermissionDenied(err)) throw err;
+        const now = await ref.get().catch(function () { return null; });
+        if (!now || now.exists || (now.metadata && now.metadata.fromCache)) throw err;
+        await lookAfterEnd(ref);
+        return { ok: true, removed: false };
+      }
       await lookAfterEnd(ref);
       return { ok: true, removed: true };
     },

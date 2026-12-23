@@ -1941,6 +1941,132 @@ module.exports = {
           'ended ' + landSeen.ended + '; said ' + JSON.stringify(landSeen.said) + '; box ' + JSON.stringify(landSeen.box) +
           '; stored ' + JSON.stringify(landSeen.stored));
 
+      /* ---- "Block and unmatch" as the other person ends the conversation ---- */
+
+      // Two people ending one conversation at once each read the match, record
+      // their pass and look at the conversation before deleting the match, so
+      // the slower delete lands on a match already gone, which the rules
+      // refuse. The store rejected with that refusal, and this page said "That
+      // did not go through. Please try again." and returned before saving the
+      // block "Block and unmatch" had asked for. Measured in round 31 with both
+      // people choosing it at once: the slower page saved no block in 4 of 4
+      // tries at 1280x800, and in 3 of 6 at 390x844, clicks 0 to 40 ms apart.
+      // Here the page's unmatch is held at that point: its pass reaches the
+      // server and its answer is held while the other person's end lands, as
+      // the emulator's owner (their pass, the conversation's one message, then
+      // the match), and is then let go. Run on the code before round 31's fix,
+      // the page said "That did not go through. Please try again." and
+      // users/{uid}.blocked stayed empty. A session of its own, with an
+      // account of its own.
+      const blockEmail = 'e2e-block-race-' + Date.now() + '@example.com';
+      const blockMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: blockEmail, password: password, returnSecureToken: true });
+      const blocker = { uid: blockMade.body && blockMade.body.localId, name: 'Bea Blocking', age: 29, gender: 'woman' };
+      const blockOther = CANDIDATES[2];
+      const blockPair = [blocker.uid, blockOther.uid].sort().join('_');
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + blocker.uid, { fields: encodeFields(discoveryDoc(blocker)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + blocker.uid,
+        { fields: encodeFields(Object.assign(userDoc(blocker), { email: blockEmail })) });
+      const likeDoc = function (from, to) {
+        return { fields: encodeFields({ id: from + '_' + to, from: from, to: to, action: 'like', createdAt: '2026-08-02T00:00:00.000Z' }) };
+      };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/swipes/' + blocker.uid + '_' + blockOther.uid, likeDoc(blocker.uid, blockOther.uid));
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/swipes/' + blockOther.uid + '_' + blocker.uid, likeDoc(blockOther.uid, blocker.uid));
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + blockPair, { fields: encodeFields({
+        id: blockPair, users: [blocker.uid, blockOther.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+        lastMessage: 'Coffee on Sunday?', lastMessageAt: '2026-08-02T00:00:01.000Z', unread: { [blocker.uid]: 0, [blockOther.uid]: 0 }
+      }) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + blockPair + '/messages/m1', { fields: encodeFields({
+        id: 'm1', from: blockOther.uid, text: 'Coffee on Sunday?', createdAt: '2026-08-02T00:00:01.000Z'
+      }) });
+      const blocking = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const blockPage = blocking.page;
+      const blockSeen = { toasts: [], blocked: null, match: null };
+      try {
+        await blockPage.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + blockPair), { waitUntil: 'domcontentloaded' });
+        await blockPage.waitForSelector('#auth-form');
+        await blockPage.fill('#input-email', blockEmail);
+        await blockPage.fill('#input-password', password);
+        await blockPage.click('#submit-btn');
+        await blockPage.waitForURL(h.pageUrl('matches'));
+        await blockPage.waitForFunction(function () {
+          return /Coffee on Sunday\?/.test((document.getElementById('chat-log') || {}).textContent || '');
+        }, null, { timeout: 15000 });
+        // Every toast as it is shown, and the unmatch's pass: let through to
+        // the server, its answer held until `release`.
+        await blockPage.evaluate(function (passId) {
+          const proto = Object.getPrototypeOf(window.ZC.firebase.db.collection('swipes').doc(passId));
+          const realSet = proto.set;
+          let release = null;
+          const gate = new Promise(function (resolve) { release = resolve; });
+          const probe = { toasts: [], stored: false, release: release };
+          proto.set = function () {
+            const out = realSet.apply(this, arguments);
+            if (this.path !== 'swipes/' + passId) return out;
+            return out.then(function (value) {
+              probe.stored = true;
+              return gate.then(function () { return value; });
+            });
+          };
+          const observer = new MutationObserver(function () {
+            document.querySelectorAll('.toast-host .toast').forEach(function (node) {
+              if (node.__zcSeen) return;
+              node.__zcSeen = true;
+              probe.toasts.push((node.textContent || '').replace(/[\u2066-\u2069]/g, '').trim());
+            });
+          });
+          observer.observe(document.body, { childList: true, subtree: true });
+          probe.restore = function () {
+            proto.set = realSet;
+            observer.disconnect();
+          };
+          window.__zcBlockRace = probe;
+        }, blocker.uid + '_' + blockOther.uid);
+        await blockPage.click('#chat-menu');
+        await h.clickModalAction(blockPage, 'Block and unmatch');
+        await blockPage.waitForFunction(function () {
+          const title = document.querySelector('.modal-backdrop .modal-title');
+          return !!title && title.textContent.indexOf('Block ') === 0;
+        }, null, { timeout: 5000 });
+        await h.waitOutRun(blockPage);
+        await h.clickModalAction(blockPage, 'Block and unmatch');
+        await blockPage.waitForFunction(function () { return window.__zcBlockRace.stored; }, null, { timeout: 10000 });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/swipes/' + blockOther.uid + '_' + blocker.uid, { fields: encodeFields({
+          id: blockOther.uid + '_' + blocker.uid, from: blockOther.uid, to: blocker.uid, action: 'pass', createdAt: new Date().toISOString()
+        }) });
+        await emulator(FIRESTORE, 'DELETE', DOCS + '/matches/' + blockPair + '/messages/m1');
+        await emulator(FIRESTORE, 'DELETE', DOCS + '/matches/' + blockPair);
+        await blockPage.evaluate(function () { window.__zcBlockRace.release(); });
+        await blockPage.waitForFunction(function () {
+          return window.__zcBlockRace.toasts.some(function (line) {
+            return / is blocked and the match is gone\.$|did not go through|block did not save/.test(line);
+          });
+        }, null, { timeout: 10000 }).catch(function () { /* reported by the check */ });
+        blockSeen.toasts = await blockPage.evaluate(function () {
+          const probe = window.__zcBlockRace;
+          probe.restore();
+          return probe.toasts.slice();
+        });
+        const mine = await emulator(FIRESTORE, 'GET', DOCS + '/users/' + blocker.uid);
+        blockSeen.blocked = mine.body && mine.body.fields ? decodeFields(mine.body.fields).blocked : null;
+        blockSeen.match = (await emulator(FIRESTORE, 'GET', DOCS + '/matches/' + blockPair)).status;
+      } catch (err) {
+        blockSeen.error = String(err && err.message || err).split('\n')[0];
+      } finally {
+        // Off this spec's server before it stops: see the end of the spec.
+        await blockPage.goto('about:blank').catch(function () {});
+        await blocking.context.close();
+      }
+      t.check('"Block and unmatch" as the other person ends the conversation still ends it and saves the block: the page says they are blocked, not that it did not go through',
+        !blockSeen.error && blockSeen.toasts.indexOf(blockOther.name + ' is blocked and the match is gone.') !== -1 &&
+          !blockSeen.toasts.some(function (line) { return /did not go through/.test(line); }) &&
+          Array.isArray(blockSeen.blocked) && blockSeen.blocked.indexOf(blockOther.uid) !== -1 &&
+          blockSeen.match === 404 && blocking.errors.length === 0,
+        (blockSeen.error ? blockSeen.error + '; ' : '') + (blocking.errors.length ? blocking.errors[0] + '; ' : '') +
+          'toasts ' + JSON.stringify(blockSeen.toasts) + '; blocked ' + JSON.stringify(blockSeen.blocked) +
+          '; match ' + blockSeen.match);
+
       /* ---- the finding ---- */
 
       // Run after everything that reads this account's document, because it

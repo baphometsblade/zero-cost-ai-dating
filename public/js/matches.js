@@ -2019,6 +2019,15 @@
     // The unmatch goes first even when both were asked for: a block is
     // permanent and has no undo anywhere in the app, so it must never be the
     // half that lands on its own.
+    //
+    // When the other person's end lands a moment before this one, the
+    // unmatch resolves as one asked for once the match has gone (data-store.js
+    // unmatch), and the block follows it as it follows any end: the match is
+    // gone either way. It used to reject. Measured in round 31 with both
+    // people choosing "Block and unmatch" at once, against the emulators at
+    // 1280x800: the slower page said "That did not go through. Please try
+    // again." and saved no block, in 4 of 4 tries (e2e/specs/10-firebase
+    // runs it).
     try {
       await ZC.store.unmatch(match.matchId, state.me.uid);
     } catch (err) {
