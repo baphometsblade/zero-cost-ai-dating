@@ -295,8 +295,8 @@ service cloud.firestore {
       }
 
       // usage.date is held to its shape and nothing else, and that is a decision, not an
-      // oversight. The counter is one per account, filed under the local day of whichever
-      // device wrote it last, and the store spends against a record dated up to a day after
+      // oversight. The counter is one per account, filed under the local day of the device
+      // that last rolled it over, and the store spends against a record dated up to a day after
       // its own device's day (USAGE_DAYS_AHEAD in public/js/data-store.js): a laptop on UTC
       // is on that later day while a phone in New York is still on the evening before. Two
       // rules on the date a write moves were measured against `08-budget`'s floor of five

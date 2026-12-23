@@ -10,7 +10,8 @@
 
    The last of them seed tomorrow's instead, as another device of the same
    account files them, and confirm that a device a day behind spends against
-   that record rather than rolling it back.
+   that record rather than rolling it back, while one dated further ahead is
+   still rolled back.
    ========================================================================== */
 'use strict';
 
@@ -113,7 +114,7 @@ module.exports = {
     /* ---- two devices of one account, a day apart -------------------------- */
 
     // The counter is one per account, and the day it is filed under is the
-    // local day of whichever device wrote it last. A record dated the day after
+    // local day of the device that last rolled it over. A record dated the day after
     // a device's own is another device's later day, a laptop on UTC while a
     // phone in New York is still on the evening before, and the device behind
     // used to take it for yesterday's and zero it: round 31 measured the two

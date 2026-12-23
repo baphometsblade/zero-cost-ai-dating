@@ -483,7 +483,7 @@
    * and still be the record that device's spends count against.
    *
    * The counter is one per account, `users/{uid}.usage`, and the day it is
-   * filed under is the local day of whichever device wrote it last
+   * filed under is the local day of the device that last rolled it over
    * (util.todayKey). Two devices of one account are on different local days
    * for hours at a time: a phone in New York and a laptop left on UTC from
    * 19:00 to midnight New York time, every day, or a browser that reports UTC
@@ -500,7 +500,9 @@
    * A record dated after this device's day is now spent against as it stands,
    * and the device rolls over only once its own day is later than the
    * record's. One day is as far apart as two time zones' days are, except for
-   * up to two hours a day between UTC+14 and UTC-11 or UTC-12. A record
+   * up to two hours a day between Pacific zones more than 24 hours apart:
+   * UTC+13, Chatham's UTC+13:45 or UTC+14 against UTC-11 or UTC-12, two hours
+   * only for UTC+14 against UTC-12. A record
    * further ahead is not another time zone's day but a clock that ran days
    * fast, and spending against it would hold every device of the account to
    * it until real time caught up, so it rolls over as before; so does one
@@ -5514,7 +5516,8 @@
 
     /**
      * Today's usage counters, reset automatically when the stored date is
-     * before today. A record dated up to a day after it is another device's
+     * before today, more than a day after it, or not a calendar day. A record
+     * dated up to a day after it is another device's
      * later day on the account, and is spent against as it stands (see
      * USAGE_DAYS_AHEAD). The reset is persisted through the same atomic path
      * a bump takes, so a roll-over and a swipe racing each other cannot

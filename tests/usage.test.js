@@ -205,8 +205,9 @@ test('nextUsage spends against a record dated a day after the device\'s own, dat
 });
 
 test('nextUsage rolls over a record further ahead than another time zone\'s day, or not a calendar day', function () {
-  // Two time zones' days are at most one apart, but for two hours a day
-  // between UTC+14 and UTC-11 or -12. Further ahead is a clock that ran days
+  // Two time zones' days are at most one apart, but for up to two hours a day
+  // between Pacific zones more than 24 hours apart (UTC+14 against UTC-12 is
+  // the two hours). Further ahead is a clock that ran days
   // fast, and spending against it would hold every device of the account to it
   // until real time caught up, so it is stale, as a date that is not a day is.
   const fresh = { date: DAY, likes: 1, superLikes: 0, rewinds: 0 };

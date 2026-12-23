@@ -841,7 +841,7 @@ These are real, and worth knowing before you show this to anyone:
     from a fresh day. Swipe with no connection and the stored counter can still come back
     light. That is deliberate: a counter that could not save must never take the deck down.
   - **The day is the device's.** The counter is one per account, filed under the local day of
-    the device that wrote it last, so two devices of one account can be on different days: a
+    the device that last rolled it over, so two devices of one account can be on different days: a
     laptop on UTC is on Saturday while a phone in New York is still on Friday evening. The
     device behind used to take the later record for yesterday's and zero it, and round 31
     measured the two handing each other a fresh day on every deck load, 75 likes stored for a
@@ -849,8 +849,10 @@ These are real, and worth knowing before you show this to anyone:
     its own (`tests/usage.test.js`, `store-tests/specs/02-rollover.store.js`). Which day it is
     stays the device's to say: the rules check the date's shape and nothing more, because a
     bound against the server's clock, measured, did not fit the evaluation budget on the bump
-    (the note above `usageOk` in `firestore.rules`). A clock set forward is a new day, as it
-    always was; one put back is not, unless it goes back more than a day.
+    (the note above `usageOk` in `firestore.rules`). A clock set forward past midnight is a new
+    day, as it always was; one put back is not, unless its date goes back two days or more.
+    Two devices in Pacific zones more than 24 hours apart still hand each other a fresh day
+    for up to two hours a day.
   - **A swipe is not one write.** The *bump* is a single write of a single field — it no
     longer restamps `updatedAt` or republishes the public `discovery/{uid}` projection to
     mirror a field that projection deliberately excludes. The deck also records the swipe
