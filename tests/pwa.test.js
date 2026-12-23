@@ -716,7 +716,8 @@ test('a script or stylesheet is handed to the page `no-store`, online and offlin
   // from before it. A copy marked `no-store` is not reused that way. The mark
   // is on the page's copy alone, since the worker's own copy is what it
   // serves offline and keeps the server's header; and never on a page, which
-  // Chrome then keeps out of the back-forward cache.
+  // is asked of the worker on every Back already, and which Chrome may keep
+  // out of the back-forward cache.
   let online = true;
   const worker = runWorker({
     fetch: function (url) {

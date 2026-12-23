@@ -345,7 +345,12 @@ Indexes tab shows the progress.
 stylesheets are all served `no-cache`, which is not "do not cache": the browser keeps them,
 and asks the server before each reuse whether the file has changed. Hosting sends an ETag with
 every file and answers that question with a `304` and no body when nothing has, so the cost is
-one round trip per file — nine or ten on a page, sent together — and no bytes. Scripts and
+one round trip per file — nine or ten on a page, sent together — and no bytes. Back is the
+exception: a page Back loads again is rebuilt from what the browser kept, without asking, so
+with no service worker it can run the page and its own script from before a deploy beside
+shared scripts from after it. With the worker in control, `sw.js` asks the server for that
+page and for each of its scripts and stylesheets, and `e2e/specs/07-offline.e2e.js` fails if
+Back runs anything older. Scripts and
 stylesheets used to carry `max-age=3600` against pages that did not, so for an hour after
 every deploy a returning visitor ran the previous deploy's scripts against the new pages;
 the service worker did not help, because its network-first fetch reads the same HTTP cache.
