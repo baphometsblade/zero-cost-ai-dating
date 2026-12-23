@@ -312,7 +312,7 @@ npm run check:seed # fails if public/js/seed-data.js drifted from seed/profiles.
 
 ### Unit suites
 
-Twenty-one suites on Node's built-in runner — **605 checks**, no install, no browser, seconds:
+Twenty-one suites on Node's built-in runner — **606 checks**, no install, no browser, seconds:
 
 | Suite | What it pins down |
 | --- | --- |

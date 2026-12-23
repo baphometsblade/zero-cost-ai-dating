@@ -69,6 +69,7 @@ const DATABASE_MAX = 500 * 1048576;
 const TEXT_MAX = 800;
 const BODY_MAX = 8192;
 const REMIND_MS = 3 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 /** How long an answer about age waits for the payment service. */
 const AGE_WAIT_MS = 3000;
 /** The longest somebody in danger waits, in all, for whatever else is done with their message. */
@@ -255,7 +256,18 @@ export function createApp(parts) {
   const say = function (who, voice, messages) { return db.rpc('say', { p_person: who.id, p_companion: voice.uid, p_messages: messages }); };
   const view = function (who, uid, before, limit) { return db.rpc('thread_view', { p_person: who.id, p_companion: uid, p_before: before || null, p_limit: limit || 60 }); };
 
+  /**
+   * Whether the helplines came up here in the last day, or are still the last
+   * thing in the chat. A hello about nothing much would push the numbers off
+   * the screen, and be the wrong thing to say.
+   */
+  function hushed(messages) {
+    const card = messages.filter(function (m) { return m.kind === 'note' && m.meta && (m.meta.card === 'crisis' || m.meta.card === 'harmed'); }).pop();
+    return Boolean(card) && (card === messages[messages.length - 1] || now().getTime() - new Date(card.at).getTime() < DAY_MS);
+  }
+
   async function dailyFor(who, voice, thread) {
+    if (hushed(thread.messages)) return false;
     if (!(await db.rpc('claim_daily', { p_person: who.id, p_companion: voice.uid, p_day: today() }))) return false;
     const line = daily(voice, dayNumber(), thread.memories || [], who.name, now());
     await say(who, voice, [{ who: 'them', kind: 'daily', body: line, meta: null }]);
@@ -460,7 +472,7 @@ export function createApp(parts) {
       for (const c of due) {
         try {
           const voice = await companion(who, c.with);
-          await dailyFor(who, voice, await view(who, c.with, null, 1));
+          await dailyFor(who, voice, await view(who, c.with));
         } catch (err) { if (!(err instanceof Stop)) throw err; }
       }
       if (due.length) chats = await db.rpc('chats_view', { p_person: who.id });

@@ -1025,6 +1025,32 @@ test('today\'s message comes once, from those talked to before, as many as the p
   assert.equal(chats.filter(function (c) { return c.dailyOn === '2026-12-24'; }).length, 3);
 });
 
+test('no cheerful message of the day lands on top of a helpline card', async function () {
+  const kinds = async function (s) {
+    await s.me.call('GET', '/chats');
+    return (await s.me.call('POST', '/open', { with: WITH })).body.thread.messages.map(function (m) { return m.kind === 'note' ? m.meta.card : m.kind; });
+  };
+  for (const [text, card] of [['my husband hits me', 'harmed'], ['I want to kill myself', 'crisis'], ["what's the point of anything", 'crisis']]) {
+    const s = await site();
+    s.clock.at = new Date('2026-12-22T23:58:00Z');
+    await s.me.say(text);
+    s.clock.at = new Date('2026-12-23T00:01:00Z');
+    assert.equal((await kinds(s)).pop(), card, text);
+    // Nothing said since, so the numbers are still the last thing there.
+    s.clock.at = new Date('2026-12-26T09:00:00Z');
+    assert.ok(!(await kinds(s)).includes('daily'), text + ', days later');
+  }
+  // Talking again brings it back, a day after the card and not before.
+  const s = await site();
+  s.clock.at = new Date('2026-12-22T23:50:00Z');
+  await s.me.say('my husband hits me');
+  await s.me.say('thank you');
+  s.clock.at = new Date('2026-12-23T00:10:00Z');
+  assert.ok(!(await kinds(s)).includes('daily'));
+  s.clock.at = new Date('2026-12-24T08:00:00Z');
+  assert.ok((await kinds(s)).includes('daily'));
+});
+
 test('a guided date runs to its end, is remembered, and paid ones are refused on Free', async function () {
   const s = await site();
   const opened = (await s.me.call('POST', '/open', { with: WITH })).body;
