@@ -196,3 +196,9 @@ export const COMPANIONS = {
     at: 'at a small music venue with neon lights softly blurred behind her'
   }
 };
+
+/**
+ * Whose first portrait has been looked at and is in public/img/faces/<uid>.jpg.
+ * Nobody else sends photos. See tries.mjs.
+ */
+export const PORTRAITS = [];
