@@ -19,10 +19,11 @@
 import { makeDb, makeStore, makeBase } from './base.mjs';
 import { createApp } from './app.mjs';
 import { createBrain } from './brain.mjs';
-import { createMaker } from './cloudflare.mjs';
+import { createMaker, typeOf } from './cloudflare.mjs';
 import { createPhotos } from './photos.mjs';
+import { createTries } from './tries.mjs';
 import { createPayments } from './payments.mjs';
-import { COMPANIONS } from './companions.mjs';
+import { COMPANIONS, PORTRAITS } from './companions.mjs';
 
 /** Where people are sent back to after paying. */
 const SITE = 'https://zero-cost-ai-dating.vercel.app';
@@ -45,14 +46,38 @@ export function voicesFrom(places, get = fetch) {
 }
 
 /**
+ * The first portraits, from the same two places. The list is the one in this
+ * build: a face is on the site only once somebody has looked at it.
+ */
+export function portraitsFrom(places, uids = PORTRAITS, get = fetch) {
+  const kept = new Map();
+  return {
+    list: async function () { return uids.slice(); },
+    get: async function (uid) {
+      if (!uids.includes(uid)) return null;
+      if (kept.has(uid)) return kept.get(uid);
+      for (const place of places) {
+        try {
+          const res = await get(place + uid + '.jpg', { signal: AbortSignal.timeout(6000) });
+          const bytes = res.ok ? new Uint8Array(await res.arrayBuffer()) : new Uint8Array(0);
+          if (typeOf(bytes)) { kept.set(uid, bytes); return bytes; }
+        } catch (err) { /* the next place */ }
+      }
+      throw new Error('no portrait of ' + uid + ' could be fetched');
+    }
+  };
+}
+
+/**
  * @param {Object} given
  * @param {Function} given.env (name) -> value or undefined
  * @param {string} given.build the commit this was deployed from
  * @param {string[]} given.voices addresses the voice files are under
+ * @param {string[]} given.faces addresses the first portraits are under
  * @param {Function} [given.later] keeps the server up for work that goes on after an answer
  * @returns {Function} (request) -> Promise<Response>
  */
-export function main({ env, build, voices, later }) {
+export function main({ env, build, voices, faces, later }) {
   const log = function (line) { console.error(line); };
   const url = env('SUPABASE_URL');
   let key = '';
@@ -61,6 +86,7 @@ export function main({ env, build, voices, later }) {
   const base = makeBase({ db });
   const bucket = makeStore({ url, key, bucket: 'companion-photos' });
   const cloud = { account: env('CLOUDFLARE_ACCOUNT_ID'), token: env('CLOUDFLARE_AI_TOKEN'), log };
+  const maker = createMaker(cloud);
 
   const shop = createPayments({
     whoIs: base.whoIs, setPlan: base.setPlan, customer: base.customer, setCustomer: base.setCustomer, site: SITE, log,
@@ -79,15 +105,7 @@ export function main({ env, build, voices, later }) {
     return async function (request) {
       photos = photos || db.rpc('get_setting', { p_key: 'photo_secret' }).then(function (secret) {
         return createPhotos({
-          whoIs: base.whoIs, ledger: base, store: bucket, maker: createMaker(cloud), secret, shop, log,
-          portraits: {
-            list: async function () { return (await bucket.list('portraits')).map(function (n) { return n.replace(/\.\w+$/, ''); }).filter(function (n) { return Object.hasOwn(COMPANIONS, n); }); },
-            get: async function (id) {
-              const name = (await bucket.list('portraits')).find(function (n) { return n.replace(/\.\w+$/, '') === id; });
-              const kept = name && await bucket.get('portraits/' + name);
-              return kept ? kept.bytes : null;
-            }
-          }
+          whoIs: base.whoIs, ledger: base, store: bucket, maker, secret, shop, log, portraits: portraitsFrom(faces)
         });
       });
       let ready;
@@ -96,10 +114,12 @@ export function main({ env, build, voices, later }) {
     };
   };
 
+  const tries = createTries({ until: function () { return db.rpc('get_setting', { p_key: 'tries_until' }); }, store: bucket, maker, log });
+
   return createApp({
     base, db, build, log, later, brain: createBrain(cloud), voiceFile: voicesFrom(voices), shop,
     more: {
-      'GET /photos': photo('catalogue'), 'POST /photo': photo('ask'), 'GET /photo': photo('picture'),
+      'GET /photos': photo('catalogue'), 'POST /photo': photo('ask'), 'GET /photo': photo('picture'), 'GET /try': tries,
       'POST /checkout': shop.checkout, 'POST /billing': shop.billing, 'POST /stripe': shop.webhook
     }
   });

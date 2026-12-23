@@ -33,6 +33,7 @@ free plan: Supabase Free, Vercel Hobby, and Cloudflare's 10,000 free neurons a d
 | `server/made.mjs` | Companions people make: what may be chosen, and the voice that comes of it. |
 | `server/scenes.mjs` | The guided dates, and which plan opens each. |
 | `server/photos.mjs`, `server/shots.mjs`, `server/prompts.mjs`, `server/companions.mjs`, `server/cloudflare.mjs` | Photos. |
+| `server/tries.mjs` | Trying out a companion's first portrait before anybody is sent a photo. Shut unless the database says it is open. |
 | `server/payments.mjs` | Selling plans through Stripe. Off until the owner turns it on. |
 | `server/where.mjs` | The states companions are not offered in from 1 January 2027. |
 | `server/dev/serve.mjs` | The whole site on this computer, with the database in memory. Never deployed. |
@@ -222,15 +223,32 @@ All are optional. `SUPABASE_URL` and `SUPABASE_SECRET_KEYS` are there already.
 
 | Name | What it turns on |
 | --- | --- |
-| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN` | Replies written by a language model. Photos as well, but only of a companion who has a portrait: see below |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN` | Replies written by a language model. Photos as well, but only of a companion whose portrait was chosen: see below |
 | `STRIPE_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PLUS`, `STRIPE_PRICE_ACTION`, `STRIPE_TEST_CODE`, `STRIPE_LIVE` | Selling plans: see "Taking payments" below |
 
-**Photos need portraits too.** Every photo is made from the companion's first portrait, which is a
-JPEG or PNG called `portraits/<uid>` in the private `companion-photos` bucket, for example
-`portraits/maya-okonkwo.jpg`. A companion without one has no photos, so with the key set and no
-portraits there are none at all. No script here makes them. `portraitPrompt()` in
-`server/prompts.mjs` gives the words to make each one from; look at what comes back before
-uploading it.
+**Photos need portraits too.** Every photo is made from the companion's first portrait, and a
+companion without one sends none. With the key set and nobody in `PORTRAITS`, at the end of
+`server/companions.mjs`, there are no photos at all. A portrait is looked at before it goes in:
+
+1. Open the trying-out for two hours. It shuts by itself.
+
+   ```sql
+   insert into public.settings (key, value) values ('tries_until', to_jsonb(now() + interval '2 hours'))
+   on conflict (key) do update set value = excluded.value;
+   ```
+
+2. `GET /api/try?with=maya-okonkwo&n=0` makes a portrait, and `&scene=street` a photo from it. `n` is
+   0, 1 or 2: three faces to choose between. The scenes are in `server/shots.mjs`. The picture is the
+   `image` of the answer, in base64. A portrait takes about 27 of the day's 10,000 free neurons and a
+   photo 110, and each is kept under `tries/` in the bucket, so that asking again costs nothing.
+   While it is open anybody could ask for these, and use up the day's neurons.
+3. Look at the portrait, and at a headshot, a full-body photo and an action shot made from it, side by
+   side. The person has to be plainly an adult, and the same one in all of them.
+4. Save the one chosen as `public/img/faces/<uid>.jpg`, under 512 px each way, and put the uid in
+   `PORTRAITS`. Then put the server live again, as above.
+
+To change a face later, also empty that companion's folder in the bucket: the photos in it are of the
+old one.
 
 ### Taking payments
 

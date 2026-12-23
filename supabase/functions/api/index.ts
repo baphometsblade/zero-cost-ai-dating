@@ -20,5 +20,9 @@ Deno.serve(main({
   voices: [
     'https://zero-cost-ai-dating.vercel.app/data/voices/',
     `https://raw.githubusercontent.com/baphometsblade/zero-cost-ai-dating/${build}/public/data/voices/`
+  ],
+  faces: [
+    'https://zero-cost-ai-dating.vercel.app/img/faces/',
+    `https://raw.githubusercontent.com/baphometsblade/zero-cost-ai-dating/${build}/public/img/faces/`
   ]
 }) as Deno.ServeHandler);
