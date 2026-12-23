@@ -301,6 +301,15 @@ anywhere else was free to rot. It now reads every document.
   match that is still there. Never editable. `data-store.js` relies on this and goes out with
   it, as `npm run deploy` sends both: under the rules before it, unmatch is refused its look
   after the match's delete, and account deletion its first look under a pair with no match.
+- `{path=**}/messages/{msgId}`, a list across every conversation — of the caller's own
+  messages and nothing more: the query must ask for `from == you`, and one message is still
+  read through the rule above, never through this. Account deletion asks it last, for its
+  words under a pair nothing names any longer: the other person may delete the match and both
+  likes, or pass on their own, and every other way deletion finds a conversation goes through
+  one of those. It needs the collection-group index on `messages.from` that
+  `firestore.indexes.json` declares. Until that index is built, account deletion stops with
+  `failed-precondition` rather than answer that it took everything, and pressed again once it
+  is built, it finishes; under the rules before this one, it is refused that look and stops.
 - `reports/{reportId}` — the abuse queue, id fixed to `from_about` so each account can file
   at most one report per existing user (bounding queue floods and quota burn), and the
   subject must exist: in `discovery`, or as the reporter's match, so a match who deletes
@@ -340,10 +349,11 @@ npm test                    # 17 suites, 441 checks, no install required
 npm run deploy              # firebase deploy --only hosting,firestore
 ```
 
-That single command uploads `public/`, publishes `firestore.rules`, and creates the composite
-indexes from `firestore.indexes.json`. **Index builds take a few minutes** and the app will
-throw `failed-precondition` errors on Discover until they finish — the console's Firestore →
-Indexes tab shows the progress.
+That single command uploads `public/`, publishes `firestore.rules`, and creates the indexes
+from `firestore.indexes.json`: the composite ones, and the collection-group index on
+`messages.from` that account deletion asks for. **Index builds take a few minutes** and the
+app will throw `failed-precondition` errors on Discover, and stop account deletion with one,
+until they finish — the console's Firestore → Indexes tab shows the progress.
 
 **A deploy reaches returning visitors whole, on the next page they load.** Pages, scripts and
 stylesheets are all served `no-cache`, which is not "do not cache": the browser keeps them,
@@ -370,6 +380,12 @@ firebase deploy --only firestore:rules    # rules only, near-instant
 firebase deploy --only firestore:indexes  # indexes only
 firebase hosting:channel:deploy preview   # a temporary preview URL, free
 ```
+
+Hosting alone is enough only while `public/js/data-store.js` is unchanged. When it changes,
+send the rules and indexes with it (`npm run deploy`): since round 31, account deletion
+needs the message rules and the collection-group index on `messages.from` that go with it,
+and stops with `permission-denied` under the rules before them, or `failed-precondition`
+until the index is built.
 
 ---
 
@@ -560,7 +576,7 @@ two-line change to your own workflow. It is, though, the route that never touche
 | `Refused to connect … Content Security Policy` pointing at `127.0.0.1` | You are aiming a browser at a local emulator. A different port is a different origin, so `connect-src 'self'` does not cover it. Section 12 has both ways round it. |
 | `auth/unauthorized-domain` on Google sign-in | Add the domain under Authentication → Settings → Authorized domains. |
 | `auth/operation-not-allowed` | The provider is not enabled in the console (step 3). |
-| Discover errors with `failed-precondition` and a console link | A composite index is still building, or was never deployed. Run `firebase deploy --only firestore:indexes` and wait. |
+| Discover errors with `failed-precondition` and a console link, or account deletion stops with one | An index is still building, or was never deployed: a composite one for Discover, the collection-group one on `messages.from` for account deletion. Run `firebase deploy --only firestore:indexes` and wait, then press *Delete my account* again; a deletion that stopped finishes what it left. |
 | `permission-denied` on a write | The rules rejected it. Check the field limits in step 5 — an over-long bio or a 13th interest is the usual culprit. A device clock more than a day fast is another: messages and the activity refresh carry stamps the rules hold to no more than a day past the server's clock, and are refused. A clock more than a day slow has its messages refused too, as does a message that waited more than a day in an open page for a connection; the words go back in the conversation's box. A profile save is tried once more without republishing the activity stamp, and a match the clock cannot date is dated by the like it answers, or by the other person's last visit when that is later, so those two still go through. |
 | Everything works locally but not deployed | `npm run serve` bypasses `firebase.json` entirely, so headers and `cleanUrls` only exist in production. Use `firebase hosting:channel:deploy preview` to test the real configuration for free. |
 | Rules changes seem to have no effect | Rules deploy separately from hosting: `firebase deploy --only firestore:rules`. |

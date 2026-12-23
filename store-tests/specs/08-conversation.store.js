@@ -51,7 +51,9 @@
    is left that its two people cannot reach (sections 9 and 10): a reply that
    landed while an unmatch was deleting the match, and a match deleted directly
    by one of them, left messages under the deleted match that neither of them
-   could read or delete.
+   could read or delete. And an unmatch stands once its match is deleted
+   (section 11): with no connection for its look after that delete, it
+   rejected over a conversation that had ended.
 
    The window in (1) is deliberately exceeded here rather than assumed. A test
    that seeds ten messages passes against both the broken and the fixed
@@ -737,5 +739,92 @@ module.exports = {
         Array.isArray(kept.author) && textsOf(kept.author).indexOf(KEPT) !== -1 &&
         Array.isArray(kept.deleter) && textsOf(kept.deleter).indexOf(KEPT) !== -1,
       k.show({ deleted: kept.deleted, author: textsOf(kept.author), deleter: textsOf(kept.deleter) }));
+
+    /* ---- 11. an unmatch whose look after the delete is not answered ---- */
+
+    // The look an unmatch makes once it has deleted the match (section 9)
+    // used to fail it as the look before does (section 8), with the match
+    // already gone. Measured with the shipped store under these rules in
+    // round 31, with a reply stored between the first look and the delete
+    // and the connection taken away for the one query after it: unmatch
+    // rejected with `unavailable`, and asked again it answered removed: false
+    // without looking, the reply still there. In a page, matches.js said
+    // "That did not go through. Please try again." over a conversation that
+    // had ended, and saved no block for "Block and unmatch"
+    // (e2e/specs/10-firebase runs that page). The end stands now, whatever
+    // that look answers, and an end asked for again looks once more. The
+    // reply lands as in section 9, and the cut is made as in section 8, on
+    // the ender's client alone: its first query is the look before the
+    // delete, and its second the look after.
+    const afterEnder = 'conv-after-ender';
+    const afterReplier = 'conv-after-replier';
+    const afterPair = await seedMatched(afterEnder, afterReplier);
+    const AFTER_REPLY = 'one more thing before you go';
+    const afterClient = signedIn(afterEnder);
+    let afterReply = null;
+    const afterHeld = holdOnce(afterClient, 'matches/' + afterPair, 'delete', async function () {
+      k.ctx.ZC.firebase.db = signedIn(afterReplier);
+      try {
+        afterReply = await k.store.sendMessage(afterPair, afterReplier, AFTER_REPLY).catch(answer);
+      } finally {
+        k.ctx.ZC.firebase.db = afterHeld;
+      }
+    });
+    const afterProto = Object.getPrototypeOf(afterClient.collection('swipes').limit(1));
+    const afterGet = afterProto.get;
+    let afterQueries = 0;
+    let afterCuts = 0;
+    afterProto.get = function () {
+      const query = this;
+      const args = arguments;
+      if (query.firestore !== afterClient) return afterGet.apply(query, args);
+      afterQueries += 1;
+      if (afterQueries !== 2) return afterGet.apply(query, args);
+      afterCuts += 1;
+      return afterClient.disableNetwork()
+        .then(function () { return afterGet.apply(query, args); })
+        .finally(function () { return afterClient.enableNetwork(); });
+    };
+    let afterEnded = null;
+    try {
+      k.ctx.ZC.firebase.db = afterHeld;
+      afterEnded = await k.store.unmatch(afterPair, afterEnder).catch(function (err) {
+        return { rejected: (err && err.code) || String(err), said: String((err && err.message) || '') };
+      });
+    } finally {
+      afterProto.get = afterGet;
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    const afterState = {
+      match: (await stored('matches/' + afterPair)) !== null,
+      pass: ((await stored('swipes/' + afterEnder + '_' + afterReplier)) || {}).action,
+      left: await leftUnder(afterPair)
+    };
+
+    t.check('an unmatch whose look after the match\'s delete the server does not answer still ends the conversation: it resolves as removed, the match gone and the pass on record',
+      afterCuts === 1 && !!afterReply && !!afterReply.id && !!afterEnded && afterEnded.ok === true && afterEnded.removed === true &&
+        !afterState.match && afterState.pass === 'pass',
+      'reply ' + (afterReply && afterReply.id ? 'stored' : k.show(afterReply)) + '; cut ' + afterCuts + '; unmatch ' + k.show(afterEnded) +
+        '; left ' + k.show(afterState));
+
+    // And what that look could not take is taken by an end asked for again,
+    // as a page that still shows the conversation asks it: here the other
+    // person's, under the real rules, which let either of the two the id
+    // names look under it with the match gone.
+    let askedAgain = null;
+    try {
+      k.ctx.ZC.firebase.db = signedIn(afterReplier);
+      askedAgain = await k.store.unmatch(afterPair, afterReplier).catch(answer);
+    } finally {
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    const againLeft = await leftUnder(afterPair);
+
+    t.check('and an unmatch asked again once the match has gone answers that it removed nothing, and leaves nothing under the pair',
+      afterState.left.length === 1 && !!askedAgain && askedAgain.ok === true && askedAgain.removed === false &&
+        againLeft.length === 0,
+      'unmatch ' + k.show(askedAgain) + '; before it ' + k.show(afterState.left) + '; left ' + k.show(againLeft));
   }
 };

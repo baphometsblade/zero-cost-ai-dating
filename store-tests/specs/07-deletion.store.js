@@ -407,7 +407,11 @@ module.exports = {
     // matches' read and the match by the last, and each cut is now held to
     // the documents it leaves rather than to one list for all seven. Whatever
     // a cut leaves, it may never leave the message without the match it
-    // belongs to.
+    // belongs to. And it was seven until the purge also looked, last, for the
+    // account's own messages wherever they are stored, since the other person
+    // can leave nothing else naming their conversation (see "a conversation
+    // nothing names any longer" below): an eighth read, held like the seventh
+    // to the account's two documents and nothing else.
     const READS = [
       ['reports', 'Your reports', ['users', 'discovery', 'match', 'message']],
       ['swipes', 'Your swipes', ['users', 'discovery', 'match', 'message']],
@@ -415,7 +419,8 @@ module.exports = {
       ['messages', 'This conversation', ['users', 'discovery', 'match', 'message']],
       ['matches', 'Your matches', ['users', 'discovery', 'match']],
       ['messages before the delete', 'This conversation', ['users', 'discovery', 'match']],
-      ['messages after it', 'This conversation', ['users', 'discovery']]
+      ['messages after it', 'This conversation', ['users', 'discovery']],
+      ['own messages', 'Your messages', ['users', 'discovery']]
     ];
     async function cutOneRead(n) {
       const leaver = 'purge-cut-' + n;
@@ -649,6 +654,61 @@ module.exports = {
     t.check('and a like aimed at an id no pair can be named by does not stop the purge',
       oddOutcome === true && !oddLeft.user && !oddLeft.like,
       'returned ' + k.show(oddOutcome) + '; left ' + k.show(oddLeft));
+
+    /* ---- a conversation nothing names any longer ------------------------ */
+
+    // Everything the purge found a conversation through above, the other
+    // person can take away from their own client, as writes the rules allow
+    // them: the match, which either of the two may delete; this account's
+    // like, which the person it is aimed at may delete; and their own like,
+    // which they may delete or turn into a pass. Measured with the shipped
+    // store under the real rules in round 31, after those three writes: the
+    // purge answered true with this account's message still under the pair,
+    // which nothing named any longer, and the other person could still read
+    // it; their own account's deletion left it too. The purge now asks, last,
+    // for the account's own messages by what they are, wherever they are
+    // stored, and sweeps each conversation one is in. Each way of taking their
+    // own like away, with a message from each side under the pair, as the
+    // shipped sendMessage stores them.
+    const unnamed = [];
+    for (const own of ['delete', 'pass']) {
+      const author = 'purge-unnamed-' + own;
+      const taker = author + '-taker';
+      const pair = await seedMatched(author, taker);
+      const sent = [
+        await sendAs(author, pair, 'my number is 555-0100, call me after nine'),
+        await sendAs(taker, pair, 'saved it')
+      ];
+      const theirs = signedAs(taker);
+      const tried = async function (write) {
+        return write().then(function () { return 'allowed'; }, function (err) { return (err && err.code) || String(err); });
+      };
+      const steps = {
+        match: await tried(function () { return theirs.collection('matches').doc(pair).delete(); }),
+        likeAimedAtThem: await tried(function () { return theirs.collection('swipes').doc(author + '_' + taker).delete(); }),
+        ownLike: await tried(function () {
+          const ref = theirs.collection('swipes').doc(taker + '_' + author);
+          return own === 'delete' ? ref.delete() : ref.update({ action: 'pass', createdAt: new Date().toISOString() });
+        })
+      };
+      const before = await leftUnder(pair);
+      const outcome = await purgeAs(author);
+      const after = await leftUnder(pair);
+      const takerReads = await theirs.collection('matches').doc(pair).collection('messages').get()
+        .then(function (snap) { return snap.size; }, function (err) { return (err && err.code) || String(err); });
+      unnamed.push({ own: own, sent: sent.every(function (one) { return !!(one && one.id); }), steps: steps,
+        before: before.length, outcome: outcome, after: after, takerReads: takerReads });
+    }
+
+    t.check('nor does it leave its message under a conversation the other person has left nothing naming, their match and both likes deleted or their own like passed: it finds it by what it is, and takes the conversation',
+      unnamed.every(function (one) {
+        return one.sent && Object.keys(one.steps).every(function (step) { return one.steps[step] === 'allowed'; }) &&
+          one.before === 2 && one.outcome === true && one.after.length === 0 && one.takerReads === 0;
+      }),
+      unnamed.map(function (one) {
+        return one.own + ': ' + k.show(one.steps) + ', ' + one.before + ' under it; returned ' + k.show(one.outcome) +
+          '; left ' + k.show(one.after) + '; the other person reads ' + k.show(one.takerReads);
+      }).join(' · '));
 
     /* ---- a message that lands as the purge deletes a match -------------- */
 

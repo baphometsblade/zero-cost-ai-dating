@@ -2190,6 +2190,37 @@
     }
   }
 
+  /**
+   * Whether `uid` is one of the two people a match id names. The id is the two
+   * uids sorted and joined with '_', and firestore.rules (inPair) names a pair
+   * by exactly two halves, each compared whole, so a uid that is one fragment
+   * of a longer id is not one of its pair.
+   * @param {string} matchId a match id
+   * @param {string} uid an account
+   * @returns {boolean}
+   */
+  function inPairOf(matchId, uid) {
+    const halves = String(matchId).split('_');
+    return halves.length === 2 && halves.indexOf(uid) !== -1;
+  }
+
+  /**
+   * deleteMatchMessages for a conversation that has already ended: its match
+   * is gone, so whatever this finds was stored before the match's delete, and
+   * nothing can be stored after it. The end stands whatever this answers, so
+   * a failure is warned about and not thrown; what it could not take stays
+   * readable and deletable by both people the id names (see unmatch).
+   * @param {Object} matchRef the match document reference, gone
+   * @returns {Promise<void>}
+   */
+  async function lookAfterEnd(matchRef) {
+    try {
+      await deleteMatchMessages(matchRef);
+    } catch (err) {
+      console.warn('[zc.store] The match is gone, but its conversation could not be looked at again.', err);
+    }
+  }
+
   /** Round a coordinate to ~1 km precision for the public projection. */
   function roundCoord(value) {
     const n = Number(value);
@@ -3796,7 +3827,17 @@
     async unmatch(matchId, uid) {
       const ref = db().collection('matches').doc(matchId);
       const snap = await ref.get();
-      if (!snap.exists) return { ok: true, removed: false };
+      if (!snap.exists) {
+        // Ended already: by this person on another page, or by the other
+        // person. An end whose look after the match's delete was not answered
+        // (see below) left whatever arrived before that delete, so this looks
+        // under the id once more, for the asker the id names, and an end
+        // asked for again finishes the one before it. It costs the one read
+        // an empty answer costs, and it decides nothing: the match was gone
+        // before this asked.
+        if (uid && inPairOf(matchId, uid)) await lookAfterEnd(ref);
+        return { ok: true, removed: false };
+      }
       const data = snap.data() || {};
       if (uid && Array.isArray(data.users) && data.users.indexOf(uid) === -1) {
         throw new Error('You are not part of that match.');
@@ -3842,9 +3883,19 @@
       // between: the rules let either person the id names read and delete
       // under it with the match gone, and nothing can arrive after it. With
       // nothing there it costs one read.
+      //
+      // That look cannot undo the end, so it cannot fail it either. It used to
+      // throw like the first, after the match had gone: measured against the
+      // emulators with the connection taken away for that query alone, the
+      // unmatch rejected with `unavailable`, and matches.js said "That did not
+      // go through. Please try again." over a conversation that had ended and
+      // could not be tried again, and returned before it saved the block that
+      // "Block and unmatch" had asked for. Whatever it could not take stays
+      // readable and deletable by both people the id names, and is looked for
+      // again by an end asked for again (above) and by account deletion.
       await deleteMatchMessages(ref);
       await ref.delete();
-      await deleteMatchMessages(ref);
+      await lookAfterEnd(ref);
       return { ok: true, removed: true };
     },
 
@@ -4405,7 +4456,11 @@
       // other person's unmatch ran was left the same way, 14 in 42. The rules
       // let either person a match id names read and delete under it with the
       // match gone, and a match is only ever written for two people who have
-      // liked each other, so the likes name the conversations there can be.
+      // liked each other, so a like names a conversation for as long as the
+      // like stands. Not for longer: the other person may delete a like aimed
+      // at them, and delete their own or turn it into a pass, and of what
+      // that leaves behind, this account's own words are found by the look at
+      // the end, and the other person's stay theirs.
       // This account's passes are not looked under, which would cost a read
       // each for what is all but always nothing: ending a conversation turns
       // the ender's like into a pass, and the other person's like, which
@@ -4456,6 +4511,40 @@
         await deleteMatchMessages(matches.docs[i].ref);
         await matches.docs[i].ref.delete();
         await deleteMatchMessages(matches.docs[i].ref);
+      }
+
+      // This account's own words, wherever they are still stored, found by
+      // what they are rather than by where.
+      //
+      // Every look above finds a conversation through a document the other
+      // person can take away: its match, which either of them may delete, and
+      // the likes, which the rules let them delete when aimed at them and
+      // delete or pass when their own. Measured against the emulator under
+      // the real rules in round 31: the other person deleted the match, this
+      // account's like and their own like from their own client, or passed
+      // their own, and this answered true with this account's message still
+      // stored under the pair, which nothing named any longer, and which the
+      // other person could go on reading. firestore.rules lets an account list
+      // the messages it wrote across every conversation, and nothing else, so
+      // this asks for those, and sweeps each conversation one of them is in,
+      // the other person's messages with it, as the looks above do.
+      //
+      // Last, after every conversation of a match has been swept, so that the
+      // answer is only what was left behind: with nothing, the one read an
+      // empty answer costs. A message at a time, so that a conversation with
+      // many of this account's messages is read once, by its sweep, and not
+      // once more here. Only a two-part id under `matches`, for the reason
+      // the likes' look gives. A message found again in a conversation this
+      // has already swept ends the look rather than going round on it: it was
+      // stored since, under a match made since, and a match made during the
+      // purge is past what it can promise.
+      const swept = {};
+      for (;;) {
+        const mine = fromServer(await db().collectionGroup('messages').where('from', '==', uid).limit(1).get(), 'Your messages');
+        const pair = mine.empty ? null : mine.docs[0].ref.parent.parent;
+        if (!pair || !pair.parent || pair.parent.id !== 'matches' || !inPairOf(pair.id, uid) || swept[pair.id]) break;
+        swept[pair.id] = true;
+        await deleteMatchMessages(pair);
       }
 
       // The public projection and the private document, in one batch, with

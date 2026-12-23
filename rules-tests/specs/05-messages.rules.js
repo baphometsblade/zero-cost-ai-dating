@@ -11,7 +11,9 @@
    nobody could read or delete them again. They are proved from the match id
    now, which names the two people, while a new message still needs the match
    itself: that is what lets a purge look once more after the match's delete
-   and know nothing can arrive after it. */
+   and know nothing can arrive after it. And an account may list the messages
+   it wrote, across every conversation, and nobody else's: what account
+   deletion asks last, for its words under a pair nothing names any longer. */
 'use strict';
 
 module.exports = {
@@ -187,5 +189,47 @@ module.exports = {
     };
     t.check('and either of them can still delete what is under it, while neither can write anything new there',
       Object.keys(removal).every(function (key) { return removal[key]; }), JSON.stringify(removal));
+
+    /* ---- an account's own messages, wherever they are ---- */
+
+    // Account deletion finds a conversation through its match or a like that
+    // names the pair, and the other person can take all three away from their
+    // own client: the match, the like aimed at them, and their own like,
+    // deleted or turned into a pass. Measured against the emulator with the
+    // shipped store in round 31: after those three writes, the first person's
+    // deletion answered true with their message still under the pair. So the
+    // purge also lists the account's own messages, wherever they are stored,
+    // by a collection-group query, which the rules answer for `from == you`
+    // and for nothing wider. `ended` has lost its match, and a message from
+    // each side is stored under it again, beside one more of `me`'s in the
+    // live conversation.
+    await seed(async function (admin) {
+      const db = admin.firestore();
+      await db.doc(thread + '/left').set(h.messageDoc(ME, 'still here'));
+      await db.doc(thread + '/theirs-left').set(h.messageDoc(EX, 'and mine'));
+      await db.doc('matches/' + mine + '/messages/live').set(h.messageDoc(ME, 'in the live one'));
+    });
+    const group = function (db, from) {
+      const all = db.collectionGroup('messages');
+      return from === undefined ? all : all.where('from', '==', from);
+    };
+    let found = [];
+    const listed = {
+      own: await ok(assertSucceeds(group(as(ME), ME).get()).then(function (snap) {
+        found = snap.docs.map(function (doc) { return { path: doc.ref.path, from: doc.data().from }; });
+      })),
+      ownOneAtATime: await ok(assertSucceeds(group(as(ME), ME).limit(1).get())),
+      otherPersonRefused: await ok(assertFails(group(as(EX), ME).get())),
+      outsiderRefused: await ok(assertFails(group(as(OUTSIDER), ME).get())),
+      unfilteredRefused: await ok(assertFails(group(as(ME)).get())),
+      theirsRefused: await ok(assertFails(group(as(ME), EX).get())),
+      anonRefused: await ok(assertFails(group(anon(), ME).get()))
+    };
+    listed.foundUnderTheGoneMatch = found.some(function (one) { return one.path === thread + '/left'; }) &&
+      found.some(function (one) { return one.path === 'matches/' + mine + '/messages/live'; });
+    listed.onlyItsOwn = found.length > 0 && found.every(function (one) { return one.from === ME; });
+    t.check('an account can list its own messages across every conversation, one whose match has gone included, and nobody can list anybody else\'s',
+      Object.keys(listed).every(function (key) { return listed[key]; }),
+      JSON.stringify({ listed: listed, found: found.map(function (one) { return one.path; }) }));
   }
 };

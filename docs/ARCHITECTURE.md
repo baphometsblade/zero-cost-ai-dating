@@ -393,7 +393,9 @@ demo cast never looks like it went quiet in 2026.
 - Queries are shaped to match `firestore.indexes.json`: candidates by
   (`profileComplete`, `preferences.discoverable`, `lastActiveAt`), swipes by (`from`,
   `createdAt`), inbound likes by (`to`, `action`), matches by (`users` array-contains,
-  `lastMessageAt`).
+  `lastMessageAt`), and, for account deletion alone, the account's own messages across
+  every conversation by `from`, a collection-group query on the single-field index the
+  file's `fieldOverrides` declares for it.
 - `sendMessage` moves the preview (`lastMessage`, `lastMessageAt`) only when the message is at
   least as new, by `createdAt`, as the preview it would replace; a message that waited in the
   page for a connection and lands after a newer one raises the unread count without replacing
@@ -548,11 +550,15 @@ transaction's `get`, or what `add()` resolves to — and it once followed only t
 returned. Account deletion reaches each match as `matches.docs[i].ref`, so the
 per-match message scan and the match's own delete were billed and invisible: for an account
 with one match of two messages, a swipe each way and no filed reports, deletion was 7 writes
-and 6 reads. It is 7 writes and 8 reads since round 31: the messages are found under the pair
+and 6 reads. It is 7 writes and 9 reads since round 31: the messages are found under the pair
 a like names, before any swipe goes, so that a conversation whose match has already gone is
-found too, and each match is ended as `unmatch` ends one, its own ref looked under before
-and after its delete, each look finding nothing and billing the one read an empty answer
-costs. Nor does it bill what never reached Firestore — a write the SDK refuses before
+found too; each match is ended as `unmatch` ends one, its own ref looked under before and
+after its delete; and last the account's own messages are asked for wherever they are
+stored, for a conversation the other person has left nothing naming. Each of those looks
+that finds nothing bills the one read an empty answer costs. The looks under the pairs its
+likes name are a round trip each, one after another: measured on the shipped SDK, an account
+with 150 likes and no match was 304 reads in 155 queries, where it was 153 reads in 4 before
+round 31. Nor does it bill what never reached Firestore — a write the SDK refuses before
 sending it, or a read the client's own cache answers. It can count too much as well as too
 little: a `get()` of a query a live listener on the same page already holds is counted
 document by document, while the SDK can answer it from the listener's target, so such a count

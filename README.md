@@ -955,18 +955,28 @@ These are real, and worth knowing before you show this to anyone:
   (1,477 to 1,505 ms at 1280x800). iOS Safari does not show that question at all, so there a
   reload or Back during the deletion stops it without asking. Pressing "Delete my account"
   again finishes it: the second run looks up what is left and deletes it.
-- **Once its match has gone, a conversation is found again only from a like that names it.**
+- **Once its match has gone, a conversation is found again only by account deletion.**
   In firebase mode the rules let the two people a match id names read and delete what is
   stored under it whether or not the match is still there, and refuse anything new there, so
   unmatch and account deletion look at the conversation, delete the match, and look again.
   Either person may still delete a match directly, whatever is under it, and a page closed
-  between an unmatch's delete and its second look can leave a reply stored in between. What
-  is left stays readable and deletable by both, but the app lists a conversation only through
-  its match, so only account deletion finds it again, from a like of either person's that
-  names the pair: run under the real rules, it took a message under a match the other person
-  had deleted and a reply an unmatch had left, for each account. Passes are not looked
-  under, which would cost a read each for what is all but always nothing, so a pair whose
-  likes have both since become passes names nothing, and what is under it stays.
+  between an unmatch's delete and its second look can leave a reply stored in between, as can
+  a second look the server does not answer: the unmatch stands then, and one asked for again
+  from a page that still shows the conversation looks under the pair once more. So can an
+  account deletion whose look after a match's delete is not answered: it stops there, and its
+  retry, the likes and the match already gone, finds that pair again only through the
+  account's own words under it, so a reply from the other person stored in between stays,
+  theirs. What is left stays readable and deletable by both, but the app lists a conversation
+  only through its match, so only account deletion finds it again: from a like of either
+  person's that names the pair, and last from the account's own messages, which it lists
+  wherever they are stored, by a collection-group query the rules answer for `from == you` and
+  for nothing wider. Run under the real rules, it took a message under a match the other
+  person had deleted and a reply an unmatch had left, for each account, and a message under a
+  pair the other person had left nothing naming, their match and both likes deleted or their
+  own like passed. Passes are not looked under, which would cost a read each for what is all
+  but always nothing, so under a pair whose likes have both since become passes, deletion
+  finds a conversation only through the account's own words in it: one where only the other
+  person wrote stays, theirs to read and delete.
 - **Discovery scans candidate pages and ranks them in the browser.** `listCandidates` walks
   the public `discovery` collection with a cursor (newest-active first, with cheap mutual
   gender/age pre-filters and the engine's own distance filter) until the deck is full or a

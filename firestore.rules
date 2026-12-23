@@ -955,9 +955,21 @@ service cloud.firestore {
       // anybody, and account deletion, which found a conversation only through
       // its match, answered true over it. The read and delete rules below prove
       // it from the id now (inPair), so a match deleted with messages under it
-      // leaves them to both people it named, account deletion finds them from
-      // the likes that name the pair, and all the delete takes away is the
-      // writing of anything more, which is what ending a conversation is.
+      // leaves them to both people it named, and what the delete takes away is
+      // the writing of anything more and the conversation's place in both
+      // people's lists, which is what ending a conversation is.
+      //
+      // Account deletion finds such a conversation from a like that names the
+      // pair, and the swipes rules leave the other person able to take both
+      // away: they may delete a like aimed at them, and delete their own or
+      // turn it into a pass. Measured against the emulator in round 31: the
+      // other person deleted the match, the like aimed at them and their own
+      // like from their own client, and the first person's account deletion
+      // answered true with that person's message still under the pair, where
+      // the other person could go on reading it. So it also looks for the
+      // account's own messages by what they are, wherever they are stored,
+      // which nobody can take out of its reach but by deleting them: see the
+      // collection-group rule after this block.
       allow delete: if isSignedIn() && request.auth.uid in resource.data.users;
 
       // -------------------------------------------------------------------------
@@ -1013,6 +1025,32 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if inPair(matchId) || isParticipant(matchId);
       }
+    }
+
+    // ---------------------------------------------------------------------------
+    // {path}/messages/{msgId} — the messages an account wrote, wherever they are
+    // ---------------------------------------------------------------------------
+    //
+    // A list of the caller's own messages, across every conversation, and
+    // nothing more: the query must ask for `from == you`, so it can return
+    // nothing anybody else wrote, and one message is still read through the
+    // conversation's own rules above, never through this. It is the look
+    // account deletion makes last, for its own words left under a match that
+    // is gone when no like names the pair any longer (see the match's delete
+    // rule above). Every other way a conversation is found goes through a
+    // document the other person can delete; this goes through the messages
+    // themselves, and the only way to take one out of it is to delete it.
+    //
+    // A collection-group query is matched by a rule of this shape alone, so it
+    // cannot be written under matches/{matchId}, and it cannot be held to that
+    // path either: measured against the emulator, adding `path[0] ==
+    // 'matches'` refused the query whole, because a rule asked about a query
+    // can only prove what the query's own filters fix. What it opens is a list
+    // of what the caller wrote, which no collection here would keep from its
+    // author. It needs a collection-group index on `from`, which
+    // firestore.indexes.json declares and `npm run deploy` creates.
+    match /{path=**}/messages/{msgId} {
+      allow list: if isSignedIn() && resource.data.from == request.auth.uid;
     }
 
     // ---------------------------------------------------------------------------

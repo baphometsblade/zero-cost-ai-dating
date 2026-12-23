@@ -433,11 +433,17 @@ module.exports = {
     // match (07-deletion lands one there). It was 4 + MESSAGES in five
     // queries, with the message scan made from the snapshot's ref, and it is
     // two reads and two queries more; the two from the ref are what keep this
-    // check on a query made from a snapshot.
+    // check on a query made from a snapshot. And an eighth, last, also round
+    // 31's: the account's own messages wherever they are stored, one at a
+    // time, which finds nothing once the match's conversation has gone and
+    // bills the one read an empty answer costs. The other person can delete
+    // the match and both likes, which left this account's message where none
+    // of the looks above could find it (07-deletion does that too). It was
+    // 6 + MESSAGES in seven queries before that look.
     t.check('and the messages it looks for under that match are reads, not free',
-      gone.calls === 7 && gone.reads === 6 + MESSAGES,
-      gone.reads + ' read(s) in ' + gone.calls + ' quer(ies), against ' + (6 + MESSAGES) +
-      ' in 7 billed — one query and ' + MESSAGES + ' reads of it are the message scan, and one read each the looks under the match\'s ref before and after its delete');
+      gone.calls === 8 && gone.reads === 7 + MESSAGES,
+      gone.reads + ' read(s) in ' + gone.calls + ' quer(ies), against ' + (7 + MESSAGES) +
+      ' in 8 billed — one query and ' + MESSAGES + ' reads of it are the message scan, one read each the looks under the match\'s ref before and after its delete, and one the look for the account\'s own messages');
 
     /* ---- 10. the instrument: more ways a reference reaches the app ------- */
 
