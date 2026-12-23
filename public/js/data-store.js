@@ -5554,10 +5554,11 @@
      * read, as canSpendAll's `day` does. The deck asks it before every like
      * and super like, and the answer replaces the budget it had on screen, so
      * the limit banner a like's answer raises counts down to the end of that
-     * day. Taken from the deck's last full read instead, a deck loaded on its
-     * own day with likes left, whose next day another device of the account
-     * then spent, said after a refused like that they came back in 1h 59m,
-     * with 1,560 minutes left of that day.
+     * day, and a refusal says which midnight the budget comes back at. Taken
+     * from the deck's last full read instead, a deck loaded on its own day
+     * with likes left, whose next day another device of the account then
+     * spent, said after a refused like that they came back in 1h 59m, with
+     * 1,560 minutes left of that day.
      * @param {string} uid user id
      * @param {'likes'|'superLikes'|'rewinds'} field counter to check
      * @param {{day?:boolean}} [options] also return the answer's day

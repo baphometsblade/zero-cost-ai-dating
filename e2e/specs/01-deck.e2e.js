@@ -1797,6 +1797,7 @@ module.exports = {
         likeDisabled: document.getElementById('btn-like').disabled,
         banner: banner && !banner.classList.contains('hidden')
           ? (document.getElementById('limit-text').textContent || '').trim() : null,
+        region: (document.getElementById('limit-status').textContent || '').trim(),
         toEnd: ends - Date.now(),
         stored: (await window.ZC.store.getUser(window.ZC.auth.current.uid)).usage
       };
@@ -1901,6 +1902,20 @@ module.exports = {
 
     const refuseLoaded = await loadBehind(spentAt.limit);
     const refusedCard = await topCard(page);
+    // Each toast is kept as it is shown, as it is gone in a few seconds.
+    await page.evaluate(function () {
+      const shown = [];
+      window.__zcToasts = shown;
+      new MutationObserver(function (records) {
+        records.forEach(function (record) {
+          Array.prototype.forEach.call(record.addedNodes, function (node) {
+            if (!node.classList) return;
+            const toasts = node.classList.contains('toast') ? [node] : node.querySelectorAll('.toast');
+            Array.prototype.forEach.call(toasts, function (one) { shown.push((one.textContent || '').trim()); });
+          });
+        });
+      }).observe(document.body, { childList: true, subtree: true });
+    });
     await page.click('#btn-like');
     const refusedUp = await bannerUp(false);
     const refused = await pressedBanner();
@@ -1909,6 +1924,36 @@ module.exports = {
         Math.abs(minutesShown(refused.banner) - refused.toEnd / 60000) <= 2,
       (refuseLoaded ? '' : 'the deck never showed the likes left; ') +
         (refused.top === refusedCard.uid ? '' : 'the like went through; ') + pressedDetail(refused));
+
+    // What the deck says, as well as what it shows. The countdown is not read
+    // out (see updateLimitBanner), so the banner's own region, the deck's and
+    // the toasts are all a screen reader has, and each said "at midnight",
+    // the nearer one: over a countdown of 25h 59m, the region "They come back
+    // at midnight." and the refused like's toast "They reset at midnight". The
+    // super like spent on the next day is pressed too, refused in its turn,
+    // as the deck still counts the one it loaded with.
+    const spoken = await page.evaluate(function () {
+      return {
+        region: (document.getElementById('limit-status').textContent || '').trim(),
+        deck: (document.getElementById('deck-status').textContent || '').trim()
+      };
+    });
+    // From the keyboard: the like's toast can sit over the Super button.
+    await page.focus('#deck-stack .swipe-card');
+    await page.keyboard.press('ArrowUp');
+    const superRefused = await becomes(page, function () {
+      return /^Super like unavailable/.test((document.getElementById('deck-status').textContent || '').trim());
+    });
+    spoken.toasts = await page.evaluate(function () { return window.__zcToasts.slice(); });
+    const laterMidnight = / at midnight at the end of tomorrow\b/;
+    t.check('and it says they come back at midnight at the end of tomorrow, not at the midnight that comes first: in the banner\'s region, after a load or a refused like, in the deck\'s own, and in the toasts for the like and for a super like refused after it',
+      refusedUp && superRefused && /They come back at midnight at the end of tomorrow\.$/.test(deckBack.region) &&
+        /They come back at midnight at the end of tomorrow\.$/.test(spoken.region) &&
+        /It resets at midnight at the end of tomorrow\.$/.test(spoken.deck) &&
+        spoken.toasts.some(function (text) { return /^You have used today's likes\./.test(text) && laterMidnight.test(text); }) &&
+        spoken.toasts.some(function (text) { return /super like/.test(text) && laterMidnight.test(text); }),
+      JSON.stringify({ afterLoad: deckBack.region, region: spoken.region, deck: spoken.deck, toasts: spoken.toasts }) +
+        (superRefused ? '' : '; the super like was never refused'));
 
     // The write is held so the banner read is the one the press painted.
     const lastLoaded = await loadBehind(spentAt.limit - 1);

@@ -84,7 +84,8 @@
    * later day, by another device of the account that is on it or by this
    * device before its clock was put back. Both reads that hand the deck a
    * likes budget say it: `refreshBudgets`'s, and the one `commit` makes
-   * before a like. The banner counts down to its end; see `msToMidnight`.
+   * before a like. The banner counts down to its end (see `msToMidnight`),
+   * and the banner's region says which midnight that is (see `backAt`).
    */
   let countedDay = null;
   /** The wake-up `watchDay` set for the next local midnight. */
@@ -692,6 +693,22 @@
     return Math.max(0, midnight.getTime() - now.getTime());
   }
 
+  /**
+   * Which midnight counters filed under `day` come back at, as the deck's
+   * sentences say it. On this device's own day it is the next one. On the
+   * day after it, a record this device spends against until its own day
+   * passes that date (data-store.js USAGE_DAYS_AHEAD), it is the one after,
+   * and "at midnight" alone gave the nearer one to anyone who hears the
+   * deck rather than reads its countdown: over a banner counting 25h 59m,
+   * its region said "They come back at midnight.", and a refused like's
+   * toast "They reset at midnight".
+   * @param {string} [day] the YYYY-MM-DD day the counters are filed under
+   * @returns {string} 'at midnight', or 'at midnight at the end of tomorrow'
+   */
+  function backAt(day) {
+    return typeof day === 'string' && day > ZC.util.todayKey() ? 'at midnight at the end of tomorrow' : 'at midnight';
+  }
+
   /** '6h 21m' / '21m 07s' / '38s' — precise where precision is interesting. */
   function formatCountdown(ms) {
     const total = Math.max(0, Math.floor(ms / 1000));
@@ -756,7 +773,7 @@
       // hour before midnight a different sentence each time. The countdown is
       // still on screen and can still be read; it is no longer read out.
       if (raised && bannerStatusEl) {
-        bannerStatusEl.textContent = likesUsedSentence(state.budget.likes) + ' They come back at midnight.';
+        bannerStatusEl.textContent = likesUsedSentence(state.budget.likes) + ' They come back ' + backAt(countedDay) + '.';
       }
       if (!state.countdown) state.countdown = window.setInterval(tickCountdown, 1000);
       return;
@@ -1198,17 +1215,25 @@
     queueSwipeBookkeeping(entry);
   }
 
-  /** Explain a refused action without ever blaming the user's browser. */
+  /**
+   * Explain a refused action without ever blaming the user's browser, and
+   * say which midnight the budget comes back at: the answer that refused it
+   * says which day it is for (see `backAt`).
+   * @param {'likes'|'superLikes'} field the counter that is used up
+   * @param {{plan:string, day?:string}} budget the answer that refused it
+   * @returns {void}
+   */
   function refuse(field, budget) {
+    const when = backAt(budget.day);
     if (field === 'superLikes') {
       toast(budget.plan === 'premium'
-        ? 'That is all your super likes for today. They reset at midnight.'
-        : 'Free accounts get one super like a day. Yours resets at midnight.', 'warn');
+        ? 'That is all your super likes for today. They reset ' + when + '.'
+        : 'Free accounts get one super like a day. Yours resets ' + when + '.', 'warn');
       announce('Super like unavailable: your daily limit is used up.');
       return;
     }
-    toast('You have used today\'s likes. They reset at midnight — or go Premium for unlimited.', 'warn');
-    announce('Like unavailable: your daily limit is used up. It resets at midnight.');
+    toast('You have used today\'s likes. They reset ' + when + ' — or go Premium for unlimited.', 'warn');
+    announce('Like unavailable: your daily limit is used up. It resets ' + when + '.');
   }
 
   /**
