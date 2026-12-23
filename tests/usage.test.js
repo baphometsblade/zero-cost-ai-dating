@@ -444,6 +444,40 @@ test('canSpendAll says which day its answers are for when asked: the later day, 
   assert.equal((await store.canSpendAll('nobody', { day: true })).day, util.todayKey(), 'no account: the device\'s own day');
 });
 
+test('canSpend says which day its answer is for when asked, as canSpendAll does', async function () {
+  // The deck asks it before every like, and the answer replaces the budget
+  // on screen, so the banner a refused like raises counts down to the end of
+  // that day. With the day kept from the deck's last full read, a deck loaded
+  // on its own day with likes left, whose next day another device of the
+  // account then spent, said they came back in 1h 59m, with 1,560 minutes
+  // left of that day.
+  await freshUser('alice', {});
+  await onDay(NEXT, async function () {
+    await store.bumpUsage('alice', 'likes', 25);
+    await store.bumpUsage('alice', 'superLikes');
+  });
+
+  const plain = await onDay(DAY, function () { return store.canSpend('alice', 'likes'); });
+  assert.equal('day' in plain, false, 'not asked for, not there, so the answer keeps its shape');
+  const read = await writesTo(KEYS.users, function () {
+    return onDay(DAY, function () { return store.canSpend('alice', 'likes', { day: true }); });
+  });
+  const behind = read.value;
+  assert.deepEqual([behind.day, behind.allowed, behind.remaining], [NEXT, false, 0],
+    'the device behind is told the later day its refusal is for');
+  const rest = Object.assign({}, behind);
+  delete rest.day;
+  assert.deepEqual(rest, plain, 'beside the same answer');
+  assert.equal(read.writes, 0, 'and wrote nothing to find that out');
+  const supers = await onDay(DAY, function () { return store.canSpend('alice', 'superLikes', { day: true }); });
+  assert.deepEqual([supers.day, supers.allowed], [NEXT, false], 'and so is a super like\'s');
+  const own = await onDay(NEXT, function () { return store.canSpend('alice', 'likes', { day: true }); });
+  assert.equal(own.day, NEXT, 'the device on that day is told its own');
+  const after = await onDay('2026-03-03', function () { return store.canSpend('alice', 'likes', { day: true }); });
+  assert.deepEqual([after.day, after.remaining], ['2026-03-03', 25], 'the day after it is the new day the read rolled over to');
+  assert.equal((await store.canSpend('nobody', 'likes', { day: true })).day, util.todayKey(), 'no account: the device\'s own day');
+});
+
 test('a record dated more than a day after the device\'s own is not spent against', async function () {
   // Not another time zone's day: a clock that ran days fast wrote it. Spending
   // against it would hold the account to it until real time caught up, so it

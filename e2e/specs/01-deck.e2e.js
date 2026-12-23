@@ -1838,5 +1838,119 @@ module.exports = {
     t.check('and so does the plans page\'s line saying when the counters reset',
       !!resetHours && Math.abs(Number(resetHours[1]) - resetLine.toEnd / 3600000) < 0.6,
       JSON.stringify(resetLine.text) + ', ' + (resetLine.toEnd / 3600000).toFixed(2) + ' hours before ' + spentAt.day + ' ends');
+
+    // The banner a press raises is painted from the read the press makes
+    // before it spends, not from the deck's last full read, and that read is
+    // the first to know when another device of the account has rolled the
+    // record over to its later day since. Round 31's review loaded a deck on
+    // its own day with likes left, had the other device spend the next day,
+    // and pressed Like: refused, the banner said "They come back in 1h 59m"
+    // with 1,560 minutes left of that next day. With one like left there, the
+    // like went through and said the same until its write landed and the
+    // budgets were read again. Here the record is written as the other device
+    // leaves it, after the deck has loaded, and the deck is told nothing, as
+    // it is told nothing of another device's swipes.
+    const loadBehind = async function (likesThere) {
+      await page.evaluate(function () {
+        return window.ZC.store.updateUser(window.ZC.auth.current.uid, {
+          usage: { date: window.ZC.util.todayKey(), likes: 3, superLikes: 0, rewinds: 0 }
+        });
+      });
+      await page.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#deck-stack .swipe-card');
+      const loaded = await becomes(page, function (limit) {
+        return new RegExp('^' + (limit - 3) + ' of ' + limit + ' likes left today')
+          .test((document.getElementById('usage-hint').textContent || '').trim());
+      }, spentAt.limit);
+      await page.evaluate(function (args) {
+        return window.ZC.store.updateUser(window.ZC.auth.current.uid, {
+          usage: { date: args.day, likes: args.likes, superLikes: 1, rewinds: 0 }
+        });
+      }, { day: spentAt.day, likes: likesThere });
+      return loaded;
+    };
+    const bannerUp = function (whileHeld) {
+      return becomes(page, function (held) {
+        const banner = document.getElementById('limit-banner');
+        return !!banner && !banner.classList.contains('hidden') && (!held || !!(window.__zcHeld && window.__zcHeld.go));
+      }, whileHeld);
+    };
+    const pressedBanner = function () {
+      return page.evaluate(function (spentDay) {
+        const start = window.ZC.util.toDate(spentDay);
+        const ends = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1).getTime();
+        const banner = document.getElementById('limit-banner');
+        const top = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+        return {
+          day: window.ZC.util.todayKey(),
+          banner: banner && !banner.classList.contains('hidden')
+            ? (document.getElementById('limit-text').textContent || '').trim() : null,
+          toEnd: ends - Date.now(),
+          top: (top && top.dataset.uid) || ''
+        };
+      }, spentAt.day);
+    };
+    const minutesShown = function (text) {
+      const shown = /They come back in (\d+)h (\d+)m, at midnight\./.exec(text || '');
+      return shown ? Number(shown[1]) * 60 + Number(shown[2]) : NaN;
+    };
+    const pressedDetail = function (read) {
+      return JSON.stringify(read.banner) + ' on ' + read.day + ', ' + Math.round(read.toEnd / 60000) +
+        ' minutes before ' + spentAt.day + ' ends';
+    };
+
+    const refuseLoaded = await loadBehind(spentAt.limit);
+    const refusedCard = await topCard(page);
+    await page.click('#btn-like');
+    const refusedUp = await bannerUp(false);
+    const refused = await pressedBanner();
+    t.check('and a like refused on a deck loaded with likes left, once another device of the account has spent the next day, raises a banner that counts down to that day\'s end',
+      refuseLoaded && refusedUp && refused.top === refusedCard.uid &&
+        Math.abs(minutesShown(refused.banner) - refused.toEnd / 60000) <= 2,
+      (refuseLoaded ? '' : 'the deck never showed the likes left; ') +
+        (refused.top === refusedCard.uid ? '' : 'the like went through; ') + pressedDetail(refused));
+
+    // The write is held so the banner read is the one the press painted.
+    const lastLoaded = await loadBehind(spentAt.limit - 1);
+    const lastCard = await topCard(page);
+    await page.evaluate(function () {
+      const store = window.ZC.store;
+      const held = { recordSwipe: store.recordSwipe, go: null };
+      window.__zcHeld = held;
+      store.recordSwipe = function () {
+        const args = arguments;
+        return new Promise(function (resolve) { held.go = resolve; })
+          .then(function () { return held.recordSwipe.apply(store, args); });
+      };
+    });
+    await page.click('#btn-like');
+    const lastUp = await bannerUp(true);
+    const lastLike = await pressedBanner();
+    await page.evaluate(function () {
+      const held = window.__zcHeld;
+      delete window.__zcHeld;
+      window.ZC.store.recordSwipe = held.recordSwipe;
+      if (held.go) held.go();
+    });
+    // And the like is let finish before the spec ends, which it does when
+    // its bump lands on the next day's record.
+    const lastLanded = await page.evaluate(function (args) {
+      const deadline = Date.now() + 5000;
+      function poll() {
+        return window.ZC.store.getUser(window.ZC.auth.current.uid).then(function (doc) {
+          const usage = (doc && doc.usage) || {};
+          if (usage.date === args.day && usage.likes === args.limit) return true;
+          if (Date.now() > deadline) return false;
+          return new Promise(function (resolve) { window.setTimeout(resolve, 50); }).then(poll);
+        });
+      }
+      return poll();
+    }, { day: spentAt.day, limit: spentAt.limit });
+    await h.closeBurst(page);
+    t.check('and so does the next day\'s last like, which goes through, from the moment it is pressed',
+      lastLoaded && lastUp && lastLike.top !== lastCard.uid && lastLanded &&
+        Math.abs(minutesShown(lastLike.banner) - lastLike.toEnd / 60000) <= 2,
+      (lastLoaded ? '' : 'the deck never showed the likes left; ') + (lastUp ? '' : 'no banner while the write was held; ') +
+        (lastLanded ? '' : 'the like never landed on ' + spentAt.day + '; ') + pressedDetail(lastLike));
   }
 };

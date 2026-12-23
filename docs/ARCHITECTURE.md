@@ -707,7 +707,10 @@ asserted and the other remembered.
   limits out of `ZC.config`, and is called *before* every spend. `canSpendAll(uid)` returns
   one of those per counter from a **single** read of `users/{uid}`, which is what the deck
   uses to repaint the hint, the banner and the buttons together; both go through the same
-  pure `spendAnswer`, so they cannot give different answers for the same field.
+  pure `spendAnswer`, so they cannot give different answers for the same field. Asked with
+  `{ day: true }`, both also say which day their answers are for, the device's own or the
+  later one it spends against, and the deck's limit banner counts down to the end of that
+  day, from whichever of the two read the likes budget on screen.
 - `touchActive` is throttled to one *touch* per five minutes **across page loads** — and a
   touch is TWO writes, not one: `setLastActive` stamps `users/{uid}` and then
   `discovery/{uid}`, because the projection carries `lastActiveAt` too and every other deck

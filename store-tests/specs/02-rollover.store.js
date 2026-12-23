@@ -192,6 +192,22 @@ module.exports = {
       k.show(behindGate)
     );
 
+    // Asked, canSpend also says which day its answer is for. The deck asks it
+    // before every like, and the banner a refused like raises counts down to
+    // the end of that day; kept from the deck's last full read instead, a deck
+    // loaded on its own day with likes left, whose next day another device
+    // then spent, said they came back in 1h 59m with 1,560 minutes left of it.
+    const gateDay = await onDay(today, function () {
+      return measure(function () { return k.store.canSpend(behindUid, 'likes', { day: true }); });
+    });
+    k.ctx.drainWarnings();
+    t.check(
+      'and asked, canSpend says the later day that refusal is for, from the same one read',
+      gateDay.value.day === tomorrow && gateDay.value.allowed === false && gateDay.value.remaining === 0 &&
+        gateDay.reads === 1 && gateDay.writes === 0,
+      k.show(gateDay.value) + ', ' + costOf('canSpend', gateDay)
+    );
+
     const landUid = 'rollover-behind-bump';
     await k.admin.set('users', landUid, k.h.userDoc(landUid, { usage: { date: tomorrow, likes: 3, superLikes: 0, rewinds: 0 } }));
     await onDay(today, function () { return k.store.bumpUsage(landUid, 'likes'); });

@@ -5549,14 +5549,28 @@
 
     /**
      * Whether the user has budget left for an action today.
+     *
+     * With `day`, the answer also says which day it is for, from the same
+     * read, as canSpendAll's `day` does. The deck asks it before every like
+     * and super like, and the answer replaces the budget it had on screen, so
+     * the limit banner a like's answer raises counts down to the end of that
+     * day. Taken from the deck's last full read instead, a deck loaded on its
+     * own day with likes left, whose next day another device of the account
+     * then spent, said after a refused like that they came back in 1h 59m,
+     * with 1,560 minutes left of that day.
      * @param {string} uid user id
      * @param {'likes'|'superLikes'|'rewinds'} field counter to check
-     * @returns {Promise<{allowed:boolean, remaining:number, limit:number, plan:string}>}
+     * @param {{day?:boolean}} [options] also return the answer's day
+     * @returns {Promise<{allowed:boolean, remaining:number, limit:number, plan:string, day?:string}>}
+     *   the budget, and its YYYY-MM-DD `day` when asked
      */
-    async canSpend(uid, field) {
+    async canSpend(uid, field, options) {
       await ready;
       const user = uid ? await adapter.getUser(uid) : null;
-      return spendAnswer(user, await usageFromUser(uid, user), field);
+      const usage = await usageFromUser(uid, user);
+      const answer = spendAnswer(user, usage, field);
+      if (options && options.day) answer.day = usage.date;
+      return answer;
     },
 
     /**
@@ -5580,7 +5594,8 @@
      * With `day`, it also says which day the answers are for: the device's
      * own, or the later day of a record another device of the account is
      * spending (USAGE_DAYS_AHEAD). The counters come back at the end of that
-     * day, so that is the midnight the deck's limit banner counts down to.
+     * day, so that is the midnight the deck's limit banner counts down to,
+     * and canSpend says the same of the one answer it gives when asked.
      * Counted to the device's own midnight, a device a day behind promised
      * the likes back in 1h 28m at 22:31, and three minutes past that midnight
      * still had none and promised them in 23h 56m.

@@ -78,10 +78,13 @@
   /** The local day the budgets on screen were read for; see `watchDay`. */
   let budgetDay = null;
   /**
-   * The day the counters behind those budgets are filed under, as the store
-   * answered it: `budgetDay`, or the day after it when another device of the
-   * account is already spending that one. The banner counts down to its end;
-   * see `msToMidnight`.
+   * The day the counters behind the likes budget on screen are filed under,
+   * as the store answered the read that budget came from: this device's own
+   * day, or the day after it when the record is already filed under that
+   * later day, by another device of the account that is on it or by this
+   * device before its clock was put back. Both reads that hand the deck a
+   * likes budget say it: `refreshBudgets`'s, and the one `commit` makes
+   * before a like. The banner counts down to its end; see `msToMidnight`.
    */
   let countedDay = null;
   /** The wake-up `watchDay` set for the next local midnight. */
@@ -786,13 +789,14 @@
 
   /**
    * Ask the store whether one action is still affordable today. Used where a
-   * single field is at stake — the check before a spend, and rewind's.
+   * single field is at stake — the check before a spend, and rewind's. The
+   * same read says which day the answer is for; see `countedDay`.
    * @param {'likes'|'superLikes'|'rewinds'} field usage counter
-   * @returns {Promise<{allowed:boolean, remaining:number, limit:number, plan:string}>}
+   * @returns {Promise<{allowed:boolean, remaining:number, limit:number, plan:string, day?:string}>}
    */
   async function checkBudget(field) {
     try {
-      const answer = await ZC.store.canSpend(state.me.uid, field);
+      const answer = await ZC.store.canSpend(state.me.uid, field, { day: true });
       if (isBudget(answer)) return answer;
     } catch (err) {
       console.warn('[zc] Could not read the daily limit for ' + field + ':', err);
@@ -1118,6 +1122,15 @@
       const included = settledSoFar();
       const budget = await checkBudget(field);
       state.budget[field] = budget;
+      // A likes budget comes with the day it is for, and the banner it raises
+      // here, refused or on the day's last like, counts down to that day's
+      // end. With the day kept from the deck's last full read, a deck loaded
+      // on its own day with likes left, whose next day another device of the
+      // account then spent, said after a refused like that they came back in
+      // 1h 59m, with 1,560 minutes left of that day; and after the next day's
+      // last like, the same until its write landed and the budgets were read
+      // again.
+      if (field === 'likes') countedDay = typeof budget.day === 'string' ? budget.day : null;
       if (!budget.estimated) giveBackIncluded(field, included);
       if (!budget.allowed || remainingOf(field) <= 0) {
         state.busy = false;
