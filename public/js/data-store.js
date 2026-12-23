@@ -499,16 +499,21 @@
    *
    * A record dated after this device's day is now spent against as it stands,
    * and the device rolls over only once its own day is later than the
-   * record's. One day is as far apart as two time zones' days are, except for
-   * up to two hours a day between Pacific zones more than 24 hours apart:
-   * UTC+13, Chatham's UTC+13:45 or UTC+14 against UTC-11 or UTC-12, two hours
-   * only for UTC+14 against UTC-12. A record
-   * further ahead is not another time zone's day but a clock that ran days
-   * fast, and spending against it would hold every device of the account to
-   * it until real time caught up, so it rolls over as before; so does one
-   * dated before today, or not a calendar day at all. Nothing on the server
-   * stops a fast clock writing one: firestore.rules holds the date to its
-   * shape, and the note above usageOk there says why.
+   * record's. One day is as far apart as two time zones' days are, except
+   * between Pacific zones more than 24 hours apart, whose dates are two apart
+   * for as much of each day as they are over 24 hours apart: UTC+13 against
+   * UTC-12 for an hour, Chatham's UTC+13:45 against UTC-11 for 45 minutes and
+   * against UTC-12 for 105, and UTC+14 against UTC-11 for an hour and against
+   * UTC-12 for two. UTC+13 and UTC-11 are exactly 24 hours apart, and their
+   * dates never differ by two, measured every 15 minutes over 2026 with
+   * Node's zone data (Tongatapu, Apia, Fakaofo, Kanton and Auckland's summer
+   * against Pago Pago, Niue and Midway). A record further ahead is not
+   * another time zone's day but a clock that ran days fast, and spending
+   * against it would hold every device of the account to it until real time
+   * caught up, so it rolls over as before; so does one dated before today,
+   * or not a calendar day at all. Nothing on the server stops a fast clock
+   * writing one: firestore.rules holds the date to its shape, and the note
+   * above usageOk there says why.
    */
   const USAGE_DAYS_AHEAD = 1;
 

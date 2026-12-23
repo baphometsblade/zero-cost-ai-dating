@@ -852,7 +852,9 @@ These are real, and worth knowing before you show this to anyone:
     (the note above `usageOk` in `firestore.rules`). A clock set forward past midnight is a new
     day, as it always was; one put back is not, unless its date goes back two days or more.
     Two devices in Pacific zones more than 24 hours apart still hand each other a fresh day
-    for up to two hours a day.
+    for up to two hours a day. Outside those hours the device behind waits for its own day to
+    pass the record's, which can be most of two days: a UTC-12 device at 00:30, behind a UTC+14
+    one that had spent its day, is told the likes come back in 47h 29m.
   - **A swipe is not one write.** The *bump* is a single write of a single field — it no
     longer restamps `updatedAt` or republishes the public `discovery/{uid}` projection to
     mirror a field that projection deliberately excludes. The deck also records the swipe
