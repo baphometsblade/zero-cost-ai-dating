@@ -513,15 +513,17 @@ module.exports = {
         (early.length ? '' : 'auth.js was never held, so this tested nothing — ') + 'at ' + earlyAt.replace(ctx.base, '') +
           (earlyAsked.length ? '; asked for ' + earlyAsked.map(function (url) { return url.replace(ctx.base, ''); }).join(' ') : ''));
 
-      // Every page that asks search engines to stay out (noindex) does so
-      // because it is behind sign-in. tests/static.test.js pairs the two by
+      // Every page of the demo that asks search engines to stay out (noindex)
+      // does so because it is behind sign-in. tests/static.test.js pairs the two by
       // reading each page's script for its guard call, which a call left in a
       // comment would still pass. So each is visited here, signed out, and has
       // to end on the sign-in page.
       const publicDir = path.join(__dirname, '..', '..', 'public');
       const behind = fs.readdirSync(publicDir).filter(function (name) {
         return /\.html$/.test(name) &&
-          /<meta name="robots" content="noindex">/.test(fs.readFileSync(path.join(publicDir, name), 'utf8'));
+          /<meta name="robots" content="noindex">/.test(fs.readFileSync(path.join(publicDir, name), 'utf8')) &&
+          // The companion pages have no sign-in; spec 15 is theirs.
+          !/js\/shell\.js/.test(fs.readFileSync(path.join(publicDir, name), 'utf8'));
       }).sort();
       const stayed = [];
       for (const name of behind) {
@@ -532,19 +534,19 @@ module.exports = {
           .then(function () { return true; }, function () { return false; });
         if (!sent) stayed.push(name + ' stayed at ' + guest.page.url());
       }
-      t.check('each page marked noindex is behind sign-in: signed out, it sends the visitor to the sign-in page',
+      t.check('each page of the demo marked noindex is behind sign-in: signed out, it sends the visitor to the sign-in page',
         behind.length >= 5 && stayed.length === 0,
         stayed.length ? stayed.join('; ') : behind.length + ' pages: ' + behind.join(', '));
     } finally {
       await guest.context.close();
     }
 
-    // Signed in and out, every page there is: none fetched the SDK. A page
+    // Signed in and out, every page of the demo: none fetched the SDK. A page
     // is named by its file, with or without .html, and / is the landing page.
     const opened = new Set(pagesOpened.map(function (where) {
       return where.replace(/^.*\//, '').replace(/\.html$/, '') || 'index';
     }));
-    const unopened = ['index', 'auth', 'dashboard', 'matches', 'profile', 'settings', 'subscription']
+    const unopened = ['swipe', 'auth', 'dashboard', 'matches', 'profile', 'settings', 'subscription']
       .filter(function (name) { return !opened.has(name); });
     t.check('in demo mode no page downloads the Firebase SDK',
       sdkAsked.length === 0 && unopened.length === 0,

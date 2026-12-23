@@ -3190,7 +3190,7 @@ module.exports = {
     const back = await h.openSession(page.context().browser(), ctx.viewport, { serviceWorkers: 'block' });
     try {
       const bp = back.page;
-      const isLanding = function (url) { return h.pageUrl('index').test(url.href); };
+      const isLanding = function (url) { return h.pageUrl('swipe').test(url.href); };
       const isSignIn = function (url) { return h.pageUrl('auth').test(url.href); };
       const pageNow = function () {
         return bp.evaluate(function () {
@@ -3252,7 +3252,7 @@ module.exports = {
       await bp.evaluate(function () { window.dispatchEvent(new Event('pagehide')); });
       const other = back.watch(await back.context.newPage());
       await h.signIn(other, ctx.base);
-      await other.goto(ctx.base + '/index.html', { waitUntil: 'domcontentloaded' });
+      await other.goto(ctx.base + '/swipe.html', { waitUntil: 'domcontentloaded' });
       await bp.waitForFunction(function () { return !!window.ZC.auth.current; });
       await bp.evaluate(function () {
         window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));

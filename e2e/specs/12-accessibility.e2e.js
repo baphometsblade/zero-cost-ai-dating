@@ -38,8 +38,12 @@
 'use strict';
 
 /** Pages that must each stand on their own for a screen reader. */
-const PAGES = ['index.html', 'auth.html', 'dashboard.html', 'profile.html',
-  'matches.html', 'settings.html', 'subscription.html'];
+const PAGES = ['index.html', 'companions.html', 'companions/maya-okonkwo.html',
+  'chat.html', 'create.html', 'plans.html', 'account.html', 'owner.html',
+  'terms.html', 'privacy.html', 'refunds.html', 'safety.html',
+  // The demo's come last, because the checks below go on from a page of it.
+  'swipe.html', 'auth.html', 'dashboard.html', 'profile.html', 'matches.html',
+  'settings.html', 'subscription.html'];
 
 /**
  * The live regions: elements whose changes a screen reader reads out without
@@ -196,6 +200,11 @@ module.exports = {
             }
             const text = (node.textContent || '').trim();
             if (text) return text;
+            // A link around a picture is named by the picture.
+            const alt = Array.prototype.map.call(node.querySelectorAll('img[alt]'), function (img) {
+              return img.getAttribute('alt').trim();
+            }).filter(Boolean).join(' ');
+            if (alt) return alt;
             return (node.getAttribute('title') || '').trim();
           }
 
