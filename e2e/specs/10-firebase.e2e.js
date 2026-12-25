@@ -3580,6 +3580,150 @@ module.exports = {
           '; at ' + deskOut.at + ' via ' + (deskOut.pages.join(' ') || 'no page') + '; asked ' + askedOf(deskOut.asked) +
           '; left: ' + (deskOut.after.join(' ') || 'nothing') + (desking.errors.length ? '; ' + desking.errors[0] : ''));
 
+      /* ---- a deletion cut off by a reload, said on the next load and finished from there ---- */
+
+      // A page left part-way through a deletion all the same, its question
+      // answered Leave, is cut off there, and the page it came back to said
+      // nothing of it. Measured against the emulators at 390x844, four runs, a
+      // reload 150 ms after Continue: Settings came back 192 and 211 ms after
+      // Continue at the emulators' own speed, and 1,485 and 1,496 ms after it
+      // with each Auth request 400 ms slower, each Firestore post 150 ms
+      // slower and the load of Settings 1,300 ms slower, each time with the
+      // account's report deleted, its six other documents and its sign-in
+      // kept, and nothing in the delete section or in a toast. iOS Safari asks
+      // nothing before a reload, Back or a closed tab. Settings now notes in
+      // localStorage that the deletion has begun, as the purge begins, and
+      // takes the note away once the sign-in has gone, and says on a load
+      // meanwhile that the deletion did not finish. A session of its own,
+      // with an account of its own that has something in every collection
+      // the purge reaches. Every batch the page commits is counted, and the
+      // purge's second is held, as a slow connection holds it, once its first,
+      // the account's report, has landed; then the page is reloaded, as a
+      // person reloads it, and the question is answered Leave (see
+      // harness.openSession). The load before the deletion must have said
+      // nothing, and the one after it must say the deletion did not finish,
+      // with only the report gone. Then the tab is closed, and Settings
+      // opened in a new one, which has a sessionStorage of its own, must say
+      // the same; the deletion finished from there, the password asked
+      // again, must delete the rest and the sign-in, land on the home page,
+      // and take the note away.
+      const resumeEmail = 'e2e-resume-' + Date.now() + '@example.com';
+      const resumeMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: resumeEmail, password: password, returnSecureToken: true });
+      const resumeWho = { uid: resumeMade.body && resumeMade.body.localId, name: 'Ren Resumed', age: 37, gender: 'man' };
+      const resumeFootprint = footprintOf(resumeWho, resumeEmail, CANDIDATES[0]);
+      await seedFootprint(resumeFootprint);
+      const resumeWhole = Object.keys(resumeFootprint).length + 1;
+      const resuming = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      let np = resuming.page;
+      const resumeAsked = [];
+      np.on('dialog', function (dialog) { resumeAsked.push(dialog.type()); });
+      // What Settings says once it has loaded, read a second on, by when
+      // whatever it says as it loads is on screen: the delete section's
+      // message, and the toasts.
+      const loadSaid = async function (tab) {
+        await tab.waitForTimeout(1000);
+        return tab.evaluate(function () {
+          const error = document.getElementById('error-delete');
+          return {
+            error: error ? error.textContent.trim() : '',
+            toasts: Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+              return node.textContent.trim();
+            })
+          };
+        }).catch(function () { return { error: 'not read', toasts: [] }; });
+      };
+      const unfinished = 'Your account’s deletion did not finish, and it is not all-or-nothing — some of your data may already be gone. ' +
+        'Your sign-in still works, so type DELETE and press “Delete my account” to remove the rest.';
+      const unfinishedToast = 'Your account’s deletion did not finish. Run it again to remove the rest.';
+      const notRead = { error: 'not read', toasts: [] };
+      const resumeOut = {
+        before: [], loaded: notRead, held: false, asked: null, reloaded: notRead, left: [],
+        tab: notRead, again: false, at: '', after: [], noted: null
+      };
+      try {
+        await np.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(np, '#auth-form');
+        await np.fill('#input-email', resumeEmail);
+        await np.fill('#input-password', password);
+        await np.click('#submit-btn');
+        await np.waitForURL(h.pageUrl('settings'));
+        await settingsReady(np);
+        resumeOut.before = await storedOf(resumeFootprint, resumeWho.uid);
+        resumeOut.loaded = await loadSaid(np);
+        // The purge's batches are its deletes: the reports' first, then a
+        // conversation's messages (see deleteAccountData). No other write
+        // Settings makes is a batch.
+        await np.evaluate(function () {
+          const batch = Object.getPrototypeOf(window.ZC.firebase.db.batch());
+          const commit = batch.commit;
+          window.__commits = 0;
+          batch.commit = function () {
+            window.__commits += 1;
+            if (window.__commits === 1) return commit.apply(this, arguments);
+            return new Promise(function () { /* held until the page goes */ });
+          };
+        });
+        await np.fill('#delete-confirm', 'DELETE');
+        await np.click('#delete-account');
+        resumeOut.held = await confirmItsMe(np, password) &&
+          await np.waitForFunction(function () { return window.__commits === 2; }, null, { timeout: 10000 })
+            .then(function () { return true; }, function () { return false; });
+        const askedBefore = resumeAsked.length;
+        await np.evaluate(function () { window.location.reload(); }).catch(function () { /* the page went */ });
+        // Up again: a page of its own, which has counted nothing.
+        await np.waitForFunction(function () {
+          const hint = document.getElementById('signout-hint');
+          return window.__commits === undefined && !!hint && /other devices/.test(hint.textContent) &&
+            document.getElementById('input-name').value !== '';
+        }, null, { timeout: 20000 }).catch(function () { /* reported below */ });
+        resumeOut.asked = resumeAsked.slice(askedBefore);
+        resumeOut.reloaded = await loadSaid(np);
+        resumeOut.left = await storedOf(resumeFootprint, resumeWho.uid);
+        // The tab closed, and Settings opened in a new one, as when the person
+        // comes back another day. The sign-in is the session's, and stays.
+        await np.close();
+        np = resuming.watch(await resuming.context.newPage());
+        np.on('dialog', function (dialog) { resumeAsked.push(dialog.type()); return dialog.accept(); });
+        await np.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+        await settingsReady(np);
+        resumeOut.tab = await loadSaid(np);
+        await np.fill('#delete-confirm', 'DELETE');
+        await np.click('#delete-account');
+        resumeOut.again = await confirmItsMe(np, password);
+        await np.waitForURL(h.pageUrl('swipe'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        resumeOut.at = np.url().replace(base, '');
+        resumeOut.after = await storedOf(resumeFootprint, resumeWho.uid);
+        // The note Settings keeps (DELETING_KEY in settings.js), read on the
+        // home page the deletion went to.
+        resumeOut.noted = await np.evaluate(function (uid) {
+          try {
+            return Object.prototype.hasOwnProperty.call(JSON.parse(window.localStorage.getItem('zc.deleting') || '{}'), uid);
+          } catch (err) {
+            return 'unreadable: ' + err.message;
+          }
+        }, resumeWho.uid).catch(function () { return null; });
+      } finally {
+        await resuming.context.close();
+      }
+      t.check('a deletion cut off by a reload part-way through its purge, answered Leave, is said on the next load of Settings, which said nothing before it began: it did not finish, and how to finish it',
+        resumeOut.before.length === resumeWhole && resumeOut.loaded.error === '' && resumeOut.loaded.toasts.length === 0 &&
+          resumeOut.held && JSON.stringify(resumeOut.asked) === '["beforeunload"]' &&
+          resumeOut.left.join(' ') === 'signIn users discovery swipe likeAtIt match message' &&
+          resumeOut.reloaded.error === unfinished && resumeOut.reloaded.toasts.indexOf(unfinishedToast) !== -1,
+        'loaded saying ' + JSON.stringify(resumeOut.loaded.error.slice(0, 20)) + ', ' + resumeOut.loaded.toasts.length +
+          ' toast(s); ' + (resumeOut.held ? 'purge held at its second commit' : 'no purge held') + '; leaving asked ' +
+          askedOf(resumeOut.asked) + '; reloaded saying ' + JSON.stringify(resumeOut.reloaded.error.slice(0, 44)) +
+          ', toasts ' + JSON.stringify(resumeOut.reloaded.toasts) + '; left: ' + (resumeOut.left.join(' ') || 'nothing'));
+      t.check('and so does Settings opened in a new tab once that one is closed, and the deletion finished from there, the password asked again, deletes the rest and the sign-in, lands on the home page and takes the note away',
+        resumeOut.tab.error === unfinished && resumeOut.tab.toasts.indexOf(unfinishedToast) !== -1 && resumeOut.again &&
+          h.pageUrl('swipe').test(resumeOut.at) && resumeOut.after.length === 0 && resumeOut.noted === false &&
+          resuming.errors.length === 0,
+        'new tab saying ' + JSON.stringify(resumeOut.tab.error.slice(0, 44)) + '; ' + (resumeOut.again ? 'asked again' : 'not asked') +
+          '; at ' + resumeOut.at + '; left: ' + (resumeOut.after.join(' ') || 'nothing') + '; noted ' + resumeOut.noted +
+          (resuming.errors.length ? '; ' + resuming.errors[0] : ''));
+
       /* ---- a purge that outlasts Firebase's recent-login window ---- */
 
       // The prompt comes before the purge, so the purge and the sign-in's

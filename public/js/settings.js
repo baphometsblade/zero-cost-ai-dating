@@ -59,6 +59,18 @@
   /** Demo credentials are auth.js's key; account deletion has to clear it too. */
   const CREDENTIALS_KEY = 'zc.demo.credentials';
 
+  // The accounts whose deletion this browser has begun and not seen finish,
+  // by uid: noted as the purge begins and taken away once the sign-in has
+  // gone too (see onDeleteAccount), so that a load of this page for one of
+  // them says the deletion did not finish (see sayUnfinishedDeletion). In
+  // localStorage, not sessionStorage: a tab reloaded or sent Back part-way
+  // through a deletion keeps either, but one closed keeps only localStorage,
+  // and iOS Safari, which shows no beforeunload prompt, lets a tab be closed,
+  // as it lets one be reloaded or go Back, without asking (see holdThePage).
+  // Every tab of the site shares it, so a Settings page loaded in another tab
+  // while a deletion runs says it did not finish, which it has not yet.
+  const DELETING_KEY = 'zc.deleting';
+
   const GENDERS = ['woman', 'man', 'nonbinary', 'other'];
 
   /* ------------------------------------------------------------------------
@@ -1352,6 +1364,56 @@
     }
   }
 
+  /**
+   * Note in this browser that the deletion of an account has begun, or take
+   * the note away once it has finished (see DELETING_KEY).
+   * @param {string} uid the account
+   * @param {boolean} begun true as the purge begins, false once the sign-in
+   *   has gone too
+   * @returns {void}
+   */
+  function noteDeletion(uid, begun) {
+    const deleting = readMap(DELETING_KEY);
+    if (begun) {
+      deleting[uid] = true;
+    } else {
+      if (!deleting[uid]) return;
+      delete deleting[uid];
+    }
+    writeMap(DELETING_KEY, deleting);
+  }
+
+  /**
+   * Say, as the page loads, that a deletion of this account begun in this
+   * browser did not finish, and how to finish it. A page left part-way
+   * through a deletion is cut off with the account part-deleted and its
+   * sign-in working (see holdThePage), and the page it came back to said
+   * nothing of it. Measured against the emulators at 390x844, four runs, a
+   * reload 150 ms after Continue answered Leave: Settings came back 192 and
+   * 211 ms after Continue at the emulators' own speed, and 1,485 and
+   * 1,496 ms after it with each Auth request 400 ms slower, each Firestore
+   * post 150 ms slower and the load of Settings 1,300 ms slower, each time
+   * with the account's report deleted, its six other documents and its
+   * sign-in kept, the password still signing in, and nothing on the page or
+   * in a toast. Measured the same way since, it came back 197 and 212 ms
+   * after Continue, and 1,492 and 1,498 ms, saying this; Back 150 ms after
+   * Continue, on a Settings opened from Matches, was on Matches at 219 ms,
+   * and Settings opened from there said it. At 1280x800 it came back 206 and
+   * 217 ms after Continue, and 1,519 and 1,530 ms, saying this, once with
+   * nothing yet deleted: the purge had begun, so some of the data "may" be
+   * gone. It is said on every load for the account until the deletion has
+   * finished, and nothing more is deleted until the person asks again. The
+   * box is left unmarked: nothing in it is wrong.
+   * @returns {void}
+   */
+  function sayUnfinishedDeletion() {
+    if (!readMap(DELETING_KEY)[me.uid]) return;
+    setFieldError(null, dom.deleteError,
+      'Your account’s deletion did not finish, and it is not all-or-nothing — some of your data may already be gone. ' +
+      'Your sign-in still works, so type DELETE and press “Delete my account” to remove the rest.');
+    toast('Your account’s deletion did not finish. Run it again to remove the rest.', 'warn', 8000);
+  }
+
   // What the page says when the person was not confirmed before a deletion,
   // by the reason reauthenticateForDeletion gives. Nothing has been deleted
   // then, and each one says so. An account Firebase says has gone, or been
@@ -1604,9 +1666,11 @@
    * purge is cut off.
    *
    * A deletion run again finishes it, but only a person who knows it stopped
-   * runs it again. The question goes when the deletion does, when Firebase
-   * refuses the answer, and when the app leaves by itself (`zc:leaving`, see
-   * wire), as matches.js's does for a message still sending.
+   * runs it again, so the next load of this page for the account says it did
+   * not finish (see sayUnfinishedDeletion). The question goes when the
+   * deletion does, when Firebase refuses the answer, and when the app leaves
+   * by itself (`zc:leaving`, see wire), as matches.js's does for a message
+   * still sending.
    * @param {boolean} on true while a deletion runs
    * @returns {void}
    */
@@ -1786,7 +1850,11 @@
       // 2. Every stored trace of the account: its own swipes, the likes aimed
       //    at it, matches with their messages, the discovery projection and the
       //    account document. A pass aimed at it is the passer's decision, which
-      //    this account may not read, and it stays with them.
+      //    this account may not read, and it stays with them. Noted in this
+      //    browser first, and the note taken away only once the sign-in has
+      //    gone too, so that this page, loaded for the account in between,
+      //    says the deletion did not finish (see DELETING_KEY).
+      noteDeletion(uid, true);
       await ZC.store.deleteAccountData(uid);
       dataGone = true;
 
@@ -1799,6 +1867,7 @@
       if (ZC.auth && typeof ZC.auth.endingSession === 'function') ZC.auth.endingSession();
       if (ZC.store.mode === 'firebase') await deleteFirebaseSignIn();
       else removeDemoCredentials(email);
+      noteDeletion(uid, false);
 
       // 4. End the session and leave.
       if (ZC.auth && typeof ZC.auth.signOut === 'function') {
@@ -1973,6 +2042,7 @@
       me = doc;
       render(me);
       wire();
+      sayUnfinishedDeletion();
       if (typeof ZC.auth.onChange === 'function') ZC.auth.onChange(onAccountDoc);
       // Back and Forward. Chromium puts this page's form controls back the way
       // they were left (all but those marked autocomplete=off, such as the

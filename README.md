@@ -1035,12 +1035,22 @@ The rest are about the matching demo:
   page that is left all the same runs only until the next one comes up. Measured against the
   emulators, four runs at each size: a reload 150 ms after Continue, answered Leave, was back
   on Settings 177 to 202 ms after Continue at 390x844 (189 to 207 ms at 1280x800) with part of
-  the account deleted, its sign-in still working and nothing said. With each Auth request
-  400 ms slower, each Firestore post 150 ms slower and the load of Settings 1,300 ms slower,
-  as on a slow phone connection, it was back the same way 1,477 to 1,483 ms after Continue
-  (1,477 to 1,505 ms at 1280x800). iOS Safari does not show that question at all, so there a
-  reload or Back during the deletion stops it without asking. Pressing "Delete my account"
-  again finishes it: the second run looks up what is left and deletes it.
+  the account deleted and its sign-in still working. With each Auth request 400 ms slower,
+  each Firestore post 150 ms slower and the load of Settings 1,300 ms slower, as on a slow
+  phone connection, it was back the same way 1,477 to 1,483 ms after Continue (1,477 to
+  1,505 ms at 1280x800). iOS Safari does not show that question at all, so there a reload,
+  Back or closing the tab during the deletion stops it without asking. The page that came
+  back used to say nothing of it. Settings now notes in the browser's `localStorage` that the
+  deletion has begun before it deletes anything, and takes the note away once the sign-in has
+  gone, so whenever Settings is opened for that account in that browser meanwhile — after a
+  reload, after Back, or in a new tab once the old one was closed — it says that the deletion
+  did not finish and that some of the data may already be gone, and offers to finish it.
+  Measured the same way since, two runs at each speed and size, the reload was back 197 to
+  212 ms after Continue (206 to 217 ms at 1280x800), and 1,492 to 1,498 ms slowed (1,519 to
+  1,530 ms), saying so each time. It deletes nothing by itself: pressing "Delete my account"
+  again, which asks who you are again, finishes it, as the second run looks up what is left
+  and deletes it. Another browser, or one whose site data was cleared since, has no note and
+  says nothing.
 - **Once its match has gone, a conversation is found again only by account deletion.**
   In firebase mode the rules let the two people a match id names read and delete what is
   stored under it whether or not the match is still there, and refuse anything new there, so
