@@ -768,7 +768,7 @@
     const holds = reserved[field];
     if (!holds) return;
     // An answer with none left gives the limit as the count, though the
-    // count may be past it. That still reaches every hold's `shows`, which is
+    // count may be past it. That still reaches every finite `shows`, which is
     // never past the limit, because a hold is only made with a spend left.
     const counted = Number(budget.limit) - Number(budget.remaining);
     const seen = countSeen[field];

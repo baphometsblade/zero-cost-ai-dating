@@ -1972,7 +1972,7 @@ module.exports = {
       const ended = await p.evaluate(function (uid) {
         return window.ZC.store.getUsage(uid).then(function (usage) { return usage.likes; });
       }, mine);
-      t.check('and a like spent on another device while the deck\'s likes wait their turn is not taken for one of them: with four left, after the third like the deck says none are left, a fourth is refused, and the day ends at 25 of 25',
+      t.check('and a like spent on another device while the deck\'s likes wait their turn is not taken for one of them while they wait: with four left, after the third like the deck says none are left, a fourth is refused, and the day ends at 25 of 25',
         third === 'taken' && afterThird.hint.indexOf('0 of ') === 0 && afterThird.banner && fourth === 'refused' &&
           ended === spent.limit && spentAway.errors.length === 0,
         (fourLeft ? '' : 'the deck never showed four likes left with somebody who has not liked us on top; ') +
@@ -2075,13 +2075,12 @@ module.exports = {
 
       // But a like on record may have been counted after the deck's like was
       // checked, and then it stands in that like's place: a like made on the
-      // same person on another device in that same moment, another page
-      // storing it from the deck's note, or the deck's own write run again by
-      // the SDK after the answer to one that committed was lost. Two likes
-      // left, a like made on another device on the card on top once the
-      // deck's like on it is out, and the deck's next like out after it, not
-      // yet counted: a like pressed then must be refused, and the day must end
-      // at 25 of 25.
+      // same person on another device in that same moment, or the deck's own
+      // write run again by the SDK after the answer to one that committed was
+      // lost. Two likes left, a like made on another device on the card on top
+      // once the deck's like on it is out, and the deck's next like out after
+      // it, not yet counted: a like pressed then must be refused, and the day
+      // must end at 25 of 25.
       const likeLeft = await run.likesLeft(2, 3);
       const likeRun = await run.stackOf();
       await run.holdWrites();
