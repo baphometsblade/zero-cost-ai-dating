@@ -85,7 +85,8 @@
    * device before its clock was put back. Both reads that hand the deck a
    * likes budget say it: `refreshBudgets`'s, and the one `commit` makes
    * before a like. The banner counts down to its end (see `msToMidnight`),
-   * and the banner's region says which midnight that is (see `backAt`).
+   * and the banner's region says which midnight that is, naming the day
+   * when it is the later one (see `backAt`).
    */
   let countedDay = null;
   /** The wake-up `watchDay` set for the next local midnight. */
@@ -693,6 +694,9 @@
     return Math.max(0, midnight.getTime() - now.getTime());
   }
 
+  /** Day names for `backAt`, in the order Date#getDay numbers them. */
+  const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
   /**
    * Which midnight counters filed under `day` come back at, as the deck's
    * sentences say it. On this device's own day it is the next one. On the
@@ -702,11 +706,25 @@
    * deck rather than reads its countdown: over a banner counting 25h 59m,
    * its region said "They come back at midnight.", and a refused like's
    * toast "They reset at midnight".
+   *
+   * That later day is named, not called tomorrow, because a sentence said
+   * before this device's midnight is still there after it: the deck's region
+   * keeps what its last refusal said until it has something else to say,
+   * and the banner stays up across that midnight, so its region is not
+   * raised again. Called tomorrow, both went on saying it on that day,
+   * which made it a day late: round 31's review left decks a day behind
+   * open from 22:00 to 00:00:31, every timer run, and under a banner
+   * counting 23h 59m, with 1,439 minutes left of the day the likes were
+   * spent on, the banner's region said "They come back at midnight at the
+   * end of tomorrow." and, where Like had been refused at 22:00, the deck's
+   * own region "It resets at midnight at the end of tomorrow.". A name
+   * stays true on the day it names.
    * @param {string} [day] the YYYY-MM-DD day the counters are filed under
-   * @returns {string} 'at midnight', or 'at midnight at the end of tomorrow'
+   * @returns {string} 'at midnight', or 'at midnight at the end of Sunday'
    */
   function backAt(day) {
-    return typeof day === 'string' && day > ZC.util.todayKey() ? 'at midnight at the end of tomorrow' : 'at midnight';
+    const later = typeof day === 'string' && day > ZC.util.todayKey() ? ZC.util.toDate(day) : null;
+    return later ? 'at midnight at the end of ' + WEEKDAYS[later.getDay()] : 'at midnight';
   }
 
   /** '6h 21m' / '21m 07s' / '38s' — precise where precision is interesting. */

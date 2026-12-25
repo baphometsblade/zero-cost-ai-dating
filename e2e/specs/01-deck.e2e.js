@@ -1945,14 +1945,23 @@ module.exports = {
       return /^Super like unavailable/.test((document.getElementById('deck-status').textContent || '').trim());
     });
     spoken.toasts = await page.evaluate(function () { return window.__zcToasts.slice(); });
-    const laterMidnight = / at midnight at the end of tomorrow\b/;
-    t.check('and it says they come back at midnight at the end of tomorrow, not at the midnight that comes first: in the banner\'s region, after a load or a refused like, in the deck\'s own, and in the toasts for the like and for a super like refused after it',
-      refusedUp && superRefused && /They come back at midnight at the end of tomorrow\.$/.test(deckBack.region) &&
-        /They come back at midnight at the end of tomorrow\.$/.test(spoken.region) &&
-        /It resets at midnight at the end of tomorrow\.$/.test(spoken.deck) &&
+    // The later midnight is named by the day it ends, and every sentence is
+    // held to that name where this check held it to "at the end of tomorrow",
+    // the words it had until round 31's review found them still said on that
+    // day, a day late (see the deck left open past its own midnight, below).
+    // The name is worked out here from the date alone, not by the page: a
+    // calendar date falls on the same weekday in every zone.
+    const spentParts = spentAt.day.split('-').map(Number);
+    const spentWeekday = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][
+      new Date(Date.UTC(spentParts[0], spentParts[1] - 1, spentParts[2])).getUTCDay()];
+    const laterMidnight = new RegExp(' at midnight at the end of ' + spentWeekday + '\\b');
+    t.check('and it names the midnight that ends the day the likes were spent on, not the midnight that comes first: in the banner\'s region, after a load or a refused like, in the deck\'s own, and in the toasts for the like and for a super like refused after it',
+      refusedUp && superRefused && new RegExp('They come back at midnight at the end of ' + spentWeekday + '\\.$').test(deckBack.region) &&
+        new RegExp('They come back at midnight at the end of ' + spentWeekday + '\\.$').test(spoken.region) &&
+        new RegExp('It resets at midnight at the end of ' + spentWeekday + '\\.$').test(spoken.deck) &&
         spoken.toasts.some(function (text) { return /^You have used today's likes\./.test(text) && laterMidnight.test(text); }) &&
         spoken.toasts.some(function (text) { return /super like/.test(text) && laterMidnight.test(text); }),
-      JSON.stringify({ afterLoad: deckBack.region, region: spoken.region, deck: spoken.deck, toasts: spoken.toasts }) +
+      JSON.stringify({ day: spentAt.day + ', ' + spentWeekday, afterLoad: deckBack.region, region: spoken.region, deck: spoken.deck, toasts: spoken.toasts }) +
         (superRefused ? '' : '; the super like was never refused'));
 
     // The write is held so the banner read is the one the press painted.
@@ -1997,5 +2006,66 @@ module.exports = {
         Math.abs(minutesShown(lastLike.banner) - lastLike.toEnd / 60000) <= 2,
       (lastLoaded ? '' : 'the deck never showed the likes left; ') + (lastUp ? '' : 'no banner while the write was held; ') +
         (lastLanded ? '' : 'the like never landed on ' + spentAt.day + '; ') + pressedDetail(lastLike));
+
+    // Left open past its own midnight, a deck a day behind is on the day the
+    // likes were spent on, and they come back at the next midnight. Its
+    // banner stays up across that midnight, so the banner's region is not
+    // raised again, and the deck's own region keeps what its last refusal
+    // said. Round 31's review left decks a day behind open from 22:00 to
+    // 00:00:31, every timer run: under a banner counting 23h 59m, with 1,439
+    // minutes left of that day, the banner's region still said the likes came
+    // back "at midnight at the end of tomorrow", and where Like had been
+    // refused at 22:00, so did the deck's own region, a day late. Here the
+    // deck is loaded once more with that day spent, and Like is pressed from
+    // the keyboard, as the button is disabled. The two hours up to ten
+    // seconds before midnight are jumped, as a tab woken from sleep jumps
+    // them: `fastForward` runs each timer that falls due in them once, at
+    // their end. Run whole, they are 7,200 ticks of the countdown, and they
+    // took 52 s per viewport. The last ten seconds and the 31 after midnight
+    // are run with every timer, the deck's own wake-up at midnight among
+    // them.
+    await page.evaluate(function (args) {
+      return window.ZC.store.updateUser(window.ZC.auth.current.uid, {
+        usage: { date: args.day, likes: args.limit, superLikes: 1, rewinds: 0 }
+      });
+    }, { day: spentAt.day, limit: spentAt.limit });
+    await page.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#deck-stack .swipe-card');
+    const nightUp = await bannerUp(false);
+    await page.focus('#deck-stack .swipe-card');
+    await page.keyboard.press('ArrowRight');
+    const nightRefused = await becomes(page, function () {
+      return /^Like unavailable/.test((document.getElementById('deck-status').textContent || '').trim());
+    });
+    const saidAt = function (spentDay) {
+      return page.evaluate(function (day) {
+        const start = window.ZC.util.toDate(day);
+        const ends = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1).getTime();
+        const banner = document.getElementById('limit-banner');
+        return {
+          day: window.ZC.util.todayKey(),
+          banner: banner && !banner.classList.contains('hidden')
+            ? (document.getElementById('limit-text').textContent || '').trim() : null,
+          region: (document.getElementById('limit-status').textContent || '').trim(),
+          deck: (document.getElementById('deck-status').textContent || '').trim(),
+          toEnd: ends - Date.now()
+        };
+      }, spentDay);
+    };
+    const nightBefore = await saidAt(spentAt.day);
+    const toMidnight = await page.evaluate(function () {
+      const now = new Date();
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime();
+    });
+    await page.clock.fastForward(Math.max(0, toMidnight - 10000));
+    await page.clock.runFor(10000 + 31000);
+    const overnight = await saidAt(spentAt.day);
+    t.check('and left open past its own midnight, onto the day they were spent on, it still names the midnight that ends that day: in its banner, in the banner\'s region, and in its own region after a refused like',
+      nightUp && nightRefused && overnight.day === spentAt.day &&
+        new RegExp('They come back at midnight( at the end of ' + spentWeekday + ')?\\.$').test(overnight.region) &&
+        new RegExp('It resets at midnight( at the end of ' + spentWeekday + ')?\\.$').test(overnight.deck) &&
+        Math.abs(minutesShown(overnight.banner) - overnight.toEnd / 60000) <= 2,
+      (nightUp ? '' : 'no banner after the load; ') + (nightRefused ? '' : 'Like was never refused; ') +
+        JSON.stringify({ spent: spentAt.day + ', ' + spentWeekday, before: nightBefore, after: overnight }));
   }
 };
