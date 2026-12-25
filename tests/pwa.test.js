@@ -683,9 +683,9 @@ test('Back and Forward ask the server for a page, a script or a stylesheet, not 
   // Back after a deploy ran the deck's page and its script from before the
   // deploy with a shared script from after it, the server up and this worker
   // in control (measured in Chromium; the fetch handler has the run). Those
-  // three are asked `no-cache` now, as any other load asks for them. An image
-  // keeps the year its headers give it, and every load that is not Back or
-  // Forward is passed on as it came.
+  // three are asked `no-cache` now, as Hosting's and Vercel's `no-cache` header
+  // has any other load ask for them. An image keeps the year its headers give
+  // it, and every load that is not Back or Forward is passed on as it came.
   const loads = [
     { why: 'a page loaded by Back', url: 'dashboard', mode: 'navigate', destination: 'document', cache: 'force-cache', want: 'no-cache' },
     { why: 'a script it loads', url: 'js/dashboard.js', mode: 'no-cors', destination: 'script', cache: 'force-cache', want: 'no-cache' },
@@ -712,14 +712,14 @@ test('Back and Forward ask the server for a page, a script or a stylesheet, not 
 
 test('a script or stylesheet is handed to the page `no-store`, online and offline, and a page is not', async function () {
   // The browser keeps the scripts and stylesheets a page ran in memory, and a
-  // page loaded by Back takes each one from there, whatever its Cache-Control
-  // says, without a request this worker sees: with the page alone asked of the
-  // server, Back after a deploy ran the new deck page with the deck's script
-  // from before it. A copy marked `no-store` is not reused that way. The mark
-  // is on the page's copy alone, since the worker's own copy is what it
-  // serves offline and keeps the server's header; and never on a page, which
-  // is asked of the worker on every Back already, and which Chrome may keep
-  // out of the back-forward cache.
+  // page loaded by Back takes each one from there, `no-cache` or not, without
+  // a request this worker sees: with the page alone asked of the server, Back
+  // after a deploy ran the new deck page with the deck's script from before
+  // it. A copy marked `no-store` is not reused that way. The mark is on the
+  // page's copy alone, since the worker's own copy is what it serves offline
+  // and keeps the server's header; and never on a page, which is asked of the
+  // worker on every Back already, and which Chrome may keep out of the
+  // back-forward cache.
   let online = true;
   const worker = runWorker({
     fetch: function (url) {

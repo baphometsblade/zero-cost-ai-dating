@@ -227,7 +227,8 @@ function rebuilt(response) {
  * the dashboard and +5 ms on matches, the load event -1 ms and +46 ms, every
  * 95% interval spanning zero; navigating in one tab, +1 and +4 ms, -15 and
  * +26 ms; and with the whole browser on one core, so that reading the bytes
- * here competed with the page, -9 and -6 ms.
+ * here competed with the page, -9 and -6 ms, with 95% intervals of about ±72
+ * and ±37 ms.
  *
  * With a lifetime on scripts, an hour in these runs (GitHub Pages sends ten
  * minutes, `max-age=600`, and cannot be told otherwise), every load used
@@ -350,7 +351,11 @@ self.addEventListener('fetch', function (event) {
   // script or stylesheet is asked of the server here `no-cache`, as Hosting's
   // and Vercel's `no-cache` header makes any other load ask for it, and Hosting
   // answers with a 304 and no body when nothing has changed. Images keep the
-  // year their headers give them.
+  // year their headers give them. Back then waits on the network as a link
+  // does: with a connection that took requests and answered none, Back from
+  // the matches page to the deck had not loaded after 20 s, where passing
+  // `force-cache` on had loaded it in 29 and 36 ms in two runs, and a link to
+  // the settings page had not loaded after 8 s with either worker.
   const init = request.cache === 'force-cache' && (request.mode === 'navigate' || scriptOrStyle)
     ? { cache: 'no-cache' }
     : undefined;
