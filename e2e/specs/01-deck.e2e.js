@@ -831,13 +831,13 @@ module.exports = {
 
     /* ---- the like count drops as the card leaves, not when the write lands ---- */
 
-    // `remainingOf` subtracts a `reserved` counter that `commit` bumps the moment
-    // a swipe is committed, so the hint can drop before the write has landed —
-    // which is what `updateUsageHint`'s comment claims. Nothing on the committed
-    // path repainted it, so the number sat at its old value until `persistSwipe`
-    // finished and `refreshBudgets` came back. Read synchronously right after the
-    // key, with no wait: a check that polled would be satisfied by the late
-    // repaint this exists to stop relying on.
+    // `remainingOf` subtracts the holds in `reserved`, one of which `commit`
+    // makes the moment a swipe is committed, so the hint can drop before the
+    // write has landed — which is what `updateUsageHint`'s comment claims.
+    // Nothing on the committed path repainted it, so the number sat at its old
+    // value until `persistSwipe` finished and `refreshBudgets` came back. Read
+    // synchronously right after the key, with no wait: a check that polled
+    // would be satisfied by the late repaint this exists to stop relying on.
     // The write is slowed to two seconds first, and that is what makes this a
     // check rather than decoration. The counter is read once the deck has
     // advanced, and in demo mode the write lands before that — so the late

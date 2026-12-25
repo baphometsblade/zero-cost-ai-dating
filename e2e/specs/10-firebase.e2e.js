@@ -4344,17 +4344,19 @@ module.exports = {
       // the first like, with the first like's hold still held, so the deck
       // counted that like twice. Measured against the emulators before a hold
       // went with the first read whose count showed its like, four likes left
-      // and pressed as fast as the card moved: in 4 of 16 runs the third like left the deck saying 0 of 25
-      // likes were left, with the limit banner up and Like disabled, for 27 to
-      // 73 ms, with one left; pressed in that time, as the arrow key presses
-      // whatever the button says, the fourth was refused in 3 of 16, the deck
-      // saying the day's likes were used up and to go Premium. Here the first
-      // like's answer is held in the page once the store has it, its count in
-      // users/{uid}, so the second and third likes are pressed in that window
-      // every run. With three likes left, the second must leave the deck saying
-      // one is left, with no banner and Like enabled, and the third must be
-      // taken, stored and counted. A session of its own, with an account of its
-      // own and three people of its own to like.
+      // and pressed as fast as the card moved: in 4 of 16 runs the third like
+      // left the deck saying 0 of 25 likes were left, with the limit banner up
+      // and Like disabled, for 27 to 73 ms, with one left; pressed in that
+      // time, as the arrow key presses whatever the button says, the fourth
+      // was refused in 3 of 16, the deck saying the day's likes were used up
+      // and to go Premium. Here the first like's answer is held in the page
+      // once the store has it, its count in users/{uid}, so the second and
+      // third likes are pressed in that window every run. With three likes
+      // left, the second must leave the deck saying one is left, with no
+      // banner and Like enabled, and the third must be taken, stored and
+      // counted. A session of its own, with an account of its own; three
+      // people of its own are added, and the first three cards the deck deals
+      // are liked, whoever they are.
       const lastEmail = 'e2e-last-like-' + Date.now() + '@example.com';
       const lastMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
         { email: lastEmail, password: password, returnSecureToken: true });

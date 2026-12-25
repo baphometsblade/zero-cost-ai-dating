@@ -567,11 +567,11 @@
   // one more than the count the spend's own check found, with the holds
   // before it on top. The deck writes one swipe at a time, so that is the
   // hold of the like being written, or of one answered while the read was
-  // out. The count cannot say whose like moved it: another device of the
-  // account liking in that same moment moves it too, and until a read counts
-  // both, the deck takes that like for the one it has out, which can let one
-  // like more through. Two devices pressing the last like at the same moment
-  // always could.
+  // out. The count cannot say whose like moved it: another tab or device of
+  // the account liking in that same moment moves it too, and until a read
+  // counts both, the deck takes that like for the one it has out, which can
+  // let one like more through. Two devices pressing the last like at the same
+  // moment always could.
   //
   // That count takes every hold before it to be counted first, and one may
   // never be: its write failed, or found on record a decision made in another
@@ -723,8 +723,9 @@
   function giveBackIncluded(field, included, budget, day) {
     const holds = reserved[field];
     if (!holds) return;
-    // With none left, the limit, and the count is at least that, which no
-    // hold's count is past: a hold is only ever made with a spend left.
+    // An answer with none left gives the limit as the count, though the
+    // count may be past it. That still reaches every hold's `shows`, which is
+    // never past the limit, because a hold is only made with a spend left.
     const counted = Number(budget.limit) - Number(budget.remaining);
     for (let at = holds.length - 1; at >= 0; at -= 1) {
       const hold = holds[at];
@@ -1318,11 +1319,11 @@
       // Held until a read that includes the spend is applied; see `settled`.
       hold = reserve(field, budget);
       // And repainted, or the reservation is invisible. `remainingOf` subtracts
-      // `reserved` precisely so the hint can drop the moment a swipe is
-      // committed — which `updateUsageHint`'s own comment claims it does — but
-      // nothing on this path repainted it, so the number sat at its old value
-      // until the write landed and `refreshBudgets` came back. The whole point
-      // of reserving is to not wait for that.
+      // the holds in `reserved` precisely so the hint can drop the moment a
+      // swipe is committed — which `updateUsageHint`'s own comment claims it
+      // does — but nothing on this path repainted it, so the number sat at its
+      // old value until the write landed and `refreshBudgets` came back. The
+      // whole point of reserving is to not wait for that.
       paintBudgets();
     }
 
