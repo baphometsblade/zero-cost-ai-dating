@@ -2492,7 +2492,8 @@
   /**
    * Whether the list is live: subscribed, its first delivery in, and no
    * failure said since. While it is, every unread count the other side raises
-   * reaches `onViews`, which clears the open conversation's.
+   * reaches `onViews`, which clears the open conversation's while the tab is
+   * in front (and `onVisible` once it is in front again).
    * @returns {boolean}
    */
   function listLive() {
