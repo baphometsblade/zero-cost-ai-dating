@@ -1,4 +1,7 @@
-# Deploying to Firebase (free tier)
+# Deploying
+
+The live site is on Vercel, with the companions' server on Supabase: the next section and
+[SERVER.md](SERVER.md). The rest of this page is the matching demo on Firebase's free tier.
 
 Going from demo mode to a real, hosted app with accounts and a shared database. Every step
 below stays on the **Spark (free) plan** — no billing account is required at any point, and
@@ -8,14 +11,15 @@ Budget about fifteen minutes, most of which is waiting for Firestore indexes to 
 
 ---
 
-## Vercel (the live demo)
+## Vercel (the live site)
 
-The demo is live at **<https://zero-cost-ai-dating.vercel.app/>**. The Vercel project is linked
+The site is live at **<https://zero-cost-ai-dating.vercel.app/>**. The Vercel project is linked
 to this repository, so every push to `main` deploys `public/` there, and every other branch
 gets a preview URL of its own. Nothing is built: `vercel.json` names `public/` as the output
 directory and the project uses Vercel's "Other" preset. No Firebase project is attached, so
-like the Pages copy below it is demo mode only, with every visitor getting the seeded cast in
-their own browser's `localStorage`. To set up the same thing on another Vercel account, import
+like the Pages copy below the matching demo is in demo mode only, with every visitor getting the
+seeded cast in their own browser's `localStorage`. The companions' pages ask `/api/`, which
+`vercel.json` passes on to Supabase, and a daily schedule there calls the server's clear-out. To set up the same thing on another Vercel account, import
 the repository at vercel.com/new and keep the "Other" preset; `vercel.json` supplies the rest.
 
 Five things to know about it:
@@ -30,7 +34,9 @@ Five things to know about it:
 - **There are no clean URLs.** `vercel.json` leaves `cleanUrls` off, so a page is served at
   its file name (`/matches.html`), as on Pages, and `/matches` is a 404. Every link in the app
   already uses the file names, and none of the redirects Firebase Hosting answers `.html`
-  requests with happen here.
+  requests with happen here. The exception is `/companions/`, whose addresses people share:
+  `vercel.json` sends one with the `.html` left off to its page, and sends the links of a 404
+  page shown inside that folder back up to the pages they name.
 - **Preview deployments are private.** The project uses Vercel's default Standard Protection,
   which puts every URL except the production domain behind a Vercel login, so only members
   of the Vercel team can open a branch's preview or a deployment's own generated URL. On a
@@ -38,7 +44,7 @@ Five things to know about it:
   so the console shows that refusal. That is expected; the production URL does not load the
   toolbar unless it is switched on for production in the project's settings.
 - **The free plan is for non-commercial use.** Vercel's terms limit its Hobby plan to
-  personal or non-commercial use. A demo fits that; charging for the app would mean a paid
+  personal or non-commercial use. A demo fits that; charging for the companions means a paid
   Vercel plan or one of the other hosts.
 
 ## GitHub Pages (a second demo) — and why it is not this guide
@@ -345,7 +351,7 @@ firebase use --add          # pick your project, alias it "default"
 Then:
 
 ```bash
-npm test                    # 17 suites, 441 checks, no install required
+npm test                    # 21 suites, 612 checks, no install required
 npm run deploy              # firebase deploy --only hosting,firestore
 ```
 
@@ -394,7 +400,8 @@ until the index is built.
 The deployed site still boots in demo mode until it has a real config. Two ways to fix that,
 and you can use either:
 
-**Option A — from the app, no code change.** Open the deployed site → **Settings** → *Connect
+**Option A — from the app, no code change.** Open `https://your-project.web.app/swipe.html`,
+where the matching demo starts, and sign in with the demo account → **Settings** → *Connect
 your own Firebase project* → paste the config object from step 2 → Save. It is validated,
 stored in `localStorage['zc.firebaseConfig']`, and applies on reload. This is per-browser: it
 is the right choice for trying things out, and the wrong choice for a site other people will
@@ -414,7 +421,8 @@ the way out when that config cannot sign anyone in (Settings needs an account).
 
 ## 8. Verify
 
-1. Open `https://your-project.web.app`.
+1. Open `https://your-project.web.app/swipe.html`. The address without `/swipe.html` is the
+   companions, who need [the server](SERVER.md) and cannot chat on Firebase Hosting alone.
 2. Open devtools. You should see exactly one line like
    `[zero-cost-ai-dating v1.0.0] Firebase mode — project "your-project"`. If it says
    `Demo mode`, the config did not take — see Troubleshooting.
@@ -551,7 +559,7 @@ can contact*, in the same file, holds every source in that directive to a list o
 sources the shipped code actually connects to, each with its reason, and names both
 loopback origins as sources nothing in this app connects to. Be clear about what that does
 **not** catch — add them to that list as well, copy the relaxed header into `vercel.json`
-(which the same file holds to `firebase.json`), and the suite goes quiet again, all 441
+(which the same file holds to `firebase.json`), and the suite goes quiet again, all 612
 checks passing, and the weakened policy deploys to everyone: on Vercel, at the next push to
 `main`. Change the meta copy only, and change it back.
 

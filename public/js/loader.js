@@ -52,6 +52,10 @@
     return;
   }
 
+  // Where js/ is from here: '' beside this page, '../' from a page in a folder
+  // of its own, such as companions/maya-okonkwo.html.
+  var up = String(me.getAttribute('src') || '').replace(/js\/loader\.js(?:[?#].*)?$/, '');
+
   var parent = me.parentNode || document.body || document.head;
   for (var i = 0; i < srcs.length; i += 1) {
     if (!LOCAL_SCRIPT.test(srcs[i])) {
@@ -59,7 +63,7 @@
       continue;
     }
     var tag = document.createElement('script');
-    tag.src = srcs[i];
+    tag.src = up + srcs[i];
     tag.async = false;
     parent.appendChild(tag);
   }

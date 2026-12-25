@@ -34,7 +34,7 @@
   const THEMES = { system: 1, light: 1, dark: 1 };
 
   const PAGES = {
-    index: 1, auth: 1, dashboard: 1, profile: 1,
+    swipe: 1, auth: 1, dashboard: 1, profile: 1,
     matches: 1, settings: 1, subscription: 1, '404': 1
   };
 
@@ -44,7 +44,8 @@
     { key: 'dashboard', href: 'dashboard.html', label: 'Discover', icon: '🔥', badgeLabel: 'new likes' },
     { key: 'matches', href: 'matches.html', label: 'Matches', icon: '💬', badgeLabel: 'unread' },
     { key: 'profile', href: 'profile.html', label: 'Profile', icon: '🙂', badgeLabel: '' },
-    { key: 'settings', href: 'settings.html', label: 'Settings', icon: '⚙️', badgeLabel: '' }
+    { key: 'settings', href: 'settings.html', label: 'Settings', icon: '⚙️', badgeLabel: '' },
+    { key: 'companions', href: 'companions.html', label: 'Companions', icon: '👋', badgeLabel: '' }
   ];
 
   // Links are resolved against the folder this script was served from, so the
@@ -70,7 +71,7 @@
    * Which page is being shown, derived from the URL. Works with and without
    * the `.html` extension (Hosting ships `cleanUrls`). Anything unrecognised
    * is the not-found page.
-   * @returns {'index'|'auth'|'dashboard'|'profile'|'matches'|'settings'|'subscription'|'404'}
+   * @returns {'swipe'|'auth'|'dashboard'|'profile'|'matches'|'settings'|'subscription'|'404'}
    */
   function currentPage() {
     let name = '';
@@ -80,7 +81,7 @@
       name = '';
     }
     name = name.replace(/\.html?$/i, '').toLowerCase();
-    if (!name) return 'index';
+    if (!name) return 'swipe';
     return PAGES[name] ? name : '404';
   }
 
@@ -228,7 +229,7 @@
   function buildNav(active, signedIn, unknown) {
     const brand = el('a', {
       class: 'nav-brand',
-      attrs: { href: url(signedIn ? 'dashboard.html' : 'index.html') }
+      attrs: { href: url(signedIn ? 'dashboard.html' : 'swipe.html') }
     }, ['Zero Cost Dating']);
 
     let right;
@@ -599,7 +600,7 @@
       // asks for the person, and the account it would be asking for has just
       // signed out, so the question would only stop the way out.
       window.dispatchEvent(new Event('zc:leaving'));
-      window.location.href = url('index.html');
+      window.location.href = url('swipe.html');
     } catch (err) {
       if (button && ZC.ui) ZC.ui.setBusy(button, false);
       if (ZC.ui) ZC.ui.toast('Could not sign out. Please try again.', 'error');
@@ -899,7 +900,7 @@
     mountNav(page);
     const preferred = doc && doc.preferences && doc.preferences.theme;
     applyTheme(preferred || readStoredTheme() || 'system');
-    if (page === 'index') decorateLanding(doc);
+    if (page === 'swipe') decorateLanding(doc);
 
     if (doc && doc.uid) {
       touchActive(doc.uid);
@@ -951,7 +952,7 @@
     const page = currentPage();
     mountNav(page);
     // Paint the parts of the landing page that do not depend on auth.
-    if (page === 'index') decorateLanding(null);
+    if (page === 'swipe') decorateLanding(null);
 
     readyPromise.then(function (doc) { applyAuthState(doc); });
 

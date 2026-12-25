@@ -1,7 +1,7 @@
 {
   "name": "Zero Cost AI Dating",
   "short_name": "ZC Dating",
-  "description": "Dating that explains itself — on-device matching, zero cost, no AI API calls.",
+  "description": "AI companions with lives of their own, who write back. Every one is an AI character. 18 and over.",
   "start_url": "index.html",
   "scope": "./",
   "display": "standalone",

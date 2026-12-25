@@ -1809,7 +1809,7 @@
         }
       }
       toast('Your account and its data have been deleted.', 'success');
-      const home = (ZC.app && typeof ZC.app.url === 'function') ? ZC.app.url('index.html') : 'index.html';
+      const home = (ZC.app && typeof ZC.app.url === 'function') ? ZC.app.url('swipe.html') : 'swipe.html';
       holdThePage(false);
       window.location.replace(home);
     } catch (err) {

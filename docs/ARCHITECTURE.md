@@ -2,7 +2,11 @@
 
 How Zero Cost AI Dating is put together, and why it is put together that way.
 
-The whole application is static files. There is no server, no build step, no bundler and no
+Two sites share `public/`: the companions at the front door, which have a server of their own
+([SERVER.md](SERVER.md)), and the matching demo, which starts at `swipe.html` and has none. §11 is
+about the companions' pages. Everything before it is the matching demo.
+
+The whole demo is static files. There is no server, no build step, no bundler and no
 runtime dependency. `public/` is deployed verbatim; Node exists only to run tests and to
 regenerate the seed bundle. Every design decision below follows from that one constraint plus
 its sibling: it must also work with **no backend at all**.
@@ -90,7 +94,7 @@ Rules that keep the graph acyclic:
 | `auth-boot.js` | — | `auth.html` only, under its heading. For a sign-up link, writes the sign-up heading and sets `<html data-auth-view="signup">` before the card is parsed. `auth.js` owns the view and clears the mark. |
 | `app.js` | `ZC.app` | Shared nav and tab bar, theme application, toast host, live unread badges, `onReady`. |
 | `photos.js` | `ZC.photos` | Asking a companion for a photo and showing it: the scene dialog, the request, the message bubble. Draws what the server answers and decides nothing. Needs `ZC.api.call`, and offers nothing without it. |
-| `plans.js` | — | The companion plans on `subscription.html`, from the same answer. Hidden with no server. |
+| `plans.js` | — | The companion plans on `plans.html`: which one is yours, prices, and buying, from the same answer. The page stands without it. |
 
 ---
 
@@ -162,7 +166,7 @@ utils.js, seed-data.js, data-store.js, matching-engine.js, auth.js, app.js, <pag
 - If the SDK fails to load — offline, blocked, corporate proxy, ad-blocker — `firebase` is
   simply `undefined`, the scripts after it still run, `isConfigured` is false, and the app runs
   in demo mode. That is a supported, tested path, not an error state.
-- `index.html` uses the same block with no page script (`app.js` is its controller).
+- `swipe.html` uses the same block with no page script (`app.js` is its controller).
   `404.html` loads no external script at all — not `utils.js`, not `app.js`. It has to
   answer for nested missing paths, whose own relative script URLs would 404 in turn, so it
   ships fully self-contained with one hash-pinned inline block.
@@ -950,7 +954,7 @@ The design system is two files: `style.css` (tokens, layout, forms, buttons, nav
 | Flows | `e2e/specs/*.e2e.js` | What only exists in a DOM: sign-in, the deck and its keyboard, the match burst, chat persistence, reports, deletion, the phone layout, offline navigation. |
 | Trust boundary | `rules-tests/specs/*.rules.js` | `firestore.rules` executed against the emulator: who can read what, the closed discovery projection, the reciprocal-like proof, the append-only chat, the bounded report queue, and the catch-all deny. |
 
-The table names four of them; `tests/` holds seventeen, and all seventeen `tests/` suites run on
+The table names four of them; `tests/` holds twenty-one, and all twenty-one `tests/` suites run on
 `node --test` with no dependencies, which is what keeps the `verify` job down to a checkout, a
 Node set-up and three commands — `npm run check:seed`, `npm test`, and `npm run check:claims`,
 which runs the suite a second time to read its total back — no install step, and it finishes
@@ -985,3 +989,37 @@ with someone who never liked you, probing whether a report about you exists.
   install step does not exist.
 - **No analytics, trackers or third-party scripts.** `connect-src` in the CSP lists Google's
   identity and Firestore endpoints and nothing else.
+
+These are about the matching demo. The companions do have a server, for the reasons at the top of
+[SERVER.md](SERVER.md), and it counts the steps people take without keeping their words.
+
+---
+
+## 11. The companions' pages
+
+They share `style.css`, `utils.js` and the loader with the demo, and nothing else: no Firebase, no
+seed, no store, no matching engine, no accounts in the browser. Each loads `theme-boot.js` in its
+`<head>`, and at the end of its body:
+
+```text
+utils.js, api.js, shell.js, [photos.js], <page>.js
+```
+
+| File | Attaches | Responsibility |
+| --- | --- | --- |
+| `api.js` | `ZC.api` | The only file that talks to the server. Holds this browser's token, and turns a refused answer into a sentence. An email that joins the waiting list before there is a token is remembered, and sent once more when there is one, so that it belongs to somebody who can delete it. |
+| `shell.js` | `ZC.shell` | Header, tab bar, footer, a companion's face, the one-tap start, the offer of a bigger plan. |
+| `landing.js`, `browse.js`, `companion.js`, `chat.js`, `create.js`, `account.js`, `owner.js` | — | One controller per page. |
+
+- **The page draws and the server decides.** A plan, an allowance, a memory or a price on the page
+  is always the server's last answer. Nothing is worked out in the browser and sent back.
+- **Pages that can be read without JavaScript are written without it.** `npm run build:companions`
+  puts all 31 companions into the front page, the browse page and a page each, so search engines
+  and link previews see them, and scripts only add to what is there.
+- **A page in a folder works like one at the top.** `companions/<uid>.html` is a level down, so
+  every address goes through `ZC.shell.url()`, which keeps the site working under a project
+  subpath too. There the pages open and the chat says the server cannot be reached.
+- **The service worker never touches `/api/`.** With no connection the pages open from its cache
+  and a message typed into one stays in its box.
+- **A companion is always labelled.** `ZC.shell.label()` draws "AI character" beside a name, and
+  `tests/companions.test.js` and `e2e/specs/15-companions.e2e.js` look for it.
