@@ -73,7 +73,10 @@
   const usageEl = document.getElementById('usage-hint');
   const bannerEl = document.getElementById('limit-banner');
   const bannerTextEl = document.getElementById('limit-text');
-  /** Speaks for the banner, once per raise; see `updateLimitBanner`. */
+  /**
+   * Speaks for the banner as it goes up, and again only if what it says has
+   * changed under it; see `updateLimitBanner`.
+   */
   const bannerStatusEl = document.getElementById('limit-status');
   /** The local day the budgets on screen were read for; see `watchDay`. */
   let budgetDay = null;
@@ -708,17 +711,18 @@
    * toast "They reset at midnight".
    *
    * That later day is named, not called tomorrow, because a sentence said
-   * before this device's midnight is still there after it: the deck's region
-   * keeps what its last refusal said until it has something else to say,
-   * and the banner stays up across that midnight, so its region is not
-   * raised again. Called tomorrow, both went on saying it on that day,
-   * which made it a day late: round 31's review left decks a day behind
-   * open from 22:00 to 00:00:31, every timer run, and under a banner
-   * counting 23h 59m, with 1,439 minutes left of the day the likes were
-   * spent on, the banner's region said "They come back at midnight at the
-   * end of tomorrow." and, where Like had been refused at 22:00, the deck's
-   * own region "It resets at midnight at the end of tomorrow.". A name
-   * stays true on the day it names.
+   * before this device's midnight can still be there after it: the deck's
+   * region keeps what its last refusal said until it has something else to
+   * say. Called tomorrow, it went on saying so on that day, which made it a
+   * day late, and so did the banner's region, which was then said only as
+   * the banner went up: round 31's review left decks a day behind open from
+   * 22:00 to 00:00:31, every timer run, and under a banner counting 23h 59m,
+   * with 1,439 minutes left of the day the likes were spent on, the banner's
+   * region said "They come back at midnight at the end of tomorrow." and,
+   * where Like had been refused at 22:00, the deck's own region "It resets
+   * at midnight at the end of tomorrow.". A name stays true on the day it
+   * names. (The banner's region is now said again whenever its sentence
+   * changes; see `updateLimitBanner`.)
    * @param {string} [day] the YYYY-MM-DD day the counters are filed under
    * @returns {string} 'at midnight', or 'at midnight at the end of Sunday'
    */
@@ -774,7 +778,8 @@
 
   /**
    * Show or hide the daily-limit banner, run its countdown while shown, and
-   * announce it once, as it goes up.
+   * announce it as it goes up, and again only if what the announcement says
+   * has changed under it.
    * @returns {void}
    */
   function updateLimitBanner() {
@@ -790,8 +795,23 @@
       // it: one a second for as long as the banner was up, and in the last
       // hour before midnight a different sentence each time. The countdown is
       // still on screen and can still be read; it is no longer read out.
-      if (raised && bannerStatusEl) {
-        bannerStatusEl.textContent = likesUsedSentence(state.budget.likes) + ' They come back ' + backAt(countedDay) + '.';
+      //
+      // Said again when what it says has changed under a banner that stays
+      // up, which a read under it can find: the day the counters are filed
+      // under moved on to the next (see `countedDay`), by another device of
+      // the account spending it or by this device's clock being put back.
+      // Said only as it went up, the region kept "They come back at
+      // midnight." over a countdown of 25h 59m after a press found the next
+      // day spent elsewhere, and over 25h 29m after the clock went back two
+      // hours under a deck with its own day spent (round 31's review, probe
+      // p4). A like refused on the day the banner went up for leaves the
+      // sentence as it was, and the region alone (12-accessibility). The
+      // sentence also changes at this device's midnight on a deck a day
+      // behind, from naming the later day to "at midnight", both true, and
+      // is said once more then.
+      if (bannerStatusEl) {
+        const sentence = likesUsedSentence(state.budget.likes) + ' They come back ' + backAt(countedDay) + '.';
+        if (raised || bannerStatusEl.textContent !== sentence) bannerStatusEl.textContent = sentence;
       }
       if (!state.countdown) state.countdown = window.setInterval(tickCountdown, 1000);
       return;

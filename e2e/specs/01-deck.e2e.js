@@ -2007,23 +2007,67 @@ module.exports = {
       (lastLoaded ? '' : 'the deck never showed the likes left; ') + (lastUp ? '' : 'no banner while the write was held; ') +
         (lastLanded ? '' : 'the like never landed on ' + spentAt.day + '; ') + pressedDetail(lastLike));
 
+    // A banner already up is not raised again by a press under it, but the
+    // read that press makes can find the record moved on to the next day,
+    // spent there by another device of the account, and then the likes come
+    // back a day later than the banner's region said. Round 31's review had
+    // the deck's own day spent, the banner up and its region saying "They
+    // come back at midnight.", then the next day spent elsewhere: Like,
+    // pressed from the keyboard, was refused, the countdown went to 25h 59m
+    // and the deck's own region named the later midnight, but the banner's
+    // region kept "at midnight", the one that comes first. It kept it too,
+    // over 25h 29m, when the clock went back two hours under a deck with
+    // its own day spent (probe p4, S3); this is the press.
+    await page.evaluate(function (limit) {
+      return window.ZC.store.updateUser(window.ZC.auth.current.uid, {
+        usage: { date: window.ZC.util.todayKey(), likes: limit, superLikes: 0, rewinds: 0 }
+      });
+    }, spentAt.limit);
+    await page.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#deck-stack .swipe-card');
+    const ownUp = await bannerUp(false);
+    const ownSaid = await page.evaluate(function () {
+      return (document.getElementById('limit-status').textContent || '').trim();
+    });
+    await page.evaluate(function (args) {
+      return window.ZC.store.updateUser(window.ZC.auth.current.uid, {
+        usage: { date: args.day, likes: args.limit, superLikes: 1, rewinds: 0 }
+      });
+    }, { day: spentAt.day, limit: spentAt.limit });
+    await page.focus('#deck-stack .swipe-card');
+    await page.keyboard.press('ArrowRight');
+    const movedOn = await becomes(page, function () {
+      return /^Like unavailable/.test((document.getElementById('deck-status').textContent || '').trim());
+    });
+    const resaid = await pressedBanner();
+    resaid.region = await page.evaluate(function () {
+      return (document.getElementById('limit-status').textContent || '').trim();
+    });
+    t.check('and a banner already up for the deck\'s own day, once a press under it finds the next day spent elsewhere, says again when they come back: its region names the midnight that ends that next day',
+      ownUp && /They come back at midnight\.$/.test(ownSaid) && movedOn &&
+        new RegExp('They come back at midnight at the end of ' + spentWeekday + '\\.$').test(resaid.region) &&
+        Math.abs(minutesShown(resaid.banner) - resaid.toEnd / 60000) <= 2,
+      (ownUp ? '' : 'no banner for the deck\'s own day; ') + (movedOn ? '' : 'Like was never refused; ') +
+        JSON.stringify({ spent: spentAt.day + ', ' + spentWeekday, before: ownSaid, after: resaid.region }) + '; ' + pressedDetail(resaid));
+
     // Left open past its own midnight, a deck a day behind is on the day the
     // likes were spent on, and they come back at the next midnight. Its
     // banner stays up across that midnight, so the banner's region is not
-    // raised again, and the deck's own region keeps what its last refusal
-    // said. Round 31's review left decks a day behind open from 22:00 to
-    // 00:00:31, every timer run: under a banner counting 23h 59m, with 1,439
-    // minutes left of that day, the banner's region still said the likes came
-    // back "at midnight at the end of tomorrow", and where Like had been
-    // refused at 22:00, so did the deck's own region, a day late. Here the
-    // deck is loaded once more with that day spent, and Like is pressed from
-    // the keyboard, as the button is disabled. The two hours up to ten
-    // seconds before midnight are jumped, as a tab woken from sleep jumps
-    // them: `fastForward` runs each timer that falls due in them once, at
-    // their end. Run whole, they are 7,200 ticks of the countdown, and they
-    // took 52 s per viewport. The last ten seconds and the 31 after midnight
-    // are run with every timer, the deck's own wake-up at midnight among
-    // them.
+    // raised again, though it is said again, as "at midnight", now that it
+    // follows its sentence (the check before this one); and the deck's own
+    // region keeps what its last refusal said. Round 31's review left decks
+    // a day behind open from 22:00 to 00:00:31, every timer run: under a
+    // banner counting 23h 59m, with 1,439 minutes left of that day, the
+    // banner's region still said the likes came back "at midnight at the end
+    // of tomorrow", and where Like had been refused at 22:00, so did the
+    // deck's own region, a day late. Here the deck is loaded once more with
+    // that day spent, and Like is pressed from the keyboard, as the button
+    // is disabled. The two hours up to ten seconds before midnight are
+    // jumped, as a tab woken from sleep jumps them: `fastForward` runs each
+    // timer that falls due in them once, at their end. Run whole, they are
+    // 7,200 ticks of the countdown, and they took 52 s per viewport. The
+    // last ten seconds and the 31 after midnight are run with every timer,
+    // the deck's own wake-up at midnight among them.
     await page.evaluate(function (args) {
       return window.ZC.store.updateUser(window.ZC.auth.current.uid, {
         usage: { date: args.day, likes: args.limit, superLikes: 1, rewinds: 0 }
