@@ -247,43 +247,82 @@
     return '\u2068' + withoutDirectionControls(text) + '\u2069';
   }
 
+  // A letter, or one of the marks Hebrew and Arabic write with their letters
+  // and in their direction: every character from U+0590 to U+06FF that is no
+  // letter but has Unicode's bidi class R or AL, the maqaf, paseq, sof
+  // pasuq, nun hafukha, geresh and gershayim, and the Arabic ray, Afghani
+  // sign, date separator, semicolon, end of text mark, triple dot, question
+  // mark, five pointed star, full stop and the two Sindhi signs, all but
+  // ARABIC LETTER MARK, which draws nothing (see withIsolatesClosed).
+  const LETTER = /[\p{L}\u05BE\u05C0\u05C3\u05C6\u05F3\u05F4\u0608\u060B\u060D\u061B\u061D-\u061F\u066D\u06D4\u06FD\u06FE]/u;
+  const STARTS_WITH_LETTER = new RegExp('^' + LETTER.source, 'u');
+  const ENDS_WITH_LETTER = new RegExp(LETTER.source + '\\p{M}*$', 'u');
+
   /**
    * A message as its bubble and its list row draw it: each isolate it leaves
    * open is closed after the last letter of its line, or taken out (a line
-   * of the bubble, or the row's one line: see below). An
-   * isolate nothing closes runs to the end of its line, and what follows the
-   * words it was opened for is drawn in their direction instead of the
+   * of the bubble, or the row's one line: see the last paragraph). An
+   * isolate nothing closes runs to the end of its line, and what follows
+   * the words it was opened for is drawn in their direction instead of the
    * line's. An opener that quotes a place puts the place's marks in the box
    * (see icebreakers in matching-engine.js), and a Backspace past its "?"
    * removed the U+2069 that closes them, which shows nothing: a "!" typed
    * then went inside the place's isolate, and the message went out with
-   * U+2068 in front of "תל אביב, Israel!" and nothing to close it. Its bubble
-   * read "What’s the best thing about ! Israel , אביב תל" from the left at
-   * 1280x800, and "What’s the best thing about תל / ! Israel , אביב" at
-   * 390x844, where the line broke inside the place, and the list row's
+   * U+2068 in front of "תל אביב, Israel!" and nothing to close it. Its
+   * bubble read "What’s the best thing about ! Israel , אביב תל" from the
+   * left at 1280x800, and "What’s the best thing about תל / ! Israel , אביב"
+   * at 390x844, where the line broke inside the place, and the list row's
    * preview read "What’s the best thing about ! Israel , אביב תל" at both
    * sizes. Closed after "Israel", the place is drawn in its own direction
    * and the "!" after it, at the end of the line, in the bubble and the row
-   * at both sizes. Closed at the end of the line instead, it was drawn as if
-   * it were still open: the end of a line closes every isolate open in it.
-   * The box now keeps the pair as it is edited (keepMarksPaired in
+   * at both sizes. Closed at the end of the line instead, it was drawn as
+   * if it were still open: the end of a line closes every isolate open in
+   * it. The box now keeps the pair as it is edited (keepMarksPaired in
    * matches.js), so a message comes with an isolate open from a client that
    * did not, or from what the box leaves alone: a paste that holds one, and
-   * IME composition.
-   * Words typed after the place stay inside its isolate, as nothing in the
-   * message says where the place ended: with " and the beach?" typed there,
-   * the bubble reads "What’s the best thing about Israel and the beach ,
-   * אביב תל ?" from the left at 1280x800, its "?" at the end, where it read
-   * "? Israel and the beach , אביב תל" after "about".
+   * IME composition. Words after the place stay inside its isolate, as
+   * nothing in the message says where the place ended: with " and the
+   * beach?" there, the bubble reads "What’s the best thing about Israel and
+   * the beach , אביב תל ?" from the left at 1280x800, its "?" at the end,
+   * where it read "? Israel and the beach , אביב תל" after "about".
    *
-   * That is for an isolate between its line's first letter and its last. One
-   * in front of the first letter, or after the last, is taken out. A line
-   * that opens with an isolate takes its direction from inside it, and
-   * closed after its last letter, the isolate left nothing outside it with a
-   * direction, and the line was laid out left to right: written past the
-   * composer, U+2068 then "שלום, מה שלומך?" read "? שלום , מה שלומך" from
-   * the right, and U+2068 then "תל אביב, Israel!" read "! תל אביב , Israel",
-   * at both sizes. Left open, or taken out, each read as written.
+   * A letter is one of Unicode's letters, or one of the marks Hebrew and
+   * Arabic write with their letters, in their direction (LETTER). Counted
+   * as no letters, a geresh that ends "סנדוויץ׳" was put outside its word,
+   * "Try the סנדוויץ ׳ !" from the left, and so was a sof pasuq after
+   * "שלום", and an Arabic question mark after "كيف حالك" was drawn apart
+   * from it, at the far right, "Hi حالك كيف ؟", each at both sizes; now
+   * each stays with its word, as it did left open. The last letter can be
+   * inside an isolate that is closed, and the isolate left open is then
+   * closed after that one's U+2069: closed straight after the letter, it
+   * paired with the closed isolate's U+2068 instead, and "שלום " then
+   * U+2068, "Hi " and "עולם!" set apart read "Hi עולם ! שלום" from the left
+   * at both sizes, the "!" moved out of its quote, where it reads "Hi !
+   * עולם שלום" as written.
+   *
+   * That is for an isolate between its line's first letter and its last.
+   * One in front of the first letter, or after the last, is taken out if it
+   * is U+2068. A line that opens with an isolate takes its direction from
+   * inside it, and closed after its last letter, the isolate left nothing
+   * outside it with a direction, and the line was laid out left to right:
+   * written past the composer, U+2068 then "שלום, מה שלומך?" read "? שלום ,
+   * מה שלומך" from the right, and U+2068 then "תל אביב, Israel!" read "! תל
+   * אביב , Israel", at both sizes. Left open, or taken out, each read as
+   * written. The first letter is the first outside every isolate that is
+   * closed, as an isolate gives its line no direction: with "שלום" set
+   * apart in front of U+2068 and "תל אביב, Israel!", the second isolate was
+   * closed as one between letters, every letter was then inside an
+   * isolate, and the bubble read "שלום Israel , אביב תל !" from the left at
+   * both sizes, laid out left to right; taken out, it reads "! Israel ,
+   * אביב תל שלום", from the right as written. U+2066 and U+2067 say a
+   * direction themselves, and one in front of the first letter or after the
+   * last is kept open, as written: taken out, U+2067 then "Hello world!"
+   * read "Hello world !" where it reads "! Hello world" as written, and
+   * U+2066 then "שלום!" read "! שלום" where it reads "שלום !", at both
+   * sizes. And a line with no letter at all is kept as written, as an
+   * isolate moves no letter in it: U+2068 alone, taken out, left a bubble
+   * 20px tall, where "Hi" is 40, and a row's preview 0px tall, at both
+   * sizes.
    *
    * An isolate that is closed is kept as written, the opener's among them,
    * and so is everything else in the message, the marks, the embeddings and
@@ -318,24 +357,50 @@
       ? /([\u001C-\u001E\u0085\u2029])/ : /([\n\r\u001C-\u001E\u0085\u2029])/;
     return written.split(ends).map(function (line, index) {
       if (index % 2) return line;
-      // The isolates nothing closes: a U+2069 closes the last one opened.
+      // Which mark closes which isolate: a U+2069 closes the last one opened.
+      const partner = [];
       const open = [];
       for (let i = 0; i < line.length; i += 1) {
         const ch = line.charAt(i);
-        if (ch >= '\u2066' && ch <= '\u2068') open.push(i);
-        else if (ch === '\u2069' && open.length) open.pop();
+        partner.push(-1);
+        if (ch >= '\u2066' && ch <= '\u2068') {
+          open.push(i);
+        } else if (ch === '\u2069' && open.length) {
+          const opened = open.pop();
+          partner[opened] = i;
+          partner[i] = opened;
+        }
       }
-      if (!open.length) return line;
-      // The line's first letter, and the end of its last with its marks.
-      const first = line.search(/\p{L}/u);
-      const last = /\p{L}\p{M}*(?=\P{L}*$)/u.exec(line);
-      const end = last ? last.index + last[0].length : -1;
-      const between = function (at) { return first < at && at < end; };
+      if (!open.length || !LETTER.test(line)) return line;
+      // The line's first letter outside every closed isolate, which gives the
+      // line its direction, and the end of its last letter with its marks,
+      // past every closed isolate around it.
+      const each = new RegExp('[\\u2066-\\u2069]|' + LETTER.source + '\\p{M}*', 'gu');
+      let first = -1;
+      let inside = 0;
+      let last = null;
+      let found;
+      while ((found = each.exec(line))) {
+        if (partner[found.index] !== -1) inside += found[0] === '\u2069' ? -1 : 1;
+        else if (!/^[\u2066-\u2069]$/.test(found[0])) {
+          if (first === -1 && !inside) first = found.index;
+          last = found;
+        }
+      }
+      let end = last.index + last[0].length;
+      for (let i = 0; i < last.index; i += 1) {
+        if (partner[i] > last.index && line.charAt(i) !== '\u2069') {
+          end = Math.max(end, partner[i] + 1);
+          break;
+        }
+      }
+      const between = function (at) { return first !== -1 && first < at && at < end; };
       const closes = '\u2069'.repeat(open.filter(between).length);
       let drawn = '';
       for (let i = 0; i < line.length; i += 1) {
         if (i === end) drawn += closes;
-        if (open.indexOf(i) === -1 || between(i)) drawn += line.charAt(i);
+        // Only U+2068 is taken out: U+2066 and U+2067 say a direction themselves.
+        if (open.indexOf(i) === -1 || between(i) || line.charAt(i) !== '\u2068') drawn += line.charAt(i);
       }
       return end === line.length ? drawn + closes : drawn;
     }).join('');
@@ -492,9 +557,9 @@
     while (to < written.length && isIsolateMark(written.charAt(to))) to += 1;
     if (from === to || !typed) return null;
     let at = caret;
-    if (/^\p{L}/u.test(typed)) {
-      if (written.charAt(from) === '\u2069' && /\p{L}\p{M}*$/u.test(written.slice(Math.max(0, from - 16), from))) at = from;
-      else if (/[\u2066-\u2068]/.test(written.charAt(to - 1)) && /^\p{L}/u.test(written.slice(to))) at = to;
+    if (STARTS_WITH_LETTER.test(typed)) {
+      if (written.charAt(from) === '\u2069' && ENDS_WITH_LETTER.test(written.slice(Math.max(0, from - 16), from))) at = from;
+      else if (/[\u2066-\u2068]/.test(written.charAt(to - 1)) && STARTS_WITH_LETTER.test(written.slice(to))) at = to;
     } else {
       // Outside: past the marks that close an isolate, short of those that open one.
       let out = from;

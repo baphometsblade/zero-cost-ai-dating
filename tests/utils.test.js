@@ -342,9 +342,37 @@ test('withIsolatesClosed takes out an isolate a message leaves open in front of 
   assert.equal(util.withIsolatesClosed('\u2068תל אביב, Israel!'), 'תל אביב, Israel!');
   assert.equal(util.withIsolatesClosed('1. \u2068שלום?'), '1. שלום?', 'digits and punctuation are no letters');
   assert.equal(util.withIsolatesClosed('Hi \u2068!!'), 'Hi !!', 'no letter after it');
-  assert.equal(util.withIsolatesClosed('\u2068!'), '!', 'no letter at all');
-  assert.equal(util.withIsolatesClosed('\u2068'), '');
+  // A line with no letter at all is kept as written: an isolate moves no
+  // letter in it, and taken out, U+2068 alone left a bubble 20px tall where
+  // "Hi" is 40, and a row's preview 0px tall (measured in utils.js).
+  assert.equal(util.withIsolatesClosed('\u2068!'), '\u2068!', 'no letter at all');
+  assert.equal(util.withIsolatesClosed('\u2068'), '\u2068');
   assert.equal(util.withIsolatesClosed('\u2068a \u2068b!'), 'a \u2068b\u2069!', 'the one in front goes, the next is closed');
+});
+
+// Four more shapes, written past the composer (measured in utils.js): a
+// letter inside a closed isolate, a Hebrew or Arabic mark that has its
+// letters' direction, a line whose letters start inside a closed isolate,
+// and U+2066 and U+2067, which say a direction themselves.
+test('withIsolatesClosed closes past a closed isolate around the last letter, takes the marks Hebrew and Arabic write with their letters for letters, finds the first letter outside closed isolates, and takes out only U+2068', function () {
+  assert.equal(util.withIsolatesClosed('שלום \u2068Hi \u2068עולם!\u2069'), 'שלום \u2068Hi \u2068עולם!\u2069\u2069',
+    'closed after the U+2069 that closes the isolate around the last letter');
+  assert.equal(util.withIsolatesClosed('a \u2068b \u2068\u2066c\u2069!\u2069 d \u2068e!'), 'a \u2068b \u2068\u2066c\u2069!\u2069 d \u2068e\u2069\u2069!',
+    'a letter outside them after them is the last');
+  assert.equal(util.withIsolatesClosed('x \u2068a \u2068\u2066b\u2069\u2069!'), 'x \u2068a \u2068\u2066b\u2069\u2069\u2069!', 'past every closed isolate around it');
+  assert.equal(util.withIsolatesClosed('Try the \u2068סנדוויץ׳!'), 'Try the \u2068סנדוויץ׳\u2069!', 'geresh');
+  assert.equal(util.withIsolatesClosed('קראתי \u2068ספר ״הנסיך הקטן״!'), 'קראתי \u2068ספר ״הנסיך הקטן״\u2069!', 'gershayim');
+  assert.equal(util.withIsolatesClosed('He wrote \u2068שלום׃'), 'He wrote \u2068שלום׃\u2069', 'sof pasuq');
+  assert.equal(util.withIsolatesClosed('Hi \u2068كيف حالك؟'), 'Hi \u2068كيف حالك؟\u2069', 'the Arabic question mark');
+  assert.equal(util.withIsolatesClosed('\u2068؟ مرحبا'), '؟ مرحبا', 'and in front of the first letter');
+  assert.equal(util.withIsolatesClosed('Hi \u2068\u061C!'), 'Hi \u061C!', 'ARABIC LETTER MARK is not a letter: after the last');
+  assert.equal(util.withIsolatesClosed('\u2068שלום\u2069 \u2068תל אביב, Israel!'), '\u2068שלום\u2069 תל אביב, Israel!',
+    'the first letter outside closed isolates is after it');
+  assert.equal(util.withIsolatesClosed('\u2068שלום\u2069 \u2068!!'), '\u2068שלום\u2069 !!', 'none outside them');
+  assert.equal(util.withIsolatesClosed('\u2067Hello world!'), '\u2067Hello world!', 'U+2067 in front of the first letter');
+  assert.equal(util.withIsolatesClosed('\u2066שלום!'), '\u2066שלום!', 'U+2066 in front of it');
+  assert.equal(util.withIsolatesClosed('Hi \u2067!?'), 'Hi \u2067!?', 'U+2067 after the last');
+  assert.equal(util.withIsolatesClosed('\u2066a \u2068b!'), '\u2066a \u2068b\u2069!', 'one kept open in front, the next closed');
 });
 
 test('withIsolatesClosed works a line at a time and keeps everything else as written', function () {
@@ -490,6 +518,10 @@ test('typedNextToIsolates puts a letter typed against a word the marks hold insi
   assert.deepEqual(util.typedNextToIsolates(about + FSI + 'ל', about.length, '\u05EA'), edited(about + FSI + '\u05EA', 'ל'));
   assert.deepEqual(util.typedNextToIsolates(about + FSI + 'ל', about.length + 1, ' '), edited(about + ' ', FSI + 'ל'));
   assert.equal(util.typedNextToIsolates(about + FSI + 'ל', about.length, ' '), null);
+  // A geresh typed against a Hebrew word joins it, as it has the word's
+  // direction.
+  const sandwich = 'Try the ' + FSI + 'סנדוויץ' + PDI;
+  assert.deepEqual(util.typedNextToIsolates(sandwich, sandwich.length, '׳'), edited('Try the ' + FSI + 'סנדוויץ׳', PDI));
   // A letter with nothing to join stays where the caret is, and so does
   // anything typed away from the marks.
   assert.equal(util.typedNextToIsolates('a ' + PDI + 'b', 3, 'c'), null);
