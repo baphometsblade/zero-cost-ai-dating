@@ -793,8 +793,9 @@ module.exports = {
     // them.
     //
     // Somebody who liked this account is liked back and given that place and
-    // no interests and no bio, and so are five more, in a session of its own,
-    // each conversation for one edit. The opener is put in the box, the edit
+    // no interests and no bio, and so are six more, in a session of its own:
+    // a conversation for each edit, and one for a message written past the
+    // composer (below). The opener is put in the box, the edit
     // is made with key presses (the caret placed with setSelectionRange
     // first, as a click or the arrow keys would put it) or a real
     // double-click, and the message is sent. Its bubble is read with the
