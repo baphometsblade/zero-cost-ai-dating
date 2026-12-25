@@ -2435,10 +2435,16 @@ module.exports = {
     // its place empty for every like held after it, not only the next. Round
     // 31's review found that no check failed with only the next like's count
     // lowered, which with three likes left refused the last like at 24 of 25.
-    // A like that finds on record a super like, which spends from another
-    // counter, gives its hold back as that answer comes, as a found pass does:
-    // round 31's review found no check failing when only a pass on record
-    // gave it back. Here every
+    // And it leaves no place once a count has reached it while it waited its
+    // turn: a like spent on another device stands in it. With the likes after
+    // it lowered all the same, three likes left and a pass made in another tab
+    // on the second card, three likes pressed with the first write held and a
+    // like spent on another device, the first like stored and counted at 24,
+    // the second finding the pass and the third out and not yet counted, a
+    // fourth like was taken, and the day ended at 26. A like that finds on
+    // record a super like, which spends from another counter, gives its hold
+    // back as that answer comes, as a found pass does: round 31's review found
+    // no check failing when only a pass on record gave it back. Here every
     // write is held before the store and let through in turn, and in the last
     // run the last like's check and the read the first answer asks for too.
     // In a session of its own, for the cards.
@@ -2485,6 +2491,41 @@ module.exports = {
         behindSpent.likes + ' of ' + behindSpent.limit + ' spent');
       await h.closeBurst(p);
 
+      // Three likes left, and a pass made in another tab on the second card.
+      // Three likes pressed with the first write held, and a like spent on
+      // another device: 23 stored.
+      const waitLeft = await run.likesLeft(3, 3);
+      const waitRun = await run.stackOf();
+      const waitPassed = waitLeft ? await run.swipedElsewhere(waitRun[1], 'pass') : null;
+      await run.holdWrites();
+      const firstWait = typeof waitPassed === 'number' ? await run.likeAfresh(waitRun[0]) : 'not pressed';
+      const firstWaitOut = firstWait === 'taken' && await run.writesAsked(1);
+      const onWait = firstWaitOut ? await run.likeAfresh(waitRun[1]) : 'not pressed';
+      const thirdWait = onWait === 'taken' ? await run.likeAfresh(waitRun[2]) : 'not pressed';
+      const waitAway = thirdWait === 'taken' ? await run.spentElsewhere() : null;
+      // The first write is stored and counted, 24, the second finds the pass
+      // and writes no count, and the third goes out after it and is held
+      // before the store.
+      const waitOut = typeof waitAway === 'number' && await run.writeGoes(false) && await run.writesAsked(2) &&
+        await run.writeGoes(false) && await run.writesAsked(3);
+      const waitCount = waitOut ? await run.likesStored() : null;
+      const overWaitOn = (await run.stackOf())[0] || '';
+      const overWait = waitOut && overWaitOn ? await run.likeAfresh(overWaitOn) : 'not pressed';
+      const atOverWait = await run.deckShows();
+      await run.writesFree();
+      const waitSpent = await run.allLikesSpent();
+      const waitEnded = await run.endedAt([waitRun[0], waitRun[2]].concat(overWait === 'taken' ? [overWaitOn] : []));
+      t.check('and leaves no place at all once a like spent on another device has reached its place in the count while it waited its turn: with three likes left, a like pressed while the like after it is out and not yet counted is refused, the day ends at 25 of 25, and the session logs nothing',
+        overWait === 'refused' && waitEnded === waitSpent.limit && behind.errors.length === 0,
+        (waitLeft ? '' : 'the deck never showed three likes left, three cards, and somebody who has not liked us on top; ') +
+        'the pass in another tab left ' + waitPassed + ' stored, the first like came to ' + firstWait +
+        (firstWaitOut ? ', its write held' : '') + ', the like on the card passed to ' + onWait + ', the third like to ' +
+        thirdWait + ', the like spent elsewhere left ' + waitAway + ' stored; the writes ' +
+        (waitOut ? 'let through to the third, out and held, with ' + waitCount + ' stored' : 'never let through to the third') +
+        '; the like pressed then came to ' + overWait + ', the deck saying "' + atOverWait.hint + '", the banner ' +
+        (atOverWait.banner ? 'up' : 'down') + '; the day ended at ' + waitEnded + ' of ' + waitSpent.limit +
+        (behind.errors.length ? '; logged ' + behind.errors.slice(0, 3).join(' | ') : ''));
+      await h.closeBurst(p);
       // Two likes left, a super like made in another tab on the card on top,
       // the deck's like on it out and held before the store, and the next like
       // pressed. The last like's check is held before it is answered, and the

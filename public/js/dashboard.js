@@ -588,12 +588,18 @@
   // (`releaseReservation`), and each hold made after it while it was held
   // then waits for a count one lower (`neverCounted`). A hold a count has
   // given back already lowers nothing: that count was taken for a like made
-  // elsewhere, which stands in its place. A found pass's hold used to wait
-  // for the read its answer asks for, and a check asked before that answer
-  // and answered after it counted it as well: with two likes left and the
-  // second like waiting its turn, the deck said none were left, the banner
-  // up, as it said the first like was not counted, and refused the third
-  // like with 23 stored; the day ended at 24.
+  // elsewhere, which stands in its place. Nor does one whose `shows` a count
+  // reached while it waited its turn behind another like's write, for the
+  // same reason (`countSeen`). Lowered all the same, with three likes left
+  // and a pass made in another tab on the second card, three likes pressed
+  // with the first write held and a like spent on another device, the first
+  // like stored and counted at 24, the second finding the pass and the third
+  // out and not yet counted, a fourth like was taken and the day ended at 26.
+  // A found pass's hold used to wait for the read its answer asks for, and a
+  // check asked before that answer and answered after it counted it as well:
+  // with two likes left and the second like waiting its turn, the deck said
+  // none were left, the banner up, as it said the first like was not
+  // counted, and refused the third like with 23 stored; the day ended at 24.
   //
   // A failed write is taken to leave its place empty, since the deck takes it
   // to have stored nothing; one stored all the same can then let one like
@@ -632,8 +638,15 @@
   //
   // No check holds the day a hold's count is for: it is another day than a
   // read's when midnight passes between the hold's check and the read, or
-  // when another device files the counters under another day.
+  // when another device files the counters under another day. Nor does one
+  // hold the highest count seen against the last, which differ only when a
+  // read asked for later is answered first.
   let settled = 0;
+
+  // The highest count a real read has shown of each counter, by the day the
+  // counters are filed under. Nothing takes a count back within its day: a
+  // rewind counts a rewind, and gives no like back. See `neverCounted`.
+  const countSeen = { likes: {}, superLikes: {} };
 
   /**
    * What is left of a daily budget once the swipes still being written are
@@ -699,10 +712,10 @@
    * Lower by one the count each hold made after `hold` waits for, its swipe
    * having written no count: those counts took its spend to come first; see
    * `settled`. Only while `hold` is held. One a read's count has given back
-   * already was taken for a spend made elsewhere, which stands in its place.
+   * already was taken for a spend made elsewhere, which stands in its place,
+   * and so was a count on its day that has reached its `shows` (`countSeen`).
    * For a like found on record, called by the first read asked for after its
-   * answer when that read's count has not reached its `shows`
-   * (`giveBackIncluded`).
+   * answer (`giveBackIncluded`), whose count is then the one that says.
    * @param {string|null} field usage counter, or null for a free action
    * @param {Object|null} hold the swipe's hold, from `reserve`
    * @returns {void}
@@ -711,6 +724,7 @@
     const holds = field ? reserved[field] : null;
     const at = holds ? holds.indexOf(hold) : -1;
     if (at === -1) return;
+    if (hold.day !== null && countSeen[field][hold.day] >= hold.shows) return;
     for (let later = at + 1; later < holds.length; later += 1) holds[later].shows -= 1;
   }
 
@@ -742,8 +756,8 @@
    * before the read was asked for, and those whose spend has gone out and
    * whose count the read's count has reached; see `settled`. Only for a real
    * answer: an estimate stands in for a read that never came back, and
-   * includes nothing. Its count decides the place of a like found on record
-   * whose answer the read was asked after.
+   * includes nothing. The read's count is kept (`countSeen`), and decides the
+   * place of a like found on record whose answer the read was asked after.
    * @param {string} field usage counter the read answered
    * @param {number} included `settledSoFar()` from when the read was asked for
    * @param {{remaining:number, limit:number}} budget the read's answer for `field`
@@ -757,17 +771,17 @@
     // count may be past it. That still reaches every hold's `shows`, which is
     // never past the limit, because a hold is only made with a spend left.
     const counted = Number(budget.limit) - Number(budget.remaining);
+    const seen = countSeen[field];
+    if (isFinite(counted) && typeof day === 'string' && !(seen[day] >= counted)) seen[day] = counted;
     for (let at = holds.length - 1; at >= 0; at -= 1) {
       const hold = holds[at];
       const answered = hold.settled > 0 && hold.settled <= included;
       const shown = hold.sent && hold.day !== null && hold.day === day && counted >= hold.shows;
       // A like found on record goes with the first read asked for after its
       // answer, and that read's count says whether a like made elsewhere
-      // stands in its place: short of its `shows`, none does, and the holds
-      // after it wait for one count fewer (`neverCounted`). They have not gone
+      // stands in its place (`neverCounted`). The holds after it have not gone
       // out yet: persistSwipe waits for that read before the next write.
-      if (answered && hold.found && hold.day !== null && hold.day === day && isFinite(hold.shows) &&
-        counted < hold.shows) {
+      if (answered && hold.found && hold.day !== null && hold.day === day && isFinite(hold.shows)) {
         neverCounted(field, hold);
       }
       if (answered || shown) holds.splice(at, 1);
