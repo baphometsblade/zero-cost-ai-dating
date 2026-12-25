@@ -63,6 +63,46 @@ function until(test, ms) {
   });
 }
 
+/**
+ * The store's Firestore with every document `update()` that `picks` names held
+ * until `gate` resolves, and sent then; everything else goes straight through.
+ * @param {Object} real the Firestore the store was using
+ * @param {Function} picks (path, data) => true for an update to hold
+ * @param {Promise} gate resolved to let the held updates go
+ * @returns {Object} a stand-in for `real`
+ */
+function holdingUpdates(real, picks, gate) {
+  const bound = function (obj, key) {
+    const value = obj[key];
+    return typeof value === 'function' ? value.bind(obj) : value;
+  };
+  const ref = function (doc) {
+    return new Proxy(doc, {
+      get: function (obj, key) {
+        if (key !== 'update') return bound(obj, key);
+        return function (data) {
+          const args = arguments;
+          if (!picks(obj.path, data)) return obj.update.apply(obj, args);
+          return gate.then(function () { return obj.update.apply(obj, args); });
+        };
+      }
+    });
+  };
+  return new Proxy(real, {
+    get: function (obj, key) {
+      if (key !== 'collection') return bound(obj, key);
+      return function () {
+        return new Proxy(obj.collection.apply(obj, arguments), {
+          get: function (coll, inner) {
+            if (inner !== 'doc') return bound(coll, inner);
+            return function () { return ref(coll.doc.apply(coll, arguments)); };
+          }
+        });
+      };
+    }
+  });
+}
+
 module.exports = {
   title: 'What every page pays before it does anything',
 
@@ -183,6 +223,135 @@ module.exports = {
       k.same(atOnce.value, [true, false, false, false]) && atOnce.writes === 2 &&
       k.same(atOnce.wrote.slice().sort(), ['discovery/' + together + ':update', 'users/' + together + ':update']),
       atOnce.writes + ' write(s): ' + k.show(atOnce.wrote) + ', answered ' + k.show(atOnce.value));
+
+    // And the bound on that. A touch sent with the connection gone is out
+    // until the connection comes back, however long that is, and a page asks
+    // again only when auth.js publishes the account again. While the touch
+    // out held back every other for as long as it was out, a page opened
+    // offline and back after more than five minutes wrote the time it opened:
+    // against the emulators, the deck opened with the browser offline and
+    // back after 390 s answered its two asks on coming back false and wrote
+    // the time it opened, 390.5 s before, to both documents, three runs out of
+    // three, and the first check below answered [true, false], both documents
+    // at the first touch's time. With the stamp saved as the touch went out,
+    // as before, both took the later time. It holds back only inside the five
+    // minutes now, as the stamp does. The connection goes with the SDK's own
+    // switch, which holds a plain update for real (13-messaging), and the
+    // clock is moved as 03-writes moves it, for long enough that each touch
+    // reads it and sends its users/{uid} update.
+    const clearStamp = function () {
+      try {
+        if (globalThis.localStorage) globalThis.localStorage.removeItem(k.store.KEYS.lastTouch || 'zc.lastTouch');
+      } catch (err) { /* storage is the throttle's business, not this check's */ }
+    };
+    const stamps = async function (uid) {
+      return {
+        users: (await k.admin.get('users', uid) || {}).lastActiveAt,
+        discovery: (await k.admin.get('discovery', uid) || {}).lastActiveAt
+      };
+    };
+    const iso = function (ms) { return new Date(ms).toISOString(); };
+    /**
+     * Touches asked one after another with the connection gone, the clock at
+     * each time in `clocks` as its touch reads it, and the connection given
+     * back once all have been asked; `back`, if given, runs once it is.
+     * @returns {Promise<boolean[]>} what each touch answered
+     */
+    const askedOffline = async function (uid, clocks, back) {
+      const realNow = Date.now;
+      const asked = [];
+      await k.ctx.db.disableNetwork();
+      try {
+        for (let i = 0; i < clocks.length; i += 1) {
+          const at = clocks[i];
+          try {
+            Date.now = function () { return at; };
+            asked.push(k.store.touchActive(uid));
+            await new Promise(function (resolve) { setTimeout(resolve, 100); });
+          } finally {
+            Date.now = realNow;
+          }
+        }
+      } finally {
+        await k.ctx.db.enableNetwork();
+      }
+      if (back) await back(asked);
+      return Promise.all(asked);
+    };
+
+    const outage = await withConversations('nav-touch-outage', 0);
+    clearStamp();
+    const opened = Date.now();
+    const sixLater = opened + 6 * 60 * 1000;
+    const longOutage = await measure(function () { return askedOffline(outage, [opened, sixLater]); });
+    const afterOutage = await stamps(outage);
+    k.ctx.drainWarnings();
+
+    t.check('and with the connection gone, a touch asked six minutes after one still out is a touch of its own, sent behind it: four writes, both answering true, and both documents end with its time',
+      k.same(longOutage.value, [true, true]) && longOutage.writes === 4 &&
+      afterOutage.users === iso(sixLater) && afterOutage.discovery === iso(sixLater),
+      longOutage.writes + ' write(s), answered ' + k.show(longOutage.value) + ', ' +
+      k.show({ first: iso(opened), second: iso(sixLater), stored: afterOutage }));
+
+    // And the window the second opened is its own. Once the first has been
+    // answered the second is still out, and a touch asked a second after the
+    // second must answer false, as it would had the second been the only one:
+    // the first's answer must leave the second's entry alone. The second's
+    // discovery/{uid} update is held at the store until that third touch has
+    // answered, which is the order whenever the second's answer comes back
+    // after the first's, as it did 24 and 31 ms after it in the browser.
+    const overlap = await withConversations('nav-touch-overlap', 0);
+    clearStamp();
+    const realDb = k.ctx.ZC.firebase.db;
+    let letGo = null;
+    const gate = new Promise(function (resolve) { letGo = resolve; });
+    const overlapAt = Date.now();
+    const overlapLater = overlapAt + 6 * 60 * 1000;
+    let third = null;
+    let overlapAnswers = null;
+    k.ctx.ZC.firebase.db = holdingUpdates(realDb, function (path, data) {
+      return path === 'discovery/' + overlap && !!data && data.lastActiveAt === iso(overlapLater);
+    }, gate);
+    try {
+      overlapAnswers = await askedOffline(overlap, [overlapAt, overlapLater], async function (asked) {
+        await asked[0];
+        const realNow = Date.now;
+        try {
+          Date.now = function () { return overlapLater + 1000; };
+          third = await k.store.touchActive(overlap);
+        } finally {
+          Date.now = realNow;
+        }
+        letGo();
+      });
+    } finally {
+      letGo();
+      k.ctx.ZC.firebase.db = realDb;
+    }
+    k.ctx.drainWarnings();
+
+    t.check('and one asked a second after that, once the first has been answered and while the second is still out, answers false',
+      k.same(overlapAnswers, [true, true]) && third === false,
+      'answered ' + k.show(overlapAnswers) + ', then ' + k.show(third));
+
+    // And as the stamp does, it holds nothing back from a clock behind it. A
+    // touch asked with the clock ten minutes fast is out when the clock is set
+    // right, and the touch asked then must go out behind it; held back, both
+    // documents keep the time ten minutes ahead, fresher than anybody's, until
+    // the page asks again.
+    const corrected = await withConversations('nav-touch-corrected', 0);
+    clearStamp();
+    const rightNow = Date.now();
+    const fastBy = rightNow + 10 * 60 * 1000;
+    const correctedAnswers = await askedOffline(corrected, [fastBy, rightNow]);
+    const afterCorrected = await stamps(corrected);
+    k.ctx.drainWarnings();
+
+    t.check('and one asked with the clock set back behind the touch still out goes out too: both answer true, and both documents end with its time',
+      k.same(correctedAnswers, [true, true]) &&
+      afterCorrected.users === iso(rightNow) && afterCorrected.discovery === iso(rightNow),
+      'answered ' + k.show(correctedAnswers) + ', ' +
+      k.show({ first: iso(fastBy), second: iso(rightNow), stored: afterCorrected }));
 
     /* ---- 3. the premium half: who liked you ------------------------------ */
 

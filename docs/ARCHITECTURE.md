@@ -744,14 +744,25 @@ asserted and the other remembered.
   ranked the account by its last session's date. A refusal is an answer, and keeps the
   stamp: a write the rules refuse would be refused again on every page. While a touch is
   out, another on the same page answers false instead, since every page asks four times at
-  once. `e2e/specs/10-firebase.e2e.js` signs in through the form to pin the first, with the
-  sign-in page's writes held, and with only its `discovery/{uid}` write held, which a stamp
-  saved on the first answer fails; `specs/21-navigation-cost.store.js` counts the second.
+  once, but only inside the five minutes, as the stamp does. A touch sent with the browser
+  offline is out until the connection comes back. While the touch out held back every other
+  for as long as it was out, the deck opened offline and back after 390 s answered its two
+  asks on coming back false and wrote the time it opened, 390.5 s before, to both documents,
+  three runs out of three; a touch asked five minutes or more after the one out now goes out
+  behind it, and that deck's documents ended with the time it came back, two runs out of
+  two, as when the stamp was saved first. `e2e/specs/10-firebase.e2e.js` signs in through
+  the form to pin the first, with the sign-in page's writes held, and with only its
+  `discovery/{uid}` write held, which a stamp saved on the first answer fails;
+  `specs/21-navigation-cost.store.js` counts the second, and with the connection gone asks
+  again six minutes after a touch still out, a second after that, and with the clock set
+  back behind it.
   The price is a touch on the next page after every page that leaves before its touch is
   answered: a sign-in is three writes against the emulators (`users/{uid}` from the sign-in
   page, both documents from the deck), and was four with 150 or 400 ms of latency added,
   where the sign-in page had sent both; two tabs opened together were a touch each, four
-  writes, two runs out of two, as they were before in one run of two.
+  writes, two runs out of two, as they were before in one run of two. A page back after more
+  than five minutes offline with a touch out writes both documents twice, four writes, as
+  before.
   Failing to store the stamp is never reported to the user — in Firebase mode nothing
   about the account is in `localStorage`, so "changes will not be saved" would be false,
   and this is the one write in the app designed to be droppable.

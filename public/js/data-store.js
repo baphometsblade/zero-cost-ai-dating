@@ -4536,7 +4536,8 @@
   }
 
   /**
-   * The uids with a touch out from this page: sent, and not yet answered.
+   * The uids with a touch out from this page, sent and not yet answered, each
+   * with the time that touch was asked.
    *
    * `touchActive` saves its stamp only once a touch has been answered, so while
    * one is out the stamp holds back nothing, and a page asks more than once:
@@ -4546,6 +4547,23 @@
    * would have been a touch of its own, two writes. Kept in memory, not in
    * storage: a touch the page leaves before it is answered must not hold back
    * the next page's, which is what the stamp waits for.
+   *
+   * It holds back only inside the five minutes, as the stamp does. A touch sent
+   * with the browser offline is out until the connection comes back, however
+   * long that is, and the page asks again only when auth.js publishes the
+   * account again. While a touch out held back every other for as long as it
+   * was out, the deck opened offline and back after 390 s, against the
+   * emulators, answered its two asks on coming back false and wrote the time
+   * it opened, 390.5 s before, to both documents, three runs out of three,
+   * saving it as the stamp; with the stamp saved as the touch went out, as
+   * before, the first ask on coming back went out and both took the time it
+   * came back, two runs out of two. A touch asked five minutes or more after
+   * the one out now goes out too, behind it: on that deck the one out was
+   * answered first and the later one 24 and 31 ms after it, and both
+   * documents ended with the time it came back, two runs out of two, four
+   * writes, as before. The first one's answer leaves the later one's entry
+   * here alone. A touch out with a time ahead of the clock, as a fast clock
+   * set right while it waited leaves it, holds nothing back either.
    */
   const touching = Object.create(null);
 
@@ -5083,8 +5101,12 @@
       // the wedge outlives the clock correction that caused it.
       const elapsed = now - last;
       if (last && elapsed >= 0 && elapsed < TOUCH_THROTTLE_MS) return false;
-      if (touching[uid]) return false;
-      touching[uid] = true;
+      // The touch out from this page holds back the same five minutes, and
+      // `outFor >= 0` for the same reason; see `touching`.
+      const out = touching[uid];
+      const outFor = now - out;
+      if (out && outFor >= 0 && outFor < TOUCH_THROTTLE_MS) return false;
+      touching[uid] = now;
       try {
         const wrote = await adapter.setLastActive(uid, new Date(now).toISOString());
         // Saved once the touch has been answered, not as it goes out. It was
@@ -5114,7 +5136,9 @@
         saveLastTouch(answered);
         return wrote;
       } finally {
-        delete touching[uid];
+        // Only while the entry is this touch's: one asked after the window, or
+        // behind a time ahead of the clock, has put its own there, and is out.
+        if (touching[uid] === now) delete touching[uid];
       }
     },
 
