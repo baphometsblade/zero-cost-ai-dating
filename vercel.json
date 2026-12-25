@@ -1,6 +1,73 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "outputDirectory": "public",
+  "redirects": [
+    {
+      "source": "/companions",
+      "destination": "/companions.html",
+      "permanent": false
+    },
+    {
+      "source": "/companions/",
+      "destination": "/companions.html",
+      "permanent": false
+    },
+    {
+      "source": "/companions/:uid([a-z-]+)",
+      "destination": "/companions/:uid.html",
+      "permanent": false
+    },
+    {
+      "source": "/companions/:uid([a-z-]+)/",
+      "destination": "/companions/:uid.html",
+      "permanent": false
+    },
+    {
+      "source": "/companions/:page(index|dashboard|auth|chat|swipe).html",
+      "destination": "/:page.html",
+      "permanent": false
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "has": [
+        {
+          "type": "header",
+          "key": "x-vercel-ip-country",
+          "value": "US"
+        },
+        {
+          "type": "header",
+          "key": "x-vercel-ip-country-region",
+          "value": "(?<region>[A-Z0-9]{1,3})"
+        }
+      ],
+      "destination": "https://xzxwzctrymaixttwyxbs.supabase.co/functions/v1/api/:path*?forceFunctionRegion=us-east-1&country=US&region=:region"
+    },
+    {
+      "source": "/api/:path*",
+      "has": [
+        {
+          "type": "header",
+          "key": "x-vercel-ip-country",
+          "value": "(?<country>[A-Z]{2})"
+        }
+      ],
+      "destination": "https://xzxwzctrymaixttwyxbs.supabase.co/functions/v1/api/:path*?forceFunctionRegion=us-east-1&country=:country"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "https://xzxwzctrymaixttwyxbs.supabase.co/functions/v1/api/:path*?forceFunctionRegion=us-east-1"
+    }
+  ],
+  "schedules": {
+    "daily": {
+      "schedule": "20 4 * * *",
+      "path": "/api/daily",
+      "requestMethod": "GET"
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",

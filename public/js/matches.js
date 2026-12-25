@@ -69,6 +69,7 @@
     peerPhoto: document.getElementById('chat-peer-photo'),
     peerName: document.getElementById('chat-peer-name'),
     peerMeta: document.getElementById('chat-peer-meta'),
+    real: document.getElementById('chat-real'),
     menu: document.getElementById('chat-menu'),
     log: document.getElementById('chat-log'),
     form: document.getElementById('chat-form'),
@@ -1582,6 +1583,16 @@
     if (dom.peerMeta) dom.peerMeta.textContent = bits.join(' · ');
     if (dom.menu) dom.menu.setAttribute('aria-label', 'Options for your conversation with ' + name);
     if (dom.input) dom.input.setAttribute('placeholder', 'Message ' + ZC.util.isolate(nameOf(other)) + '…');
+
+    // The people drawn for this site are the companions, who do write back.
+    const companion = !!ZC.util.portraitOf(other.uid);
+    if (dom.real) {
+      dom.real.classList.toggle('hidden', !companion);
+      dom.real.replaceChildren.apply(dom.real, companion ? [
+        name + ' doesn\'t answer in this demo. ',
+        ZC.util.el('a', { text: 'Chat with ' + name + ', an AI character who writes back', attrs: { href: 'chat.html?with=' + encodeURIComponent(other.uid) } }), '.'
+      ] : []);
+    }
   }
 
   /**

@@ -854,7 +854,7 @@ module.exports = {
         shapes.join(' → ') || 'no header was ever mounted');
 
       await page.click('main [data-signout]');
-      await page.waitForURL(h.pageUrl('index'));
+      await page.waitForURL(h.pageUrl('swipe'));
       const signedOut = await page.evaluate(function () {
         return window.ZC && window.ZC.auth ? !window.ZC.auth.current : null;
       });
@@ -2120,7 +2120,7 @@ module.exports = {
           askedOut.afterWrong = await storedOf(askedFootprint, askedWho.uid);
           askedOut.thirdOpened = await pressAgain() && await confirmItsMe(ap, password);
         }
-        await ap.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        await ap.waitForURL(h.pageUrl('swipe'), { timeout: 20000 }).catch(function () { /* reported below */ });
         askedOut.at = ap.url().replace(base, '');
         askedOut.after = await storedOf(askedFootprint, askedWho.uid);
       } finally {
@@ -2143,7 +2143,7 @@ module.exports = {
         'said ' + JSON.stringify(askedOut.wrongSaid.error.slice(0, 40)) + '; button ' + JSON.stringify(askedOut.wrongSaid.button) +
           '; kept ' + askedOut.afterWrong.length + ' of ' + askedWhole);
       t.check('and the right password deletes every document of the account and its sign-in, and lands on the home page',
-        askedOut.thirdOpened && h.pageUrl('index').test(askedOut.at) && askedOut.after.length === 0,
+        askedOut.thirdOpened && h.pageUrl('swipe').test(askedOut.at) && askedOut.after.length === 0,
         'at ' + askedOut.at + '; left: ' + (askedOut.after.join(' ') || 'nothing'));
 
       // A Google account is asked through the provider's popup, which a
@@ -2291,7 +2291,7 @@ module.exports = {
         googleOut.tappedAt = gp.url().replace(base, '');
         await gp.evaluate(function () { if (window.__asked && window.__asked.answer) window.__asked.answer(); })
           .catch(function () { /* reported below */ });
-        await gp.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        await gp.waitForURL(h.pageUrl('swipe'), { timeout: 20000 }).catch(function () { /* reported below */ });
         googleOut.at = gp.url().replace(base, '');
         googleOut.after = await storedOf(googleFootprint, googleWho.uid);
       } finally {
@@ -2301,7 +2301,7 @@ module.exports = {
       t.check('a Google account\'s popup is asked for in the click itself, its activation still on, before anything is deleted, and its answer lets the deletion finish',
         googleOut.signedIn === googleWho.uid && googleOut.before.length === googleWhole &&
           googleOut.calls.length === 1 && popup.provider === 'google.com' && popup.active === true && popup.inClick === true &&
-          googleOut.whileAsked.length === googleWhole && h.pageUrl('index').test(googleOut.at) && googleOut.after.length === 0,
+          googleOut.whileAsked.length === googleWhole && h.pageUrl('swipe').test(googleOut.at) && googleOut.after.length === 0,
         JSON.stringify(googleOut.calls) + '; while asked, kept ' + googleOut.whileAsked.length + ' of ' + googleWhole +
           '; at ' + googleOut.at + '; left: ' + (googleOut.after.join(' ') || 'nothing'));
       t.check('and while it is open, a tap on the tab bar does not leave Settings',
@@ -2440,7 +2440,7 @@ module.exports = {
         runOut.wrongSaid = await deleteSaid(rp);
         runOut.afterWrong = await storedOf(runFootprint, runWho.uid);
         runOut.right = await answerTwice('Continue', password);
-        await rp.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        await rp.waitForURL(h.pageUrl('swipe'), { timeout: 20000 }).catch(function () { /* reported below */ });
         runOut.rightPages = pagesSince(runOut.right);
         runOut.at = rp.url().replace(base, '');
         runOut.after = await storedOf(runFootprint, runWho.uid);
@@ -2461,8 +2461,8 @@ module.exports = {
         'over ' + (runOut.wrong ? runOut.wrong.under : 'no prompt') + '; went to ' + (runOut.wrongPages.join(' ') || 'no page') +
           '; said ' + JSON.stringify(runOut.wrongSaid.error.slice(0, 30)) + '; kept ' + runOut.afterWrong.length + ' of ' + runWhole);
       t.check('and one on its Continue with the right password deletes every document of the account and its sign-in, and goes to the home page and nowhere else',
-        overTab(runOut.right) && h.pageUrl('index').test(runOut.at) && runOut.rightPages.length > 0 &&
-          runOut.rightPages.every(function (url) { return h.pageUrl('index').test(url); }) && runOut.after.length === 0,
+        overTab(runOut.right) && h.pageUrl('swipe').test(runOut.at) && runOut.rightPages.length > 0 &&
+          runOut.rightPages.every(function (url) { return h.pageUrl('swipe').test(url); }) && runOut.after.length === 0,
         'over ' + (runOut.right ? runOut.right.under : 'no prompt') + '; went to ' + (runOut.rightPages.join(' ') || 'no page') +
           '; left: ' + (runOut.after.join(' ') || 'nothing'));
 
@@ -2728,7 +2728,7 @@ module.exports = {
           return !!(window.ZC.firebase && window.ZC.firebase.auth && window.ZC.firebase.auth.currentUser);
         }).catch(function () { return null; });
         letChecksThrough();
-        await cp.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        await cp.waitForURL(h.pageUrl('swipe'), { timeout: 20000 }).catch(function () { /* reported below */ });
         checkOut.at = cp.url().replace(base, '');
         checkOut.pages = checkPages.slice(pagesBefore);
         checkOut.asked = checkAsked.slice(askedBefore);
@@ -2757,8 +2757,8 @@ module.exports = {
         (checkOut.tapHeld ? 'check held' : 'no check held') + '; tapped, at ' + checkOut.tappedAt + '; Sign out, at ' +
           checkOut.signOutAt + ', signed in ' + checkOut.signedIn);
       t.check('and once Firebase answers, the deletion finishes whole and goes to the home page and nowhere else, asking nothing on the way',
-        checkOut.tapHeld && h.pageUrl('index').test(checkOut.at) && checkOut.pages.length > 0 &&
-          checkOut.pages.every(function (url) { return h.pageUrl('index').test(url); }) &&
+        checkOut.tapHeld && h.pageUrl('swipe').test(checkOut.at) && checkOut.pages.length > 0 &&
+          checkOut.pages.every(function (url) { return h.pageUrl('swipe').test(url); }) &&
           JSON.stringify(checkOut.asked) === '[]' && checkOut.after.length === 0,
         'at ' + checkOut.at + '; went to ' + (checkOut.pages.join(' ') || 'no page') + '; asked ' + askedOf(checkOut.asked) +
           '; left: ' + (checkOut.after.join(' ') || 'nothing'));
@@ -2870,7 +2870,7 @@ module.exports = {
           return !!(window.ZC.firebase && window.ZC.firebase.auth && window.ZC.firebase.auth.currentUser);
         }).catch(function () { return null; });
         deskHeld.splice(0).forEach(function (go) { go(); });
-        await dk.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        await dk.waitForURL(h.pageUrl('swipe'), { timeout: 20000 }).catch(function () { /* reported below */ });
         deskOut.at = dk.url().replace(base, '');
         deskOut.pages = deskPages.slice(pagesBefore);
         deskOut.asked = deskAsked.slice(askedBefore);
@@ -2881,8 +2881,8 @@ module.exports = {
       t.check('at 1280x800 too, the prompt opens with every document and the sign-in there, a click on the header\'s Matches link or on Sign out while the password is checked leaves nothing and signs nothing out, and the deletion then finishes whole on the home page and nowhere else, asking nothing',
         deskOut.viewport === '1280x800' && deskOut.opened && deskOut.box.centred && deskOut.whilePrompt.length === deskWhole &&
           deskOut.held && h.pageUrl('settings').test(deskOut.clickedAt) && h.pageUrl('settings').test(deskOut.signOutAt) &&
-          deskOut.signedIn === true && h.pageUrl('index').test(deskOut.at) && deskOut.pages.length > 0 &&
-          deskOut.pages.every(function (url) { return h.pageUrl('index').test(url); }) &&
+          deskOut.signedIn === true && h.pageUrl('swipe').test(deskOut.at) && deskOut.pages.length > 0 &&
+          deskOut.pages.every(function (url) { return h.pageUrl('swipe').test(url); }) &&
           JSON.stringify(deskOut.asked) === '[]' && deskOut.after.length === 0 && desking.errors.length === 0,
         deskOut.viewport + '; ' + (deskOut.opened ? 'asked in a dialog ' + deskOut.box.said + (deskOut.box.centred ? '' : ' (not centred)') : 'no prompt') +
           ' with ' + deskOut.whilePrompt.length + ' of ' + deskWhole + ' there; ' + (deskOut.held ? 'check held' : 'no check held') +
@@ -3020,7 +3020,7 @@ module.exports = {
           lateOut.afterLate = await storedOf(lateFootprint, lateWho.uid);
           lateOut.thirdOpened = await pressDeleteAgain() && await confirmItsMe(lp, password);
         }
-        await lp.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        await lp.waitForURL(h.pageUrl('swipe'), { timeout: 20000 }).catch(function () { /* reported below */ });
         lateOut.at = lp.url().replace(base, '');
         lateOut.after = await storedOf(lateFootprint, lateWho.uid);
       } finally {
@@ -3042,7 +3042,7 @@ module.exports = {
         lateOut.askedAgain && JSON.stringify(lateOut.whileAskedAgain) === '["signIn"]' &&
           lateOut.lateSaid.error === 'Your data was deleted, but the sign-in itself was not. Press “Delete my account” again to finish.' &&
           lateOut.lateSaid.button === 'Delete my account' && JSON.stringify(lateOut.afterLate) === '["signIn"]' &&
-          lateOut.thirdOpened && h.pageUrl('index').test(lateOut.at) && lateOut.after.length === 0,
+          lateOut.thirdOpened && h.pageUrl('swipe').test(lateOut.at) && lateOut.after.length === 0,
         (lateOut.askedAgain ? 'asked again, ' + lateOut.whileAskedAgain.join(' ') + ' left' : 'not asked again') + '; said ' +
           JSON.stringify(lateOut.lateSaid.error.slice(55, 100)) + '; at ' + lateOut.at + '; left: ' + (lateOut.after.join(' ') || 'nothing'));
       t.check('and the session logs nothing else',
@@ -3367,7 +3367,7 @@ module.exports = {
       // `asked`, when given, runs as the page asks for it, before the wait: the
       // moment the page is on its way out and still there for 1,500 ms more.
       const slowLanding = function (tab, asked) {
-        return tab.route(function (url) { return /^\/(index(\.html)?)?$/.test(url.pathname); }, async function (route) {
+        return tab.route(function (url) { return /^\/swipe(\.html)?$/.test(url.pathname); }, async function (route) {
           if (route.request().isNavigationRequest()) {
             if (asked) asked();
             await new Promise(function (resolve) { setTimeout(resolve, 1500); });
@@ -3451,7 +3451,7 @@ module.exports = {
         // At `load`, as the page's scripts have run by then and not by
         // DOMContentLoaded (docs/ARCHITECTURE.md §2): read before them, ZC was
         // not there, and the sign-out this tab is for never happened.
-        await elsewhere.goto(base + '/index.html', { waitUntil: 'load' });
+        await elsewhere.goto(base + '/swipe.html', { waitUntil: 'load' });
         await elsewhere.evaluate(function () {
           return window.ZC.auth.ready.then(function () { return window.ZC.auth.signOut(); });
         }).catch(function () { /* read below, as this page hearing of it */ });
@@ -3503,8 +3503,8 @@ module.exports = {
           midOut.left.leaving + 'x; Settings said ' + JSON.stringify(midOut.left.said).slice(0, 80) + '; sign-in page says ' +
           JSON.stringify(midOut.signIn.text.slice(0, 30)));
       t.check('and the page\'s own Sign out pressed while Firebase is asked goes to the landing page and nowhere else, signed out, saying nothing on its way out',
-        midOut.signedInAgain === midWho.uid && midOut.outHeld && midOut.outLeft && h.pageUrl('index').test(midOut.outAt) &&
-          onlyTo(midOut.outPages, 'index') && midOut.outSaid.leaving === 1 && midOut.outSaid.said.length === 0 &&
+        midOut.signedInAgain === midWho.uid && midOut.outHeld && midOut.outLeft && h.pageUrl('swipe').test(midOut.outAt) &&
+          onlyTo(midOut.outPages, 'swipe') && midOut.outSaid.leaving === 1 && midOut.outSaid.said.length === 0 &&
           midOut.outSignedOut === true && midOut.kept.length === 2 && midway.errors.length === 0,
         (midOut.outHeld ? 'lookup held' : 'no lookup held') + '; at ' + midOut.outAt + ' via ' + (midOut.outPages.join(' ') || 'no page') +
           ', left ' + midOut.outSaid.leaving + 'x; Settings said ' + JSON.stringify(midOut.outSaid.said).slice(0, 80) + '; signed out ' +
@@ -3575,8 +3575,8 @@ module.exports = {
       const quitRefused = drain(quitting.errors, 'accounts:signInWithPassword', 400)
         .concat(drain(quitting.errors, 'accounts:lookup', 400));
       t.check('and so it does when the answer is that the account was deleted on another device while the prompt was open',
-        quitOut.opened && quitOut.removed === 200 && quitOut.held && quitOut.outLeft && h.pageUrl('index').test(quitOut.at) &&
-          onlyTo(quitOut.pages, 'index') && quitOut.left.leaving === 1 && quitOut.left.said.length === 0 &&
+        quitOut.opened && quitOut.removed === 200 && quitOut.held && quitOut.outLeft && h.pageUrl('swipe').test(quitOut.at) &&
+          onlyTo(quitOut.pages, 'swipe') && quitOut.left.leaving === 1 && quitOut.left.said.length === 0 &&
           quitOut.signedOut === true && JSON.stringify(quitOut.kept) === '["users"]' &&
           quitRefused.length === 2 && quitting.errors.length === 0,
         (quitOut.held ? 'lookup held' : 'no lookup held') + '; at ' + quitOut.at + ' via ' + (quitOut.pages.join(' ') || 'no page') +
@@ -3931,7 +3931,7 @@ module.exports = {
         { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
       const bk = returning.page;
       const backOut = { signedOut: false, leaving: 0, again: false, at: '', as: null, opened: false, said: nothingSaid, kept: [] };
-      const isLandingPage = function (url) { return /^\/(index(\.html)?)?$/.test(url.pathname); };
+      const isLandingPage = function (url) { return /^\/swipe(\.html)?$/.test(url.pathname); };
       try {
         await bk.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
         await h.formReady(bk, '#auth-form');
@@ -4036,7 +4036,7 @@ module.exports = {
         await deleting.page.click('#delete-account');
         // The password first, as Settings now asks before it deletes anything.
         await confirmItsMe(deleting.page, password);
-        await deleting.page.waitForURL(h.pageUrl('index'), { timeout: 20000 });
+        await deleting.page.waitForURL(h.pageUrl('swipe'), { timeout: 20000 });
         const listed = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:query', {});
         const deleted = {
           users: !!(await readDoc('users/' + goneWho.uid)),
@@ -4147,7 +4147,7 @@ module.exports = {
         await remover.page.click('#delete-account');
         // The password first, as Settings now asks before it deletes anything.
         await confirmItsMe(remover.page, password);
-        await remover.page.waitForURL(h.pageUrl('index'), { timeout: 20000 });
+        await remover.page.waitForURL(h.pageUrl('swipe'), { timeout: 20000 });
         const listed = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:query', {});
         const deleted = {
           users: !!(await readDoc('users/' + deckWho.uid)),
@@ -4498,7 +4498,7 @@ module.exports = {
           await op.click('#delete-account');
           await confirmItsMe(op, password);
         }
-        await op.waitForURL(h.pageUrl('index'), { timeout: 20000 }).catch(function () {});
+        await op.waitForURL(h.pageUrl('swipe'), { timeout: 20000 }).catch(function () {});
         offlineFinal = await stillThere();
       } finally {
         await offline.context.close();
@@ -4516,7 +4516,7 @@ module.exports = {
         'before: ' + (offlineBefore ? kept(offlineBefore).length : 0) + ' of ' + whole +
           '; after the connection came back, kept: ' + (offlineKept ? kept(offlineKept).join(' ') : 'nothing read'));
       t.check('and run again with the connection back, it deletes the sign-in and every document of the account',
-        offlineRetried && h.pageUrl('index').test(op.url()) && !!offlineFinal && kept(offlineFinal).length === 0,
+        offlineRetried && h.pageUrl('swipe').test(op.url()) && !!offlineFinal && kept(offlineFinal).length === 0,
         (offlineRetried ? 'run again' : 'never run again: the page had left Settings') + '; at ' + op.url().replace(base, '') +
           '; left: ' + (offlineFinal ? kept(offlineFinal).join(' ') || 'nothing' : 'nothing read'));
       // The one error the page logs is the failure it reported, which names
@@ -4651,7 +4651,7 @@ module.exports = {
         return window.ZC.auth.signOut();
       });
       const elsewhere = ctx.session.watch(await ctx.session.context.newPage());
-      await elsewhere.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
+      await elsewhere.goto(base + '/swipe.html', { waitUntil: 'domcontentloaded' });
       await elsewhere.waitForFunction(function () { return !!(window.ZC && window.ZC.auth && window.ZC.auth.current); });
       await elsewhere.evaluate(function () { return window.ZC.auth.signOut(); });
       await page.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () {});
@@ -4726,7 +4726,7 @@ module.exports = {
         await page.goto(base + '/matches.html?m=' + encodeURIComponent(heldId), { waitUntil: 'domcontentloaded' });
         const heldThere = await holdOne('Held while another tab signs out.');
         const other = ctx.session.watch(await ctx.session.context.newPage());
-        await other.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
+        await other.goto(base + '/swipe.html', { waitUntil: 'domcontentloaded' });
         await other.waitForFunction(function () { return !!(window.ZC && window.ZC.auth && window.ZC.auth.current); });
         await other.evaluate(function () { return window.ZC.auth.signOut(); });
         await page.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () {});
@@ -4745,11 +4745,11 @@ module.exports = {
         // button rather than made with a pointer: app.js handles it the same
         // way at every width.
         await page.locator('[data-zc-nav] [data-signout]').dispatchEvent('click');
-        await page.waitForURL(h.pageUrl('index'), { timeout: 10000 }).catch(function () {});
+        await page.waitForURL(h.pageUrl('swipe'), { timeout: 10000 }).catch(function () {});
         const signedOutTo = page.url();
         const askedHere = leaving.splice(0);
         t.check('and the page\'s own Sign out goes on to the landing page without asking',
-          /Sending/.test(heldHere || '') && askedHere.length === 0 && h.pageUrl('index').test(signedOutTo),
+          /Sending/.test(heldHere || '') && askedHere.length === 0 && h.pageUrl('swipe').test(signedOutTo),
           JSON.stringify({ stamp: heldHere, asked: askedHere, at: signedOutTo.replace(base, '') }));
       } finally {
         page.off('dialog', recordLeaving);
@@ -5222,7 +5222,7 @@ module.exports = {
         await rp.click('#submit-btn');
         await rp.waitForFunction(function () { return document.getElementById('submit-btn').disabled; });
         const other = race.watch(await race.context.newPage());
-        await other.goto(base + '/index.html', { waitUntil: 'load' });
+        await other.goto(base + '/swipe.html', { waitUntil: 'load' });
         const signedInThere = await other.evaluate(function (who) {
           return window.ZC.auth.ready
             .then(function () { return window.ZC.auth.signIn(who.email, who.password); })

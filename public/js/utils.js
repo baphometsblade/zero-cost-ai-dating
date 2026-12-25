@@ -634,13 +634,14 @@
    * The bundled portrait for a demo profile, or null when it has none. The
    * path is relative, so it resolves under a subpath deployment too.
    * @param {string} uid profile id
-   * @param {string} [shape] 'card' for the tall swipe-card picture; anything
-   *   else for the square one round avatars use
+   * @param {string} [shape] 'card' for the tall swipe-card picture, 'cut' for
+   *   the one with nothing behind them; anything else for the square one round
+   *   avatars use
    * @returns {string|null} e.g. 'img/people/maya-okonkwo.svg'
    */
   function portraitOf(uid, shape) {
     if (typeof uid !== 'string' || PORTRAIT_UIDS.indexOf(uid) === -1) return null;
-    return 'img/people/' + uid + (shape === 'card' ? '-card' : '') + '.svg';
+    return 'img/people/' + uid + (shape === 'card' || shape === 'cut' ? '-' + shape : '') + '.svg';
   }
 
   /**
@@ -1050,6 +1051,8 @@
    * @param {boolean} [options.dismissible=true] allow Escape / backdrop / close button
    * @param {boolean} [options.freshEnter=false] answer only a fresh press of
    *   Enter, not the repeats of one held down (see the keydown listener)
+   * @param {boolean} [options.fromTop=false] open at its first line, for one
+   *   that has something to read before its first field
    * @returns {Promise<string|null>}
    */
   function modal(options) {
@@ -1294,7 +1297,7 @@
         $('.btn-primary', foot) ||
         $('.btn-ghost, .btn-secondary', foot) ||
         $(FOCUSABLE, bodyEl);
-      if (start && typeof start.focus === 'function') start.focus();
+      if (start && typeof start.focus === 'function' && !opts.fromTop) start.focus();
       else dialog.focus();
     });
     return showing;

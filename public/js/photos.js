@@ -27,7 +27,9 @@
   }
   const el = ZC.util.el;
 
-  const PLANS_PAGE = 'subscription.html#companion-plans';
+  const PLANS_PAGE = 'plans.html';
+  /** A photo is made while the page waits, and is paid for by the time it is given up on. */
+  const MAKING_MS = 150000;
 
   /** The last answer to `list`, kept so `wants` can read it without waiting. */
   let known = null;
@@ -233,6 +235,7 @@
     if (error === 'off') return 'Companion photos are not switched on yet.';
     if (error === 'day') return 'You have had today\'s ' + count(said.perDay) + '. More at ' + resetTime() + '.';
     if (error === 'site') return 'Today\'s photos have all been made, for everyone. More at ' + resetTime() + '.';
+    if (error === 'slow') return 'That is more photos than one person usually asks for in a day. More at ' + resetTime() + '.';
     if (error === 'plan') {
       const shot = byId(known.shots, scene.shot);
       return shot.label + ' come with the ' + byId(known.plans, said.needs).label + ' plan' +
@@ -259,7 +262,7 @@
     while (n < catalogue.takes && (had || []).indexOf(scene.id + '/' + n) !== -1) n += 1;
     // They have seen every one there is of this, so start again from the first.
     if (n === catalogue.takes) n = timesHad(had, scene.id) % catalogue.takes;
-    const res = await call('/api/photo', { method: 'POST', body: { companion: companion, scene: scene.id, n: n } });
+    const res = await call('/api/photo', { method: 'POST', body: { companion: companion, scene: scene.id, n: n }, patience: MAKING_MS });
     const said = await read(res);
     if (!res || !res.ok || !said.url) {
       return { problem: problemText(said.error, said, scene), plans: said.error === 'plan' ? PLANS_PAGE : null };
