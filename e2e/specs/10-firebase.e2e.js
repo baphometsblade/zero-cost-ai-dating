@@ -2078,12 +2078,13 @@ module.exports = {
       // that had changed, and announced what it had not drawn before as new.
       // Measured in round 31 with 450 messages, open on both people's pages,
       // the one ending it choosing Unmatch: their page said "44 new messages
-      // from" the other person and then 3 more, and the other person's said
-      // "New message from" them for 44 old messages, one at a time, and
-      // wrote markRead for each, which the rules refuse once the match has
-      // gone. Now the page ending it stops listening first, the unmatch
-      // deletes oldest first, and a delivery that brings only messages older
-      // than every message their author had on screen announces nothing.
+      // from" the other person and then "3 new messages from" them, and the
+      // other person's said "New message from" them for 44 old messages, one
+      // at a time, and wrote markRead for each, which the rules refuse once
+      // the match has gone. Now the page ending it stops listening first, the
+      // unmatch deletes oldest first, and a delivery announces nothing
+      // stamped at or before a message the page had drawn and the delivery
+      // leaves out, which is all a window filled from below brings.
       // Here two accounts of their own, Ana and Ben, each in a session of
       // their own, have 450 messages under ids made the way the SDK makes
       // them, and Ana ends it from the menu. The store's listener and
@@ -2107,9 +2108,11 @@ module.exports = {
       }
       // A match, both likes and 450 messages a second apart, ids of twenty
       // characters from the SDK's alphabet, at random, as its `doc()` makes.
+      // Message i is `a`'s where `isA(i)` says so, and without it every other
+      // one is.
       const AUTO_ID = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
       const STORED = DOCS.slice('/v1/'.length);
-      const seedLong = async function (a, b) {
+      const seedLong = async function (a, b, isA) {
         const pair = [a.uid, b.uid].sort().join('_');
         const first = Date.now() - 2 * 3600 * 1000;
         const ids = [];
@@ -2126,7 +2129,7 @@ module.exports = {
           for (let j = 0; j < 20; j += 1) id += AUTO_ID.charAt(crypto.randomInt(AUTO_ID.length));
           ids.push(id);
           put('matches/' + pair + '/messages/' + id,
-            { id: id, from: i % 2 ? a.uid : b.uid, text: 'old message ' + i, createdAt: new Date(first + i * 1000).toISOString() });
+            { id: id, from: (isA ? isA(i) : i % 2) ? a.uid : b.uid, text: 'old message ' + i, createdAt: new Date(first + i * 1000).toISOString() });
         }
         put('matches/' + pair, {
           id: pair, users: [a.uid, b.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
@@ -2139,7 +2142,9 @@ module.exports = {
         return { pair: pair, ids: ids };
       };
       const anaBen = await seedLong(purgeAna, purgeBen);
-      const anaCal = await seedLong(purgeAna, purgeCal);
+      // The newest 200 all Ana's, so that Cal has nothing on screen when the
+      // old page's purge below begins.
+      const anaCal = await seedLong(purgeAna, purgeCal, function (i) { return i >= 250 || i % 2 === 1; });
       // What reaches the page, as an evaluate script: each delivery of the
       // store's listener, each markRead, each sentence of the status line and
       // each bubble drawn, with the phase it came in.
@@ -2269,11 +2274,18 @@ module.exports = {
         // match. Her window is filled again from further back, which is what
         // makes this check mean anything, and she must hear nothing about new
         // messages, and clear no counter. Run without the rule in
-        // renderMessages that keeps those quiet, her page said "New message
-        // from" Cal for old messages and wrote markRead 39 times. The
-        // emulator's owner deleting the 450 over REST instead, three commits
-        // sent at once, left nothing to fill her window with in a run of
-        // this check.
+        // renderMessages that keeps those quiet, with every other message
+        // Cal's, her page said "New message from" Cal for old messages and
+        // wrote markRead 39 times. The newest 200 are hers now, so that Cal
+        // has nothing on screen when the purge begins: the rule as round 31
+        // first wrote it, nothing stamped at or before the oldest message its
+        // author had on screen, had nothing of Cal's to go by, and her page
+        // said "New message from Cal of an Old Page: old message 246" and
+        // wrote markRead once, with 92 messages drawn from below; with no
+        // rule at all, it said "New message from" Cal for 50 old messages and
+        // wrote markRead 50 times, with 100 drawn from below. The emulator's
+        // owner deleting the 450 over REST instead, three commits sent at
+        // once, left nothing to fill her window with in a run of this check.
         await phase(anaPage, 'open again');
         const calBefore = await openLong(anaPage, anaCal.pair, purgeCal);
         const oldTab = anaSession.watch(await anaSession.context.newPage());
@@ -2339,6 +2351,181 @@ module.exports = {
           purged.cal.saidNew.length === 0 && purged.cal.marks === 0 && calErrors.length === 0,
         (calErrors.length ? calErrors[0] + '; ' : '') + 'the other tab deleted ' + purged.oldDeleted + '; ended ' + purged.calEnded +
           '; ' + purgeSaid(purged.cal));
+
+      /* ---- messages that reach an open conversation stamped before what came after them ---- */
+
+      // A message is stamped when it is written, and a conversation is
+      // ordered by stamp, so one that reaches the server late lands above
+      // what was written after it, and the other person's open page draws its
+      // log again: a send a phone held with no connection while its owner
+      // wrote from a laptop, or one from a phone whose clock is slow. The
+      // rule that keeps a window filled from below quiet (renderMessages in
+      // matches.js) was first written in round 31 on each author's own
+      // stamps, nothing stamped at or before the oldest message its author
+      // had on screen, and it counted both as old. Measured with the review's
+      // probe at 1280x800: the reader's page said "New message from" the
+      // author for the laptop's message and nothing for the held one, in 4
+      // runs of 4, and nothing for the slow phone's, in 5 of 5, where the
+      // code before that rule said each. Now what a delivery leaves out
+      // decides, and these leave out nothing. Here a new match: Tess's phone,
+      // the first tab of her session, turns its connection off with the SDK's
+      // own switch, as the check of a message sent with no connection above
+      // does, and sends the opener from its composer; a second later her
+      // laptop, a second tab of the same session, asks whether it arrived;
+      // then the phone's connection comes back. And then the phone sends
+      // again with its clock a minute slow, which stamps it above everything
+      // she had written. Rory has the conversation open throughout, in a
+      // session of his own, and his page must say "New message from" Tess for
+      // each, as one, in the order they reached him, and draw them in the
+      // order of their stamps. Run with the rule keyed on each author's
+      // stamps, his page said it for the question alone, and nothing for the
+      // slow phone's message.
+      const heldAt = Date.now();
+      const heldTess = { email: 'e2e-held-tess-' + heldAt + '@example.com', name: 'Tess in a Tunnel', age: 29, gender: 'woman' };
+      const heldRory = { email: 'e2e-held-rory-' + heldAt + '@example.com', name: 'Rory Reading', age: 32, gender: 'man' };
+      for (const who of [heldTess, heldRory]) {
+        const made = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+          { email: who.email, password: password, returnSecureToken: true });
+        who.uid = made.body && made.body.localId;
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + who.uid, { fields: encodeFields(discoveryDoc(who)) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + who.uid,
+          { fields: encodeFields(Object.assign(userDoc(who), { email: who.email })) });
+      }
+      const heldPair = [heldTess.uid, heldRory.uid].sort().join('_');
+      for (const two of [[heldTess, heldRory], [heldRory, heldTess]]) {
+        const id = two[0].uid + '_' + two[1].uid;
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/swipes/' + id, { fields: encodeFields({
+          id: id, from: two[0].uid, to: two[1].uid, action: 'like', createdAt: new Date(heldAt - 600000).toISOString()
+        }) });
+      }
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + heldPair, { fields: encodeFields({
+        id: heldPair, users: [heldTess.uid, heldRory.uid].sort(), createdAt: new Date(heldAt - 600000).toISOString(),
+        lastMessage: null, lastMessageAt: null, unread: { [heldTess.uid]: 0, [heldRory.uid]: 0 }
+      }) });
+      const HELD_OPENER = 'Written on my phone in a tunnel';
+      const HELD_ASKED = 'Did my first message reach you?';
+      const SLOW_SENT = 'Sent from my phone, its clock a minute slow';
+      // The texts in the reader's log, and the messages the server holds in
+      // the order of their stamps.
+      const heldLog = function (page) {
+        return page.evaluate(function () {
+          return Array.prototype.map.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) { return node.textContent; });
+        });
+      };
+      const heldStored = async function () {
+        const answer = await emulator(FIRESTORE, 'GET', DOCS + '/matches/' + heldPair + '/messages');
+        return ((answer.body && answer.body.documents) || []).map(function (d) { return decodeFields(d.fields); })
+          .sort(function (x, y) { return Date.parse(x.createdAt) - Date.parse(y.createdAt); })
+          .map(function (message) { return message.text; });
+      };
+      const heldOpen = async function (page) {
+        await page.goto(base + '/matches.html?m=' + encodeURIComponent(heldPair), { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(function () {
+          const input = document.getElementById('chat-input');
+          return !!input && !input.disabled && !!document.querySelector('#chat-log .icebreaker, #chat-log .msg');
+        }, null, { timeout: 15000 });
+      };
+      const drawnThere = function (page, text) {
+        return page.waitForFunction(function (needle) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) {
+            return node.textContent === needle;
+          });
+        }, text, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+      };
+      const roryS = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const tessS = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const tessPhone = tessS.page;
+      let tessLaptop = null;
+      const stampedLate = {};
+      try {
+        await purgeSignIn(roryS, heldRory);
+        await purgeSignIn(tessS, heldTess);
+        await roryS.page.evaluate(watchPurge);
+        await roryS.page.waitForFunction(function (id) {
+          return Array.prototype.some.call(document.querySelectorAll('.match-row'), function (row) { return row.dataset.matchId === id; });
+        }, heldPair, { timeout: 15000 });
+        await roryS.page.evaluate(function (id) {
+          Array.prototype.filter.call(document.querySelectorAll('.match-row'), function (row) { return row.dataset.matchId === id; })[0].click();
+        }, heldPair);
+        await roryS.page.waitForFunction(function () {
+          const input = document.getElementById('chat-input');
+          return !!input && !input.disabled && !!document.querySelector('#chat-log .icebreaker');
+        }, null, { timeout: 15000 });
+        await heldOpen(tessPhone);
+        tessLaptop = tessS.watch(await tessS.context.newPage());
+        await heldOpen(tessLaptop);
+        await phase(roryS.page, 'held');
+
+        await tessPhone.evaluate(function () { return window.ZC.firebase.db.disableNetwork(); });
+        await tessPhone.fill('#chat-input', HELD_OPENER);
+        await tessPhone.press('#chat-input', 'Enter');
+        stampedLate.pending = await tessPhone.waitForFunction(function (text) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .msg'), function (node) {
+            const body = node.querySelector('.msg-text');
+            return !!body && body.textContent === text && /Sending/.test(node.querySelector('.msg-time').textContent);
+          });
+        }, HELD_OPENER, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        await tessLaptop.waitForTimeout(1000);
+        await tessLaptop.fill('#chat-input', HELD_ASKED);
+        await tessLaptop.press('#chat-input', 'Enter');
+        stampedLate.askedDrawn = await drawnThere(roryS.page, HELD_ASKED);
+        await roryS.page.waitForTimeout(500);
+        await tessPhone.evaluate(function () { return window.ZC.firebase.db.enableNetwork(); });
+        stampedLate.openerDrawn = await drawnThere(roryS.page, HELD_OPENER);
+        await roryS.page.waitForTimeout(500);
+        stampedLate.afterHeld = await heldLog(roryS.page);
+        stampedLate.storedHeld = await heldStored();
+
+        // The phone again, now with only the stamp sendMessage takes from
+        // nowIso put a minute back, as the check of a message refused for a
+        // stamp over a day old above moves it.
+        await phase(roryS.page, 'slow');
+        await tessPhone.evaluate(function () {
+          const realIso = Date.prototype.toISOString;
+          Date.prototype.toISOString = function () {
+            const stack = String(new Error().stack || '');
+            const slow = /\bnowIso\b/.test(stack) && /\bsendMessage\b/.test(stack);
+            return realIso.call(slow ? new Date(this.getTime() - 60000) : this);
+          };
+        });
+        await tessPhone.fill('#chat-input', SLOW_SENT);
+        await tessPhone.press('#chat-input', 'Enter');
+        stampedLate.slowDrawn = await drawnThere(roryS.page, SLOW_SENT);
+        await roryS.page.waitForTimeout(500);
+        stampedLate.afterSlow = await heldLog(roryS.page);
+        stampedLate.storedSlow = await heldStored();
+        const seen = await roryS.page.evaluate(function () { return window.__zcPurge; });
+        stampedLate.saidHeld = saidNew(seen, 'held');
+        stampedLate.saidSlow = saidNew(seen, 'slow');
+      } catch (err) {
+        stampedLate.error = String(err && err.message || err).split('\n')[0];
+      } finally {
+        // Off this spec's server before they stop: see the end of the spec.
+        await roryS.page.goto('about:blank').catch(function () {});
+        if (tessLaptop) await tessLaptop.goto('about:blank').catch(function () {});
+        await tessPhone.goto('about:blank').catch(function () {});
+        await roryS.context.close();
+        await tessS.context.close();
+      }
+      const fromTess = function (text) { return 'New message from ' + heldTess.name + ': ' + text; };
+      t.check('a send held on one device and committed after its owner wrote from another lands above that message on the other person\'s open page, and is announced there, as one',
+        !stampedLate.error && stampedLate.pending === true && stampedLate.askedDrawn === true && stampedLate.openerDrawn === true &&
+          JSON.stringify(stampedLate.saidHeld) === JSON.stringify([fromTess(HELD_ASKED), fromTess(HELD_OPENER)]) &&
+          JSON.stringify(stampedLate.afterHeld) === JSON.stringify([HELD_OPENER, HELD_ASKED]) &&
+          JSON.stringify(stampedLate.storedHeld) === JSON.stringify([HELD_OPENER, HELD_ASKED]),
+        (stampedLate.error ? stampedLate.error + '; ' : '') + 'held ' + stampedLate.pending + '; said ' + JSON.stringify(stampedLate.saidHeld) +
+          '; drawn ' + JSON.stringify(stampedLate.afterHeld) + '; stored in stamp order ' + JSON.stringify(stampedLate.storedHeld));
+      t.check('and so is one sent from a phone whose clock is a minute slow, which lands above everything its owner had written',
+        !stampedLate.error && stampedLate.slowDrawn === true &&
+          JSON.stringify(stampedLate.saidSlow) === JSON.stringify([fromTess(SLOW_SENT)]) &&
+          JSON.stringify(stampedLate.afterSlow) === JSON.stringify([SLOW_SENT, HELD_OPENER, HELD_ASKED]) &&
+          JSON.stringify(stampedLate.storedSlow) === JSON.stringify([SLOW_SENT, HELD_OPENER, HELD_ASKED]) &&
+          roryS.errors.length === 0 && tessS.errors.length === 0,
+        (stampedLate.error ? stampedLate.error + '; ' : '') + (roryS.errors.concat(tessS.errors).slice(0, 1).join('') + ' ') +
+          'said ' + JSON.stringify(stampedLate.saidSlow) + '; drawn ' + JSON.stringify(stampedLate.afterSlow) +
+          '; stored in stamp order ' + JSON.stringify(stampedLate.storedSlow));
 
       /* ---- the finding ---- */
 

@@ -1339,8 +1339,13 @@ module.exports = {
       // are deleted: filled again from below.
       const deleted = {};
       let last = null;
+      // In the order the Firestore adapter's query gives them, by stamp, so a
+      // message stamped before what is drawn arrives above it here too. The
+      // demo adapter delivers them in the order it stored them, and sort
+      // keeps that order between equal stamps.
+      const byStamp = function (a, b) { return Date.parse(a.createdAt) - Date.parse(b.createdAt); };
       const deliver = function () {
-        last.cb(last.list.filter(function (message) { return !deleted[message.id]; }).slice(-size).map(function (message) {
+        last.cb(last.list.filter(function (message) { return !deleted[message.id]; }).sort(byStamp).slice(-size).map(function (message) {
           return unacked && message.text === unacked ? Object.assign({}, message, { pending: true }) : message;
         }));
       };
@@ -1596,6 +1601,102 @@ module.exports = {
         arrived === 'New message from ' + long.name + ': ' + arriving,
       'drew ' + refilled.after + ', ' + refilled.below.length + ' of them from below (' + refilled.below.slice(0, 3).join(', ') +
         '); said ' + JSON.stringify(refilled.said) + '; markRead ' + refilled.marks + '; then said ' + JSON.stringify(arrived));
+
+    /* ---- a message that reaches the window stamped before what came after it ---- */
+
+    // Firestore orders a conversation by stamp, so a message that reaches it
+    // late, stamped before what has been written since, arrives above what
+    // the page has drawn: a send a phone held with no connection while its
+    // owner wrote from a laptop, or one from a phone whose clock is slow.
+    // The log is drawn again for it, and it is new. The rule that keeps a
+    // window filled from below quiet was first written in round 31 on each
+    // author's own stamps, nothing stamped at or before the oldest message
+    // its author had on screen, which counted such a message as old; what
+    // decides now is what the delivery leaves out (renderMessages). Here the
+    // reader's own two messages are the newest when a window of two is
+    // opened, the other person writes, and their next message is stamped
+    // halfway between the reader's last and theirs: it pushes the reader's
+    // off the bottom and lands above theirs, and it must be announced, as
+    // one. The window opens on the reader's own messages because a
+    // continuation keeps drawn what slides off it, and an older message of
+    // the other person's on screen would have let that rule announce this
+    // one too. Run with that rule, the page said nothing for it, at 390x844
+    // and at 1280x800, with 111 and 135 ms between the stamps either side.
+    const BETWEEN_MINE = ['mine, first of two ' + Date.now(), 'mine, second of two ' + Date.now()];
+    await page.evaluate(async function (send) {
+      const me = window.ZC.auth.current.uid;
+      for (const text of send.texts) await window.ZC.store.sendMessage(send.matchId, me, text);
+    }, { matchId: long.matchId, texts: BETWEEN_MINE });
+    await page.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(long.matchId) + '&zcwindow=2',
+      { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(function (mine) {
+      const drawn = Array.prototype.map.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) { return node.textContent; });
+      return drawn.length === 2 && drawn[0] === mine[0] && drawn[1] === mine[1];
+    }, BETWEEN_MINE);
+    const BETWEEN_THEIRS = 'theirs, from the laptop ' + Date.now();
+    const BETWEEN_LATE = 'theirs, from a phone a little slow ' + Date.now();
+    const between = await page.evaluate(async function (send) {
+      const store = window.ZC.store;
+      const drawn = function () {
+        return Array.prototype.map.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) { return node.textContent; });
+      };
+      // Whether it is drawn within five seconds.
+      const until = function (text) {
+        const deadline = Date.now() + 5000;
+        return new Promise(function (resolve) {
+          const look = function () {
+            if (drawn().indexOf(text) !== -1) resolve(true);
+            else if (Date.now() > deadline) resolve(false);
+            else setTimeout(look, 20);
+          };
+          look();
+        });
+      };
+      await store.sendMessage(send.matchId, send.otherUid, send.theirs);
+      if (!(await until(send.theirs))) return { first: 'theirs was never drawn', said: [], log: drawn() };
+      const first = document.getElementById('chat-status').textContent;
+      // Halfway between the stored stamps of the reader's last message and
+      // the other person's.
+      const stored = JSON.parse(localStorage.getItem(store.KEYS.messages))[send.matchId];
+      const at = function (text) {
+        return Date.parse(stored.filter(function (message) { return message.text === text; })[0].createdAt);
+      };
+      const stamp = new Date(Math.round((at(send.mine) + at(send.theirs)) / 2)).toISOString();
+      const said = [];
+      const status = document.getElementById('chat-status');
+      const observer = new MutationObserver(function () {
+        if (status.textContent) said.push(status.textContent);
+      });
+      observer.observe(status, { childList: true, characterData: true, subtree: true });
+      // Only the stamp sendMessage takes from nowIso, as the Firebase spec
+      // moves it for a send held a day.
+      const realIso = Date.prototype.toISOString;
+      Date.prototype.toISOString = function () {
+        const stack = String(new Error().stack || '');
+        return /\bnowIso\b/.test(stack) && /\bsendMessage\b/.test(stack) ? stamp : realIso.call(this);
+      };
+      try {
+        await store.sendMessage(send.matchId, send.otherUid, send.late);
+      } finally {
+        Date.prototype.toISOString = realIso;
+      }
+      const late = await until(send.late);
+      await new Promise(function (resolve) { setTimeout(resolve, 300); });
+      observer.disconnect();
+      const kept = JSON.parse(localStorage.getItem(store.KEYS.messages))[send.matchId].filter(function (message) {
+        return message.text === send.late;
+      })[0];
+      return {
+        first: first, gap: at(send.theirs) - at(send.mine), stamped: !!kept && kept.createdAt === stamp, drawnLate: late,
+        said: said, log: drawn()
+      };
+    }, { matchId: long.matchId, otherUid: long.otherUid, mine: BETWEEN_MINE[1], theirs: BETWEEN_THEIRS, late: BETWEEN_LATE });
+    t.check('a message stamped before what its author has written since, landing above it in the window, is announced as one',
+      between.first === 'New message from ' + long.name + ': ' + BETWEEN_THEIRS && between.gap > 1 && between.stamped && between.drawnLate &&
+        JSON.stringify(between.said) === JSON.stringify(['New message from ' + long.name + ': ' + BETWEEN_LATE]) &&
+        JSON.stringify(between.log) === JSON.stringify([BETWEEN_LATE, BETWEEN_THEIRS]),
+      'first said ' + JSON.stringify(between.first) + '; ' + between.gap + ' ms between the two stamps; stamped between them ' +
+        between.stamped + '; then said ' + JSON.stringify(between.said) + '; drawn ' + JSON.stringify(between.log));
 
     /* ---- the two ways a list can fail, which are not the same thing ---- */
 

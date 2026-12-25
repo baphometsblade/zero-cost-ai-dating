@@ -1215,39 +1215,58 @@
       added.forEach(appendMessage);
     } else {
       // Even a real rebuild announces only what was not on screen before it,
-      // and of that, nothing older than every message its author had on
-      // screen. A window that loses messages from its middle, as one does
-      // while its conversation is deleted, is filled again from below, with
-      // messages older than all it held, and each such delivery was drawn as
-      // history that had changed, with what it brought announced as new.
-      // Measured in round 31 against the emulators, ending a conversation of
-      // 450 messages with it open on both people's pages: the page ending it
-      // said "44 new messages from" the other person and then 3 more, and the
-      // other page said "New message from" the person ending it for 44 old
+      // and of that, nothing stamped at or before a message that was on
+      // screen and that this delivery leaves out. A window that loses
+      // messages from its middle, as one does while its conversation is
+      // deleted, is filled again from below, with messages older than all it
+      // held, and each such delivery was drawn as history that had changed,
+      // with what it brought announced as new. Measured in round 31 against
+      // the emulators, ending a conversation of 450 messages with it open on
+      // both people's pages: the page ending it said "44 new messages from"
+      // the other person and then "3 new messages from" them, and the other
+      // page said "New message from" the person ending it for 44 old
       // messages, one at a time, and wrote markRead for each, which the rules
       // refuse once the match has gone. unmatch now deletes oldest first, so
       // that its deletes never fill a window from below (deleteMatchMessages
       // in data-store.js), but a page that has not loaded this round's code
-      // still deletes in id order. Not "older than the newest message on
-      // screen": of two people writing at once, the reply can be stamped a
-      // moment before the message this page has just drawn as sent, and
-      // measured against the emulators with a reply stamped 300 ms before
-      // it, that rule said nothing for the reply. Nor "older than any
-      // message on screen", which said nothing for such a reply to the
-      // first message of a conversation.
+      // still deletes in id order.
+      //
+      // A window takes a message from below only in place of one it lost,
+      // so whether a message not drawn before came from below or is new is
+      // told by what the delivery leaves out, not by the stamps of what it
+      // keeps: a new message can reach the window late, stamped before what
+      // has been written since, from a phone that held the send with no
+      // connection while its owner wrote from a laptop, or from a phone whose
+      // clock is slow. Measured against the emulators, the rule this
+      // replaced, nothing stamped at or before the oldest message its author
+      // had on screen, said nothing for the held send in 4 runs of 4 and for
+      // the slow clock's in 5 of 5, and while a page without this round's
+      // code deleted a conversation in id order, it announced an old message
+      // whose author had nothing on screen, in 3 runs of 3. And "newer than
+      // the newest message on screen" said nothing for a reply stamped 300 ms
+      // before the message this page had just drawn as sent, as two people
+      // writing at once can stamp it. A stamp equal to the newest one left
+      // out counts as before it: a message from below can carry the stamp of
+      // the one it replaces, and a new message carries it only by matching,
+      // to the millisecond, the oldest message of a full window, the one it
+      // pushed off the bottom.
       const seen = {};
-      const oldest = {};
+      const kept = {};
+      messages.forEach(function (message) { kept[message.id] = true; });
+      // The newest stamp of a message that was on screen and is not in this
+      // delivery.
+      let gone = -Infinity;
       state.rendered.forEach(function (message) {
         seen[message.id] = true;
         const at = Date.parse(message.createdAt);
-        if (isFinite(at) && !(oldest[message.from] <= at)) oldest[message.from] = at;
+        if (!kept[message.id] && isFinite(at) && at > gone) gone = at;
       });
       fill(dom.log, null);
       state.rendered = [];
       state.lastDay = null;
       messages.forEach(appendMessage);
       added = messages.filter(function (message) {
-        return !seen[message.id] && !(Date.parse(message.createdAt) <= oldest[message.from]);
+        return !seen[message.id] && !(Date.parse(message.createdAt) <= gone);
       });
     }
 
@@ -2080,11 +2099,12 @@
     // The conversation stops listening first, if it is the one open. The
     // unmatch deletes its messages under it, and the deletes reached this
     // page as deliveries: measured in round 31 against the emulators with
-    // 450 messages, five, two of which said "44 new messages from" the other
-    // person and then 3 more (see renderMessages), with markRead written for
-    // each. Nothing it could deliver now is worth drawing: the conversation
-    // closes once the unmatch answers. One the unmatch fails is still there,
-    // so it listens again, if it is still the one open.
+    // 450 messages, five deliveries, two of which had it say "44 new
+    // messages from" the other person and then "3 new messages from" them
+    // (see renderMessages), with markRead written for each. Nothing it could
+    // deliver now is worth drawing: the conversation closes once the unmatch
+    // answers. One the unmatch fails is still there, so it listens again, if
+    // it is still the one open.
     const open = !!state.active && state.active.matchId === match.matchId;
     if (open) stopListening();
     try {
