@@ -501,9 +501,10 @@ keeps them in `localStorage` instead.
 Five minutes is `TOUCH_THROTTLE_MS`, and taking the same number is the design rather than a
 coincidence. The cached document is the whole projection, and `matches.js` renders
 "Active 4h ago" out of its `lastActiveAt` — so the TTL is not only how stale a name may be,
-it is how wrong the activity line may be, and `setLastActive` already refreshes that field
-at most once per throttle window. A cache may not outlive the interval at which the field it
-carries is itself rewritten.
+it is how wrong the activity line may be, and `setLastActive` refreshes that field once per
+throttle window, or sooner when a page leaves before its touch is answered or two tabs open
+together. A cache may not outlive the interval at which the field it carries is itself
+rewritten.
 
 Unlike the shared stream above, this one really is a read saving, which is the whole
 difference between the two: there the SDK was already doing it, here nothing was.
@@ -707,8 +708,8 @@ asserted and the other remembered.
   one of those per counter from a **single** read of `users/{uid}`, which is what the deck
   uses to repaint the hint, the banner and the buttons together; both go through the same
   pure `spendAnswer`, so they cannot give different answers for the same field.
-- `touchActive` is throttled to one *touch* per five minutes **across page loads** — and a
-  touch is TWO writes, not one: `setLastActive` stamps `users/{uid}` and then
+- `touchActive` is throttled to one answered *touch* per five minutes **across page loads**
+  — and a touch is TWO writes, not one: `setLastActive` stamps `users/{uid}` and then
   `discovery/{uid}`, because the projection carries `lastActiveAt` too and every other deck
   ranks on it. The `discovery/{uid}` update also carries `profile.age` as the device's date
   gives it, on every touch rather than only after a birthday; that is still two writes and
@@ -734,15 +735,23 @@ asserted and the other remembered.
   stays authoritative whenever it works. A stamp in the future is refused as "inside the
   window" too: a fast device clock would otherwise wedge the account until real time
   caught up, with the projection every other deck ranks it by reading as maximally fresh.
-  The stamp is saved once Firestore has answered the touch, not as it goes out. Saved first,
-  it outlived every touch a page left before writing: the sign-in page leaves as soon as the
-  sign-in resolves, so the `discovery/{uid}` write, sent only once the first is acknowledged,
-  never went out from it, and the deck it went to, and every page for five minutes after, was
-  inside the window, while other decks walked and ranked the account by its last session's
-  date. A refusal is an answer, and keeps the stamp: a write the rules refuse would be refused
-  again on every page. While a touch is out, another on the same page answers false instead,
-  since every page asks four times at once. `e2e/specs/10-firebase.e2e.js` signs in through
-  the form to pin the first, and `specs/21-navigation-cost.store.js` counts the second.
+  The stamp is saved once Firestore has answered both writes of the touch, not as it goes
+  out. Saved first, it outlived every touch a page left before its writes were answered: the
+  sign-in page leaves as soon as the sign-in resolves, so the `discovery/{uid}` write, sent
+  only once the first is acknowledged, never went out from it against the emulators, and
+  went out and was cut off with the page with 150 ms of latency added; the deck it went to,
+  and every page for five minutes after, was inside the window, while other decks walked and
+  ranked the account by its last session's date. A refusal is an answer, and keeps the
+  stamp: a write the rules refuse would be refused again on every page. While a touch is
+  out, another on the same page answers false instead, since every page asks four times at
+  once. `e2e/specs/10-firebase.e2e.js` signs in through the form to pin the first, with the
+  sign-in page's writes held, and with only its `discovery/{uid}` write held, which a stamp
+  saved on the first answer fails; `specs/21-navigation-cost.store.js` counts the second.
+  The price is a touch on the next page after every page that leaves before its touch is
+  answered: a sign-in is three writes against the emulators (`users/{uid}` from the sign-in
+  page, both documents from the deck), and was four with 150 or 400 ms of latency added,
+  where the sign-in page had sent both; two tabs opened together were a touch each, four
+  writes, two runs out of two, as they were before in one run of two.
   Failing to store the stamp is never reported to the user — in Firebase mode nothing
   about the account is in `localStorage`, so "changes will not be saved" would be false,
   and this is the one write in the app designed to be droppable.

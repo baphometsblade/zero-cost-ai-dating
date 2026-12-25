@@ -1273,6 +1273,83 @@ module.exports = {
         JSON.stringify({ held: heldFrom, stored: cutStamps, deckBegan: new Date(cut.began).toISOString(),
           seeded: discoveryDoc(visitWho).lastActiveAt }) + visitSaid(unlanded));
 
+      // And when half of it lands: the users/{uid} write answered, and the
+      // discovery/{uid} write, which goes out only after that answer, sent and
+      // cut off with the page. A stamp saved on the first answer stands for a
+      // touch whose projection half went with the page, and the two checks
+      // above do not see it: against the emulators the sign-in page leaves
+      // before the first answer comes back, and above, nothing it sends is
+      // answered at all. With the stamp saved as the users/{uid} update was
+      // acknowledged, both passed three runs out of three. It is the order a
+      // sign-in takes whenever the host answers the navigation about one
+      // Firestore round trip later than this server does, so it is made here:
+      // the navigation to the deck is held until the sign-in page has sent its
+      // discovery/{uid} write, which took 12 to 53 ms, and that write is held
+      // until the page has gone, then dropped. The write being seen is part of
+      // the check, since setLastActive sends it only once the first has been
+      // answered. With the stamp saved on the first answer, and with it saved
+      // as the touch went out, as before, discovery/{uid} kept its seeded date
+      // three runs out of three and two out of two, and users/{uid} the sign-in
+      // page's time, 45 to 56 ms before the deck's page began: the deck was
+      // inside the five minutes and wrote nothing.
+      await visitSeed();
+      const halfLanded = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const DECK_PAGE = h.pageUrl('dashboard');
+      // The page a Write-channel request came from when it is the sign-in
+      // page's discovery/{uid} write, told by that page and by the document its
+      // decoded body names, and '' for any other.
+      const projectionFromSignIn = function (request) {
+        let from = '';
+        try { from = new URL(request.frame().url()).pathname; } catch (err) { return ''; }
+        let body = request.postData() || '';
+        try { body = decodeURIComponent(body.replace(/\+/g, ' ')); } catch (err) { /* read as sent */ }
+        return h.pageUrl('auth').test(from) && body.indexOf('documents/discovery/' + visitWho.uid) !== -1 ? from : '';
+      };
+      let projectionSent = null;
+      const projectionSeen = new Promise(function (resolve) { projectionSent = resolve; });
+      let releaseProjection = null;
+      const projectionHeld = new Promise(function (resolve) { releaseProjection = resolve; });
+      const heldProjection = [];
+      let deckHeld = null;
+      let half = null;
+      let halfStamps = null;
+      try {
+        await halfLanded.page.route(WRITE_CALL, async function (route) {
+          const from = projectionFromSignIn(route.request());
+          if (!from) {
+            await route.fallback().catch(function () { /* its page has gone */ });
+            return;
+          }
+          heldProjection.push(from);
+          projectionSent();
+          await projectionHeld;
+          await route.abort().catch(function () { /* its page has gone */ });
+        });
+        await halfLanded.page.route(DECK_PAGE, async function (route) {
+          const asked = Date.now();
+          const sent = await Promise.race([
+            projectionSeen.then(function () { return true; }),
+            new Promise(function (resolve) { setTimeout(resolve, 10000, false); })
+          ]);
+          deckHeld = { ms: Date.now() - asked, untilProjectionSent: sent };
+          await route.fallback().catch(function () { /* the session has closed */ });
+        });
+        half = await visitDeck(halfLanded, async function () {
+          releaseProjection();
+          await halfLanded.page.unroute(WRITE_CALL);
+          await halfLanded.page.unroute(DECK_PAGE);
+        });
+        halfStamps = await visitStamps(half.began);
+      } finally {
+        releaseProjection();
+        await halfLanded.context.close();
+      }
+      t.check('and with the sign-in page\'s users/{uid} write answered and its discovery/{uid} write held until it has gone, the deck it goes to, inside the five minutes, refreshes both itself',
+        heldProjection.length > 0 && visitFresh(halfStamps, half.began) && halfLanded.errors.length === 0,
+        JSON.stringify({ held: heldProjection, deckHeld: deckHeld, stored: halfStamps,
+          deckBegan: new Date(half.began).toISOString(), seeded: discoveryDoc(visitWho).lastActiveAt }) + visitSaid(halfLanded));
+
       /* ---- a connection that drops and comes back, in an empty conversation ---- */
 
       // The live thread asks the SDK for snapshots whose metadata changes, so

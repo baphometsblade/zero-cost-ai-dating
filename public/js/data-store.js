@@ -99,10 +99,12 @@
    * later. The cached document is the whole `discovery/{uid}` projection, and
    * `matches.js` renders "Active 4h ago" out of its `lastActiveAt` — so this
    * constant is not only "how stale may a name be", it is "how wrong may the
-   * activity line be". `setLastActive` already only writes that field once per
-   * TOUCH_THROTTLE_MS, so serving a copy no older than one throttle window keeps
-   * the error the same order of magnitude as the one the throttle already
-   * introduces, rather than adding a new and larger one on top.
+   * activity line be". `setLastActive` writes that field once per
+   * TOUCH_THROTTLE_MS, or sooner when a page leaves before its touch is answered
+   * or two tabs open together, and sooner only makes it fresher, so serving a
+   * copy no older than one throttle window keeps the error the same order of
+   * magnitude as the one the throttle already introduces, rather than adding a
+   * new and larger one on top.
    *
    * What is enforced is the NUMBER, not the reasoning:
    * `store-tests/specs/17-face-cache.store.js` ages a stored entry past five
@@ -5090,19 +5092,23 @@
         // resolves, without waiting for the touch `adoptNow` starts (auth.js):
         // the stamp stood, the users/{uid} write went out or did not, and the
         // discovery/{uid} write, which setLastActive sends only once the first
-        // is acknowledged, never did. The deck the page went to was inside the
-        // five minutes, and so was every page after it. Measured against the
-        // emulators, signing in through auth.html on a browser with no stamp
-        // left discovery/{uid}.lastActiveAt at the seeded 1 December three runs
-        // out of three, through the deck and two more page loads, while users/{uid}
-        // took the sign-in time in two of them: the page went 47 and 174 ms after
-        // that write was sent, and in the third run before it was sent. Every
-        // other deck went on walking and ranking the account by that date. A
-        // refusal is an answer, and keeps the stamp: a write the rules refuse is
-        // refused again on every page, as the projection half is for a device
-        // clock more than a day fast (store-tests/specs/04-rules-accept.store.js).
-        // Read again, not `seen`: another tab may have stamped another account
-        // while this touch was out.
+        // is acknowledged, never did, or did and was cut off with the page. The
+        // deck the page went to was inside the five minutes, and so was every
+        // page after it. Measured against the emulators, signing in through
+        // auth.html on a browser with no stamp left discovery/{uid}.lastActiveAt
+        // at the seeded 1 December three runs out of three, through the deck and
+        // two more page loads, while users/{uid} took the sign-in time in two of
+        // them: the page went 47 and 174 ms after that write was sent, and in the
+        // third run before it was sent. With 150 ms of latency added, two runs
+        // out of two, the discovery/{uid} write went out after the first was
+        // answered and was cut off with the page, and the projection kept its
+        // date through the deck and four more pages. Every other deck went on
+        // walking and ranking the account by that date. A refusal is an answer,
+        // and keeps the stamp: a write the rules refuse is refused again on
+        // every page, as the projection half is for a device clock more than a
+        // day fast (store-tests/specs/04-rules-accept.store.js). Read again, not
+        // `seen`: another tab may have stamped another account while this touch
+        // was out.
         const answered = readLastTouch();
         answered[uid] = now;
         saveLastTouch(answered);
