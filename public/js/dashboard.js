@@ -1744,7 +1744,10 @@
     // the place the same way. The marks are text in the box: a Backspace past
     // the "?" removes the closing one, which shows nothing, and what is typed
     // after it goes inside the place's isolate, where a "!" typed there was
-    // drawn in front of the place, at its left, at 1280x800.
+    // drawn in front of the place, at its left, at 1280x800. The box still
+    // draws it there; the bubble and the list row close the isolate after the
+    // place's last letter and draw the "!" after it (buildMessage in
+    // matches.js).
     let lines = [];
     try {
       lines = ZC.matching.icebreakers(state.me, other, { count: 3, quote: ZC.util.isolate }) || [];

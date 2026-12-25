@@ -306,6 +306,74 @@ test('isolate turns each character that separates segments of a line into a spac
   });
 });
 
+// A message keeps what it was written with, an opener's marks included, and
+// a Backspace past the opener's "?" removed the U+2069 that closed the place
+// it quotes: a "!" typed then went inside the place's isolate and was drawn
+// in front of the place (measured in utils.js). withIsolatesClosed is the
+// message as its bubble and its list row draw it.
+const PLACE_OPENER = 'What’s the best thing about \u2068תל אביב, Israel\u2069? I keep meaning to visit.';
+
+test('withIsolatesClosed closes an isolate a message leaves open after the last letter of its line', function () {
+  assert.equal(util.withIsolatesClosed('What’s the best thing about \u2068תל אביב, Israel!'),
+    'What’s the best thing about \u2068תל אביב, Israel\u2069!', 'the opener, its "?" and closing mark gone and a "!" typed');
+  assert.equal(util.withIsolatesClosed('about \u2068תל אביב, Israel ?! '), 'about \u2068תל אביב, Israel\u2069 ?! ',
+    'everything after the last letter goes outside it');
+  assert.equal(util.withIsolatesClosed('about \u2068תל אביב, Israel'), 'about \u2068תל אביב, Israel\u2069',
+    'with nothing after the last letter it is closed at the end');
+  assert.equal(util.withIsolatesClosed('מה הכי טוב ב\u2068Portland, OR!'), 'מה הכי טוב ב\u2068Portland, OR\u2069!',
+    'in a line written right to left');
+  ['\u2066', '\u2067', '\u2068'].forEach(function (ch) {
+    assert.equal(util.withIsolatesClosed('Hi ' + ch + 'נועה!'), 'Hi ' + ch + 'נועה\u2069!',
+      'U+' + ch.charCodeAt(0).toString(16).toUpperCase());
+  });
+  // Nested: one for each left open, and one already closed inside another.
+  assert.equal(util.withIsolatesClosed('x \u2068a \u2068b!'), 'x \u2068a \u2068b\u2069\u2069!');
+  assert.equal(util.withIsolatesClosed('x \u2068a \u2068b\u2069 c!'), 'x \u2068a \u2068b\u2069 c\u2069!');
+  // A letter keeps its marks inside, and one outside the Basic Multilingual
+  // Plane is a letter too.
+  assert.equal(util.withIsolatesClosed('I love \u2068cafe\u0301!'), 'I love \u2068cafe\u0301\u2069!');
+  assert.equal(util.withIsolatesClosed('x \u2068\u{1D400}!'), 'x \u2068\u{1D400}\u2069!');
+});
+
+test('withIsolatesClosed takes out an isolate a message leaves open in front of its line\'s first letter or after its last', function () {
+  // A line that opens with one takes its direction from inside it, and closed
+  // after its last letter its "?" or "!" was drawn first (measured in utils.js).
+  assert.equal(util.withIsolatesClosed('\u2068שלום, מה שלומך?'), 'שלום, מה שלומך?');
+  assert.equal(util.withIsolatesClosed('\u2068תל אביב, Israel!'), 'תל אביב, Israel!');
+  assert.equal(util.withIsolatesClosed('1. \u2068שלום?'), '1. שלום?', 'digits and punctuation are no letters');
+  assert.equal(util.withIsolatesClosed('Hi \u2068!!'), 'Hi !!', 'no letter after it');
+  assert.equal(util.withIsolatesClosed('\u2068!'), '!', 'no letter at all');
+  assert.equal(util.withIsolatesClosed('\u2068'), '');
+  assert.equal(util.withIsolatesClosed('\u2068a \u2068b!'), 'a \u2068b\u2069!', 'the one in front goes, the next is closed');
+});
+
+test('withIsolatesClosed works a line at a time and keeps everything else as written', function () {
+  assert.equal(util.withIsolatesClosed('about \u2068תל אביב, Israel!\nSee you there.'),
+    'about \u2068תל אביב, Israel\u2069!\nSee you there.');
+  // The end of a paragraph closes every isolate open in it, so a U+2069 on
+  // the next line closes nothing and stays as it is.
+  Object.keys(PARAGRAPH_SEPARATORS).forEach(function (name) {
+    const ch = PARAGRAPH_SEPARATORS[name];
+    assert.equal(util.withIsolatesClosed('a \u2068b!' + ch + 'c'), 'a \u2068b\u2069!' + ch + 'c', name);
+    assert.equal(util.withIsolatesClosed('a \u2068b' + ch + 'c\u2069'), 'a \u2068b\u2069' + ch + 'c\u2069', name + ', closed on the next line');
+  });
+  assert.equal(util.withIsolatesClosed('a \u2068b!\r\nc'), 'a \u2068b\u2069!\r\nc', 'CR LF');
+
+  // Isolates that are closed stay as written, the opener's and a quote's.
+  assert.equal(util.withIsolatesClosed(PLACE_OPENER), PLACE_OPENER);
+  assert.equal(util.withIsolatesClosed('Tell ' + util.isolate('נועה ל.') + ' hi!'), 'Tell \u2068נועה ל.\u2069 hi!');
+  // So do a U+2069 that closes nothing, the overrides, the marks, and white
+  // space as written.
+  assert.equal(util.withIsolatesClosed('Eve\u2069\u202E rest'), 'Eve\u2069\u202E rest');
+  assert.equal(util.withIsolatesClosed('\u200F\u202Babc\u202C'), '\u200F\u202Babc\u202C');
+  assert.equal(util.withIsolatesClosed('  a\tb\n\n c  '), '  a\tb\n\n c  ');
+
+  // As escapeHtml does: null and undefined are empty, anything else a string.
+  assert.equal(util.withIsolatesClosed(null), '');
+  assert.equal(util.withIsolatesClosed(undefined), '');
+  assert.equal(util.withIsolatesClosed(0), '0');
+});
+
 // A name, pronouns or a place can be nothing a reader sees: two marks, two
 // zero-width spaces or two Hangul fillers were each drawn 0px wide where a
 // name goes (measured in utils.js). visibleText is what is left to see, which

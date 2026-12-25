@@ -204,7 +204,9 @@
    * A name, pronouns and a place are kept so on every read and every save
    * (normalizeUser in data-store.js), and isolate() does the same to every
    * quote, a document another client wrote included. Messages and bios keep
-   * the controls and the separators, as written. Each is drawn in an element
+   * the controls and the separators, as written, but for an isolate a
+   * message leaves open, which is closed, or taken out, where the message
+   * is drawn (withIsolatesClosed). Each is drawn in an element
    * of its own with dir="auto", and what the controls do ends where that
    * element ends: measured with a message and a bio holding U+2069 then
    * U+202E, only their own words after the controls were drawn backwards, in
@@ -243,6 +245,75 @@
    */
   function isolate(text) {
     return '\u2068' + withoutDirectionControls(text) + '\u2069';
+  }
+
+  /**
+   * A message as its bubble and its list row draw it: each isolate it leaves
+   * open is closed after the last letter of its line, or taken out. An
+   * isolate nothing closes runs to the end of its line, and what follows the
+   * words it was opened for is drawn in their direction instead of the
+   * line's. An opener that quotes a place puts the place's marks in the box
+   * (see icebreakers in matching-engine.js), and a Backspace past its "?"
+   * removed the U+2069 that closes them, which shows nothing: a "!" typed
+   * then went inside the place's isolate, and the message went out with
+   * U+2068 in front of "תל אביב, Israel!" and nothing to close it. Its bubble
+   * read "What’s the best thing about ! Israel , אביב תל" from the left at
+   * 1280x800, and "What’s the best thing about תל / ! Israel , אביב" at
+   * 390x844, where the line broke inside the place, and the list row's
+   * preview read "What’s the best thing about ! Israel , אביב תל" at both
+   * sizes. Closed after "Israel", the place is drawn in its own direction
+   * and the "!" after it, at the end of the line, in the bubble and the row
+   * at both sizes. Closed at the end of the line instead, it was drawn as if
+   * it were still open: the end of a line closes every isolate open in it.
+   * Words typed after the place stay inside its isolate, as nothing in the
+   * message says where the place ended: with " and the beach?" typed there,
+   * the bubble reads "What’s the best thing about Israel and the beach ,
+   * אביב תל ?" from the left at 1280x800, its "?" at the end, where it read
+   * "? Israel and the beach , אביב תל" after "about".
+   *
+   * That is for an isolate between its line's first letter and its last. One
+   * in front of the first letter, or after the last, is taken out. A line
+   * that opens with an isolate takes its direction from inside it, and
+   * closed after its last letter, the isolate left nothing outside it with a
+   * direction, and the line was laid out left to right: written past the
+   * composer, U+2068 then "שלום, מה שלומך?" read "? שלום , מה שלומך" from
+   * the right, and U+2068 then "תל אביב, Israel!" read "! תל אביב , Israel",
+   * at both sizes. Left open, or taken out, each read as written.
+   *
+   * An isolate that is closed is kept as written, the opener's among them,
+   * and so is everything else in the message, the marks, the embeddings and
+   * overrides and a U+2069 that closes nothing included: what they do ends
+   * where the message's own element ends (see withoutDirectionControls).
+   * @param {*} text a message as written
+   * @returns {string}
+   */
+  function withIsolatesClosed(text) {
+    const written = String(text === null || text === undefined ? '' : text);
+    if (!/[\u2066-\u2068]/.test(written)) return written;
+    // A line at a time: the end of a paragraph closes every isolate open in it.
+    return written.split(/([\n\r\u001C-\u001E\u0085\u2029])/).map(function (line, index) {
+      if (index % 2) return line;
+      // The isolates nothing closes: a U+2069 closes the last one opened.
+      const open = [];
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line.charAt(i);
+        if (ch >= '\u2066' && ch <= '\u2068') open.push(i);
+        else if (ch === '\u2069' && open.length) open.pop();
+      }
+      if (!open.length) return line;
+      // The line's first letter, and the end of its last with its marks.
+      const first = line.search(/\p{L}/u);
+      const last = /\p{L}\p{M}*(?=\P{L}*$)/u.exec(line);
+      const end = last ? last.index + last[0].length : -1;
+      const between = function (at) { return first < at && at < end; };
+      const closes = '\u2069'.repeat(open.filter(between).length);
+      let drawn = '';
+      for (let i = 0; i < line.length; i += 1) {
+        if (i === end) drawn += closes;
+        if (open.indexOf(i) === -1 || between(i)) drawn += line.charAt(i);
+      }
+      return end === line.length ? drawn + closes : drawn;
+    }).join('');
   }
 
   /**
@@ -694,6 +765,7 @@
     escapeHtml: escapeHtml,
     withoutDirectionControls: withoutDirectionControls,
     isolate: isolate,
+    withIsolatesClosed: withIsolatesClosed,
     visibleText: visibleText,
     clamp: clamp,
     debounce: debounce,

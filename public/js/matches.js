@@ -383,7 +383,7 @@
     const name = nameOf(match.other);
     const unread = Math.max(0, Number(match.unread) || 0);
     const preview = typeof match.lastMessage === 'string' && match.lastMessage.trim()
-      ? match.lastMessage.trim()
+      ? ZC.util.withIsolatesClosed(match.lastMessage.trim())
       : 'You matched — say something first.';
     const stamp = ZC.util.timeAgo(match.lastMessageAt || match.createdAt);
 
@@ -408,7 +408,10 @@
     // "!" and its last clause, the message's or the other person's. dir="auto"
     // takes the direction of the first letter that has one and passes over
     // anything with a dir of its own, so the hidden English in front of an
-    // unread message carries dir="ltr", and the message decides.
+    // unread message carries dir="ltr", and the message decides. An isolate
+    // the message leaves open is closed here as in its bubble: the preview of
+    // an opener whose closing mark a Backspace removed read "What’s the best
+    // thing about ! Israel , אביב תל" at 390x844 and at 1280x800.
     const unreadText = unread ? unread + ' unread ' + (unread === 1 ? 'message' : 'messages') + ': ' : '';
 
     const row = el('a', {
@@ -924,6 +927,15 @@
    * the header, a dialog, a toast or a notice, or the heading of a
    * conversation with nothing in it (buildNoMessages), sets the name apart
    * with ZC.util.isolate, so the line keeps the page's direction around it.
+   *
+   * An isolate the message leaves open is the exception: the bubble closes
+   * it after the last letter of its line, or takes it out
+   * (ZC.util.withIsolatesClosed), while the box holds what was typed. An
+   * opener's marks are text in the box, and a Backspace past its "?" removed
+   * the one that closes the place it quotes: a "!" typed then was drawn in
+   * front of the place, at its left, in the box and in the bubble, "What’s
+   * the best thing about ! Israel , אביב תל" at 1280x800. The bubble now
+   * draws it after the place, where it was typed.
    * @param {Object} message a MessageDoc
    * @returns {HTMLElement}
    */
@@ -935,7 +947,7 @@
       class: 'msg ' + (mine ? 'msg-me' : 'msg-them'),
       dataset: { id: String(message.id || ''), at: String(message.createdAt || '') }
     }, [
-      el('p', { class: 'msg-text', text: String(message.text || ''), attrs: { dir: 'auto' } }),
+      el('p', { class: 'msg-text', text: ZC.util.withIsolatesClosed(message.text || ''), attrs: { dir: 'auto' } }),
       el('span', {
         class: 'msg-time',
         text: (mine ? 'You · ' : '') + stampText(message),
