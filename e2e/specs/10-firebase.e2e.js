@@ -22,6 +22,7 @@
    checks at all; it never passes quietly. */
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -2066,6 +2067,278 @@ module.exports = {
         (blockSeen.error ? blockSeen.error + '; ' : '') + (blocking.errors.length ? blocking.errors[0] + '; ' : '') +
           'toasts ' + JSON.stringify(blockSeen.toasts) + '; blocked ' + JSON.stringify(blockSeen.blocked) +
           '; match ' + blockSeen.match);
+
+      /* ---- a long conversation ended while both people have it open ---- */
+
+      // A page with a conversation open listens to its newest 200 messages.
+      // Ending a longer one deleted its messages in id order, 200 at a time,
+      // and the ids the SDK makes are random, so each batch took messages out
+      // of the middle of both people's windows and the server filled them
+      // again from further back: the page drew each such delivery as history
+      // that had changed, and announced what it had not drawn before as new.
+      // Measured in round 31 with 450 messages, open on both people's pages,
+      // the one ending it choosing Unmatch: their page said "44 new messages
+      // from" the other person and then 3 more, and the other person's said
+      // "New message from" them for 44 old messages, one at a time, and
+      // wrote markRead for each, which the rules refuse once the match has
+      // gone. Now the page ending it stops listening first, the unmatch
+      // deletes oldest first, and a delivery that brings only messages older
+      // than every message their author had on screen announces nothing.
+      // Here two accounts of their own, Ana and Ben, each in a session of
+      // their own, have 450 messages under ids made the way the SDK makes
+      // them, and Ana ends it from the menu. The store's listener and
+      // markRead are wrapped before the conversation is opened, to count
+      // what reaches each page. Run with the purge in id order again, Ben's
+      // page drew 87 messages it had not drawn; with the stop taken out,
+      // Ana's took 2 deliveries once she had confirmed.
+      const purgeAt = Date.now();
+      const purgeAna = { email: 'e2e-purge-ana-' + purgeAt + '@example.com', name: 'Ana Ending', age: 31, gender: 'woman' };
+      const purgeBen = { email: 'e2e-purge-ben-' + purgeAt + '@example.com', name: 'Ben Watching', age: 33, gender: 'man' };
+      const purgeCal = { uid: 'e2e-purge-cal', name: 'Cal of an Old Page', age: 35, gender: 'man' };
+      for (const who of [purgeAna, purgeBen]) {
+        const made = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+          { email: who.email, password: password, returnSecureToken: true });
+        who.uid = made.body && made.body.localId;
+      }
+      for (const who of [purgeAna, purgeBen, purgeCal]) {
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + who.uid, { fields: encodeFields(discoveryDoc(who)) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + who.uid,
+          { fields: encodeFields(Object.assign(userDoc(who), who.email ? { email: who.email } : {})) });
+      }
+      // A match, both likes and 450 messages a second apart, ids of twenty
+      // characters from the SDK's alphabet, at random, as its `doc()` makes.
+      const AUTO_ID = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+      const STORED = DOCS.slice('/v1/'.length);
+      const seedLong = async function (a, b) {
+        const pair = [a.uid, b.uid].sort().join('_');
+        const first = Date.now() - 2 * 3600 * 1000;
+        const ids = [];
+        const writes = [];
+        const put = function (where, data) {
+          writes.push({ update: { name: STORED + '/' + where, fields: encodeFields(data) } });
+        };
+        [[a, b], [b, a]].forEach(function (two) {
+          const id = two[0].uid + '_' + two[1].uid;
+          put('swipes/' + id, { id: id, from: two[0].uid, to: two[1].uid, action: 'like', createdAt: '2026-08-02T00:00:00.000Z' });
+        });
+        for (let i = 0; i < 450; i += 1) {
+          let id = '';
+          for (let j = 0; j < 20; j += 1) id += AUTO_ID.charAt(crypto.randomInt(AUTO_ID.length));
+          ids.push(id);
+          put('matches/' + pair + '/messages/' + id,
+            { id: id, from: i % 2 ? a.uid : b.uid, text: 'old message ' + i, createdAt: new Date(first + i * 1000).toISOString() });
+        }
+        put('matches/' + pair, {
+          id: pair, users: [a.uid, b.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+          lastMessage: 'old message 449', lastMessageAt: new Date(first + 449 * 1000).toISOString(),
+          unread: { [a.uid]: 0, [b.uid]: 0 }
+        });
+        for (let i = 0; i < writes.length; i += 400) {
+          await emulator(FIRESTORE, 'POST', DOCS + ':commit', { writes: writes.slice(i, i + 400) });
+        }
+        return { pair: pair, ids: ids };
+      };
+      const anaBen = await seedLong(purgeAna, purgeBen);
+      const anaCal = await seedLong(purgeAna, purgeCal);
+      // What reaches the page, as an evaluate script: each delivery of the
+      // store's listener, each markRead, each sentence of the status line and
+      // each bubble drawn, with the phase it came in.
+      const watchPurge = function () {
+        const probe = { phase: 'open', deliveries: [], marks: [], said: [], drawn: [] };
+        const store = window.ZC.store;
+        const listen = store.listenMessages;
+        store.listenMessages = function (matchId, cb) {
+          return listen.call(store, matchId, function (list) {
+            probe.deliveries.push({ phase: probe.phase, n: Array.isArray(list) ? list.length : -1 });
+            return cb(list);
+          });
+        };
+        const markRead = store.markRead;
+        store.markRead = function () {
+          probe.marks.push(probe.phase);
+          return markRead.apply(store, arguments);
+        };
+        const status = document.getElementById('chat-status');
+        new MutationObserver(function () {
+          if (status.textContent) probe.said.push({ phase: probe.phase, text: status.textContent });
+        }).observe(status, { childList: true, characterData: true, subtree: true });
+        new MutationObserver(function (records) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes, function (node) {
+              const text = node.nodeType === 1 && node.classList.contains('msg') ? node.querySelector('.msg-text') : null;
+              if (text) probe.drawn.push({ phase: probe.phase, text: text.textContent });
+            });
+          });
+        }).observe(document.getElementById('chat-log'), { childList: true });
+        window.__zcPurge = probe;
+      };
+      const purgeSignIn = async function (session, who) {
+        await session.page.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(session.page, '#auth-form');
+        await session.page.fill('#input-email', who.email);
+        await session.page.fill('#input-password', password);
+        await session.page.click('#submit-btn');
+        await session.page.waitForURL(h.pageUrl('matches'));
+      };
+      // Open a conversation from its row, once its window is drawn and the
+      // page has said so, and hand back the texts it drew.
+      const openLong = async function (page, pair, other) {
+        await page.waitForFunction(function (id) {
+          return Array.prototype.some.call(document.querySelectorAll('.match-row'), function (row) { return row.dataset.matchId === id; });
+        }, pair, { timeout: 15000 });
+        await page.evaluate(function (id) {
+          Array.prototype.filter.call(document.querySelectorAll('.match-row'), function (row) { return row.dataset.matchId === id; })[0].click();
+        }, pair);
+        await page.waitForFunction(function (opened) {
+          return document.querySelectorAll('#chat-log .msg').length === 200 &&
+            window.__zcPurge.said.some(function (line) { return line.text === opened; });
+        }, 'Conversation with ' + other.name + ' opened.', { timeout: 15000 });
+        await page.waitForTimeout(500);
+        return page.evaluate(function () {
+          return Array.prototype.map.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) { return node.textContent; });
+        });
+      };
+      const phase = function (page, name) {
+        return page.evaluate(function (to) { window.__zcPurge.phase = to; }, name);
+      };
+      const goneFrom = async function (pair) {
+        const deadline = Date.now() + 30000;
+        for (;;) {
+          const match = await emulator(FIRESTORE, 'GET', DOCS + '/matches/' + pair);
+          const left = await emulator(FIRESTORE, 'GET', DOCS + '/matches/' + pair + '/messages?pageSize=1');
+          const none = !((left.body && left.body.documents) || []).length;
+          if ((match.status === 404 && none) || Date.now() > deadline) return match.status === 404 && none;
+          await new Promise(function (resolve) { setTimeout(resolve, 200); });
+        }
+      };
+      const ofPhase = function (list, name) { return list.filter(function (one) { return (one.phase || one) === name; }); };
+      const saidNew = function (probe, name) {
+        return ofPhase(probe.said, name).map(function (line) { return line.text; }).filter(function (text) { return /new message/i.test(text); });
+      };
+      const drawnAnew = function (probe, name, before) {
+        return ofPhase(probe.drawn, name).map(function (one) { return one.text; })
+          .filter(function (text, i, all) { return before.indexOf(text) === -1 && all.indexOf(text) === i; });
+      };
+      const anaSession = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const benSession = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const anaPage = anaSession.page;
+      const benPage = benSession.page;
+      const purged = {};
+      try {
+        await purgeSignIn(anaSession, purgeAna);
+        await purgeSignIn(benSession, purgeBen);
+        await anaPage.evaluate(watchPurge);
+        await benPage.evaluate(watchPurge);
+        await openLong(anaPage, anaBen.pair, purgeBen);
+        const benBefore = await openLong(benPage, anaBen.pair, purgeAna);
+        await anaPage.click('#chat-menu');
+        await h.clickModalAction(anaPage, 'Unmatch');
+        await anaPage.waitForFunction(function () {
+          const title = document.querySelector('.modal-backdrop .modal-title');
+          return !!title && title.textContent.indexOf('Unmatch ') === 0;
+        }, null, { timeout: 5000 });
+        await h.waitOutRun(anaPage);
+        await phase(anaPage, 'end');
+        await phase(benPage, 'end');
+        await h.clickModalAction(anaPage, 'Unmatch');
+        purged.gone = await goneFrom(anaBen.pair);
+        await anaPage.waitForFunction(function () {
+          return window.__zcPurge.said.some(function (line) { return / unmatched\.$/.test(line.text); });
+        }, null, { timeout: 15000 }).catch(function () { /* reported by the check */ });
+        purged.benEnded = await benPage.waitForSelector('#chat-ended', { timeout: 15000 })
+          .then(function () { return true; }, function () { return false; });
+        await anaPage.waitForTimeout(1500);
+        const ana = await anaPage.evaluate(function () { return window.__zcPurge; });
+        const ben = await benPage.evaluate(function () { return window.__zcPurge; });
+        purged.ana = {
+          deliveries: ofPhase(ana.deliveries, 'end').length, saidNew: saidNew(ana, 'end'), marks: ofPhase(ana.marks, 'end').length,
+          said: ofPhase(ana.said, 'end').map(function (line) { return line.text; })
+        };
+        purged.ben = {
+          deliveries: ofPhase(ben.deliveries, 'end').length, saidNew: saidNew(ben, 'end'), marks: ofPhase(ben.marks, 'end').length,
+          anew: drawnAnew(ben, 'end', benBefore)
+        };
+        purged.anaErrors = anaSession.errors.slice();
+
+        // A page that has not loaded this round's code still deletes in id
+        // order. Here Ana has her conversation with Cal open, and another tab
+        // of hers, as such a page, ends it: through the SDK, 200 messages at
+        // a time read in id order and deleted, as unmatch read them, then the
+        // match. Her window is filled again from further back, which is what
+        // makes this check mean anything, and she must hear nothing about new
+        // messages, and clear no counter. Run without the rule in
+        // renderMessages that keeps those quiet, her page said "New message
+        // from" Cal for old messages and wrote markRead 39 times. The
+        // emulator's owner deleting the 450 over REST instead, three commits
+        // sent at once, left nothing to fill her window with in a run of
+        // this check.
+        await phase(anaPage, 'open again');
+        const calBefore = await openLong(anaPage, anaCal.pair, purgeCal);
+        const oldTab = anaSession.watch(await anaSession.context.newPage());
+        try {
+          await oldTab.goto(base + '/matches.html', { waitUntil: 'load' });
+          await oldTab.waitForFunction(function () { return !!(window.ZC && window.ZC.auth && window.ZC.auth.current); },
+            null, { timeout: 15000 });
+          await phase(anaPage, 'old end');
+          purged.oldDeleted = await oldTab.evaluate(async function (pair) {
+            const match = window.ZC.firebase.db.collection('matches').doc(pair);
+            let deleted = 0;
+            for (;;) {
+              const snap = await match.collection('messages').limit(200).get();
+              if (snap.empty) break;
+              const batch = window.ZC.firebase.db.batch();
+              snap.docs.forEach(function (doc) { batch.delete(doc.ref); });
+              await batch.commit();
+              deleted += snap.size;
+              if (snap.size < 200) break;
+            }
+            await match.delete();
+            return deleted;
+          }, anaCal.pair);
+        } finally {
+          await oldTab.goto('about:blank').catch(function () {});
+          await oldTab.close();
+        }
+        purged.calEnded = await anaPage.waitForSelector('#chat-ended', { timeout: 15000 })
+          .then(function () { return true; }, function () { return false; });
+        await anaPage.waitForTimeout(1500);
+        const again = await anaPage.evaluate(function () { return window.__zcPurge; });
+        purged.cal = {
+          deliveries: ofPhase(again.deliveries, 'old end').length, saidNew: saidNew(again, 'old end'),
+          marks: ofPhase(again.marks, 'old end').length, anew: drawnAnew(again, 'old end', calBefore)
+        };
+      } catch (err) {
+        purged.error = String(err && err.message || err).split('\n')[0];
+      } finally {
+        // Off this spec's server before they stop: see the end of the spec.
+        await anaPage.goto('about:blank').catch(function () {});
+        await benPage.goto('about:blank').catch(function () {});
+        await anaSession.context.close();
+        await benSession.context.close();
+      }
+      const purgeSaid = function (one) {
+        return one ? one.deliveries + ' deliveries, ' + one.marks + ' markRead, said ' + one.saidNew.length + ' about new messages' +
+          (one.saidNew.length ? ' (' + JSON.stringify(one.saidNew.slice(0, 2)) + ')' : '') +
+          (one.anew ? ', drew ' + one.anew.length + ' it had not drawn' + (one.anew.length ? ' (' + one.anew.slice(0, 3).join(', ') + ')' : '') : '') : 'nothing';
+      };
+      const calErrors = purged.anaErrors ? anaSession.errors.slice(purged.anaErrors.length) : anaSession.errors;
+      t.check('a conversation longer than the live window, ended from its menu: the page ending it takes nothing from its listener once the end is confirmed, says nothing about new messages and clears no counter',
+        !purged.error && purged.gone === true && !!purged.ana && purged.ana.deliveries === 0 && purged.ana.saidNew.length === 0 &&
+          purged.ana.marks === 0 && purged.ana.said.indexOf(purgeBen.name + ' unmatched.') !== -1 &&
+          !!purged.anaErrors && purged.anaErrors.length === 0,
+        (purged.error ? purged.error + '; ' : '') + (purged.anaErrors && purged.anaErrors.length ? purged.anaErrors[0] + '; ' : '') +
+          'gone ' + purged.gone + '; ' + purgeSaid(purged.ana) + (purged.ana ? ' of ' + JSON.stringify(purged.ana.said) : ''));
+      t.check('and the other person\'s page, the conversation open, draws no message it had not drawn, says nothing about new messages and clears no counter',
+        !purged.error && purged.benEnded === true && !!purged.ben && purged.ben.anew.length === 0 && purged.ben.saidNew.length === 0 &&
+          purged.ben.marks === 0 && benSession.errors.length === 0,
+        (benSession.errors.length ? benSession.errors[0] + '; ' : '') + 'ended ' + purged.benEnded + '; ' + purgeSaid(purged.ben));
+      t.check('a conversation deleted in id order, as a page without this round\'s code deletes it, fills the open window from further back, and the page says nothing about new messages and clears no counter',
+        !purged.error && purged.oldDeleted === 450 && purged.calEnded === true && !!purged.cal && purged.cal.anew.length > 0 &&
+          purged.cal.saidNew.length === 0 && purged.cal.marks === 0 && calErrors.length === 0,
+        (calErrors.length ? calErrors[0] + '; ' : '') + 'the other tab deleted ' + purged.oldDeleted + '; ended ' + purged.calEnded +
+          '; ' + purgeSaid(purged.cal));
 
       /* ---- the finding ---- */
 

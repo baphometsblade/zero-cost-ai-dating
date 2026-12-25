@@ -2183,7 +2183,26 @@
       // this page had never read, and nothing in the app looks under a match
       // that has gone but account deletion. unmatch and account deletion both
       // read the conversation here.
-      const snap = fromServer(await matchRef.collection('messages').limit(200).get(), 'This conversation');
+      //
+      // Oldest first. A page with the conversation open listens to its newest
+      // LIVE_MESSAGE_WINDOW messages (listenMessages), and a message deleted
+      // out of that window lets the next older one in. This read in id order,
+      // and the ids the SDK makes are random, so each batch took messages out
+      // of the middle of both people's windows and the server filled them
+      // again from further back. Measured in round 31 against the emulators,
+      // ending a conversation of 450 messages with it open on both people's
+      // pages: the page ending it was handed 96 messages it had never drawn,
+      // in two deliveries, and the other page 88, one per delivery, and
+      // matches.js announced them as new (see renderMessages there). Taken
+      // oldest first, what is left is always the conversation's newest, so an
+      // open window only ever loses messages. Not newest first, which deletes
+      // the window itself and fills it with the 200 before it: with one
+      // listener on 450 messages against the emulator, newest first handed it
+      // 250 it had never been handed, id order 95, oldest first none.
+      // firestore.rules has required a `createdAt` string on every message
+      // since its first version, so this finds what a read in id order
+      // finds, and costs the same.
+      const snap = fromServer(await matchRef.collection('messages').orderBy('createdAt').limit(200).get(), 'This conversation');
       if (snap.empty) return;
       await batchDelete(snap.docs.map(function (doc) { return doc.ref; }));
       if (snap.size < 200) return;

@@ -1334,16 +1334,33 @@ module.exports = {
       // `?zcunacked=` names a message to deliver the way the Firestore adapter
       // delivers one the server has not taken yet: marked pending.
       const unacked = new URLSearchParams(window.location.search).get('zcunacked');
+      // `window.__zcDelete(ids)` leaves those messages out from then on and
+      // delivers the window again, as the Firestore adapter does when they
+      // are deleted: filled again from below.
+      const deleted = {};
+      let last = null;
+      const deliver = function () {
+        last.cb(last.list.filter(function (message) { return !deleted[message.id]; }).slice(-size).map(function (message) {
+          return unacked && message.text === unacked ? Object.assign({}, message, { pending: true }) : message;
+        }));
+      };
       const wrap = function () {
         if (!window.ZC || !window.ZC.store || window.ZC.store.__windowed) return;
         window.ZC.store.__windowed = true;
         const real = window.ZC.store.listenMessages;
         window.ZC.store.listenMessages = function (matchId, cb) {
           return real.call(window.ZC.store, matchId, function (list) {
-            cb(Array.isArray(list) ? list.slice(-size).map(function (message) {
-              return unacked && message.text === unacked ? Object.assign({}, message, { pending: true }) : message;
-            }) : list);
+            if (!Array.isArray(list)) {
+              cb(list);
+              return;
+            }
+            last = { list: list, cb: cb };
+            deliver();
           });
+        };
+        window.__zcDelete = function (ids) {
+          ids.forEach(function (id) { deleted[id] = true; });
+          if (last) deliver();
         };
       };
       // Once auth.js has run, as the first hook in this file says.
@@ -1514,6 +1531,71 @@ module.exports = {
         unackedAfter.texts.length + ' bubbles, ' + unackedWant.length + ' wanted' +
         (unackedAfter.kept ? '' : '; the log was rebuilt') +
         '; selected ' + JSON.stringify(unackedBefore.selected.slice(0, 18)) + ' -> ' + JSON.stringify(unackedAfter.selected.slice(0, 18)));
+
+    /* ---- a window filled again from below while its conversation is deleted ---- */
+
+    // A message deleted out of a full window lets the next older one in, so
+    // the delivery after it starts with a message the log never drew. The log
+    // was drawn again, and every message from the other side it had not drawn
+    // before was announced as new. Measured in round 31 against the
+    // emulators, ending a conversation of 450 messages with it open on both
+    // people's pages: the other person's page said "New message from" the one
+    // ending it for 44 old messages, one at a time, and wrote markRead for
+    // each. Here `__zcDelete` (above) takes six messages out of the middle of
+    // a window of 20 and delivers it again, filled from below: nothing may be
+    // said about new messages and no counter cleared. A message that does
+    // arrive after it is still announced, as one. Run without the rule in
+    // renderMessages that keeps the older ones quiet, the page said "3 new
+    // messages from" the other person and wrote markRead once, at 390x844
+    // and at 1280x800.
+    await page.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(long.matchId) + '&zcwindow=' + WINDOW,
+      { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(function (size) {
+      return document.querySelectorAll('#chat-log .msg').length === size;
+    }, WINDOW);
+    const refilled = await page.evaluate(async function () {
+      const probe = window.__zcRefill = { said: [], marks: 0 };
+      const status = document.getElementById('chat-status');
+      new MutationObserver(function () {
+        if (status.textContent) probe.said.push(status.textContent);
+      }).observe(status, { childList: true, characterData: true, subtree: true });
+      const realMark = window.ZC.store.markRead;
+      window.ZC.store.markRead = function () {
+        probe.marks += 1;
+        return realMark.apply(window.ZC.store, arguments);
+      };
+      const drawn = function () {
+        return Array.prototype.map.call(document.querySelectorAll('#chat-log .msg'), function (node) {
+          return { id: node.dataset.id, text: node.querySelector('.msg-text').textContent };
+        });
+      };
+      const before = drawn();
+      window.__zcDelete(before.slice(5, 11).map(function (one) { return one.id; }));
+      await new Promise(function (resolve) { setTimeout(resolve, 300); });
+      const after = drawn().map(function (one) { return one.text; });
+      return {
+        after: after.length,
+        below: after.filter(function (text) {
+          return !before.some(function (one) { return one.text === text; });
+        }),
+        said: probe.said.slice(),
+        marks: probe.marks
+      };
+    });
+    const arriving = 'after the deletes ' + Date.now();
+    await page.evaluate(function (send) {
+      return window.ZC.store.sendMessage(send.matchId, send.otherUid, send.text);
+    }, { matchId: long.matchId, otherUid: long.otherUid, text: arriving });
+    await page.waitForFunction(function (needle) {
+      return document.getElementById('chat-log').textContent.indexOf(needle) !== -1;
+    }, arriving);
+    const arrived = await page.evaluate(function () { return document.getElementById('chat-status').textContent; });
+    t.check('a window filled again from below as its conversation is deleted says nothing about new messages and clears no counter, and a message that arrives after it is announced as one',
+      refilled.after === WINDOW && refilled.below.length === 6 &&
+        !refilled.said.some(function (line) { return /new message/i.test(line); }) && refilled.marks === 0 &&
+        arrived === 'New message from ' + long.name + ': ' + arriving,
+      'drew ' + refilled.after + ', ' + refilled.below.length + ' of them from below (' + refilled.below.slice(0, 3).join(', ') +
+        '); said ' + JSON.stringify(refilled.said) + '; markRead ' + refilled.marks + '; then said ' + JSON.stringify(arrived));
 
     /* ---- the two ways a list can fail, which are not the same thing ---- */
 

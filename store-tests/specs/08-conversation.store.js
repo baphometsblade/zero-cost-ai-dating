@@ -57,7 +57,10 @@
    person's unmatch beats to the delete still ends the conversation (section
    12): of two people ending one conversation at once, the slower was refused
    the delete of a match already gone and rejected, and "Block and unmatch"
-   saved no block.
+   saved no block. And an unmatch takes a long conversation oldest first
+   (section 13): taken in id order, it emptied the middle of each open
+   window, and the server filled it again with messages the page had never
+   drawn, which matches.js announced as new.
 
    The window in (1) is deliberately exceeded here rather than assumed. A test
    that seeds ten messages passes against both the broken and the fixed
@@ -65,6 +68,7 @@
    ========================================================================== */
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -986,5 +990,92 @@ module.exports = {
         !!blockerDoc && Array.isArray(blockerDoc.blocked) && blockerDoc.blocked.indexOf(enderUid) !== -1,
       'other ' + k.show(enderEnd) + '; unmatch ' + k.show(blocking.end) + '; block ' + k.show(blocking.saved || null) +
         '; stored ' + k.show(blockerDoc && blockerDoc.blocked) + '; match ' + (blockMatch === null ? 'gone' : 'still there'));
+
+    /* ---- 13. an unmatch never fills an open window from further back ---- */
+
+    // A page with the conversation open listens to its newest
+    // LIVE_MESSAGE_WINDOW (200) messages, and a message deleted out of that
+    // window lets the next older one in. unmatch read the conversation in id
+    // order, 200 at a time, and the ids the SDK makes are random, so each
+    // batch took messages out of the middle of an open window and the server
+    // filled it again from further back, with messages the page had never
+    // drawn, which matches.js announced as new. Measured in round 31 against
+    // the emulators, ending a conversation of 450 messages with it open on
+    // both people's pages: the page ending it was handed 96 such messages and
+    // the other page 88. It reads oldest first now. Here, under the real
+    // rules, with 450 messages under ids made the way the SDK makes them,
+    // each person listens through a copy of the shipped store of their own:
+    // the person ending it, whose listener hears its own deletes first, and
+    // the other person, whose listener hears the server's. Neither may be
+    // handed a message it was not holding when the unmatch began, and
+    // nothing may be left under the pair. Run with the purge read in id
+    // order again, each listener here was handed 87.
+    const until = async function (done, ms) {
+      const deadline = Date.now() + ms;
+      while (!done() && Date.now() < deadline) {
+        await new Promise(function (resolve) { setTimeout(resolve, 50); });
+      }
+      return done();
+    };
+    const windowEnder = 'conv-window-ender';
+    const windowOther = 'conv-window-other';
+    const windowPair = await seedMatched(windowEnder, windowOther);
+    const AUTO_ID = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const db = c.firestore();
+      const batch = k.fs.writeBatch(db);
+      for (let i = 0; i < 450; i += 1) {
+        let id = '';
+        for (let j = 0; j < 20; j += 1) id += AUTO_ID.charAt(crypto.randomInt(AUTO_ID.length));
+        batch.set(k.fs.doc(db, 'matches', windowPair, 'messages', id), {
+          id: id, from: i % 2 ? windowOther : windowEnder, text: 'window ' + i,
+          createdAt: new Date(Date.parse('2026-01-02T00:00:00.000Z') + i * 1000).toISOString()
+        });
+      }
+      await batch.commit();
+    });
+    const watchWindow = function (store) {
+      const held = {};
+      const watched = { holding: 0, ending: false, deliveries: 0, fresh: [], emptied: false };
+      watched.stop = store.listenMessages(windowPair, function (list) {
+        if (!watched.ending) {
+          list.forEach(function (message) { held[message.id] = true; });
+          watched.holding = list.length;
+          return;
+        }
+        watched.deliveries += 1;
+        list.forEach(function (message) {
+          if (held[message.id]) return;
+          held[message.id] = true;
+          watched.fresh.push(message.text);
+        });
+        if (!list.length) watched.emptied = true;
+      });
+      return watched;
+    };
+    const enderPage = pageStore(signedIn(windowEnder));
+    const endingWindow = watchWindow(enderPage);
+    const otherWindow = watchWindow(pageStore(signedIn(windowOther)));
+    await until(function () { return endingWindow.holding === 200 && otherWindow.holding === 200; }, 15000);
+    endingWindow.ending = true;
+    otherWindow.ending = true;
+    const windowEnd = await enderPage.unmatch(windowPair, windowEnder).catch(answer);
+    await until(function () { return endingWindow.emptied && otherWindow.emptied; }, 15000);
+    endingWindow.stop();
+    otherWindow.stop();
+    k.ctx.drainWarnings();
+    const windowLeft = await leftUnder(windowPair);
+    const handed = function (watched) {
+      return watched.fresh.length + ' it was not holding in ' + watched.deliveries + ' deliveries' +
+        (watched.fresh.length ? ', e.g. ' + k.show(watched.fresh.slice(0, 3)) : '') + (watched.emptied ? '' : ', never emptied');
+    };
+
+    t.check('an unmatch of a conversation longer than the live window hands neither person\'s open window a message it was not holding, and leaves nothing',
+      !!windowEnd && windowEnd.removed === true && endingWindow.holding === 200 && otherWindow.holding === 200 &&
+        endingWindow.fresh.length === 0 && otherWindow.fresh.length === 0 &&
+        endingWindow.emptied && otherWindow.emptied && windowLeft.length === 0,
+      'unmatch ' + k.show(windowEnd) + '; holding ' + endingWindow.holding + ' and ' + otherWindow.holding +
+        '; the ending client handed ' + handed(endingWindow) + '; the other person\'s ' + handed(otherWindow) +
+        '; left ' + windowLeft.length);
   }
 };
