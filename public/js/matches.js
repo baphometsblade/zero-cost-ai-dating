@@ -2397,18 +2397,20 @@
     // The other case is a page put away before its first delivery. The
     // back-forward cache can hand it back any time later, with no failure
     // said, because `teardown` stops the deadline; its first delivery then
-    // comes on the subscription the return to the tab opens, and its draw
-    // reads the account again too. Measured in full Chromium with the cache
-    // on and the first delivery held back, as one still on its way is: the
-    // page was left for Settings in the same tab, the range narrowed to 18
-    // there and Back pressed, and the page handed back sent all nine likers
-    // to Discover, where a load sent them to Settings, in demo mode; against
-    // the emulators, with the range narrowed straight into users/{uid} while
-    // the page was on Settings, it sent all three to Discover where a load
-    // sent them to Settings. The flag is set as the page is put away (see
-    // teardown), not as it is shown again: a restore fires
-    // `visibilitychange` before `pageshow`, and in demo mode the new
-    // subscription's first delivery drew the panel in between.
+    // comes on the subscription it kept through the cache (see teardown),
+    // and its draw reads the account again too. Measured in full Chromium
+    // with the cache on and the first delivery held back, as one still on
+    // its way is: the page was left for Settings in the same tab, the range
+    // narrowed to 18 there and Back pressed, and the page handed back sent
+    // all nine likers to Discover, where a load sent them to Settings, in
+    // demo mode; against the emulators, with the range narrowed straight into
+    // users/{uid} while the page was on Settings, it sent all three to
+    // Discover where a load sent them to Settings. The flag is set as the
+    // page is put away (see teardown), not as it is shown again: a restore
+    // fires `visibilitychange` before `pageshow`, and in demo mode the first
+    // delivery of the subscription the page used to open again there drew
+    // the panel in between, as a first delivery that lands as the page is
+    // handed back can.
     renderLikes(state.listFailed || state.putAway);
   }
 
@@ -2535,9 +2537,10 @@
   /** Re-read unread state whenever the tab comes back to the foreground. */
   function onVisible() {
     if (document.visibilityState !== 'visible') return;
-    // Idempotent, and here rather than on a timer: a tab restored from the
-    // back-forward cache has run `teardown` and needs its subscription back —
-    // and so does a page whose stream died while it was in the background.
+    // Idempotent, and here rather than on a timer: a page whose stream died
+    // while it was in the background needs its subscription back, and so
+    // does one whose `teardown` released it. A tab the back-forward cache
+    // hands back has kept its own (see teardown).
     subscribeList();
     if (state.active) {
       // A person looking at the conversation again is the retry a refused
@@ -2547,8 +2550,14 @@
     }
   }
 
-  /** Release the message listener, the subscription and the timers. */
-  function teardown() {
+  /**
+   * Release the message listener, the subscription and the timers: all of
+   * them when the page is unloaded, and only the timers when the
+   * back-forward cache keeps it.
+   * @param {PageTransitionEvent} [event] the `pagehide`
+   * @returns {void}
+   */
+  function teardown(event) {
     // Until the list's first delivery, the copy of the account the guard
     // read is only as old as the page's wait for the list, which the
     // deadline keeps short: past it the page says the list failed, and the
@@ -2565,9 +2574,30 @@
     // again on every return would cost a read of users/{uid} each Back, on
     // Premium, for a sort that only a change saved elsewhere makes wrong.
     if (!state.gotFirst) state.putAway = true;
-    stopListening();
     stopStampTicker();
     stopListDeadline();
+    // A page the back-forward cache keeps (`persisted`) keeps the open
+    // conversation's listener and the list: an idle listener costs nothing
+    // (docs/ARCHITECTURE.md §7), and dropping them here paid for the whole
+    // conversation again. The SDK holds what a listener has read in memory
+    // only, and lets it go with the last listener on the query, so the one
+    // `pageshow` opened again was a new query with nothing to resume from,
+    // and Firestore billed every message in its window. Measured by round 31
+    // in full Chromium with the cache on, against the emulators, with a
+    // conversation of 200 messages open: a load cost 211 reads, and each Back
+    // from Profile 203, the window's 200 among them, or 200 with nothing
+    // changed while the page was away. Kept, a Back cost 4, the one message
+    // written meanwhile among them, and 0 with nothing changed. With in-app
+    // notifications off no badge holds the list's stream, and dropping it
+    // billed the conversations that had not changed as well: a Back to a
+    // conversation of 20 cost 26 reads, and 3 with both kept. Keeping them
+    // kept the page out of the cache no more often: every one of those Backs
+    // was handed back by it, and with the Listen channel held open as long
+    // as production holds it, the page was handed back after 30 s away and
+    // evicted after 70 s (NetworkRequestTimeout), kept or dropped alike. The
+    // timers stop either way, and `pageshow` starts them again.
+    if (event && event.persisted) return;
+    stopListening();
     unsubscribeList();
   }
 
@@ -2718,8 +2748,17 @@
     // conversation restores the message listener; the stamp ticker is started
     // again below whether or not a conversation is open, since it belongs to
     // the page rather than to any one conversation.
-    // `stopListDeadline` is the one that needs nothing: `subscribeList` starts
-    // it again, and it returns early once the first delivery has landed.
+    // `stopListDeadline` needed nothing while this subscribed again:
+    // `subscribeList` starts the deadline, and it returns early once the
+    // first delivery has landed.
+    //
+    // Since round 31 a `pagehide` that puts the page in the cache stops the
+    // timers and nothing else (see teardown), so a restore has the timers to
+    // put back, and the list's deadline with them. Opening the conversation
+    // again, and subscribing again, are left for a page whose `teardown`
+    // released everything: every restore round 31 measured followed a
+    // `pagehide` with `persisted` set, and the checks that dispatch the two
+    // events by hand reach the rest.
     window.addEventListener('pageshow', function (event) {
       // All of this runs ONLY for a genuine back-forward restore, and the
       // `persisted` flag is the only thing that says so. `pageshow` also fires
@@ -2736,15 +2775,26 @@
       // not load and then took that back. On an ordinary load, boot opens the
       // list; coming back to the tab (`onVisible`) and "Try again" retry it.
       if (!event || !event.persisted) return;
-      subscribeList();
+      // A list the page kept through the cache still has its subscription,
+      // and the deadline `teardown` stopped starts again, as it did when this
+      // subscribed again, unless the page already says the list failed;
+      // `startListDeadline` returns at once if the first delivery has landed.
+      if (listStop) {
+        if (!state.error) startListDeadline();
+      } else {
+        subscribeList();
+      }
 
       // Idempotent, and needed even with no conversation open: the list's own
       // relative stamps go stale without it.
       startStampTicker();
       // Not an ended conversation: it has no listener to put back, and its
       // match has left the list, so re-opening it found nothing and closed it,
-      // emptying the box it had just said it would keep.
-      if (state.active && !state.ended) {
+      // emptying the box it had just said it would keep. Nor one whose
+      // listener the page kept through the cache (see teardown): that listener
+      // hears what was written while the page was away, and opening the
+      // conversation again paid for its whole window.
+      if (state.active && !state.ended && !state.unsubscribe) {
         const id = state.active.matchId;
         // A restored page is the same document, box and all, and `openMatch`
         // resets the composer, so what was in it is put back afterwards.

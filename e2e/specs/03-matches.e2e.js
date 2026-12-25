@@ -1901,6 +1901,7 @@ module.exports = {
       // subscription's deliveries wait for `__e2eDeliver()`; with `e2ehold`
       // they wait the same way with the browser online, so nothing is said
       // to fail, as with a first delivery still on its way.
+      // `__e2eListCalls` counts the page's subscriptions.
       await mt.addInitScript(function () {
         const params = new URLSearchParams(window.location.search);
         const failFirst = params.get('e2efail') === '1';
@@ -1914,6 +1915,7 @@ module.exports = {
           const real = window.ZC.store.listenMatchViews;
           window.ZC.store.listenMatchViews = function (uid, onViews, onError) {
             calls += 1;
+            window.__e2eListCalls = calls;
             if (failFirst && calls === 1) {
               window.setTimeout(function () { onError(new Error('Missing or insufficient permissions.')); }, 0);
               return function () { /* already over */ };
@@ -2289,17 +2291,26 @@ module.exports = {
       // back sent all nine likers to Discover where a load sent them to
       // Settings. The restore is dispatched by hand, as the checks of a
       // restored conversation below dispatch it, in the order Chromium fired
-      // it there: `pagehide`; then `visibilitychange`, the visible one, on
-      // which the page subscribes again (Chromium fired a hidden one first,
-      // and this one is dispatched with the page still visible); then
-      // `pageshow`, each in an evaluation of its own.
-      // The draw is read before `pageshow`, since in demo mode the new
-      // subscription's first delivery draws the panel ahead of it, as it did
-      // in Chromium: a page that took note of the restore only on `pageshow`
-      // drew it with the old copy all the same. Here the first
-      // subscription's deliveries are held (`e2ehold`) with the browser
-      // online, and the range is widened back while the page is away, by a
-      // write no tab hears of.
+      // it there: `pagehide`; then `visibilitychange`, the visible one
+      // (Chromium fired a hidden one first, and this one is dispatched with
+      // the page still visible); then `pageshow`, each in an evaluation of
+      // its own. The held first delivery is let through after the
+      // `visibilitychange`, as one on its way lands once the page is back.
+      // The draw is read before `pageshow`, the earliest a delivery can draw
+      // it: in demo mode the first delivery of the subscription the page
+      // used to open again on the `visibilitychange` drew the panel ahead of
+      // `pageshow`, as it did in Chromium, and a page that took note of the
+      // restore only on `pageshow` drew it with the old copy all the same.
+      // Here the first subscription's deliveries are held (`e2ehold`) with
+      // the browser online, and the range is widened back while the page is
+      // away, by a write no tab hears of.
+      //
+      // Until round 31 the page dropped its subscription on that `pagehide`,
+      // and this check waited for the draw the new one made. A page the
+      // back-forward cache keeps now keeps its subscription (matches.js
+      // teardown): opening another paid for the whole list again in firebase
+      // mode, with in-app notifications off. So the draw comes on the first
+      // subscription's delivery, and the page must have opened no other.
       await mt.goto(ctx.base + '/matches.html?e2ehold=1', { waitUntil: 'domcontentloaded' });
       // Subscribed, and nothing delivered, said to fail or drawn.
       const waiting = await becomes(mt, function () {
@@ -2313,19 +2324,57 @@ module.exports = {
       const widenedAway = await quietAgeMax(ageMaxWas);
       await holdReads();
       await mt.evaluate(function () { document.dispatchEvent(new Event('visibilitychange')); });
+      await mt.evaluate(function () { window.__e2eDeliver(); });
       const drawnRestored = (await firstDrawn()) && await panelNow();
       const heldRestored = await readsHeld();
       await mt.evaluate(function () {
         window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
       });
+      const subscriptions = await mt.evaluate(function () { return window.__e2eListCalls; });
       const afterRestore = await reloaded(true);
       t.check('and so does its first draw on a page the back-forward cache hands back before its list came, once the range is widened on another device while it was away',
-        waiting && widenedAway && !!drawnRestored && heldRestored > 0 && afterRestore.discover.length > 0 &&
+        waiting && widenedAway && !!drawnRestored && heldRestored > 0 && subscriptions === 1 && afterRestore.discover.length > 0 &&
           afterRestore.settings.length === 0 && sameAs(drawnRestored, afterRestore) && panelSession.errors.length === 0,
         (waiting ? '' : 'the list delivered, failed or drew the panel before the page was put away; ') +
           (widenedAway ? '' : 'the range did not move quietly; ') + (heldRestored > 0 ? '' : 'no read of the account was held; ') +
+          (subscriptions === 1 ? '' : subscriptions + ' subscriptions, where the one kept through the cache should be the only one; ') +
           (afterRestore.discover.length > 0 && afterRestore.settings.length === 0 ? '' : 'a load sent likers to Settings, so this tested nothing — ') +
           'drawn: ' + (drawnRestored ? said(drawnRestored) : 'never drawn') + '; load: ' + said(afterRestore) + errorsSaid());
+
+      // And its deadline. A page put away before its list came goes on
+      // waiting on the subscription it kept through the cache, and `pageshow`
+      // starts the deadline `teardown` stopped (matches.js); while the page
+      // subscribed again, the new subscription started it. So with the
+      // browser offline once the page is back, the page says at once that
+      // the list could not load, as a load offline does. Kept without it,
+      // the page waited on its skeleton with nothing said, however long the
+      // first delivery took. The restore is the one above, with the first
+      // subscription's deliveries held throughout.
+      await mt.goto(ctx.base + '/matches.html?e2ehold=1', { waitUntil: 'domcontentloaded' });
+      const waitingAgain = await becomes(mt, function () {
+        return typeof window.__e2eDeliver === 'function' &&
+          document.getElementById('list-error').classList.contains('hidden') &&
+          document.getElementById('likes-card').classList.contains('hidden');
+      });
+      await mt.evaluate(function () {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      });
+      panelSession.expectConsoleError(/conversation list stopped/);
+      panelSession.expectNetworkErrors(true);
+      await panelSession.context.setOffline(true);
+      await mt.evaluate(function () { document.dispatchEvent(new Event('visibilitychange')); });
+      await mt.evaluate(function () {
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      });
+      const failedOffline = await failedUndrawn();
+      const subscriptionsOffline = await mt.evaluate(function () { return window.__e2eListCalls; });
+      await panelSession.context.setOffline(false);
+      panelSession.expectNetworkErrors(false);
+      panelSession.expectConsoleError(null);
+      t.check('and one handed back while the browser is offline says at once that its matches could not load, as a load offline does',
+        waitingAgain && failedOffline && subscriptionsOffline === 1 && panelSession.errors.length === 0,
+        (waitingAgain ? '' : 'the list delivered, failed or drew the panel before the page was put away; ') +
+          (failedOffline ? 'said it could not load' : 'nothing said') + ', ' + subscriptionsOffline + ' subscription(s)' + errorsSaid());
     } finally {
       await panelSession.context.close();
     }
@@ -2990,6 +3039,48 @@ module.exports = {
     const keptBox = await page.inputValue('#chat-input');
     t.check('and it keeps what was typed in its box',
       keptBox === KEPT, 'the box holds ' + JSON.stringify(keptBox));
+
+    // The restore above dispatches a `pagehide` without `persisted`, as an
+    // unload's is, so it holds the page whose `teardown` released the
+    // listener. Every page round 31 saw Chromium hand back had a `pagehide`
+    // with `persisted` set first, and since round 31 such a page keeps the
+    // conversation's listener (matches.js teardown), and the restore leaves
+    // it alone: in firebase mode, opening the conversation again paid for its
+    // whole window, 200 reads on each Back to a long conversation, which
+    // 10-firebase counts. Each ZC.store.listenMessages made by the restore is
+    // counted, and a message sent after it must still reach the thread.
+    const keptRestore = await page.evaluate(async function () {
+      const store = window.ZC.store;
+      const listen = store.listenMessages;
+      let opened = 0;
+      store.listenMessages = function () {
+        opened += 1;
+        return listen.apply(store, arguments);
+      };
+      try {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      } finally {
+        store.listenMessages = listen;
+      }
+      const me = window.ZC.auth.current.uid;
+      const matchId = window.ZC.util.qs('m');
+      const list = await store.getMatches(me);
+      const target = list.filter(function (m) { return m.matchId === matchId; })[0];
+      const text = 'sent after a restore that kept the listener ' + Date.now();
+      await store.sendMessage(matchId, target.otherUid, text);
+      return { opened: opened, text: text };
+    });
+    const keptReached = await page.waitForFunction(function (want) {
+      const log = document.getElementById('chat-log');
+      return !!log && log.textContent.indexOf(want) !== -1;
+    }, keptRestore.text, { timeout: 3000 }).then(function () { return true; }, function () { return false; });
+    const keptBoxAgain = await page.inputValue('#chat-input');
+    t.check('a conversation the back-forward cache keeps is not opened again, and a message sent after the restore still reaches it',
+      keptRestore.opened === 0 && keptReached && keptBoxAgain === KEPT,
+      'listeners opened by the restore: ' + keptRestore.opened + '; ' +
+        (keptReached ? 'the message reached the thread' : 'nothing reached the thread in 3s') +
+        '; the box holds ' + JSON.stringify(keptBoxAgain));
 
     /* ---- and a conversation the other side ends keeps what was typed ---- */
 

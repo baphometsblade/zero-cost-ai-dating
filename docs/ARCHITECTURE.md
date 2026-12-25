@@ -828,9 +828,17 @@ poll has no visibility gate at all.
 `matches.js` is the other listener holder, and until recently was the reason this whole section
 was only half true: it kept a 20-second `getMatches` poll of its own long after the badges had
 moved. It now subscribes with `listenMatchViews`, through the same shared stream `app.js` uses,
-and holds `listStop` released by `pagehide` and re-taken by `pageshow` and `visibilitychange`.
-The `pageshow` handler is the one this app did not have anywhere: a document restored from the
-back-forward cache re-runs none of the boot path, and the poll was quietly covering for that.
+and holds `listStop` released by a `pagehide` that unloads the page and re-taken by `pageshow`
+and `visibilitychange`. The `pageshow` handler is the one this app did not have anywhere: a
+document restored from the back-forward cache re-runs none of the boot path, and the poll was
+quietly covering for that. A `pagehide` that puts the page in the cache (`persisted`) keeps the
+list and the open conversation's listener, and the restore leaves both alone. Dropped there and
+opened again, they were new queries with nothing to resume from, as the SDK holds what a listener
+read in memory only: round 31 measured 203 reads for a Back from Profile to a conversation of 200
+messages, where a load costs 211, and 4 with both kept, the one message written meanwhile among
+them. Keeping them kept the page out of the cache no more than dropping them did: with the Listen
+channel held open as production holds it, Chrome handed the page back after 30 s away and
+evicted it after 70 s either way.
 
 A stream that DIED and one that is merely SLOW are handled differently, and conflating them
 cost the page its own recovery: the store reports a death once and the stream is over, so the

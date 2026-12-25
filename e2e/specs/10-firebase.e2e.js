@@ -25,6 +25,7 @@
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const { StringDecoder } = require('node:string_decoder');
 
 /* --------------------------------------------------------------------------
    1. Where the emulators are
@@ -187,6 +188,105 @@ function drain(errors, resource, status) {
     }
   }
   return removed;
+}
+
+/**
+ * Count the reads Firestore bills a page's listeners, from the traffic a
+ * server of this spec forwards to the emulator (harness.startServer's
+ * `watch`). The listeners share one Listen channel: what the page posts on it
+ * adds and removes targets, one for each query, and its answer streams the
+ * documents each target is sent. Firestore bills a read for each document a
+ * target is sent, so a new target with nothing to resume from pays for every
+ * document in its result, and one that goes on pays for what changes. The
+ * emulator answers a change by sending a target's whole result again, where
+ * production sends what changed, so a document sent again unchanged (the same
+ * name and update time) to the same target is not counted. A target added
+ * with a resume token, as the SDK adds one again when its channel reconnects,
+ * is held to what the last target on the same query was sent.
+ * @returns {{watch:Function, mark:function():number, since:function(number):string[]}}
+ *   `since(mark())` is the path of each document read after the mark, in order
+ */
+function listenReads() {
+  const reads = [];
+  const channels = Object.create(null);  // a channel's SID -> its targets
+  const lastSent = Object.create(null);  // a query -> { path: update time } it was sent
+  const pathOf = function (name) {
+    return String(name || '').replace(/^projects\/[^/]+\/databases\/[^/]+\/documents\//, '');
+  };
+  // The answer is frames, each its length, a newline and a JSON array. The
+  // decoder holds back a character split between two pieces of it.
+  const frames = function (onFrame) {
+    const decoder = new StringDecoder('utf8');
+    let buffer = '';
+    return function (chunk) {
+      buffer += decoder.write(chunk);
+      for (;;) {
+        const newline = buffer.indexOf('\n');
+        if (newline === -1) return;
+        const length = Number(buffer.slice(0, newline));
+        if (!isFinite(length)) {
+          buffer = '';
+          return;
+        }
+        if (buffer.length < newline + 1 + length) return;
+        const json = buffer.slice(newline + 1, newline + 1 + length);
+        buffer = buffer.slice(newline + 1 + length);
+        try { onFrame(JSON.parse(json)); } catch (err) { /* not a frame this counts */ }
+      }
+    };
+  };
+  const heard = function (channel, frame) {
+    (Array.isArray(frame) ? frame : []).forEach(function (entry) {
+      const payload = entry && entry[1];
+      if (!Array.isArray(payload)) return;
+      // The first answer on a channel names it, and the targets added before
+      // that are its own.
+      if (payload[0] === 'c' && payload[1]) {
+        channels[payload[1]] = channel;
+        return;
+      }
+      const change = payload[0] && payload[0].documentChange;
+      if (!change || !change.document) return;
+      const path = pathOf(change.document.name);
+      const version = change.document.updateTime || '';
+      (change.targetIds || []).forEach(function (id) {
+        const target = channel.targets[id] || (channel.targets[id] = { query: '?', sent: Object.create(null) });
+        if (target.sent[path] === version) return;
+        target.sent[path] = version;
+        (lastSent[target.query] = lastSent[target.query] || Object.create(null))[path] = version;
+        reads.push(path);
+      });
+    });
+  };
+  return {
+    watch: function (url, body) {
+      if (url.indexOf('/google.firestore.v1.Firestore/Listen/channel') !== 0) return null;
+      const sid = (/[?&]SID=([^&]+)/.exec(url) || [])[1];
+      const channel = (sid && channels[sid]) || { targets: Object.create(null) };
+      if (sid) channels[sid] = channel;
+      // A post is a form: each `reqN___data__` field one request, as JSON.
+      String(body).split('&').forEach(function (pair) {
+        const at = pair.indexOf('=');
+        if (at === -1 || !/^req\d+___data__$/.test(pair.slice(0, at))) return;
+        let request = null;
+        try {
+          request = JSON.parse(decodeURIComponent(pair.slice(at + 1).replace(/\+/g, ' ')));
+        } catch (err) {
+          return;
+        }
+        const add = request && request.addTarget;
+        if (!add) return;
+        const query = JSON.stringify(add.query || add.documents || null);
+        channel.targets[add.targetId] = {
+          query: query,
+          sent: Object.assign(Object.create(null), add.resumeToken || add.readTime ? lastSent[query] : null)
+        };
+      });
+      return frames(function (frame) { heard(channel, frame); });
+    },
+    mark: function () { return reads.length; },
+    since: function (mark) { return reads.slice(mark); }
+  };
 }
 
 /**
@@ -5307,16 +5407,18 @@ module.exports = {
         }
         // On this device: the list's stream on a string, as 03-matches has it
         // (`__e2eStopList()` stops it as a lost connection does, and with
-        // `?e2ehold=1` the first subscription's deliveries are never passed
-        // on, as one still on its way has not been); every ZC.store.getUser of
-        // this account counted once the page has the account, and held 400 ms
-        // once `__e2eHoldReads` is set, the panel's re-read among them (it goes
-        // through auth.js refresh), so that a draw which does not wait for it
-        // sorts with the copy the page had; and every get() of a document,
-        // with whether the server answered it, for the cost below. Against the
-        // emulators the re-read is otherwise answered before the list's own
-        // reads are: with the wait taken out of renderLikes and nothing held,
-        // the three draws below matched a reload all the same.
+        // `?e2ehold=1` the first subscription's deliveries are held, as one
+        // still on its way has not come, until `__e2eDeliver()` passes the
+        // last of them on; `__e2eListCalls` counts the subscriptions); every
+        // ZC.store.getUser of this account counted once the page has the
+        // account, and held 400 ms once `__e2eHoldReads` is set, the panel's
+        // re-read among them (it goes through auth.js refresh), so that a draw
+        // which does not wait for it sorts with the copy the page had; and
+        // every get() of a document, with whether the server answered it, for
+        // the cost below. Against the emulators the re-read is otherwise
+        // answered before the list's own reads are: with the wait taken out of
+        // renderLikes and nothing held, the three draws below matched a reload
+        // all the same.
         await hp.addInitScript(function () {
           const hold = new URLSearchParams(window.location.search).get('e2ehold') === '1';
           window.__e2eReads = [];
@@ -5353,11 +5455,18 @@ module.exports = {
             const listen = store.listenMatchViews;
             store.listenMatchViews = function (uid, onViews, onError) {
               calls += 1;
-              const held = hold && calls === 1;
+              window.__e2eListCalls = calls;
+              let held = hold && calls === 1;
+              let waiting = null;
               const stop = listen.call(store, uid, function (views) {
-                if (!held) onViews(views);
+                if (held) waiting = views;
+                else onViews(views);
               }, onError);
               window.__e2eWaiting = held;
+              window.__e2eDeliver = function () {
+                held = false;
+                if (waiting) onViews(waiting);
+              };
               window.__e2eStopList = function () {
                 stop();
                 onError(new Error('Missing or insufficient permissions.'));
@@ -5520,10 +5629,17 @@ module.exports = {
         // Put away before its list came, as 03-matches puts it away: the
         // first subscription's deliveries held with the browser online, so
         // nothing is said to fail, then `pagehide`; the range narrowed again
-        // there while the page is away; then `visibilitychange`, on which the
-        // page subscribes again, and `pageshow`. The first draw is read
-        // before `pageshow`, and compared with a load of the page without the
-        // hold.
+        // there while the page is away; then `visibilitychange`, and the held
+        // first delivery let through, as one on its way lands once the page
+        // is back; then `pageshow`. The first draw is read before `pageshow`,
+        // and compared with a load of the page without the hold. Until round
+        // 31 the page dropped its subscription on that `pagehide` and opened
+        // another on the `visibilitychange`, and the draw this waited for
+        // came on the new one's first delivery. A page the cache keeps now
+        // keeps its subscription (matches.js teardown), so the draw comes on
+        // the first subscription's delivery, and the page must have opened no
+        // other: the Back counted at the end of this spec paid again for the
+        // conversations that had not changed when it did.
         await hp.goto(base + '/matches.html?e2ehold=1', { waitUntil: 'domcontentloaded' });
         // Subscribed, and nothing delivered, said to fail or drawn.
         const waiting = await becomes(function () {
@@ -5537,6 +5653,7 @@ module.exports = {
         const narrowedAway = await rangeThere(18);
         await holdReads();
         await hp.evaluate(function () { document.dispatchEvent(new Event('visibilitychange')); });
+        await hp.evaluate(function () { window.__e2eDeliver(); });
         const drawnRestored = (await becomes(function () {
           return !document.getElementById('likes-card').classList.contains('hidden') &&
             document.getElementById('likes-body').children.length > 0;
@@ -5545,13 +5662,15 @@ module.exports = {
         await hp.evaluate(function () {
           window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
         });
+        const subscriptions = await hp.evaluate(function () { return window.__e2eListCalls; });
         const afterRestore = await reloaded(true);
         t.check('and so does its first draw on a page the back-forward cache hands back before its list came, once the range is narrowed there while it was away',
-          waiting && narrowedAway && !!drawnRestored && heldRestored > 0 && afterRestore.discover.length === 0 &&
+          waiting && narrowedAway && !!drawnRestored && heldRestored > 0 && subscriptions === 1 && afterRestore.discover.length === 0 &&
             afterRestore.settings.length === likers.length && sameAs(drawnRestored, afterRestore) &&
             here.errors.length === 0 && there.errors.length === 0,
           (waiting ? '' : 'the list delivered, failed or drew the panel before the page was put away; ') +
             (narrowedAway ? '' : 'the range did not move there alone; ') + (heldRestored > 0 ? '' : 'no read of the account was held; ') +
+            (subscriptions === 1 ? '' : subscriptions + ' subscriptions, where the one kept through the cache should be the only one; ') +
             'drawn: ' + (drawnRestored ? said(drawnRestored) : 'never drawn') + '; load: ' + said(afterRestore) + errorsSaid());
 
         // What the re-read costs. renderLikes says one more read of
@@ -5624,6 +5743,183 @@ module.exports = {
       } finally {
         await there.context.close();
         await here.context.close();
+      }
+
+      /* ---- Back to a long conversation, handed back by the back-forward cache ---- */
+
+      // A page the back-forward cache hands back is the same document, its
+      // listeners and all, and matches.js keeps the open conversation's
+      // listener and the list through a `pagehide` that puts it there (see
+      // teardown). It used to drop both and open them again on `pageshow`.
+      // The SDK holds what a listener has read in memory only, so the
+      // conversation came back as a new query with nothing to resume from,
+      // and Firestore billed its whole window again: round 31 measured 203
+      // reads for each Back from Profile to a conversation of 200 messages,
+      // where a load cost 211. Counted here as Firestore bills, from the
+      // Listen channel this section's own server forwards (listenReads),
+      // across a Back from Profile to a conversation of 200 messages, with
+      // one message written to it while the page is away. Playwright starts
+      // Chromium with the cache switched off, and its default headless build
+      // keeps no page there even with that switch taken away (measured: Back
+      // loaded the page again), so this has a browser of its own, the full
+      // build with the cache on, and pages served with firebase.json's
+      // Cache-Control, since a page served no-store is never kept. In-app
+      // notifications are off, so no badge holds the list's stream: the list
+      // is this page's alone, and a Back that dropped it billed again the
+      // conversations that had not changed. An account of its own, with
+      // three matches, the first of them the long conversation.
+      const cachedEmail = 'e2e-back-' + Date.now() + '@example.com';
+      const cachedMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: cachedEmail, password: password, returnSecureToken: true });
+      const cachedWho = { uid: cachedMade.body && cachedMade.body.localId, name: 'Rhea Returning', age: 30, gender: 'woman' };
+      const cachedAccount = Object.assign(userDoc(cachedWho), { email: cachedEmail });
+      cachedAccount.preferences.notifications = false;
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + cachedWho.uid, { fields: encodeFields(discoveryDoc(cachedWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + cachedWho.uid, { fields: encodeFields(cachedAccount) });
+      // The 200 messages a second apart, the last at 00:03:20 on 3 August.
+      const longAt = function (n) { return new Date(Date.UTC(2026, 7, 3) + n * 1000).toISOString(); };
+      const cachedMatched = [
+        { uid: 'e2e-back-lars', name: 'Lars Longtalk', age: 32, gender: 'man', last: 'Message 200 of a long conversation.', at: longAt(200) },
+        { uid: 'e2e-back-quinn', name: 'Quinn Quiet', age: 29, gender: 'nonbinary', last: 'Hello from Quinn.', at: '2026-08-02T12:00:00.000Z' },
+        { uid: 'e2e-back-stella', name: 'Stella Still', age: 31, gender: 'woman', last: 'Hello from Stella.', at: '2026-08-02T06:00:00.000Z' }
+      ];
+      const pairWith = function (who) { return [cachedWho.uid, who.uid].sort().join('_'); };
+      for (const who of cachedMatched) {
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + who.uid, { fields: encodeFields(discoveryDoc(who)) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + who.uid, { fields: encodeFields(userDoc(who)) });
+        await likeFrom(who.uid, cachedWho.uid);
+        await likeFrom(cachedWho.uid, who.uid);
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + pairWith(who), { fields: encodeFields({
+          id: pairWith(who), users: [cachedWho.uid, who.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+          lastMessage: who.last, lastMessageAt: who.at, unread: { [cachedWho.uid]: 0, [who.uid]: 0 }
+        }) });
+      }
+      // The 200 messages, in one commit.
+      const longPair = pairWith(cachedMatched[0]);
+      const longWrites = [];
+      for (let n = 1; n <= 200; n += 1) {
+        const id = 'm' + String(n).padStart(3, '0');
+        longWrites.push({ update: {
+          name: 'projects/' + PROJECT + '/databases/(default)/documents/matches/' + longPair + '/messages/' + id,
+          fields: encodeFields({
+            id: id, from: n % 2 ? cachedMatched[0].uid : cachedWho.uid, text: 'Message ' + n + ' of a long conversation.', createdAt: longAt(n)
+          })
+        } });
+      }
+      const longSeeded = await emulator(FIRESTORE, 'POST', DOCS + ':commit', { writes: longWrites });
+      const billed = listenReads();
+      const cachedServer = await h.startServer(undefined, {
+        cacheHeaders: true,
+        proxy: {
+          '/v1/': FIRESTORE.port,
+          '/google.firestore.': FIRESTORE.port,
+          '/identitytoolkit.googleapis.com/': AUTH.port,
+          '/securetoken.googleapis.com/': AUTH.port,
+          '/www.googleapis.com/': AUTH.port
+        },
+        watch: billed.watch
+      });
+      let cachedBrowser = null;
+      let launchFailed = '';
+      try {
+        try {
+          cachedBrowser = await h.loadPlaywright().chromium.launch({
+            channel: 'chromium', ignoreDefaultArgs: ['--disable-back-forward-cache']
+          });
+        } catch (err) {
+          launchFailed = 'no full Chromium build to launch: ' + String(err && err.message).split('\n')[0];
+        }
+        if (cachedBrowser) {
+          const back = await h.openSession(cachedBrowser, ctx.viewport,
+            { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+          await back.context.addInitScript(function () {
+            window.__e2eRestored = 0;
+            window.addEventListener('pageshow', function (event) { if (event.persisted) window.__e2eRestored += 1; });
+          });
+          const bp = back.page;
+          // Until nothing more is read for a second, at most ten.
+          const settled = async function () {
+            let last = -1;
+            for (let quiet = 0, waited = 0; quiet < 2 && waited < 10000; waited += 500) {
+              const now = billed.mark();
+              quiet = now === last ? quiet + 1 : 0;
+              last = now;
+              await bp.waitForTimeout(500);
+            }
+          };
+          const inLong = function (path) { return path.indexOf('matches/' + longPair + '/messages/') === 0; };
+          const still = cachedMatched.slice(1).map(function (who) { return 'matches/' + pairWith(who); });
+          const isStill = function (path) { return still.indexOf(path) !== -1; };
+
+          // Signed in through the form, which goes on to the conversation.
+          const loadMark = billed.mark();
+          await bp.goto(cachedServer.origin + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + longPair),
+            { waitUntil: 'domcontentloaded' });
+          await h.formReady(bp, '#auth-form');
+          await bp.fill('#input-email', cachedEmail);
+          await bp.fill('#input-password', password);
+          await bp.click('#submit-btn');
+          await bp.waitForURL(h.pageUrl('matches'));
+          const longDrawn = await bp.waitForFunction(function () {
+            return document.querySelectorAll('#chat-log .msg').length === 200;
+          }, null, { timeout: 20000 }).then(function () { return true; }, function () { return false; });
+          await settled();
+          const loaded = billed.since(loadMark);
+
+          // Away to Profile by the tab bar, and the other person writes, as
+          // their app would: the message, then the conversation's row.
+          await bp.evaluate(function () { window.__e2eDocument = 'as it was left'; });
+          const backMark = billed.mark();
+          await bp.click('[data-zc-tabbar] a[href$="profile.html"]');
+          await bp.waitForURL(h.pageUrl('profile'));
+          await bp.waitForLoadState('load');
+          const awayText = 'Written while you were on your profile.';
+          const awayAt = new Date().toISOString();
+          await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + longPair + '/messages/away', { fields: encodeFields({
+            id: 'away', from: cachedMatched[0].uid, text: awayText, createdAt: awayAt
+          }) });
+          await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + longPair +
+            '?updateMask.fieldPaths=lastMessage&updateMask.fieldPaths=lastMessageAt&updateMask.fieldPaths=unread',
+          { fields: encodeFields({
+            lastMessage: awayText, lastMessageAt: awayAt, unread: { [cachedWho.uid]: 1, [cachedMatched[0].uid]: 0 }
+          }) });
+          await bp.waitForTimeout(1000);
+          await bp.goBack({ waitUntil: 'commit' });
+          // Not waitForURL: a document handed back by the cache fires no load.
+          await bp.waitForFunction(function () {
+            return /\/matches(\.html)?\?/.test(location.href) && !!document.getElementById('chat-log');
+          }, null, { timeout: 20000 });
+          const awayShown = await bp.waitForFunction(function (want) {
+            const log = document.getElementById('chat-log');
+            return !!log && log.textContent.indexOf(want) !== -1;
+          }, awayText, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+          await settled();
+          const away = billed.since(backMark);
+          const handedBack = await bp.evaluate(function () {
+            return window.__e2eDocument === 'as it was left' && window.__e2eRestored === 1;
+          });
+          const cachedErrors = back.errors.length ? '; ' + back.errors.slice(0, 2).join(' | ') : '';
+          const cachedSaid = handedBack ? '' : ', loaded again, not handed back by the cache, so this tested nothing';
+          t.check('a conversation of 200 messages the back-forward cache hands back pays for the one message written while the page was away, not for the 200 again',
+            longSeeded.status === 200 && longDrawn && loaded.filter(inLong).length === 200 && handedBack && awayShown &&
+              away.filter(inLong).length === 1 && back.errors.length === 0,
+            'messages read: ' + loaded.filter(inLong).length + ' by the load, ' + away.filter(inLong).length + ' across Back' +
+              (awayShown ? '' : ', the message written meanwhile not shown') + cachedSaid + cachedErrors);
+          t.check('and, with in-app notifications off, nothing for the two conversations that did not change while it was away',
+            loaded.filter(isStill).length === 2 && handedBack && away.filter(isStill).length === 0 && back.errors.length === 0,
+            'reads of those two: ' + loaded.filter(isStill).length + ' by the load, ' + away.filter(isStill).length + ' across Back' +
+              cachedSaid + cachedErrors);
+          await back.context.close();
+        } else {
+          t.check('a conversation of 200 messages the back-forward cache hands back pays for the one message written while the page was away, not for the 200 again',
+            false, launchFailed);
+          t.check('and, with in-app notifications off, nothing for the two conversations that did not change while it was away',
+            false, launchFailed);
+        }
+      } finally {
+        // The browser first, so no request of its own is cut by the server.
+        if (cachedBrowser) await cachedBrowser.close();
+        await cachedServer.stop();
       }
 
       /**
