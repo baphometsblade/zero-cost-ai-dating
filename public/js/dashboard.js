@@ -797,14 +797,16 @@
       // still on screen and can still be read; it is no longer read out.
       //
       // Said again when what it says has changed under a banner that stays
-      // up, which a read under it can find: the day the counters are filed
-      // under moved on to the next (see `countedDay`), by another device of
-      // the account spending it or by this device's clock being put back.
-      // Said only as it went up, the region kept "They come back at
-      // midnight." over a countdown of 25h 59m after a press found the next
-      // day spent elsewhere, and over 25h 29m after the clock went back two
-      // hours under a deck with its own day spent (round 31's review, probe
-      // p4). A like refused on the day the banner went up for leaves the
+      // up, as a read under it can find the counters filed under the day
+      // after this device's own (see `countedDay`): once another device of
+      // the account has spent that day, or once this device's clock has been
+      // put back across midnight, which leaves the counters' day where it
+      // was and takes the device's own back to the day before. Said only as
+      // it went up, the region kept "They come back at midnight." over a
+      // countdown of 25h 59m after a press found the next day spent
+      // elsewhere, and over 25h 29m after the clock went back two hours
+      // under a deck with its own day spent (round 31's review, probe p4).
+      // A like refused on the day the banner went up for leaves the
       // sentence as it was, and the region alone (12-accessibility). The
       // sentence also changes at this device's midnight on a deck a day
       // behind, from naming the later day to "at midnight", both true, and
