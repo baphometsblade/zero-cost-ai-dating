@@ -1234,6 +1234,9 @@
       matchId: null,
       pending: true
     };
+    // Noted before the card leaves, so that another page stores the swipe, and
+    // counts it, should this one go first; see `persistSwipe`.
+    ZC.store.noteSwipe(state.me.uid, result.uid, action, { count: field });
     // animateOut() moves the card inside the stack, and moving a node blurs it,
     // so whether the keyboard was on the deck has to be read before that.
     const keyboardOnDeck = !!(card && document.activeElement && card.contains(document.activeElement));
@@ -1294,6 +1297,19 @@
   // before and after this chain, so it is a guard against a window rather than
   // a fix for a measured failure — the measured one was inside a single swipe
   // and is fixed above. Said plainly because the difference matters.
+  //
+  // Nothing holds the page while swipes wait their turn here, and the deck has
+  // said "Liked <name>" for each. Leaving cut the chain wherever it was. Round
+  // 31 measured five likes at 20 of 25 against the emulators, the nav's
+  // Matches link followed straight after the fifth: one stored, and the next
+  // load dealt three of the four it lost back on top. Followed 250 ms after,
+  // three were stored and one of those never counted, and the next load
+  // offered one more like than the plan allows. So each swipe is noted as its
+  // card leaves (commit), stored with its count in one write (`persistSwipe`),
+  // and what a page leaves unstored the next page stores (data-store.js
+  // `finishOwedSwipes`). A prompt before leaving would not have held: iOS
+  // Safari never shows one, and nothing asks when the tab is closed or the
+  // system ends it.
   let bookkeeping = Promise.resolve();
 
   // Cards this deck put back after a write it was told had failed, by uid,
@@ -1325,7 +1341,14 @@
     // the learning is built on, comes first for a pass: still one read.
     const ahead = entry.field ? null : await refreshBudgets({ learning: true });
     try {
-      outcome = await ZC.store.recordSwipe(state.me.uid, entry.result.uid, entry.action);
+      // With its count, in the same write: a swipe this stores is counted,
+      // and one it finds on record is not counted again (data-store.js
+      // recordSwipe). The deck used to store the swipe and bump the counter
+      // after it, three round trips later, and a page left in between kept
+      // the swipe and lost its count: a like at 24 of 25, the deck left 100
+      // to 124 ms after it, was stored and never counted, and the deck loaded
+      // again offered one more.
+      outcome = await ZC.store.recordSwipe(state.me.uid, entry.result.uid, entry.action, { count: entry.field });
     } catch (err) {
       console.warn('[zc] The swipe could not be saved:', err);
 
@@ -1355,6 +1378,10 @@
       // it is known whether the decision stored is this one. The rejection
       // names a decision already on record the way an answer does.
       unchecked = err;
+    } finally {
+      // Answered, whichever way: stored, decided before, or put back above.
+      // Nothing is left for another page to store (see commit).
+      ZC.store.forgetSwipe(state.me.uid, entry.result.uid);
     }
 
     // Past here the swipe — and any match it created — is in storage. Nothing
@@ -1379,12 +1406,15 @@
     // Unless the page that recorded it is this one. When a write this deck
     // was told had failed landed after all, the deck put the card back itself
     // and said the swipe did not save. Retried with the same decision, it
-    // finds its own first write on record, which nobody has counted, so it is
-    // counted and taught now like any recorded swipe, and nothing is said. A
-    // retry with a different decision is told the first one stands, like any
-    // other. Another tab making that same decision on that same card in
-    // between would be counted twice, as every such pair was before the store
-    // said when a decision was already there.
+    // finds its own first write on record, counted when it landed, since a
+    // swipe is stored with its count, so it is taught now like any recorded
+    // swipe, and nothing is said. The same goes for a swipe this page noted
+    // that another page stored from the note meanwhile (`replayed`): a
+    // conversation opened in a new tab stores what this deck still had
+    // waiting (see commit). Another tab making that same decision on that
+    // same card in between is counted once, by the write that stored it,
+    // where it used to be counted twice. A retry with a different decision is
+    // told the first one stands, like any other.
     //
     // The same holds when the match check on the decision on record failed:
     // the rejection says what stands, as the answer would have. Only the
@@ -1394,7 +1424,8 @@
     delete putBack[entry.result.uid];
     const decided = outcome || unchecked;
     const stood = decided && decided.existing ? decided.action : null;
-    const earlier = stood && !(stood === tried && stood === entry.action) ? stood : null;
+    const own = stood === entry.action && (stood === tried || decided.replayed === true);
+    const earlier = stood && !own ? stood : null;
     if (earlier) {
       // A pass on record is said as a no: it is a pass made in another tab or
       // on another device, or what an unmatch leaves, and the store cannot
@@ -1419,9 +1450,9 @@
     if (unchecked) {
       // A decision is stored and we never found out whether it was mutual. Say
       // so without claiming either answer. When the decision stored is this
-      // swipe, it was spent, so the daily count below is owed either way; when
-      // it is an earlier one, the toast above has said so, and "Saved" would
-      // be said of a swipe that wrote nothing.
+      // swipe, it was spent, and counted with it; when it is an earlier one,
+      // the toast above has said so, and "Saved" would be said of a swipe that
+      // wrote nothing.
       //
       // The wording has been wrong twice, in opposite directions, and both times
       // because the sentence described something the code did not do.
@@ -1449,29 +1480,24 @@
       showMatchBurst(entry.result, entry.matchId);
       if (ZC.app && typeof ZC.app.refreshBadges === 'function') ZC.app.refreshBadges(true);
     }
-    // The counter first, on its own. Bumping it has to be a transaction — two
-    // tabs swiping at once must both count — and a transaction commits against
-    // the version it read. Any other write to users/{uid} landing in between
-    // moves that version, and the emulator answers FAILED_PRECONDITION: a 400
-    // on documents:commit and a console error, on every single like, measured
-    // two swipes out of two. The SDK replays and the data is right, which is
-    // why it went unnoticed; it was never free. So nothing else of ours may be
-    // in flight against that document while this runs.
-    if (entry.field && !earlier) {
-      try {
-        await ZC.store.bumpUsage(state.me.uid, entry.field, 1);
-      } catch (err) {
-        console.warn('[zc] The daily count could not be updated:', err);
-        toast('Your daily count could not be updated. The swipe itself is saved.', 'warn');
-      }
-    }
+    // The counter went with the swipe, in its transaction. Counting has to be
+    // a transaction — two tabs swiping at once must both count — and a
+    // transaction commits against the version it read. Any other write to
+    // users/{uid} landing in between moves that version, and the emulator
+    // answers FAILED_PRECONDITION: a 400 on documents:commit and a console
+    // error, on every single like, measured two swipes out of two. The SDK
+    // replays and the data is right, which is why it went unnoticed; it was
+    // never free. So nothing else of ours may be in flight against that
+    // document while it runs: the learning map below waits for it, and the
+    // next swipe waits for this one.
+    //
     // From here the stored counter says all it ever will about this swipe, so
     // any read asked for from now on gives its reservation back as it is
     // applied: the one below, or the budget check of a swipe pressed while the
     // learning map saves, whichever comes back first.
     settleReservation(entry.field);
     // Then the budgets' read, and the learning map after it, both after the
-    // bump rather than across it. The read comes first so the map can be built
+    // count rather than across it. The read comes first so the map can be built
     // on the table it holds: built on the copy this page loaded with, a swipe
     // here replaced whatever another tab or device had saved since, its likes
     // and its interest updates with it. One read either way, as before; the
@@ -2175,6 +2201,12 @@
       // first load ranks with the copy the page's guard has just read. A
       // Retry reads the account again too; `retry` says why.
       if (options && options.reread && typeof ZC.auth.refresh === 'function') await ZC.auth.refresh();
+      // The swipes an earlier page of this device announced and did not live
+      // to store are stored first, and counted, so that their cards are not
+      // dealt again and the budgets read below include them (see commit).
+      // Free when nothing is owed; a swipe still owed after a failure keeps its
+      // card out of the list all the same (data-store.js listCandidates).
+      await ZC.store.finishOwedSwipes(state.me.uid).catch(function () {});
       const candidates = await ZC.store.listCandidates(state.me.uid, { limit: CANDIDATE_LIMIT });
       const list = Array.isArray(candidates) ? candidates : [];
       // The corpus includes me: my own bio is one more document for the IDF

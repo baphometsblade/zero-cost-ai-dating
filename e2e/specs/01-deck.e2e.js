@@ -877,10 +877,12 @@ module.exports = {
     /* ---- a write that landed although the deck was told it had not ---- */
 
     // Then the deck puts the card back itself, and a retry of the same
-    // decision finds that first write on record. Nobody counted it, because
-    // the failure came back before anything was counted, so the retry is
-    // counted once and taught, and nothing is said about an earlier decision:
-    // the earlier decision is this one. The stub makes the real write and
+    // decision finds that first write on record. It was counted as it was
+    // stored, since a like is stored with its count, so the retry counts
+    // nothing more and the like is counted once; the retry is taught, and
+    // nothing is said about an earlier decision: the earlier decision is this
+    // one. (The count used to come after the write, and the failure came back
+    // before it, so the retry was the one that counted.) The stub makes the real write and
     // then rejects with no `swipeStored` mark, as a failure before the write
     // would, and puts the real `recordSwipe` back as it does, so the retry
     // goes through the store untouched.
@@ -1038,6 +1040,138 @@ module.exports = {
       (afterFailed.stack.indexOf(decidedThere.uid) === -1 ? '' : ', the card is back in the stack') +
       '; ' + decidedThere.name + ': the like elsewhere ' + beforeFailed.made + '; toasts ' + JSON.stringify(afterFailed.toasts));
     await h.closeBurst(page);
+
+    /* ---- leaving the deck while its likes are still being stored ---- */
+
+    // The deck says "Liked <name>" as the card leaves and stores the swipe
+    // behind it, one swipe after another, and nothing held the page while
+    // they waited. Round 31 measured a run of five likes at 20 of 25 against
+    // the emulators, the nav's Matches link followed straight after the
+    // fifth: one like stored, and the next load dealt three of the four it
+    // lost back on top. Followed 250 ms after, three were stored, one of
+    // them never counted, and the next load offered one more like than the
+    // plan allows. Here the store answers within the task that asked, so
+    // the writes are held instead, as a slow network holds them: from the
+    // first, with all five waiting when the page goes; from the third, with
+    // two stored; and the counter alone (`bumpUsage`), which the deck used
+    // to move after storing the swipe. Each run follows the Matches link
+    // and loads the deck again. The page left for must store every like the
+    // deck announced, and the deck loaded again must have counted them all,
+    // 25 of 25, and deal none of the five again. In a session of its own,
+    // since the runs spend fifteen likes, and with nobody's like waiting on
+    // the account, so that no like makes a match whose overlay takes the
+    // keyboard.
+    const leaving = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = leaving.page;
+      await h.signIn(p, ctx.base);
+      const mine = await p.evaluate(function () {
+        const uid = window.ZC.auth.current.uid;
+        const key = window.ZC.store.KEYS.swipes;
+        const swipes = JSON.parse(localStorage.getItem(key) || '{}');
+        Object.keys(swipes).forEach(function (id) {
+          if (swipes[id] && swipes[id].to === uid) delete swipes[id];
+        });
+        localStorage.setItem(key, JSON.stringify(swipes));
+        return uid;
+      });
+      // The likes among `uids` stored for this account, and its count, read
+      // straight out of storage: the deck's own reads are not what is asked.
+      const storedOf = function (uids) {
+        return p.evaluate(function (args) {
+          const store = window.ZC.store;
+          const swipes = JSON.parse(localStorage.getItem(store.KEYS.swipes) || '{}');
+          const users = JSON.parse(localStorage.getItem(store.KEYS.users) || '{}');
+          return {
+            liked: args.uids.filter(function (uid) {
+              return !!swipes[args.me + '_' + uid] && swipes[args.me + '_' + uid].action === 'like';
+            }).length,
+            counted: ((users[args.me] || {}).usage || {}).likes
+          };
+        }, { me: mine, uids: uids });
+      };
+      const RUNS = [
+        { name: 'with all five waiting behind the first', heldFrom: 1, countHeld: false, before: 0 },
+        { name: 'with two stored and the third held', heldFrom: 3, countHeld: false, before: 2 },
+        { name: 'with the first stored and its count held', heldFrom: 0, countHeld: true, before: 1 }
+      ];
+      for (const run of RUNS) {
+        const logged = leaving.errors.length;
+        await p.evaluate(function (uid) {
+          return window.ZC.store.updateUser(uid, {
+            usage: { date: window.ZC.util.todayKey(), likes: 20, superLikes: 0, rewinds: 0 }
+          });
+        }, mine);
+        await p.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('#deck-stack .swipe-card');
+        const fiveLeft = await becomes(p, function () {
+          return /^5 of 25 likes left today/.test((document.getElementById('usage-hint').textContent || '').trim());
+        });
+        await p.evaluate(function (args) {
+          const store = window.ZC.store;
+          const real = store.recordSwipe;
+          let calls = 0;
+          store.recordSwipe = function () {
+            calls += 1;
+            if (args.heldFrom && calls >= args.heldFrom) return new Promise(function () {});
+            return real.apply(store, arguments);
+          };
+          if (args.countHeld) store.bumpUsage = function () { return new Promise(function () {}); };
+        }, run);
+        const liked = [];
+        const said = [];
+        for (let i = 0; i < 5; i += 1) {
+          const before = await topCard(p);
+          await p.keyboard.press('ArrowRight');
+          if (!before.uid || !(await movedOff(p, before.uid))) break;
+          liked.push(before.uid);
+          said.push(((await p.textContent('#deck-status')) || '').split('.')[0]);
+        }
+        // The page goes once the writes the run lets through have landed.
+        await becomes(p, function (args) {
+          const swipes = JSON.parse(localStorage.getItem(window.ZC.store.KEYS.swipes) || '{}');
+          return args.uids.filter(function (uid) { return !!swipes[args.me + '_' + uid]; }).length >= args.before;
+        }, { me: mine, uids: liked, before: run.before });
+        const leftWith = await storedOf(liked);
+        await p.evaluate(function () {
+          Array.prototype.filter.call(document.querySelectorAll('a[href$="matches.html"]'), function (link) {
+            return link.offsetParent !== null;
+          })[0].click();
+        });
+        await p.waitForURL(h.pageUrl('matches'));
+        const storedThere = await becomes(p, function (args) {
+          const swipes = JSON.parse(localStorage.getItem(window.ZC.store.KEYS.swipes) || '{}');
+          return args.uids.every(function (uid) { return !!swipes[args.me + '_' + uid]; });
+        }, { me: mine, uids: liked });
+        // Not waited on for a card: the last run likes the last of the fifteen
+        // this account is dealt, and the deck comes back empty.
+        await p.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+        await becomes(p, function () {
+          return / likes left today/.test(document.getElementById('usage-hint').textContent || '');
+        });
+        const back = await storedOf(liked);
+        const dealt = await p.evaluate(function (uids) {
+          return {
+            hint: (document.getElementById('usage-hint').textContent || '').split(' · ')[0],
+            again: Array.prototype.map.call(document.querySelectorAll('#deck-stack .swipe-card'), function (card) {
+              return card.dataset.uid;
+            }).filter(function (uid) { return uids.indexOf(uid) !== -1; }).length
+          };
+        }, liked);
+        const errors = leaving.errors.slice(logged);
+        t.check('leaving the deck ' + run.name + ' stores and counts every like it said it made, and deals none of them again',
+          fiveLeft && liked.length === 5 && said.every(function (line) { return /^Liked /.test(line); }) &&
+            storedThere && back.liked === 5 && back.counted === 25 && /^0 of 25 likes left today/.test(dealt.hint) &&
+            dealt.again === 0 && errors.length === 0,
+          (fiveLeft ? '' : 'the deck never showed 5 of 25 left; ') + 'said ' + JSON.stringify(said) +
+            '; as it left, ' + leftWith.liked + ' of ' + liked.length + ' stored and the count at ' + leftWith.counted +
+            '; ' + (storedThere ? 'all stored' : 'not all stored') + ' on the page left for; back on the deck, ' +
+            back.liked + ' stored, counted ' + back.counted + ', "' + dealt.hint + '", ' + dealt.again + ' of them dealt again' +
+            (errors.length ? '; logged ' + errors.slice(0, 2).join(' | ') : ''));
+      }
+    } finally {
+      await leaving.context.close();
+    }
 
     /* ---- the second-to-last like ---- */
 

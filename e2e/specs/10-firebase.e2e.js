@@ -4193,6 +4193,149 @@ module.exports = {
         await remover.context.close();
       }
 
+      /* ---- leaving the deck while its likes are still being stored ---- */
+
+      // The deck says "Liked <name>" as the card leaves and stores the swipe
+      // behind it, one swipe after another, and nothing held the page while
+      // they waited. Measured against the emulators before the deck noted its
+      // swipes: five likes at 20 of 25, then the nav's Matches link straight
+      // after the fifth, left one like stored and four lost, three of them
+      // dealt back on top of the next load; 250 ms after, three stored, one of
+      // them never counted, and the next load offered one more like than the
+      // plan allows. Here a transaction's reads are held at the network
+      // instead of timed, so the page goes at the same point every run: the
+      // first like's, with all five waiting behind it, and the third's, with
+      // two stored. Its reads, not its commit: the SDK waits on a commit before
+      // it goes on with anything else, and with the first commit held, the
+      // third like's budget read never came back, so only two of the five could
+      // be pressed. (The deck used to send the swipe on the SDK's write stream
+      // and only its count in a transaction, so holding the first like's
+      // transaction held its count with its swipe stored.) The page left for
+      // must store every like the deck announced, and the deck loaded again
+      // must have counted them all, 25 of 25, and deal none of them again. A
+      // session of its own, with an account of its own and ten people of its
+      // own to like.
+      const leaveEmail = 'e2e-leaving-' + Date.now() + '@example.com';
+      const leaveMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: leaveEmail, password: password, returnSecureToken: true });
+      const leaveWho = { uid: leaveMade.body && leaveMade.body.localId, name: 'Lee Leaving', age: 30, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + leaveWho.uid, { fields: encodeFields(discoveryDoc(leaveWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + leaveWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(leaveWho), { email: leaveEmail })) });
+      for (let i = 1; i <= 10; i += 1) {
+        const liked = { uid: 'e2e-leaving-to-' + i, name: 'Liked ' + i + ' of the Emulator', age: 26 + i, gender: ['woman', 'man', 'nonbinary'][i % 3] };
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + liked.uid, { fields: encodeFields(discoveryDoc(liked)) });
+      }
+      const leaver = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const leaveHeld = { from: 0, committed: 0, leaving: false };
+      const transactionRpc = function (url) { return /\/documents:(batchGet|commit)$/.test(url.pathname); };
+      const holdReads = function (route) {
+        if (/:commit$/.test(new URL(route.request().url()).pathname)) {
+          leaveHeld.committed += 1;
+          return route.fallback();
+        }
+        // Never answered: the page goes first, and the browser drops it.
+        if (!leaveHeld.leaving && leaveHeld.from && leaveHeld.committed >= leaveHeld.from - 1) return undefined;
+        return route.fallback();
+      };
+      try {
+        const lp = leaver.page;
+        await lp.goto(base + '/auth.html?next=' + encodeURIComponent('/dashboard.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(lp, '#auth-form');
+        await lp.fill('#input-email', leaveEmail);
+        await lp.fill('#input-password', password);
+        await lp.click('#submit-btn');
+        await lp.waitForURL(h.pageUrl('dashboard'));
+        await lp.route(transactionRpc, holdReads);
+        // The likes among `uids` stored for the account, and its count, read
+        // as the emulator's owner.
+        const storedFor = async function (uids) {
+          let liked = 0;
+          for (const uid of uids) {
+            const swipe = await readDoc('swipes/' + leaveWho.uid + '_' + uid);
+            if (swipe && swipe.action === 'like') liked += 1;
+          }
+          return { liked: liked, counted: (((await readDoc('users/' + leaveWho.uid)) || {}).usage || {}).likes };
+        };
+        const untilStored = async function (uids, count, ms) {
+          const deadline = Date.now() + ms;
+          for (;;) {
+            const now = await storedFor(uids);
+            if (now.liked >= count || Date.now() > deadline) return now;
+            await new Promise(function (resolve) { setTimeout(resolve, 200); });
+          }
+        };
+        for (const run of [{ name: 'with all five waiting behind the first', from: 1, before: 0 },
+          { name: 'with two stored and the third held', from: 3, before: 2 }]) {
+          const logged = leaver.errors.length;
+          const today = await lp.evaluate(function () { return window.ZC.util.todayKey(); });
+          await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + leaveWho.uid + '?updateMask.fieldPaths=usage',
+            { fields: encodeFields({ usage: { date: today, likes: 20, superLikes: 0, rewinds: 0 } }) });
+          leaveHeld.from = 0;
+          leaveHeld.leaving = false;
+          await lp.goto(base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+          await lp.waitForSelector('#deck-stack .swipe-card');
+          const fiveLeft = await lp.waitForFunction(function () {
+            return /^5 of 25 likes left today/.test((document.getElementById('usage-hint').textContent || '').trim());
+          }, null, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+          leaveHeld.committed = 0;
+          leaveHeld.from = run.from;
+          const liked = [];
+          const said = [];
+          for (let i = 0; i < 5; i += 1) {
+            const before = await lp.evaluate(function () {
+              const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+              return card ? card.dataset.uid : '';
+            });
+            await lp.keyboard.press('ArrowRight');
+            const moved = before !== '' && await lp.waitForFunction(function (was) {
+              const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+              return !card || card.dataset.uid !== was;
+            }, before, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+            if (!moved) break;
+            liked.push(before);
+            said.push(((await lp.textContent('#deck-status')) || '').split('.')[0]);
+          }
+          // The page goes once the commits the run lets through have landed.
+          const leftWith = await untilStored(liked, run.before, 10000);
+          leaveHeld.leaving = true;
+          await lp.evaluate(function () {
+            Array.prototype.filter.call(document.querySelectorAll('a[href$="matches.html"]'), function (link) {
+              return link.offsetParent !== null;
+            })[0].click();
+          });
+          await lp.waitForURL(h.pageUrl('matches'));
+          const there = await untilStored(liked, 5, 15000);
+          await lp.goto(base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+          await lp.waitForFunction(function () {
+            return / likes left today/.test(document.getElementById('usage-hint').textContent || '');
+          }, null, { timeout: 15000 }).catch(function () { /* reported below */ });
+          const back = await storedFor(liked);
+          const dealt = await lp.evaluate(function (uids) {
+            return {
+              hint: (document.getElementById('usage-hint').textContent || '').split(' · ')[0],
+              again: Array.prototype.map.call(document.querySelectorAll('#deck-stack .swipe-card'), function (card) {
+                return card.dataset.uid;
+              }).filter(function (uid) { return uids.indexOf(uid) !== -1; }).length
+            };
+          }, liked);
+          const errors = leaver.errors.slice(logged);
+          t.check('leaving the deck ' + run.name + ' stores and counts every like it said it made, and deals none of them again',
+            fiveLeft && liked.length === 5 && said.every(function (line) { return /^Liked /.test(line); }) &&
+              there.liked === 5 && back.liked === 5 && back.counted === 25 &&
+              /^0 of 25 likes left today/.test(dealt.hint) && dealt.again === 0 && errors.length === 0,
+            (fiveLeft ? '' : 'the deck never showed 5 of 25 left; ') + 'said ' + JSON.stringify(said) +
+              '; as it left, ' + leftWith.liked + ' of ' + liked.length + ' stored and the count at ' + leftWith.counted +
+              '; on the page left for, ' + there.liked + ' stored and the count at ' + there.counted +
+              '; back on the deck, ' + back.liked + ' stored, counted ' + back.counted + ', "' + dealt.hint + '", ' +
+              dealt.again + ' of them dealt again' + (errors.length ? '; logged ' + errors.slice(0, 2).join(' | ') : ''));
+        }
+      } finally {
+        await leaver.page.unroute(transactionRpc, holdReads).catch(function () {});
+        await leaver.context.close();
+      }
+
       /* ---- the save that finishes a profile, before the sign-in goes ---- */
 
       // Settings deletes an account's data and then its sign-in, and Firebase
