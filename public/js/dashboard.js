@@ -622,19 +622,28 @@
   // record went the same way: a write the store had and the deck was told
   // had failed, 23 stored, its card liked again and the like after it stored
   // and counted at 24. So such a hold is marked (`found`), and the first read
-  // asked for after its answer decides. That read is applied before the next
-  // write goes out, since persistSwipe waits for it, and its count has
+  // asked for after its answer that is applied decides. Its count has
   // reached the hold's `shows` only if a like made elsewhere after the check,
   // the one on record or another, stands in the place; short of it, the
   // place is empty (`neverCounted`). A like another page stored from this
   // deck's note answers `replayed`, is taken as this deck's own, and was
-  // counted after the check, so it stands in the place. A check asked for
-  // before such an answer decides nothing, since its count may be older than
-  // the like on record: decided by that check as well, the holds after it
-  // were lowered twice, and with two likes left a fourth like was taken, 26.
-  // Kept, the hold is counted by that check: with that like found and the
-  // read after its answer held, the third like was refused with one left,
-  // and taken once that read was in.
+  // counted after the check, so it stands in the place.
+  //
+  // That read must be applied before the next write goes out: one asked for
+  // once the next like is counted holds that like as well, and takes it for
+  // one standing in the place. persistSwipe waits for it, and reads again,
+  // at most twice, while the hold is held, since a read that failed, or that
+  // a newer read overtook, gives nothing back. Waiting for one read only,
+  // the next write went out once it failed: round 31's review measured the
+  // run above with the read after the first answer rejected once, the next
+  // like stored and counted at 24 with its answer held, and the last like
+  // refused at 24 of 25. With three reads in a row rejected, it still is. A
+  // check asked for before a found like's answer decides nothing, since its
+  // count may be older than the like on record: decided by that check as
+  // well, the holds after it were lowered twice, and with two likes left a
+  // fourth like was taken, 26. Kept, the hold is counted by that check: with
+  // that like found and the read after its answer held, the third like was
+  // refused with one left, and taken once that read was in.
   //
   // No check holds the day a hold's count is for: it is another day than a
   // read's when midnight passes between the hold's check and the read, or
@@ -715,7 +724,8 @@
    * already was taken for a spend made elsewhere, which stands in its place,
    * and so was a count on its day that has reached its `shows` (`countSeen`).
    * For a like found on record, called by the first read asked for after its
-   * answer (`giveBackIncluded`), whose count is then the one that says.
+   * answer that is applied (`giveBackIncluded`), whose count is then the one
+   * that says.
    * @param {string|null} field usage counter, or null for a free action
    * @param {Object|null} hold the swipe's hold, from `reserve`
    * @returns {void}
@@ -778,9 +788,12 @@
       const answered = hold.settled > 0 && hold.settled <= included;
       const shown = hold.sent && hold.day !== null && hold.day === day && counted >= hold.shows;
       // A like found on record goes with the first read asked for after its
-      // answer, and that read's count says whether a like made elsewhere
-      // stands in its place (`neverCounted`). The holds after it have not gone
-      // out yet: persistSwipe waits for that read before the next write.
+      // answer that is applied, and that read's count says whether a like
+      // made elsewhere stands in its place (`neverCounted`). The holds after
+      // it have not gone out yet: persistSwipe reads again, at most twice,
+      // until a read is applied, before the next write goes out. With those
+      // three reads failing, the next write may have gone out by the time
+      // one is, and its like be in this count; see `settled`.
       if (answered && hold.found && hold.day !== null && hold.day === day && isFinite(hold.shows)) {
         neverCounted(field, hold);
       }
@@ -1608,9 +1621,9 @@
     // from its counter, a pass or a super like for a like, leaves its place in
     // the count empty, so its hold goes now, as a failed write's does. A like
     // on record for a like, this deck's own or not, may stand in that place or
-    // not: its hold is marked, and the first read asked for after this answer,
-    // the one below or a check that comes back before it, says which; see
-    // `settled`.
+    // not: its hold is marked, and the first read asked for after this answer
+    // that is applied, the one below, one asked again after it or a check
+    // that comes back first, says which; see `settled`.
     if (earlier && SPEND_FIELD[earlier] !== entry.field) releaseReservation(entry.field, entry.hold);
     else if (stood && entry.hold) entry.hold.found = true;
     if (earlier) {
@@ -1681,18 +1694,28 @@
     // From here the stored counter says all it ever will about this swipe, so
     // any read asked for from now on gives its hold back as it is applied, and
     // says whether a like found on record stands in its place: the one below,
-    // or the budget check of a swipe pressed while the learning map saves,
-    // whichever comes back first. One asked for before now may have given it
-    // back already, its count having reached the like's; see `settled`.
+    // or one asked again after it, or the budget check of a swipe pressed
+    // since, whichever is applied first. One asked for before now may have
+    // given it back already, its count having reached the like's; see
+    // `settled`.
     settleReservation(entry.hold);
     // Then the budgets' read, and the learning map after it, both after the
     // count rather than across it. The read comes first so the map can be built
     // on the table it holds: built on the copy this page loaded with, a swipe
     // here replaced whatever another tab or device had saved since, its likes
-    // and its interest updates with it. One read either way, as before; the
-    // deck is still not waiting, since commit() left persistSwipe unawaited.
-    // A pass, with no count to wait for, made its read before its write.
-    const stored = entry.field ? await refreshBudgets({ learning: !earlier }) : ahead;
+    // and its interest updates with it. One read either way, as before, but
+    // for a like found on record whose read gave nothing back; the deck is
+    // still not waiting, since commit() left persistSwipe unawaited. A pass,
+    // with no count to wait for, made its read before its write.
+    let stored = entry.field ? await refreshBudgets({ learning: !earlier }) : ahead;
+    // A read that failed, or that a newer read overtook, gives nothing back,
+    // so it decides nothing about a like found on record, and the next write
+    // goes out once this returns. Read again, at most twice, while its hold
+    // is held; see `settled`.
+    for (let again = 0; again < 2 && entry.hold && entry.hold.found &&
+      reserved[entry.field].indexOf(entry.hold) !== -1; again += 1) {
+      stored = (await refreshBudgets({ learning: !earlier })) || stored;
+    }
     if (!earlier) await persistLearning(entry.result.profile, entry.action, stored);
   }
 
