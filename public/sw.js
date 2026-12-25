@@ -395,14 +395,31 @@ self.addEventListener('fetch', function (event) {
       }
       return response;
     }).catch(function () {
+      // Back and Forward, offline: when this worker has no copy, what the
+      // browser kept answers before the 404 page does, as it answered while
+      // the `force-cache` Back asks with was passed on. CORE lists no
+      // companion's own page, so one a visit began on, from a shared link and
+      // before this worker took the tab, is in the HTTP cache alone; and so is
+      // one this worker stored before a deploy that bumped CACHE, whose
+      // activate drops the old cache while its install stores CORE. Measured
+      // in Chromium, with Hosting's headers: a companion's page opened first,
+      // then the landing page, the server shut, and Back showed the 404 page;
+      // so it did when the page had been opened again under this worker and a
+      // deploy had bumped CACHE. Passing `force-cache` on, Back showed the
+      // page both times.
+      const kept = function () {
+        return init ? fetch(request).catch(function () { return undefined; }) : undefined;
+      };
       // A navigation is answered with its page, or with the 404 page when that
       // page is not cached — never with a network error for a page that is.
       if (request.mode === 'navigate') {
         return caches.match(pageKey(url)).then(function (hit) {
+          return hit || kept();
+        }).then(function (hit) {
           return hit || caches.match('404.html');
         });
       }
-      return caches.match(request);
+      return caches.match(request).then(function (hit) { return hit || kept(); });
     }).then(function (answer) {
       // Asking the server on Back was only half of it. The browser keeps the
       // scripts and stylesheets a page ran in memory, and a page loaded by

@@ -5,13 +5,37 @@
    And the other side of caching: after a deploy, a returning visitor runs that
    deploy's page and scripts, not the ones their browser kept, on a reload, and on
    Back with the service worker in control — and offline, the page they last
-   opened comes back with the scripts it ran, from one deploy. */
+   opened comes back with the scripts it ran, from one deploy, and Back to a page
+   the worker never stored comes back as the browser kept it. */
 'use strict';
 
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+
+/**
+ * Wait up to 15 s, as the precache check below waits, for a service worker to
+ * take the page. It installs while the first pages load and takes the tab once
+ * it has stored the shell, 119 files since the companions' pages arrived, so a
+ * page loaded before that ran nothing it handed over.
+ * @param {Object} page a Playwright page
+ * @returns {Promise<boolean>} whether a service worker controls the page
+ */
+async function waitForControl(page) {
+  return page.evaluate(function () {
+    return Promise.race([
+      new Promise(function (resolve) {
+        if (navigator.serviceWorker.controller) {
+          resolve(true);
+          return;
+        }
+        navigator.serviceWorker.addEventListener('controllerchange', function () { resolve(true); });
+      }),
+      new Promise(function (resolve) { setTimeout(function () { resolve(false); }, 15000); })
+    ]);
+  });
+}
 
 /**
  * Load the app as a returning visitor, deploy a changed script under it, and
@@ -270,6 +294,75 @@ async function deployedPageOnBack(h, opts) {
  */
 function loadedByBack(seen) {
   return seen.controlled && seen.back.controlled && seen.back.type === 'back_forward' && seen.back.persisted === false;
+}
+
+/**
+ * Open a companion's own page first, as a shared link opens it, wait for the
+ * service worker to take the tab, open the landing page, shut the front door,
+ * and go Back. The companion's page was loaded before the worker had the tab,
+ * and CORE lists no companion's page, so the worker has no copy of it: the
+ * browser's HTTP cache has the only one. Hosting's headers, and a browser of
+ * this spec's own with that cache on, as deployedScriptRuns has them.
+ *
+ * Back asks for a page with `force-cache`, and while the worker passed that on,
+ * offline Back took the browser's copy. Once the worker asked the server
+ * `no-cache` instead, and looked in its own cache alone when that failed, Back
+ * offline to this page showed the 404 page.
+ * @param {Object} h the harness
+ * @returns {Promise<Object>} whether the worker took the tab and had no copy
+ *   of the page, and what Back showed
+ */
+async function firstPageOfflineBack(h) {
+  const site = fs.mkdtempSync(path.join(os.tmpdir(), 'zc-first-back-'));
+  let server = null;
+  let door = null;
+  let browser = null;
+  try {
+    fs.cpSync(h.PUBLIC_DIR, site, { recursive: true });
+    server = await h.startServer(site, { cacheHeaders: true });
+    door = await frontDoor(server);
+    browser = await h.loadPlaywright().chromium.launch({
+      args: ['--host-resolver-rules=MAP www.gstatic.com ~NOTFOUND, MAP apis.google.com ~NOTFOUND']
+    });
+    const context = await browser.newContext({ serviceWorkers: 'allow' });
+    // As in deployedPageOnBack: a page the back-forward cache handed back
+    // would come from neither cache, and would test none of this.
+    await context.addInitScript(function () {
+      window.addEventListener('pageshow', function (event) { window.__zcPersisted = event.persisted; });
+    });
+    const page = await context.newPage();
+    await page.goto(door.origin + '/companions/maya-okonkwo', { waitUntil: 'load' });
+    const claimed = await waitForControl(page);
+    await page.goto(door.origin + '/', { waitUntil: 'load' });
+    // Read from the landing page, by the name the worker would store it under.
+    const stored = await page.evaluate(function () {
+      return caches.match(location.origin + '/companions/maya-okonkwo.html').then(function (hit) { return !!hit; });
+    });
+    door.shut();
+    let back = null;
+    try {
+      await page.goBack({ waitUntil: 'load', timeout: 15000 });
+      back = await page.evaluate(function () {
+        const nav = performance.getEntriesByType('navigation')[0];
+        const h1 = document.querySelector('h1');
+        return {
+          path: location.pathname,
+          title: document.title,
+          h1: h1 ? h1.textContent.trim() : null,
+          type: nav ? nav.type : null,
+          persisted: window.__zcPersisted
+        };
+      });
+    } catch (err) {
+      back = { failed: err && err.message ? err.message.split('\n')[0] : String(err) };
+    }
+    return { claimed: claimed, stored: stored, back: back };
+  } finally {
+    if (browser) await browser.close();
+    if (door) await door.stop();
+    if (server) await server.stop();
+    fs.rmSync(site, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -589,6 +682,20 @@ module.exports = {
         offlineBack.back.page === 2 && offlineBack.back.script === 2 && offlineBack.back.shared === 2 &&
         offlineBack.back.css === 2 && offlineBack.back.cards > 0 && offlineBack.errors.length === 0,
       JSON.stringify(offlineBack));
+
+    /* ---- offline, Back to a page the worker has no copy of ---- */
+
+    // Asking the server `no-cache` on Back must not cost Back offline what the
+    // browser kept. With the worker looking in its own cache alone once the
+    // server could not be reached, Back to the page a visit began on, which it
+    // never stored, showed '404 — that page slipped away', where passing
+    // `force-cache` on had shown the page.
+    const firstBack = await firstPageOfflineBack(h);
+    t.check('and offline, Back to the page a visit began on, opened before the worker took the tab and never stored by it, shows that page and not the 404 page',
+      firstBack.claimed && firstBack.stored === false && !!firstBack.back && !firstBack.back.failed &&
+        firstBack.back.type === 'back_forward' && firstBack.back.persisted === false &&
+        /Maya/.test(firstBack.back.title) && !/not found/i.test(firstBack.back.title),
+      JSON.stringify(firstBack));
 
     /* ---- after a deploy, offline: the page and its scripts from one deploy ---- */
 
