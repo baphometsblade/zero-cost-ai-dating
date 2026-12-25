@@ -385,7 +385,7 @@
     const name = nameOf(match.other);
     const unread = Math.max(0, Number(match.unread) || 0);
     const preview = typeof match.lastMessage === 'string' && match.lastMessage.trim()
-      ? ZC.util.withIsolatesClosed(match.lastMessage.trim())
+      ? ZC.util.withIsolatesClosed(match.lastMessage.trim(), { lineBreaksAsSpaces: true })
       : 'You matched — say something first.';
     const stamp = ZC.util.timeAgo(match.lastMessageAt || match.createdAt);
 
@@ -411,9 +411,13 @@
     // takes the direction of the first letter that has one and passes over
     // anything with a dir of its own, so the hidden English in front of an
     // unread message carries dir="ltr", and the message decides. An isolate
-    // the message leaves open is closed here as in its bubble: the preview of
-    // an opener whose closing mark a Backspace removed read "What’s the best
-    // thing about ! Israel , אביב תל" at 390x844 and at 1280x800.
+    // the message leaves open is closed here as in its bubble, on the preview
+    // as the row lays it out, a line feed drawn as a space: the preview of an
+    // opener whose closing mark a Backspace removed read "What’s the best
+    // thing about ! Israel , אביב תל" at 390x844 and at 1280x800. Closed at
+    // each line feed, as the bubble's lines are, an isolate opened on one
+    // line and closed on the next was closed early, and the place it held
+    // read "אביב תל , Israel" from the left at both sizes.
     const unreadText = unread ? unread + ' unread ' + (unread === 1 ? 'message' : 'messages') + ': ' : '';
 
     const row = el('a', {

@@ -374,6 +374,29 @@ test('withIsolatesClosed works a line at a time and keeps everything else as wri
   assert.equal(util.withIsolatesClosed(0), '0');
 });
 
+// The list row lays a message out on one line, where a line feed or a
+// carriage return is drawn as a space and ends nothing (measured in
+// utils.js), so the row asks for its line breaks as spaces.
+test('withIsolatesClosed takes a line feed and a carriage return for spaces where the message is drawn on one line', function () {
+  const split = 'What’s the best thing about \u2068תל אביב,\n Israel\u2069? I keep meaning to visit.';
+  const row = { lineBreaksAsSpaces: true };
+  assert.equal(util.withIsolatesClosed(split, row), split, 'an isolate closed on the next line is closed');
+  assert.equal(util.withIsolatesClosed(split), 'What’s the best thing about \u2068תל אביב\u2069,\n Israel\u2069? I keep meaning to visit.',
+    'where each line is a paragraph, as in the bubble, it is closed on its own line');
+  assert.equal(util.withIsolatesClosed('a \u2068b\r c\u2069!', row), 'a \u2068b\r c\u2069!', 'CR');
+  assert.equal(util.withIsolatesClosed('a \u2068b\r\n c\u2069!', row), 'a \u2068b\r\n c\u2069!', 'CR LF');
+  // A line that opens with one is not the row's first: what is before the
+  // line feed comes first.
+  assert.equal(util.withIsolatesClosed('Hi!\n\u2068תל אביב, Israel!', row), 'Hi!\n\u2068תל אביב, Israel\u2069!');
+  assert.equal(util.withIsolatesClosed('Hi!\n\u2068תל אביב, Israel!'), 'Hi!\nתל אביב, Israel!');
+  // The separators still end a paragraph there.
+  Object.keys(PARAGRAPH_SEPARATORS).forEach(function (name) {
+    const ch = PARAGRAPH_SEPARATORS[name];
+    if (ch === '\n' || ch === '\r') return;
+    assert.equal(util.withIsolatesClosed('a \u2068b' + ch + 'c\u2069', row), 'a \u2068b\u2069' + ch + 'c\u2069', name);
+  });
+});
+
 // The box keeps an opener's marks paired as it is edited (keepMarksPaired in
 // matches.js), and these are the edits it makes instead of the browser's: an
 // ordinary edit took one mark of the pair and left the other, and the opener

@@ -793,7 +793,7 @@ module.exports = {
     // them.
     //
     // Somebody who liked this account is liked back and given that place and
-    // no interests and no bio, and so are four more, in a session of its own,
+    // no interests and no bio, and so are five more, in a session of its own,
     // each conversation for one edit. The opener is put in the box, the edit
     // is made with key presses (the caret placed with setSelectionRange
     // first, as a click or the arrow keys would put it) or a real
@@ -801,6 +801,15 @@ module.exports = {
     // place as the edit left it in its place, and the rest of the line after
     // it (harness.quotedAsWritten). The first conversation's row is read too,
     // from the list, which at 390x844 is hidden while a conversation is open.
+    //
+    // A line break typed inside the place, Shift+Enter after "תל אביב,", is
+    // left where it was typed, inside the place's marks, and the last of
+    // those conversations has its row read: the row lays its preview out on
+    // one line and draws the line break as a space, so the place's isolate,
+    // closed on the next line, is closed there, and the place must read in
+    // its own direction. Closed at the line feed, as the bubble's lines
+    // are, the row read "What’s the best thing about אביב תל , Israel ? I
+    // keep meaning to visit ." from the left at both sizes.
     //
     // Two messages are written past the composer, by the other person's
     // client straight into the demo store, as one that did not keep the pair
@@ -818,6 +827,7 @@ module.exports = {
     const EDITED_PLACE = 'תל אביב, Israel';
     const OPEN_LINE = 'תל אביב, Israel!';
     const LEFT_OPEN = 'What’s the best thing about \u2068' + OPEN_LINE;
+    const BROKEN_PLACE = 'תל אביב,\n Israel';
     const marked = function (text) {
       return typeof text === 'string' ? JSON.stringify(text.replace(/\u2068/g, '[U+2068]').replace(/\u2069/g, '[U+2069]')) : 'nothing';
     };
@@ -831,7 +841,7 @@ module.exports = {
         const store = window.ZC.store;
         const me = window.ZC.auth.current.uid;
         const out = [];
-        for (let i = 0; i < 6; i += 1) {
+        for (let i = 0; i < 7; i += 1) {
           const liker = window.ZC.SEED_INBOUND_LIKES[i].from;
           const id = (await store.recordSwipe(me, liker, 'like')).matchId;
           const doc = await store.getUser(liker);
@@ -975,6 +985,24 @@ module.exports = {
           await p.keyboard.type('Haifa');
         });
       });
+      // Shift+Enter with the caret after "תל אביב,", inside the place: the
+      // line break goes inside, and the place's isolate is closed on the
+      // next line. Its row is read from the list, as the lead's is.
+      await guarded('broken', function () {
+        return sendEdited(made[6], BROKEN_PLACE, async function (opener) {
+          await caretAt(opener.indexOf(',') + 1);
+          await p.keyboard.press('Shift+Enter');
+        });
+      });
+      if (edits.broken.sent) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        edits.broken.listed = await p.waitForFunction(function (args) {
+          const node = document.querySelector(args.row);
+          return !!node && node.getBoundingClientRect().width > 0 &&
+            node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
+        }, { row: rowOf(made[6]), want: BROKEN_PLACE }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        edits.broken.row = edits.broken.listed ? await h.quotedAsWritten(p, rowOf(made[6]), BROKEN_PLACE) : null;
+      }
 
       // Written past the composer: the opener as the box once sent it after
       // the lead's presses, left open after the place.
@@ -1068,6 +1096,14 @@ module.exports = {
     editCheck('worded', 'Ctrl+Backspace there takes "Israel" and has the mark put back, and "Haifa" typed then is sent inside the place: its bubble draws "תל אביב, Haifa" in its own direction and the rest of the opener after it',
       function (read) {
         return read.pressed === 'What’s the best thing about \u2068תל אביב, \u2069? I keep meaning to visit.' && readsAsTyped(read.bubble);
+      });
+    editCheck('broken', 'an opener with a line break typed inside the place, Shift+Enter after "תל אביב,", has its list row draw the place in its own direction, the line break as a space, where the place\'s isolate is closed on the next line',
+      function (read) {
+        return read.typed === 'What’s the best thing about \u2068' + BROKEN_PLACE + '\u2069? I keep meaning to visit.' && readsAsTyped(read.row);
+      },
+      function (read) {
+        return (read && read.listed === false ? 'the list showed no row with the message; ' : '') +
+          'its preview from the left ' + fromTheLeft(read && read.row);
       });
     const leftOpenWhy = editRead.error || editRead.leftOpenError || (editRead.leftOpen === false ? 'the message did not arrive' : null);
     t.check('a message written past the composer that leaves the place\'s isolate open after its last letter, "What’s the best thing about" then U+2068 and "תל אביב, Israel!", draws the place in its own direction in its bubble and the "!" after it',

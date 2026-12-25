@@ -249,7 +249,8 @@
 
   /**
    * A message as its bubble and its list row draw it: each isolate it leaves
-   * open is closed after the last letter of its line, or taken out. An
+   * open is closed after the last letter of its line, or taken out (a line
+   * of the bubble, or the row's one line: see below). An
    * isolate nothing closes runs to the end of its line, and what follows the
    * words it was opened for is drawn in their direction instead of the
    * line's. An opener that quotes a place puts the place's marks in the box
@@ -288,14 +289,34 @@
    * and so is everything else in the message, the marks, the embeddings and
    * overrides and a U+2069 that closes nothing included: what they do ends
    * where the message's own element ends (see withoutDirectionControls).
+   *
+   * A line is what the message is drawn as. The bubble keeps the message's
+   * line breaks, and there each line feed and carriage return ends one, as
+   * do U+001C to U+001E, U+0085 and U+2029. The list row lays its preview
+   * out on one line (white-space: nowrap), and there a line feed or a
+   * carriage return is drawn as a space and ends nothing, measured in
+   * Chromium: the row is drawn as wide with one as with a space, and the
+   * place in "What’s the best thing about" then U+2068, "תל אביב," a line
+   * feed and " Israel" then U+2069 and "? I keep meaning to visit." read
+   * "Israel , אביב תל" from the left there, in its own direction, its
+   * isolate closed on the next line. Closed early at the line feed, as in
+   * the bubble, the row read "What’s the best thing about אביב תל , Israel ?
+   * I keep meaning to visit ." at 390x844 and at 1280x800, so the row asks
+   * for its line breaks as spaces (`lineBreaksAsSpaces`); the separators
+   * end a paragraph in the row too, measured the same way.
    * @param {*} text a message as written
+   * @param {Object} [options]
+   * @param {boolean} [options.lineBreaksAsSpaces] the message is drawn on
+   *   one line, where a line feed or a carriage return ends nothing
    * @returns {string}
    */
-  function withIsolatesClosed(text) {
+  function withIsolatesClosed(text, options) {
     const written = String(text === null || text === undefined ? '' : text);
     if (!/[\u2066-\u2068]/.test(written)) return written;
     // A line at a time: the end of a paragraph closes every isolate open in it.
-    return written.split(/([\n\r\u001C-\u001E\u0085\u2029])/).map(function (line, index) {
+    const ends = options && options.lineBreaksAsSpaces
+      ? /([\u001C-\u001E\u0085\u2029])/ : /([\n\r\u001C-\u001E\u0085\u2029])/;
+    return written.split(ends).map(function (line, index) {
       if (index % 2) return line;
       // The isolates nothing closes: a U+2069 closes the last one opened.
       const open = [];
