@@ -1188,8 +1188,8 @@ module.exports = {
       };
       // Signed in through the form, which goes on to the deck. What it gives
       // back is the page's clock as Sign in is pressed and the moment the
-      // deck's page began, which is after the sign-in page had stopped.
-      // `arrived` runs as the deck's page comes, before it has loaded.
+      // deck's page began. `arrived` runs as the deck's page comes, before it
+      // has loaded.
       const visitDeck = async function (device, arrived) {
         await device.page.goto(base + '/auth.html', { waitUntil: 'domcontentloaded' });
         await h.formReady(device.page, '#auth-form');
@@ -1237,11 +1237,11 @@ module.exports = {
       // And when the sign-in page's touch does not land at all. Every write it
       // sends is held at the network until the deck's page has come, and the
       // page leaving cuts each one off, so none reaches Firestore; the deck,
-      // inside the five minutes, has to write both documents itself. Held
-      // until then, nothing the sign-in page wrote could be dated after the
-      // deck's page began, so stamps dated after it are the deck's own. A held
-      // request is let go with fallback(), as above, and one whose page has
-      // gone has nothing left to let go.
+      // inside the five minutes, has to write both documents itself. A touch
+      // is dated as it starts, and the sign-in page starts its own before it
+      // asks to leave, so stamps dated after the deck's page began are the
+      // deck's. A held request is let go with fallback(), as above, and one
+      // whose page has gone has nothing left to let go.
       await visitSeed();
       const unlanded = await h.openSession(ctx.session.context.browser(), ctx.viewport,
         { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
