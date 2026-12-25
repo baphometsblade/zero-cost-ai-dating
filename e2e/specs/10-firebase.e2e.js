@@ -290,6 +290,61 @@ function listenReads() {
 }
 
 /**
+ * Count the writes Firestore bills a page, from the traffic a server of this
+ * spec forwards to the emulator (harness.startServer's `watch`). The SDK sends
+ * them on its Write channel, whose posts are forms as the Listen channel's
+ * are: each `reqN___data__` field one request, as JSON, and each entry in a
+ * request's `writes` one document written, which is one write billed. A
+ * transaction commits on a request of its own (`…:commit`), with the same
+ * `writes` in its body. A write is counted as it is sent, whatever the server
+ * answers, so a check that uses this reads the stored document as well.
+ * @returns {{watch:Function, mark:function():number, since:function(number):Object[]}}
+ *   `since(mark())` is each write sent after the mark, in order, as the path
+ *   of its document and the field paths its mask names, backquotes taken off
+ */
+function writesMade() {
+  const writes = [];
+  const pathOf = function (name) {
+    return String(name || '').replace(/^projects\/[^/]+\/databases\/[^/]+\/documents\//, '');
+  };
+  const heard = function (request) {
+    ((request && request.writes) || []).forEach(function (write) {
+      const name = (write.update && write.update.name) || write.delete || (write.transform && write.transform.document);
+      writes.push({
+        path: pathOf(name),
+        mask: ((write.updateMask && write.updateMask.fieldPaths) || []).map(function (field) {
+          return String(field).replace(/`/g, '');
+        })
+      });
+    });
+  };
+  return {
+    watch: function (url, body) {
+      if (url.indexOf('/google.firestore.v1.Firestore/Write/channel') === 0) {
+        String(body).split('&').forEach(function (pair) {
+          const at = pair.indexOf('=');
+          if (at === -1 || !/^req\d+___data__$/.test(pair.slice(0, at))) return;
+          try {
+            heard(JSON.parse(decodeURIComponent(pair.slice(at + 1).replace(/\+/g, ' '))));
+          } catch (err) {
+            // Not a request this counts.
+          }
+        });
+      } else if (/:commit$/.test(url.split('?')[0])) {
+        try {
+          heard(JSON.parse(String(body)));
+        } catch (err) {
+          // Not a commit this counts.
+        }
+      }
+      return null;
+    },
+    mark: function () { return writes.length; },
+    since: function (mark) { return writes.slice(mark); }
+  };
+}
+
+/**
  * Record every shape the shared header takes while a page loads, as an init
  * script: it runs before any page script, so it sees the header app.js mounts
  * first and every one that replaces it. A shape is whether the header offers
@@ -5920,6 +5975,268 @@ module.exports = {
         // The browser first, so no request of its own is cut by the server.
         if (cachedBrowser) await cachedBrowser.close();
         await cachedServer.stop();
+      }
+
+      /* ---- a message read in an open conversation, as Firestore bills it ---- */
+
+      // A message that lands in the conversation open in front is cleared
+      // from its reader's unread count, and the clear is a write to the
+      // match. The sender stores the message and only then raises the count
+      // (sendMessage), and the list's delivery of the count is what clears
+      // it (matches.js onViews). The page also forced a clear as the message
+      // itself landed, which came before the count it was meant to clear and
+      // changed nothing: round 31 measured 59 writes to the match for 30
+      // messages read in front at 1280x800, 29 of them acknowledged as
+      // changing nothing, where 30 cleared every count. Counted here as
+      // Firestore bills them, from the Write channel the reader's own server
+      // forwards (writesMade), with the other person typing into their own
+      // page's composer, in a session of their own: each message waited on
+      // until the reader's page shows it, the stored count is back at 0, and
+      // the reader has sent nothing for a second. Then the ways the clear
+      // still has to come: a tab hidden while messages come, cleared when it
+      // is in front again; the reader's connection gone while one comes,
+      // where the list brings the count once the connection is back, and the
+      // message with it, which forced a second clear; and the list's stream
+      // stopped as a lost connection stops it, where nothing brings the
+      // count and the clear is forced as the message lands, as it always
+      // was. The hidden tab and the stopped list each end with a message
+      // read in front again, which must cost one write. An account of its
+      // own on each side, with one conversation between them.
+      const readingEmail = 'e2e-reading-' + Date.now() + '@example.com';
+      const writingEmail = 'e2e-writing-' + Date.now() + '@example.com';
+      const talker = async function (email, who) {
+        const made = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+          { email: email, password: password, returnSecureToken: true });
+        who.uid = made.body && made.body.localId;
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + who.uid, { fields: encodeFields(discoveryDoc(who)) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + who.uid, { fields: encodeFields(Object.assign(userDoc(who), { email: email })) });
+        return who;
+      };
+      const readingWho = await talker(readingEmail, { name: 'Rhea Reading', age: 30, gender: 'woman' });
+      const writingWho = await talker(writingEmail, { name: 'Sami Writing', age: 32, gender: 'man' });
+      await likeFrom(readingWho.uid, writingWho.uid);
+      await likeFrom(writingWho.uid, readingWho.uid);
+      const talkPair = [readingWho.uid, writingWho.uid].sort().join('_');
+      const FIRST_WORDS = 'Hello from Sami.';
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + talkPair, { fields: encodeFields({
+        id: talkPair, users: [readingWho.uid, writingWho.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+        lastMessage: FIRST_WORDS, lastMessageAt: '2026-08-02T00:00:01.000Z', unread: { [readingWho.uid]: 0, [writingWho.uid]: 0 }
+      }) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + talkPair + '/messages/w0', { fields: encodeFields({
+        id: 'w0', from: writingWho.uid, text: FIRST_WORDS, createdAt: '2026-08-02T00:00:01.000Z'
+      }) });
+      const written = writesMade();
+      const readingServer = await h.startServer(undefined, {
+        proxy: {
+          '/v1/': FIRESTORE.port,
+          '/google.firestore.': FIRESTORE.port,
+          '/identitytoolkit.googleapis.com/': AUTH.port,
+          '/securetoken.googleapis.com/': AUTH.port,
+          '/www.googleapis.com/': AUTH.port
+        },
+        watch: written.watch
+      });
+      const reading = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const writing = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      try {
+        const rp = reading.page;
+        const wp = writing.page;
+        // The reader's list on a string, as in the section above:
+        // `__e2eStopList()` stops it as a lost connection does.
+        await rp.addInitScript(function () {
+          const wrap = function () {
+            const store = window.ZC && window.ZC.store;
+            if (!store || store.__e2eStoppable) return;
+            store.__e2eStoppable = true;
+            const listen = store.listenMatchViews;
+            store.listenMatchViews = function (uid, onViews, onError) {
+              const stop = listen.call(store, uid, onViews, onError);
+              window.__e2eStopList = function () {
+                stop();
+                onError(new Error('Missing or insufficient permissions.'));
+              };
+              return stop;
+            };
+          };
+          // Once auth.js has run, before app.js or the page's own script can
+          // have asked for the list, as in the section above.
+          document.addEventListener('load', function shared(event) {
+            if (!event.target || !/\/js\/auth\.js$/.test(event.target.src || '')) return;
+            document.removeEventListener('load', shared, true);
+            wrap();
+          }, true);
+          document.addEventListener('DOMContentLoaded', wrap);
+          window.setTimeout(wrap, 0);
+          window.setTimeout(wrap, 50);
+        });
+        // Both signed in through the form, which goes on to the conversation.
+        for (const [session, origin, email] of [[reading, readingServer.origin, readingEmail], [writing, base, writingEmail]]) {
+          await session.page.goto(origin + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + talkPair),
+            { waitUntil: 'domcontentloaded' });
+          await h.formReady(session.page, '#auth-form');
+          await session.page.fill('#input-email', email);
+          await session.page.fill('#input-password', password);
+          await session.page.click('#submit-btn');
+          await session.page.waitForURL(h.pageUrl('matches'));
+          await session.page.waitForFunction(function (words) {
+            return ((document.getElementById('chat-log') || {}).textContent || '').indexOf(words) !== -1;
+          }, FIRST_WORDS, { timeout: 20000 });
+        }
+        // Until the reader has sent nothing for a second, at most ten.
+        const quietHere = async function () {
+          let last = -1;
+          for (let still = 0, waited = 0; still < 4 && waited < 10000; waited += 250) {
+            const now = written.mark();
+            still = now === last ? still + 1 : 0;
+            last = now;
+            await rp.waitForTimeout(250);
+          }
+        };
+        // The next message, typed into the other person's composer and sent.
+        let typed = 0;
+        const typeOne = async function () {
+          typed += 1;
+          const text = 'Message ' + typed + ' from Sami.';
+          await wp.fill('#chat-input', text);
+          await wp.press('#chat-input', 'Enter');
+          return text;
+        };
+        const shownHere = function (text) {
+          return rp.waitForFunction(function (want) {
+            return ((document.getElementById('chat-log') || {}).textContent || '').indexOf(want) !== -1;
+          }, text, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+        };
+        // Stored as the conversation's latest with the reader's count at
+        // `owed`: the send has finished, and so has any clear owed for it.
+        const storedWith = async function (text, owed) {
+          const row = await awaitDoc('matches/' + talkPair, function (doc) {
+            return doc.lastMessage === text && !!doc.unread && doc.unread[readingWho.uid] === owed;
+          });
+          return !!row && row.lastMessage === text && !!row.unread && row.unread[readingWho.uid] === owed;
+        };
+        // The reader's clears of their own count, and how many writes else.
+        const clearsIn = function (writes) {
+          return writes.filter(function (write) {
+            return write.path === 'matches/' + talkPair && write.mask.join() === 'unread.' + readingWho.uid;
+          }).length;
+        };
+        const saidOf = function (writes) {
+          const others = writes.length - clearsIn(writes);
+          return clearsIn(writes) + (others ? ' and ' + others + ' else' : '');
+        };
+        // One message read in front, and what the reader wrote for it.
+        const readInFront = async function () {
+          const mark = written.mark();
+          const text = await typeOne();
+          const shown = await shownHere(text);
+          const stored = await storedWith(text, 0);
+          await quietHere();
+          const writes = written.since(mark);
+          return {
+            ok: shown && stored && clearsIn(writes) === 1 && writes.length === 1,
+            said: saidOf(writes) + (shown ? '' : ', not shown') + (stored ? '' : ', the count not cleared')
+          };
+        };
+        const talkErrors = function () {
+          const both = reading.errors.concat(writing.errors);
+          return both.length ? '; ' + both.slice(0, 2).join(' | ') : '';
+        };
+        const noErrors = function () { return reading.errors.length === 0 && writing.errors.length === 0; };
+        // The reader's tab hidden, as a browser reports a tab nobody is
+        // looking at, or in front again.
+        const inFront = function (shown) {
+          return rp.evaluate(function (visible) {
+            if (visible) {
+              delete document.visibilityState;
+              delete document.hidden;
+            } else {
+              Object.defineProperty(document, 'visibilityState', { configurable: true, get: function () { return 'hidden'; } });
+              Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return true; } });
+            }
+            document.dispatchEvent(new Event('visibilitychange'));
+          }, shown);
+        };
+        await quietHere();
+
+        const fronted = [];
+        for (let n = 0; n < 3; n += 1) fronted.push(await readInFront());
+        t.check('each message read in a conversation open in front costs its reader one write, the clear of their own unread count, not two',
+          fronted.every(function (one) { return one.ok; }) && noErrors(),
+          'writes for each of 3: ' + fronted.map(function (one) { return one.said; }).join('; ') + talkErrors());
+
+        // Hidden while two messages come, then in front again.
+        await inFront(false);
+        const hiddenMark = written.mark();
+        let hiddenCounted = true;
+        for (let owed = 1; owed <= 2; owed += 1) {
+          const text = await typeOne();
+          const shown = await shownHere(text);
+          hiddenCounted = (await storedWith(text, owed)) && shown && hiddenCounted;
+        }
+        await quietHere();
+        const whileHidden = written.since(hiddenMark);
+        const returnMark = written.mark();
+        await inFront(true);
+        const returned = await awaitDoc('matches/' + talkPair, function (doc) {
+          return !!doc.unread && doc.unread[readingWho.uid] === 0;
+        });
+        await quietHere();
+        const onReturn = written.since(returnMark);
+        const afterReturn = await readInFront();
+        t.check('and a tab hidden while two messages come pays nothing for them, one write when it is in front again, and one for the next message read there',
+          hiddenCounted && whileHidden.length === 0 && !!returned && returned.unread[readingWho.uid] === 0 &&
+            clearsIn(onReturn) === 1 && onReturn.length === 1 && afterReturn.ok && noErrors(),
+          'while hidden ' + saidOf(whileHidden) + (hiddenCounted ? '' : ' (a message not shown, or not counted)') +
+            ', on return ' + saidOf(onReturn) + ', next ' + afterReturn.said + talkErrors());
+
+        // The connection gone while one comes, then back: the SDK's own switch.
+        await rp.evaluate(function () { return window.ZC.firebase.db.disableNetwork(); });
+        const awayMark = written.mark();
+        const awayText = await typeOne();
+        const awayCounted = await storedWith(awayText, 1);
+        await rp.evaluate(function () { return window.ZC.firebase.db.enableNetwork(); });
+        const awayShown = await shownHere(awayText);
+        const awayCleared = await storedWith(awayText, 0);
+        await quietHere();
+        const away = written.since(awayMark);
+        t.check('and a message that comes while the reader\'s connection is gone costs one write once it is back, the clear for the count the list brings',
+          awayCounted && awayShown && awayCleared && clearsIn(away) === 1 && away.length === 1 && noErrors(),
+          'writes ' + saidOf(away) + (awayCounted ? '' : ', not counted while away') + (awayShown ? '' : ', not shown') +
+            (awayCleared ? '' : ', the count not cleared') + talkErrors());
+
+        // The list's stream stopped, then opened again by coming back to the
+        // tab (onVisible). The count is raised after the message lands, and
+        // the clear forced as it lands can come before it, so the count
+        // stored once the message has landed is not asked; once the list is
+        // open again it must be 0.
+        reading.expectConsoleError(/conversation list stopped/);
+        await rp.evaluate(function () { window.__e2eStopList(); });
+        const stoppedMark = written.mark();
+        const stoppedText = await typeOne();
+        const stoppedShown = await shownHere(stoppedText);
+        const stoppedRow = await awaitDoc('matches/' + talkPair, function (doc) { return doc.lastMessage === stoppedText; });
+        await quietHere();
+        reading.expectConsoleError(null);
+        const whileStopped = written.since(stoppedMark);
+        const reopenMark = written.mark();
+        await inFront(false);
+        await inFront(true);
+        const reopened = await storedWith(stoppedText, 0);
+        await quietHere();
+        const onReopen = written.since(reopenMark);
+        const afterReopen = await readInFront();
+        t.check('and with the list\'s stream stopped, a message read in front still gets its clear, forced as it lands; the list opened again clears what that missed, and the next message read there costs one write',
+          stoppedShown && !!stoppedRow && stoppedRow.lastMessage === stoppedText && clearsIn(whileStopped) === 1 &&
+            whileStopped.length === 1 && reopened && clearsIn(onReopen) === onReopen.length && onReopen.length <= 1 &&
+            afterReopen.ok && noErrors(),
+          'while stopped ' + saidOf(whileStopped) + (stoppedShown ? '' : ', not shown') + ', on reopening ' + saidOf(onReopen) +
+            (reopened ? '' : ', the count not cleared') + ', next ' + afterReopen.said + talkErrors());
+      } finally {
+        await reading.context.close();
+        await writing.context.close();
+        await readingServer.stop();
       }
 
       /**

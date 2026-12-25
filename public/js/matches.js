@@ -1235,7 +1235,21 @@
       announce(incoming.length === 1
         ? 'New message from ' + name + ': ' + incoming[incoming.length - 1].text
         : incoming.length + ' new messages from ' + name + '.');
-      if (document.visibilityState === 'visible') markRead(true);
+      if (document.visibilityState === 'visible') {
+        // A new message landing is a reason to ask about a refused counter
+        // again (see markRead). The clear itself is the live list's to make:
+        // the sender stores the message and only then raises the count
+        // (sendMessage), so the list delivers the count after this, and
+        // `onViews` clears it. Forced here as well, the write came before the
+        // count it was meant to clear and changed nothing, and each message
+        // read here cost its reader two writes: round 31 measured 59 to the
+        // match for 30 messages against the emulators, 29 of them
+        // acknowledged as changing nothing, where 30 cleared every one. A
+        // list that is not live delivers no count, so it is forced then, as
+        // it always was.
+        state.readRefused = null;
+        markRead(!listLive());
+      }
     }
     state.firstPaint = false;
   }
@@ -1507,7 +1521,10 @@
   /**
    * Clear this conversation's unread counter and repaint what depends on it.
    * The stored counter is only written when there is something to clear, or
-   * when `force` says a message just landed in a thread that is already open.
+   * when `force` says a message just landed in a thread that is already open
+   * while the list is not live to bring the count it raised (see
+   * renderMessages). In firebase mode each write is one Firestore bills,
+   * whether or not it changes the count.
    *
    * A refusal is something this has to hear, and both adapters say it by
    * resolving `false` — neither rejects. Ignoring the answer left the row
@@ -2470,6 +2487,16 @@
     const stop = listStop;
     listStop = null;
     stop();
+  }
+
+  /**
+   * Whether the list is live: subscribed, its first delivery in, and no
+   * failure said since. While it is, every unread count the other side raises
+   * reaches `onViews`, which clears the open conversation's.
+   * @returns {boolean}
+   */
+  function listLive() {
+    return !!listStop && state.gotFirst && !state.error;
   }
 
   /**

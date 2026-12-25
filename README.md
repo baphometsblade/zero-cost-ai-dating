@@ -944,6 +944,16 @@ The rest are about the matching demo:
     the message and the match), a profile save **2** (the private document and its
     projection, in one transaction) — and every check names the documents, because three
     writes to the wrong places is also three writes.
+    Reading one costs a write as well. A message read in a conversation open in front is
+    **1** more, its reader's clear of their own unread count, and
+    `e2e/specs/10-firebase.e2e.js` counts it on the Write channel the reader's page sends
+    it on. It was **2**: the page also forced a clear as the message landed, before the
+    sender had raised the count it was meant to clear, so that write changed nothing and was
+    billed all the same — 59 writes for 30 messages against the emulators, 29 of them
+    acknowledged by the server as changing nothing. So a message exchanged in an open
+    conversation is **3** writes, the sender's two and the reader's one, and a reader whose
+    tab is hidden pays nothing until it is in front again, then **1** for everything that
+    came meanwhile.
     Against the free tier's **20,000 writes a day**, three a like is about 6,600 likes
     across the whole deployment — passes are cheaper at two, so a real day's mix buys
     somewhat more than that.
