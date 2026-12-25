@@ -1277,20 +1277,22 @@ module.exports = {
       // discovery/{uid} write, which goes out only after that answer, sent and
       // cut off with the page. A stamp saved on the first answer stands for a
       // touch whose projection half went with the page, and the two checks
-      // above do not see it: against the emulators the sign-in page leaves
-      // before the first answer comes back, and above, nothing it sends is
-      // answered at all. With the stamp saved as the users/{uid} update was
-      // acknowledged, both passed three runs out of three. It is the order a
-      // sign-in takes whenever the host answers the navigation about one
-      // Firestore round trip later than this server does, so it is made here:
-      // the navigation to the deck is held until the sign-in page has sent its
-      // discovery/{uid} write, which took 12 to 53 ms, and that write is held
-      // until the page has gone, then dropped. The write being seen is part of
-      // the check, since setLastActive sends it only once the first has been
-      // answered. With the stamp saved on the first answer, and with it saved
+      // above do not reliably see it: against the emulators the sign-in page
+      // mostly leaves before the first answer comes back, and above, nothing
+      // it sends is answered at all. With the stamp saved as the users/{uid}
+      // update was acknowledged, the second passed six runs out of six and the
+      // first five out of six, failing the one run in which that answer came
+      // back before the page had gone. It is the order a sign-in takes
+      // whenever the host answers the navigation about one Firestore round
+      // trip later than this server does, so it is made here: the navigation
+      // to the deck is held until the sign-in page has sent its discovery/{uid}
+      // write, which took 12 to 53 ms, and that write is held until the page
+      // has gone, then dropped. The write being seen is part of the check,
+      // since setLastActive sends it only once the first has been answered.
+      // With the stamp saved on the first answer, and with it saved
       // as the touch went out, as before, discovery/{uid} kept its seeded date
-      // three runs out of three and two out of two, and users/{uid} the sign-in
-      // page's time, 45 to 56 ms before the deck's page began: the deck was
+      // six runs out of six and four out of four, and users/{uid} the sign-in
+      // page's time, 36 to 56 ms before the deck's page began: the deck was
       // inside the five minutes and wrote nothing.
       await visitSeed();
       const halfLanded = await h.openSession(ctx.session.context.browser(), ctx.viewport,
