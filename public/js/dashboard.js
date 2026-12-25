@@ -605,24 +605,26 @@
   // to have stored nothing; one stored all the same can then let one like
   // more through, as another device's like can. So is a decision on record
   // that spends nothing from the hold's counter, as a pass or a super like
-  // does for a like. A like on record for a like may have been counted
-  // before the hold's check, and leave the place empty, or after it, and
-  // stand in it: another tab or device liking that person in the same moment,
-  // or this deck's own write, which the SDK runs again when the answer to one
-  // that committed is lost. Taken to leave it empty when another device liked
-  // that person once the deck's like was out, it let a like through with 24
-  // stored and the next like out, and the day ended at 26. Kept as standing
-  // in it, it refused the last like with one left: round 31's review
-  // measured it on the demo store with three likes left and a like made in
-  // another tab on the card on top, 23 stored. The deck's like on that card
-  // and the next like were pressed, every write held, the first write found
-  // the like, the next was stored and counted, its answer held, and the last
-  // like was refused at 24 of 25, the deck saying the day's likes were used
-  // up and to go Premium; the day ended at 24. This deck's own like found on
-  // record went the same way: a write the store had and the deck was told
-  // had failed, 23 stored, its card liked again and the like after it stored
-  // and counted at 24. So such a hold is marked (`found`), and the first read
-  // asked for after its answer that is applied decides. Its count has
+  // does for a like. A like on record for a like, or a super like for a
+  // super like, may have been counted before the hold's check, and leave the
+  // place empty, or after it, and stand in it: another tab or device liking
+  // that person in the same moment, or this deck's own write, which the SDK
+  // runs again when the answer to one that committed is lost. Taken to leave
+  // it empty when another device liked that person once the deck's like was
+  // out, it let a like through with 24 stored and the next like out, and the
+  // day ended at 26. Kept as standing in it, it refused the last like with
+  // one left: round 31's review measured it on the demo store with three
+  // likes left and a like made in another tab on the card on top, 23 stored.
+  // The deck's like on that card and the next like were pressed, every write
+  // held, the first write found the like, the next was stored and counted,
+  // its answer held, and the last like was refused at 24 of 25, the deck
+  // saying the day's likes were used up and to go Premium; the day ended at
+  // 24. This deck's own like found on record went the same way: a write the
+  // store had and the deck was told had failed, 23 stored, its card liked
+  // again and the like after it stored and counted at 24. So did a super
+  // like found on record for a super like, on Premium: the last super like
+  // was refused at 4 of 5. So such a hold is marked (`found`), and the first
+  // read asked for after its answer that is applied decides. Its count has
   // reached the hold's `shows` only if a like made elsewhere after the check,
   // the one on record or another, stands in the place; short of it, the
   // place is empty (`neverCounted`). A like another page stored from this
@@ -648,13 +650,18 @@
   // No check holds the day a hold's count is for: it is another day than a
   // read's when midnight passes between the hold's check and the read, or
   // when another device files the counters under another day. Nor does one
-  // hold the highest count seen against the last, which differ only when a
-  // read asked for later is answered first.
+  // hold the highest count seen against the last, which differ when a read
+  // asked for later is answered first, or after a demo reset.
   let settled = 0;
 
   // The highest count a real read has shown of each counter, by the day the
-  // counters are filed under. Nothing takes a count back within its day: a
-  // rewind counts a rewind, and gives no like back. See `neverCounted`.
+  // counters are filed under. Nothing the deck does takes a count back within
+  // its day: a rewind counts a rewind, and gives no like back. A demo reset in
+  // Settings does, rebuilding the demo account with none counted, and this
+  // page keeps the higher count for the rest of that day, so a hold given back
+  // then lowers nothing: with the deck loaded at 25 and the count put back to
+  // 23 under it, a like whose write failed, pressed again once the next like
+  // was counted at 24, was refused at 24 of 25. See `neverCounted`.
   const countSeen = { likes: {}, superLikes: {} };
 
   /**
@@ -1620,10 +1627,11 @@
     // This swipe wrote no count. A decision on record that spends nothing
     // from its counter, a pass or a super like for a like, leaves its place in
     // the count empty, so its hold goes now, as a failed write's does. A like
-    // on record for a like, this deck's own or not, may stand in that place or
-    // not: its hold is marked, and the first read asked for after this answer
-    // that is applied, the one below, one asked again after it or a check
-    // that comes back first, says which; see `settled`.
+    // on record for a like, or a super like for a super like, this deck's own
+    // or not, may stand in that place or not: its hold is marked, and the
+    // first read asked for after this answer that is applied, the one below,
+    // one asked again after it or a check that comes back first, says which;
+    // see `settled`.
     if (earlier && SPEND_FIELD[earlier] !== entry.field) releaseReservation(entry.field, entry.hold);
     else if (stood && entry.hold) entry.hold.found = true;
     if (earlier) {

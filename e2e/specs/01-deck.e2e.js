@@ -100,12 +100,13 @@ function storedAction(page, me, uid) {
 
 /**
  * What the runs of likes with a write's answer held need, for one session's
- * page signed in as `me`: the day set to so many likes left, the first like's
- * answer held once the store has stored and counted it and let go again,
- * every write held before the store and let through or failed in turn, the
- * deck's next budget check or read held before it is answered, or its next
- * reads rejected, swipes and likes made elsewhere, and what the deck shows
- * and what a press of Like came to.
+ * page signed in as `me`: the day set to so many likes left, or on Premium so
+ * many super likes, the first like's answer held once the store has stored
+ * and counted it and let go again, every write held before the store and let
+ * through or failed in turn, the deck's next budget check or read held before
+ * it is answered, or its next reads rejected, swipes and likes made
+ * elsewhere, and what the deck shows and what a press of Like or Super came
+ * to.
  * @param {Object} p a Playwright Page, signed in
  * @param {string} base the site's origin
  * @param {string} me the signed-in account
@@ -142,6 +143,33 @@ function heldLikes(p, base, me) {
       return (document.getElementById('usage-hint').textContent || '').indexOf(args.left + ' of ' + args.all + ' likes left') === 0;
     }, { left: left, all: limit });
     if (!shown) return false;
+    return run.likersPassed(cards, clear);
+  };
+  // As `likesLeft`, on Premium, with `left` super likes left.
+  run.superLikesLeft = async function (left, cards) {
+    await p.evaluate(function (args) {
+      const store = window.ZC.store;
+      return store.updateUser(args.uid, { plan: 'premium', planSince: new Date().toISOString() }).then(function () {
+        return Promise.all([store.canSpend(args.uid, 'superLikes'), store.getUsage(args.uid)]);
+      }).then(function (got) {
+        const usage = got[1];
+        return store.updateUser(args.uid, {
+          usage: { date: usage.date, likes: usage.likes, superLikes: got[0].limit - args.left, rewinds: usage.rewinds }
+        });
+      });
+    }, { uid: me, left: left });
+    await p.goto(base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('#deck-stack .swipe-card');
+    const shown = await becomes(p, function (n) {
+      return (document.getElementById('usage-hint').textContent || '').split(' · ')[1] === n + ' super likes left';
+    }, left);
+    if (!shown) return false;
+    return run.likersPassed(cards);
+  };
+  // Pass cards until at least `cards` are left in the stack and the top one,
+  // or the top `clear`, are people who have not liked us; false when the
+  // stack runs short first.
+  run.likersPassed = async function (cards, clear) {
     const likers = await p.evaluate(function (uid) {
       return window.ZC.store.getLikesReceived(uid).then(function (list) {
         return list.map(function (doc) { return doc.uid; });
@@ -172,12 +200,29 @@ function heldLikes(p, base, me) {
       return poll();
     }, me);
   };
-  // The hint under the deck, whether the limit banner is up, whether Like is
-  // disabled, what the deck said last, and every toast up.
+  // The day's super likes as stored, looked at as `allLikesSpent` looks at
+  // the likes.
+  run.allSuperLikesSpent = function () {
+    return p.evaluate(function (uid) {
+      const store = window.ZC.store;
+      const deadline = Date.now() + 5000;
+      function poll() {
+        return Promise.all([store.getUsage(uid), store.canSpend(uid, 'superLikes')]).then(function (got) {
+          if (got[0].superLikes === got[1].limit || Date.now() > deadline) return { superLikes: got[0].superLikes, limit: got[1].limit };
+          return new Promise(function (resolve) { window.setTimeout(resolve, 50); }).then(poll);
+        });
+      }
+      return poll();
+    }, me);
+  };
+  // The hint under the deck, what it says of the super likes, whether the
+  // limit banner is up, whether Like is disabled, what the deck said last,
+  // and every toast up.
   run.deckShows = function () {
     return p.evaluate(function () {
       return {
         hint: (document.getElementById('usage-hint').textContent || '').split(' · ')[0],
+        superHint: (document.getElementById('usage-hint').textContent || '').split(' · ')[1] || '',
         banner: !document.getElementById('limit-banner').classList.contains('hidden'),
         likeDisabled: document.getElementById('btn-like').disabled,
         said: (document.getElementById('deck-status').textContent || '').trim(),
@@ -239,6 +284,21 @@ function heldLikes(p, base, me) {
   run.likeAfresh = async function (uid) {
     await p.evaluate(function () { document.getElementById('deck-status').textContent = ''; });
     return run.likeOn(uid);
+  };
+  // The same for Super, and whether what the deck shows says the day's super
+  // likes are used up.
+  run.superAfresh = async function (uid) {
+    await p.evaluate(function () { document.getElementById('deck-status').textContent = ''; });
+    await p.keyboard.press('ArrowUp');
+    return p.waitForFunction(function (was) {
+      if (/Super like unavailable/.test(document.getElementById('deck-status').textContent || '')) return 'refused';
+      const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+      return !card || card.dataset.uid !== was ? 'taken' : false;
+    }, uid, { timeout: 5000 }).then(function (handle) { return handle.jsonValue(); }, function () { return 'nothing'; });
+  };
+  run.superUsedUp = function (shown) {
+    return /unavailable/i.test(shown.said) ||
+      shown.toasts.some(function (text) { return /all your super likes/.test(text); });
   };
   // Hold every like's write before it reaches the store, its hold sent and its
   // like neither stored nor counted, until `writeGoes` lets the oldest through
@@ -403,10 +463,15 @@ function heldLikes(p, base, me) {
       return window.ZC.store.bumpUsage(uid, 'likes', 1).then(function (usage) { return usage.likes; });
     }, me);
   };
-  // The day's likes as stored.
+  // The day's likes as stored, and the day's super likes.
   run.likesStored = function () {
     return p.evaluate(function (uid) {
       return window.ZC.store.getUsage(uid).then(function (usage) { return usage.likes; });
+    }, me);
+  };
+  run.superLikesStored = function () {
+    return p.evaluate(function (uid) {
+      return window.ZC.store.getUsage(uid).then(function (usage) { return usage.superLikes; });
     }, me);
   };
   // The day's likes as stored, once every like on `uids` is, so the count has
@@ -2313,8 +2378,8 @@ module.exports = {
       // before that answer, it decides nothing about the like found; the read
       // decides, once it is let go, and the deck must then say one like is
       // left. The third like, taken then if the check refused it, leaves none:
-      // a like pressed with the second and third out and not yet counted must
-      // be refused, and the day must end at 25 of 25.
+      // a like pressed with the second out and the third waiting its turn,
+      // neither counted, must be refused, and the day must end at 25 of 25.
       const earlyLeft = await run.likesLeft(3, 3);
       const earlyRun = await run.stackOf();
       const likedEarly = earlyLeft ? await run.swipedElsewhere(earlyRun[0], 'like') : null;
@@ -2614,9 +2679,13 @@ module.exports = {
     // read its answer asked for was rejected once, the next like was stored
     // and counted at 24, its answer held, and the last like was refused at 24
     // of 25, the deck saying the day's likes were used up and to go Premium;
-    // the day ended at 24. Here every write is held before the store and let
-    // through in turn, and the read the first answer asks for, and the one
-    // after it, are rejected. In a session of its own, for the cards.
+    // the day ended at 24. A super like found on record for a super like is
+    // decided the same way, and no check held it: with its hold kept until a
+    // read gave it back, as a like on record for a like used to be, the last
+    // super like was refused at 4 of 5. Here every write is held before the
+    // store and let through in turn, and in the first run the read the first
+    // answer asks for, and the one after it, are rejected. In a session of
+    // its own, for the cards; the second run is on Premium.
     const unread = await h.openSession(page.context().browser(), ctx.viewport);
     try {
       const p = unread.page;
@@ -2668,6 +2737,43 @@ module.exports = {
         '; the last like came to ' + lastAfterUnread + ', said ' + JSON.stringify(atLastAfterUnread.said) + ', toasts ' +
         JSON.stringify(atLastAfterUnread.toasts) + ', and was stored as ' + (lastAfterUnreadStored || 'nothing') + '; likes ' +
         unreadSpent.likes + ' of ' + unreadSpent.limit + ' spent' +
+        (unread.errors.length ? '; logged ' + unread.errors.slice(0, 3).join(' | ') : ''));
+      await h.closeBurst(p);
+
+      // Premium, three super likes left, and then a super like made in
+      // another tab on the card on top: 3 stored, and the deck's super like
+      // on that card checked against them. Its write goes out and is held
+      // before the store, and the next super like is pressed. The first write
+      // finds that super like on record and writes no count, and the next is
+      // stored and counted, 4, its answer held. One is left: the last super
+      // like must be taken and stored, and the day must end at 5 of 5.
+      const superLeft = await run.superLikesLeft(3, 3);
+      const superRun = await run.stackOf();
+      const superMade = superLeft ? await run.swipedElsewhere(superRun[0], 'super') : null;
+      const superMadeCount = typeof superMade === 'number' ? await run.superLikesStored() : null;
+      await run.holdWrites();
+      const onSuper = typeof superMade === 'number' ? await run.superAfresh(superRun[0]) : 'not pressed';
+      const onSuperOut = onSuper === 'taken' && await run.writesAsked(1);
+      const afterSuper = onSuperOut ? await run.superAfresh(superRun[1]) : 'not pressed';
+      const superFound = afterSuper === 'taken' && await run.writeGoes(false);
+      const afterSuperCounted = superFound && await run.writesAsked(2) && await run.writeGoes(true) &&
+        await run.writeAnswerHeld();
+      const superCount = afterSuperCounted ? await run.superLikesStored() : null;
+      const lastSuper = afterSuperCounted ? await run.superAfresh(superRun[2]) : 'not pressed';
+      const atLastSuper = await run.deckShows();
+      await run.writesFree();
+      const superSpent = await run.allSuperLikesSpent();
+      const lastSuperStored = lastSuper === 'taken' ? await storedAction(p, mine, superRun[2]) : null;
+      t.check('and a super like whose write finds on record a super like made in another tab before it was checked leaves its place empty too: on Premium, with two super likes left once that super like is made, the deck\'s super like on the same card and the next pressed, the last super like, pressed once that next one is stored and counted and before it is answered, is taken and stored, the day ends at 5 of 5, and the session logs nothing',
+        lastSuper === 'taken' && lastSuperStored === 'super' && superSpent.superLikes === superSpent.limit &&
+          !run.superUsedUp(atLastSuper) && unread.errors.length === 0,
+        (superLeft ? '' : 'the deck never showed three super likes left on Premium, three cards, and somebody who has not liked us on top; ') +
+        'the super like in another tab left ' + superMadeCount + ' stored, the deck\'s super like on its card came to ' + onSuper +
+        (onSuperOut ? ', its write held' : '') + ', the next super like to ' + afterSuper +
+        (afterSuperCounted ? ', stored and counted at ' + superCount + ' with its answer held' : ', never stored with its answer held') +
+        '; the last super like came to ' + lastSuper + ', the deck saying "' + atLastSuper.superHint + '", said ' +
+        JSON.stringify(atLastSuper.said) + ', toasts ' + JSON.stringify(atLastSuper.toasts) + ', and was stored as ' +
+        (lastSuperStored || 'nothing') + '; super likes ' + superSpent.superLikes + ' of ' + superSpent.limit + ' spent' +
         (unread.errors.length ? '; logged ' + unread.errors.slice(0, 3).join(' | ') : ''));
       await h.closeBurst(p);
     } finally {
