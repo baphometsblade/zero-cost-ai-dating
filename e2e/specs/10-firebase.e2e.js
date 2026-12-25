@@ -6094,11 +6094,17 @@ module.exports = {
             await rp.waitForTimeout(250);
           }
         };
-        // The next message, typed into the other person's composer and sent.
+        // The next message, typed into the other person's composer and sent,
+        // once their last send has finished: the composer takes no send while
+        // one is out, and a message stored already can still be waiting for
+        // the server's answer there.
         let typed = 0;
         const typeOne = async function () {
           typed += 1;
           const text = 'Message ' + typed + ' from Sami.';
+          await wp.waitForFunction(function () {
+            return !document.getElementById('chat-send').hasAttribute('aria-busy');
+          });
           await wp.fill('#chat-input', text);
           await wp.press('#chat-input', 'Enter');
           return text;
@@ -6169,12 +6175,13 @@ module.exports = {
         // Hidden while two messages come, then in front again.
         await inFront(false);
         const hiddenMark = written.mark();
-        let hiddenCounted = true;
+        const hiddenSeen = [];
         for (let owed = 1; owed <= 2; owed += 1) {
           const text = await typeOne();
           const shown = await shownHere(text);
-          hiddenCounted = (await storedWith(text, owed)) && shown && hiddenCounted;
+          hiddenSeen.push((shown ? '' : 'not shown, ') + ((await storedWith(text, owed)) ? 'counted' : 'not counted'));
         }
+        const hiddenCounted = hiddenSeen.every(function (seen) { return seen === 'counted'; });
         await quietHere();
         const whileHidden = written.since(hiddenMark);
         const returnMark = written.mark();
@@ -6188,7 +6195,7 @@ module.exports = {
         t.check('and a tab hidden while two messages come pays nothing for them, one write when it is in front again, and one for the next message read there',
           hiddenCounted && whileHidden.length === 0 && !!returned && returned.unread[readingWho.uid] === 0 &&
             clearsIn(onReturn) === 1 && onReturn.length === 1 && afterReturn.ok && noErrors(),
-          'while hidden ' + saidOf(whileHidden) + (hiddenCounted ? '' : ' (a message not shown, or not counted)') +
+          'while hidden ' + saidOf(whileHidden) + (hiddenCounted ? '' : ' (' + hiddenSeen.join('; ') + ')') +
             ', on return ' + saidOf(onReturn) + ', next ' + afterReturn.said + talkErrors());
 
         // The connection gone while one comes, then back: the SDK's own switch.
