@@ -21,12 +21,29 @@ module.exports = {
       // The landing page, from under the subpath. The runner's closing
       // no-console-errors check makes this double as proof that the CSP meta
       // tag every page now carries blocks nothing the app actually loads.
-      await page.goto(base, { waitUntil: 'domcontentloaded' });
+      // One request may fail: the companions' server is only on the production
+      // site, so /api is not there under a project's subpath.
+      if (ctx.session) ctx.session.expectNetworkErrors(true);
+      await page.goto(base, { waitUntil: 'load' });
       t.check('the landing page loads from under the subpath',
-        /explains itself/i.test(await page.title()), await page.title());
+        /AI companions/.test(await page.title()), await page.title());
+      // A companion's page is a folder further down, and still finds its files.
+      await page.goto(base + 'companions.html', { waitUntil: 'load' });
+      await page.click('main a[href="companions/marcus-deleon.html"]');
+      await page.waitForURL('**/companions/marcus-deleon.html');
+      await page.waitForLoadState('load');
+      const nested = await page.evaluate(function () {
+        const face = document.querySelector('main img');
+        return { ran: !!(window.ZC && window.ZC.shell), face: !!face && face.complete && face.naturalWidth > 0, back: document.querySelector('a[href$="companions.html"]').href };
+      });
+      t.check('and a companion\'s own page finds its scripts, its picture and its way back',
+        nested.ran && nested.face && nested.back === base + 'companions.html', JSON.stringify(nested));
+      await page.waitForTimeout(300);
+      if (ctx.session) ctx.session.expectNetworkErrors(false);
 
       // Links are relative throughout, so navigation must stay inside the
       // mount — an absolute href would walk off the project onto the 404 page.
+      await page.goto(base + 'swipe.html', { waitUntil: 'load' });
       await page.click('[data-cta="secondary"]');
       await page.waitForURL('**/auth.html');
       t.check('clicking through to sign-in stays under the subpath',
@@ -39,7 +56,7 @@ module.exports = {
 
       // The worker registers relatively, so its scope must be the mount, not
       // the origin — scope is what decides which navigations it may answer.
-      await page.goto(base + 'index.html', { waitUntil: 'domcontentloaded' });
+      await page.goto(base + 'swipe.html', { waitUntil: 'domcontentloaded' });
       // Raced against a deadline for the reason 07-offline gives: `ready`
       // never settles when install fails, and page.evaluate would wait forever.
       const scope = await page.evaluate(function () {
@@ -151,7 +168,7 @@ module.exports = {
       // 'zero-cost-ai-dating.html' and served the 404 shell. With the base
       // stripped first, '' maps to index.html and 'matches' to matches.html.
       t.check('offline, the bare subpath serves the landing page',
-        /explains itself/i.test(seen[base].title), shown(base));
+        /AI companions/i.test(seen[base].title), shown(base));
       t.check('offline, the clean matches URL serves the matches page',
         /Matches/i.test(seen[base + 'matches'].title), shown(base + 'matches'));
     } finally {

@@ -1,12 +1,12 @@
 /* ==========================================================================
    Zero Cost AI Dating — the companion plans
 
-   Free, Plus and Action, on the plans page. Unlike the simulated Premium
-   above them these are kept by the server, so everything here is what it
-   answered: which plan this person is on, what each one includes, what it
-   costs, and whether any of it is for sale. A plan that is not for sale says
-   so and has no button that works. With no server the section stays hidden,
-   because there would be nothing true to put in it.
+   Free, Plus and Action, on plans.html. Unlike the simulated Premium of the
+   matching demo (subscription.html) these are kept by the server, so
+   everything here is what it answered: which plan this person is on, what
+   each one includes, what it costs, and whether any of it is for sale. A plan
+   that is not for sale says so and has no button that buys it. With no server
+   the section stays hidden, because there would be nothing true to put in it.
 
    Paying, changing a card and cancelling all happen on Stripe's pages.
    ========================================================================== */
@@ -20,11 +20,14 @@
   const el = ZC.util.el;
   const cards = document.getElementById('companion-plan-cards');
   const status = document.getElementById('companion-plans-status');
+  const waiting = document.getElementById('companion-plans-wait');
   /** Looks for a new plan this many seconds after coming back from paying. */
   const LOOK_AGAIN = [2, 4, 8, 16];
 
   /** The owner's code, while the shop is on Stripe's test keys. Kept for this page only. */
   let testCode = '';
+  /** What each plan allows in the chats, by plan, from /api/health. */
+  let limits = {};
 
   function wait(seconds) {
     return new Promise(function (resolve) { setTimeout(resolve, seconds * 1000); });
@@ -34,11 +37,21 @@
   function refusal(said) {
     const error = said.error;
     if (error === 'where' && said.message) return said.message;
-    if (error === 'account') return 'Sign in first, so the plan is yours on any device and not lost with this browser.';
-    if (error === 'subscribed') return 'You already have a plan. Change it with the button on your plan.';
+    if (error === 'age') return 'The plans are for people aged 18 and over. If you have one, your account page can still cancel it.';
+    if (error === 'subscribed') return 'You already have a plan, or a payment for one is still being tried. Your account page shows it, and can stop it.';
     if (error === 'not-selling') return testCode ? 'That code did not work.' : 'The plans are not on sale yet.';
     if (error === 'no-subscription') return 'There is no subscription to change.';
     return 'The payment page did not open, and nothing was charged. Try again in a moment.';
+  }
+
+  /** A plan bought by a browser that has no code would be lost with it. */
+  async function codeFirst() {
+    const answer = await ZC.ui.modal({
+      title: 'Make a private code first',
+      body: el('p', { text: 'The code is how you open your plan and your chats on another phone or computer, or after this browser is cleared. Without one, what you paid for could be lost.' }),
+      actions: [{ id: 'close', label: 'Not now' }, { id: 'code', label: 'Make a code', variant: 'primary' }]
+    });
+    if (answer === 'code') window.location.href = 'account.html#code';
   }
 
   /**
@@ -64,6 +77,7 @@
       return;
     }
     ZC.ui.setBusy(button, false);
+    if (said.error === 'account' || said.error === 'who') { await codeFirst(); return; }
     ZC.ui.toast(refusal(said), 'error');
   }
 
@@ -80,7 +94,8 @@
     const still = function (label) {
       return el('button', { class: 'btn btn-secondary', text: label, attrs: { type: 'button', disabled: true } });
     };
-    if (mine) return plan.id === 'free' ? still('Your current plan') : press('Change or cancel', 'secondary', '/api/billing', {});
+    // Not Stripe's page: a plan the owner gave has none, and here it can be stopped in one press.
+    if (mine) return plan.id === 'free' ? still('Your current plan') : el('a', { class: 'btn btn-secondary', text: 'Change or cancel', attrs: { href: 'account.html#plan' } });
     if (plan.id === 'free') return still('Included');
     if (!shop.selling && !testCode) return still('Not on sale yet');
     if (shop.plan !== 'free') return press('Change to ' + plan.label, 'secondary', '/api/billing', {});
@@ -90,6 +105,8 @@
   /** "A$9.99 a month", or what is known when the price is not. */
   function price(plan, shop) {
     if (plan.id === 'free') return el('p', { class: 'plan-price' }, ['$0', el('span', { class: 'plan-period', text: 'always' })]);
+    // What is on sale now may not be the price they came in at.
+    if (plan.id === shop.plan) return el('p', { class: 'text-muted', text: 'Your account page says when it renews or ends.' });
     if (!plan.offer) {
       return el('p', { class: 'text-muted', text: shop.selling ? 'The price is on the payment page, before you pay.' : 'Price to be announced' });
     }
@@ -99,6 +116,9 @@
     ]);
   }
 
+  /** Whether anybody can be sent a photo: a key alone is not enough, somebody has to have a portrait to make it from. */
+  function photosOn(shop) { return shop.ready === true && Array.isArray(shop.companions) && shop.companions.length > 0; }
+
   function card(plan, shop) {
     const mine = plan.id === shop.plan;
     const nameId = 'companion-plan-' + plan.id;
@@ -106,9 +126,11 @@
       mine ? el('span', { class: 'plan-ribbon', text: 'Your plan' }) : null,
       el('h3', { class: 'plan-name', text: plan.label, attrs: { id: nameId } }),
       price(plan, shop),
-      el('ul', { class: 'plan-features' }, shop.shots.map(function (shot) {
+      el('ul', { class: 'plan-features' }, (limits[plan.id] ? ZC.shell.planLines(limits[plan.id]) : []).map(function (line) {
+        return el('li', { class: 'plan-feature', text: line });
+      }).concat(photosOn(shop) ? shop.shots.map(function (shot) {
         return el('li', { class: 'plan-feature' + (plan.shots.indexOf(shot.id) === -1 ? ' is-off' : ''), text: shot.label });
-      }).concat(el('li', { class: 'plan-feature', text: plan.perDay + ' photos a day' }))),
+      }).concat(el('li', { class: 'plan-feature', text: plan.perDay + ' photos a day' })) : [])),
       el('div', { class: 'plan-cta' }, [action(plan, shop)])
     ]);
   }
@@ -134,7 +156,8 @@
     cards.replaceChildren.apply(cards, shop.plans.map(function (plan) { return card(plan, shop); }));
     const line = shop.selling ? 'You pay on Stripe\'s own page, and can cancel there at any time.'
       : shop.testing ? 'Payments are being tested, so nothing is on sale yet.'
-        : 'Only Free is open for now. The other two are not on sale yet.';
+        : shop.plan !== 'free' ? 'Plans are not being sold at the moment. The one you have stays as it is.'
+          : 'Only Free is open for now. The other two are not on sale yet.';
     status.replaceChildren(line);
     if (shop.testing && !testCode) {
       status.append(' ', el('button', {
@@ -142,7 +165,14 @@
         on: { click: function () { askForCode(shop); } }
       }));
     }
+    if (!shop.selling && !shop.testing) {
+      status.append(' ', el('button', {
+        class: 'btn btn-secondary btn-sm', text: 'Tell me when they open', attrs: { type: 'button' }, on: { click: function () { ZC.shell.offer({ join: true }); } }
+      }));
+    }
+    document.getElementById('companion-plans-photos').classList.toggle('hidden', !photosOn(shop));
     section.classList.remove('hidden');
+    waiting.classList.add('hidden');
   }
 
   /**
@@ -167,11 +197,15 @@
     }
   }
 
-  ZC.photos.list().then(function (shop) {
-    if (!shop) return;
+  ZC.api.count('plans');
+  Promise.all([ZC.photos.list(), ZC.api.ask('/health')]).then(function (answers) {
+    const shop = answers[0];
+    if (answers[1].ok && answers[1].plans) limits = answers[1].plans;
+    if (!shop) {
+      waiting.textContent = ZC.api.why({ error: 'offline' });
+      return;
+    }
     draw(shop);
-    // The section was not there when the browser looked for the address's #.
-    if (window.location.hash === '#companion-plans') section.scrollIntoView();
     if (new URLSearchParams(window.location.search).get('paid') === '1') confirmPaid(shop);
   });
 })();

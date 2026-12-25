@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- The firebase.json CSP header, repeated here minus frame-ancestors (ignored in meta delivery) because GitHub Pages cannot set headers. tests/csp-sync.test.js keeps the two copies in lockstep. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-hLOYNm57xAg2n/Z01Pi9qiT3MSokGFN3uN7cWS3V/AE=' https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://*.firebaseapp.com https://accounts.google.com; base-uri 'self'; form-action 'self'; object-src 'none'">
+  <title>Your account · Zero Cost AI Dating</title>
+  <meta name="description" content="Your plan, your private code, your invite link and your data. Move your chats to another device, download them or delete them.">
+  <!-- About whoever is reading it, so there is nothing here for a search index. -->
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="apple-touch-icon" href="img/icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#e8446a">
+  <script src="js/theme-boot.js"></script>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/companions.css">
+  <link rel="stylesheet" href="css/people.css">
+</head>
+<body class="app-shell co">
+  <main class="container page-col" id="main">
+    <header class="browse-head">
+      <h1>Your account</h1>
+      <p id="acc-lead">There's no email or password here. This browser is your account, and a private code brings it to another one.</p>
+    </header>
+
+    <noscript><p class="notice notice-warn">This page needs JavaScript.</p></noscript>
+    <div id="acc-start"></div>
+
+    <div class="acc hidden" id="acc">
+      <section class="acc-part" id="plan" aria-labelledby="plan-title">
+        <h2 id="plan-title">Plan</h2>
+        <div class="stack" id="plan-body"></div>
+      </section>
+
+      <section class="acc-part" id="invite" aria-labelledby="invite-title">
+        <h2 id="invite-title">Invite a friend</h2>
+        <div class="stack" id="invite-body"></div>
+      </section>
+
+      <section class="acc-part" aria-labelledby="name-title">
+        <h2 id="name-title">What they call you</h2>
+        <form class="stack" id="name-form">
+          <label class="field-label" for="name-text">Your first name, or any name you like (optional)</label>
+          <div class="join">
+            <input class="input" id="name-text" type="text" maxlength="40" autocomplete="off">
+            <button class="btn btn-secondary" type="submit">Save</button>
+          </div>
+          <p class="field-hint" id="name-note" role="status">Every companion uses it. You can also just tell one of them.</p>
+        </form>
+      </section>
+    </div>
+
+    <section class="acc-part" id="code" aria-labelledby="code-title">
+      <h2 id="code-title">Private code</h2>
+      <div class="stack hidden" id="code-make">
+        <p>A code opens these chats, your plan and what your companions remember on another phone or computer. It's also the only way back in if this browser's data is cleared.</p>
+        <p class="hidden" id="code-had">You already have a code. A new one stops it working.</p>
+        <div class="row"><button class="btn btn-primary" type="button" id="code-new">Make a code</button></div>
+        <div class="hidden" id="code-shown">
+          <output class="code-text" id="code-text"></output>
+          <div class="row"><button class="btn btn-secondary" type="button" id="code-copy">Copy it</button></div>
+          <p>Keep this somewhere safe. It's shown once, we can't look it up, and anybody who has it can read your chats.</p>
+        </div>
+        <p class="field-error" id="code-problem" role="alert"></p>
+      </div>
+      <form class="stack" id="code-form">
+        <label class="field-label" for="code-in">Have a code from another device?</label>
+        <div class="join">
+          <input class="input" id="code-in" type="text" maxlength="40" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCDE-FGHIJ-KLMNO-PQRST">
+          <button class="btn btn-secondary" type="submit">Use it</button>
+        </div>
+        <p class="field-error" id="code-wrong" role="alert"></p>
+      </form>
+    </section>
+
+    <div class="acc hidden" id="acc-data">
+      <section class="acc-part" aria-labelledby="data-title">
+        <h2 id="data-title">Your data</h2>
+        <div class="stack">
+          <p>Download everything we hold about you, or delete it. Deleting is straight away and can't be undone. <a href="privacy.html">What we keep and why</a>.</p>
+          <div class="row">
+            <button class="btn btn-secondary" type="button" id="data-get">Download my data</button>
+            <button class="btn btn-danger" type="button" id="data-delete">Delete everything</button>
+          </div>
+        </div>
+      </section>
+      <p class="hidden" id="owner-link"><a href="owner.html">Owner page</a></p>
+    </div>
+  </main>
+
+  <footer class="site-foot" data-foot></footer>
+
+  <script src="js/loader.js" data-scripts="js/utils.js js/api.js js/shell.js js/account.js"></script>
+</body>
+</html>

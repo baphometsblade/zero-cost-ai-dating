@@ -22,20 +22,8 @@ const STRIPE = {
 };
 const PRICES = { price_plus: 999, price_action: 1999 };
 
-/** What the page has once the server is there: a way to call it, with a token. */
-function connect() {
-  window.ZC = window.ZC || {};
-  window.ZC.api = {
-    call: function (address, options) {
-      const how = options || {};
-      return fetch(address, {
-        method: how.method || 'GET',
-        headers: Object.assign({ authorization: 'Bearer visitor' }, how.headers),
-        body: how.body ? JSON.stringify(how.body) : undefined
-      });
-    }
-  };
-}
+/** What a visitor's browser holds once they have started: js/api.js sends it. */
+const TOKEN = 'VISITOR0'.repeat(5);
 
 /**
  * The server, in memory.
@@ -47,15 +35,16 @@ async function startApi(base) {
   const { createPhotos } = await load('photos.mjs');
   const { createPayments } = await load('payments.mjs');
   const { refuseHere, CLOSED_FROM } = await load('where.mjs');
+  const { PLANS } = await load('app.mjs');
 
   const who = { id: 'visitor', plan: 'free', account: true };
   const spent = [];
   const kept = new Map();
   const made = [];
-  const api = { who: who, made: made, settings: {}, refused: [], state: '' };
+  const api = { who: who, made: made, settings: {}, refused: [], state: '', slow: false };
 
   const whoIs = async function (request) {
-    return request.headers.get('authorization') === 'Bearer visitor' ? Object.assign({}, who) : null;
+    return request.headers.get('authorization') === 'Bearer ' + TOKEN ? Object.assign({}, who) : null;
   };
   /** Stripe: names a price, and sends whoever comes to pay straight back, paid. */
   const stripe = async function (url, init) {
@@ -66,9 +55,11 @@ async function startApi(base) {
         recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' }
       }));
     }
+    if (init.method === 'GET') return new Response('{"data":[]}');
+    if (url.endsWith('/customers')) return new Response('{"id":"cus_visitor"}');
     const asked = new URLSearchParams(init.body);
     who.plan = asked.get('line_items[0][price]') === 'price_plus' ? 'plus' : 'action';
-    return new Response(JSON.stringify({ url: base + '/subscription.html?paid=1' }));
+    return new Response(JSON.stringify({ id: 'cs_visitor', url: base + '/plans.html?paid=1' }));
   };
 
   api.answer = async function (request) {
@@ -83,6 +74,7 @@ async function startApi(base) {
     const closed = offers && refuseHere(from, CLOSED_FROM);
     const payments = createPayments({
       whoIs: whoIs, setPlan: async function () {}, customer: async function () { return null; },
+      setCustomer: async function (id, made) { return made; },
       settings: api.settings, site: base, fetch: stripe
     });
     const photos = createPhotos({
@@ -105,11 +97,15 @@ async function startApi(base) {
       maker: { ready: true, make: async function (ask) { made.push(ask); return { bytes: PICTURE, type: 'image/png' }; } },
       portraits: { list: async function () { return ['maya-okonkwo']; }, get: async function () { return PICTURE; } }
     });
+    // The rest of the server is for spec 15. The page asks it these three.
+    const say = function (said) { return async function () { return new Response(JSON.stringify(said), { headers: { 'content-type': 'application/json' } }); }; };
     const route = {
+      'GET /api/health': say({ ok: true, plans: PLANS }), 'GET /api/chats': say({ ok: true, chats: [] }), 'POST /api/event': say({ ok: true }),
       'GET /api/photos': photos.catalogue, 'POST /api/photo': photos.ask, 'GET /api/photo': photos.picture,
       'POST /api/checkout': payments.checkout, 'POST /api/billing': payments.billing
     }[request.method() + ' ' + url.pathname];
-    const res = closed || await route(asked);
+    const slow = api.slow && url.pathname === '/api/photo' && new Response('{"error":"slow"}', { status: 429 });
+    const res = closed || slow || await route(asked);
     if (!res.ok) api.refused.push(url.pathname + ' ' + res.status);
     return {
       status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer())
@@ -130,22 +126,29 @@ module.exports = {
       });
     };
     const openPlans = async function () {
-      await page.goto(ctx.base + '/subscription.html', { waitUntil: 'load' });
+      await page.goto(ctx.base + '/plans.html', { waitUntil: 'load' });
       await page.waitForSelector('#companion-plan-cards .plan');
     };
     const cta = function (plan) { return page.locator('article[aria-labelledby="companion-plan-' + plan + '"] .btn'); };
 
     /* ---- no server ---- */
 
-    await h.signIn(page, ctx.base);
-    await page.goto(ctx.base + '/subscription.html', { waitUntil: 'load' });
-    await page.waitForSelector('#usage-list[aria-busy="false"]');
+    ctx.session.expectNetworkErrors(true);
+    const gone = function (route) { return route.abort(); };
+    await ctx.session.context.route('**/api/**', gone);
+    await page.goto(ctx.base + '/plans.html', { waitUntil: 'load' });
+    await page.waitForFunction(function () { return /could not be reached/.test(document.getElementById('companion-plans-wait').textContent); });
     const alone = await page.evaluate(async function () {
       const answer = await window.ZC.photos.list();
-      return { answer: answer, shown: document.getElementById('companion-plans').getClientRects().length > 0 };
+      return {
+        answer: answer, shown: document.getElementById('companion-plan-cards').childElementCount,
+        says: document.getElementById('companion-plans-wait').textContent
+      };
     });
-    t.check('with no server to ask, no companion plan is offered',
-      alone.answer === null && alone.shown === false, JSON.stringify(alone));
+    t.check('with no server to ask, no plan is offered and the page says why',
+      alone.answer === null && alone.shown === 0 && alone.says.length > 0, JSON.stringify(alone));
+    await ctx.session.context.unroute('**/api/**', gone);
+    ctx.session.expectNetworkErrors(false);
 
     /* ---- a server, and nothing on sale ---- */
 
@@ -153,7 +156,7 @@ module.exports = {
     await ctx.session.context.route('**/api/**', async function (route) {
       await route.fulfill(await api.answer(route.request()));
     });
-    await page.addInitScript(connect);
+    await page.evaluate(function (token) { localStorage.setItem('zc.companion.token', token); }, TOKEN);
     await openPlans();
     const closed = {
       names: await text('#companion-plan-cards .plan-name'),
@@ -235,11 +238,15 @@ module.exports = {
     const away = await askFor('cafe');
     api.state = '';
     t.check('where companions are not offered, asking for a photo says so',
-      /not available in New York or California/.test(away.problem || '') && api.made.length === 2, JSON.stringify(away));
+      /not available in New York, California or Colorado/.test(away.problem || '') && api.made.length === 2, JSON.stringify(away));
     await askFor('cafe');
     const over = await askFor('cafe', ['cafe/0']);
-    t.check('the fourth photo of the day is refused, and says when there are more',
-      /You have had today's 3 photos\. More at \d/.test(over.problem || '') && api.made.length === 3, JSON.stringify(over));
+    api.slow = true;
+    const many = await askFor('cafe', ['cafe/0']);
+    api.slow = false;
+    t.check('the fourth photo of the day is refused, and so is one past the share of an address, and both say when there are more',
+      /You have had today's 3 photos\. More at \d/.test(over.problem || '') && /more photos than one person usually asks for in a day\. More at \d/.test(many.problem || '') &&
+        api.made.length === 3, JSON.stringify([over, many]));
     ctx.session.expectNetworkErrors(false);
 
     /* ---- asking in words ---- */
@@ -281,14 +288,15 @@ module.exports = {
     ctx.session.expectNetworkErrors(true);
     api.who.account = false;
     await cta('plus').click();
-    await page.waitForSelector('.toast');
-    const told = (await text('.toast')).join(' ');
-    t.check('somebody who could not sign back in is told to, not sent to pay',
-      /Sign in first/.test(told) && api.who.plan === 'free' && !/paid=1/.test(page.url()), told);
+    await page.waitForSelector('.modal .modal-body');
+    const told = (await text('.modal .modal-body')).join(' ');
+    t.check('somebody with no code to come back with is offered one, not sent to pay',
+      /what you paid for could be lost/.test(told) && api.who.plan === 'free' && !/paid=1/.test(page.url()), told);
+    await h.clickModalAction(page, 'Not now');
     api.who.account = true;
     api.state = 'CA';
     await cta('plus').click();
-    await page.waitForFunction(function () { return /not available in New York or California/.test(document.body.textContent); });
+    await page.waitForFunction(function () { return /not available in New York, California or Colorado/.test(document.body.textContent); });
     t.check('and where companions are not offered, no plan is sold',
       api.who.plan === 'free' && !/paid=1/.test(page.url()), api.who.plan);
     api.state = '';

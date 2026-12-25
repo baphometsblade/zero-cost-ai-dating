@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- The firebase.json CSP header, repeated here minus frame-ancestors (ignored in meta delivery) because GitHub Pages cannot set headers. tests/csp-sync.test.js keeps the two copies in lockstep. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-hLOYNm57xAg2n/Z01Pi9qiT3MSokGFN3uN7cWS3V/AE=' https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://*.firebaseapp.com https://accounts.google.com; base-uri 'self'; form-action 'self'; object-src 'none'">
+  <title>Owner · Zero Cost AI Dating</title>
+  <meta name="description" content="For the person who runs this site: visitors, where they stop, reports and the waiting list.">
+  <!-- About whoever is reading it, so there is nothing here for a search index. -->
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="apple-touch-icon" href="img/icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#e8446a">
+  <script src="js/theme-boot.js"></script>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/companions.css">
+  <link rel="stylesheet" href="css/people.css">
+</head>
+<body class="app-shell co">
+  <main class="container page-col" id="main">
+    <header class="browse-head">
+      <h1>Owner</h1>
+      <p id="own-lead">Only the browser that enters the owner code can see this page's numbers.</p>
+    </header>
+    <noscript><p class="notice notice-warn">This page needs JavaScript.</p></noscript>
+
+    <form class="stack hidden" id="own-form">
+      <label class="field-label" for="own-code">Owner code</label>
+      <div class="join">
+        <input class="input" id="own-code" type="text" maxlength="40" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <button class="btn btn-primary" type="submit">Open</button>
+      </div>
+      <p class="field-hint">It works once. After that, use a private code from your account page to open this on another device.</p>
+      <p class="field-error" id="own-problem" role="alert"></p>
+    </form>
+
+    <div id="own-body"></div>
+  </main>
+
+  <footer class="site-foot" data-foot></footer>
+
+  <script src="js/loader.js" data-scripts="js/utils.js js/api.js js/shell.js js/owner.js"></script>
+</body>
+</html>

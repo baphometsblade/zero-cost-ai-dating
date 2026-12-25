@@ -7,6 +7,8 @@
      <uid>.svg        400x400, the face centred — round avatars and chat rows
      <uid>-card.svg   600x840, the face high in the frame — the swipe card,
                       whose lower two thirds sit under the card's text
+     <uid>-cut.svg    480x560, the same person with nothing behind them, for the
+                      companion pages, which put their own colour there
 
    Every person in the seed is fictional and every portrait is an illustration:
    the faces are DiceBear's "Lorelei" style by Lisa Wischofsky, released under
@@ -107,6 +109,18 @@ function face(dice, uid, row) {
   return dice.core.createAvatar(dice.collection.lorelei, opts).toString();
 }
 
+/**
+ * The same top for the large cut-out, whose neckline starts where the drawing's
+ * neck ends and shows skin inside it. In the smaller two the neck stops short
+ * of the collar, which only this size is big enough to show.
+ */
+function shouldersCut(color, skin) {
+  const line = 'M266 858C322 985 405 1050 484 1056C566 1050 650 985 704 858';
+  return '<path d="M20 2000L20 1190C20 1045 150 940 266 858L704 858C815 930 950 1045 950 1190L950 2000Z" fill="#' + color + '"/>' +
+    '<path d="' + line + 'Z" fill="#' + skin + '"/>' +
+    '<path d="' + line + '" stroke="#000000" stroke-opacity="0.16" stroke-width="12" fill="none"/>';
+}
+
 /** Shoulders and a plain top, in Lorelei's frame, drawn under the face so its neck sits in the neckline. */
 function shoulders(color) {
   return '<path d="M20 2000L20 1190C20 1075 190 990 355 936L615 936C780 990 950 1075 950 1190L950 2000Z" fill="#' + color + '"/>' +
@@ -118,7 +132,8 @@ function shoulders(color) {
  * @param {string} uid profile id
  * @param {Object} row appearance
  * @param {string} faceSvg the Lorelei <svg>
- * @param {{w:number,h:number,size:number,cx:number,top:number}} frame canvas and where the face's frame goes
+ * @param {{w:number,h:number,size:number,cx:number,top:number,bare:boolean}} frame canvas, where the face's
+ *   frame goes, and whether to leave the backdrop out
  * @returns {string} a standalone SVG document
  */
 function compose(uid, row, faceSvg, frame) {
@@ -128,14 +143,14 @@ function compose(uid, row, faceSvg, frame) {
   const y = frame.top;
   const grad = 'bg-' + uid;
   const nested = faceSvg.replace(/^<svg /, '<svg x="' + fmt(x) + '" y="' + fmt(y) + '" width="' + fmt(frame.size) + '" height="' + fmt(frame.size) + '" ');
-  return '<svg xmlns="http://www.w3.org/2000/svg" width="' + frame.w + '" height="' + frame.h + '" viewBox="0 0 ' + frame.w + ' ' + frame.h + '">' +
-    '<defs><linearGradient id="' + grad + '" x1="0" y1="0" x2="1" y2="1">' +
+  const backdrop = frame.bare ? '' : '<defs><linearGradient id="' + grad + '" x1="0" y1="0" x2="1" y2="1">' +
     '<stop offset="0" stop-color="#' + row.bg[0] + '"/><stop offset="1" stop-color="#' + row.bg[1] + '"/>' +
     '</linearGradient></defs>' +
     '<rect width="' + frame.w + '" height="' + frame.h + '" fill="url(#' + grad + ')"/>' +
     '<circle cx="' + fmt(frame.w * 0.82) + '" cy="' + fmt(frame.h * 0.14) + '" r="' + fmt(frame.w * 0.36) + '" fill="#ffffff" opacity="0.28"/>' +
-    '<circle cx="' + fmt(frame.w * 0.12) + '" cy="' + fmt(frame.h * 0.62) + '" r="' + fmt(frame.w * 0.3) + '" fill="#ffffff" opacity="0.16"/>' +
-    '<g transform="translate(' + fmt(x) + ' ' + fmt(y) + ') scale(' + fmt(scale) + ')">' + shoulders(row.top) + '</g>' +
+    '<circle cx="' + fmt(frame.w * 0.12) + '" cy="' + fmt(frame.h * 0.62) + '" r="' + fmt(frame.w * 0.3) + '" fill="#ffffff" opacity="0.16"/>';
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="' + frame.w + '" height="' + frame.h + '" viewBox="0 0 ' + frame.w + ' ' + frame.h + '">' + backdrop +
+    '<g transform="translate(' + fmt(x) + ' ' + fmt(y) + ') scale(' + fmt(scale) + ')">' + (frame.bare ? shouldersCut(row.top, row.skin) : shoulders(row.top)) + '</g>' +
     nested +
     '</svg>\n';
 }
@@ -149,6 +164,7 @@ function fmt(n) {
 // match ring in the top-right corner does not sit on it.
 const SQUARE = { w: 400, h: 400, size: 380, cx: 200, top: 18 };
 const CARD = { w: 600, h: 840, size: 380, cx: 270, top: -18 };
+const CUT = { w: 480, h: 560, size: 470, cx: 240, top: 8, bare: true };
 
 function main() {
   const dice = loadDiceBear();
@@ -164,7 +180,9 @@ function main() {
     const faceSvg = face(dice, uid, rows[uid]);
     fs.writeFileSync(path.join(OUT_DIR, uid + '.svg'), compose(uid, rows[uid], faceSvg, SQUARE));
     fs.writeFileSync(path.join(OUT_DIR, uid + '-card.svg'), compose(uid, rows[uid], faceSvg, CARD));
+    fs.writeFileSync(path.join(OUT_DIR, uid + '-cut.svg'), compose(uid, rows[uid], faceSvg, CUT));
     wanted.add(uid + '.svg');
+    wanted.add(uid + '-cut.svg');
     wanted.add(uid + '-card.svg');
   });
 

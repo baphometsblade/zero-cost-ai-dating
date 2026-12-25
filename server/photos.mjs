@@ -70,7 +70,7 @@ function takeFrom(value) {
 }
 
 /** The same seed for the same photo, so a lost one is remade as it was. */
-async function seedFor(key) {
+export async function seedFor(key) {
   const digest = await crypto.subtle.digest('SHA-256', text.encode(key));
   return new DataView(digest).getUint32(0) % 2147483647;
 }
@@ -83,7 +83,7 @@ async function seedFor(key) {
  * @param {Object}   parts.ledger    {spend, refund, usedToday}
  * @param {Object}   parts.store     {ready, has, get, put}
  * @param {Object}   parts.maker     {ready, make}
- * @param {Object}   parts.portraits {list, get}: the approved portrait of each companion
+ * @param {Object}   parts.portraits {list, get}: the first portrait of each companion who has one, as portraitsFrom returns
  * @param {string}   parts.secret    signs photo addresses
  * @param {Object}   [parts.shop]    {mode, offers}, as createPayments returns. Left
  *                                   out, nothing is on sale
