@@ -572,6 +572,44 @@
   // both, the deck takes that like for the one it has out, which can let one
   // like more through. Two devices pressing the last like at the same moment
   // always could.
+  //
+  // That count takes every hold before it to be counted first, and one may
+  // never be: its write failed, or found on record a decision made in another
+  // tab or on another device, and wrote no count. Its place in the count then
+  // stays empty, the count never reaches what the holds after it wait for,
+  // and a check made once the next like was counted, before that like was
+  // answered, counted it twice all the same. Round 31's review measured it on
+  // the demo store with two likes left: the first like's write held, the
+  // second like pressed, the first write then failed, or found a pass made in
+  // another tab, and the second like was stored and counted, its answer held.
+  // The third like was refused at 24 of 25, the deck saying the day's likes
+  // were used up and to go Premium, and the day ended at 24. So a swipe that
+  // leaves its place empty gives its hold back as its answer comes
+  // (`releaseReservation`), and each hold made after it while it was held
+  // then waits for a count one lower (`neverCounted`). A hold a count has
+  // given back already lowers nothing: that count was taken for a like made
+  // elsewhere, which stands in its place. A found pass's hold used to wait
+  // for the read its answer asks for, and a check asked before that answer
+  // and answered after it counted it as well: with two likes left and the
+  // second like waiting its turn, the deck said none were left, the banner
+  // up, as it said the first like was not counted, and refused the third
+  // like with 23 stored; the day ended at 24.
+  //
+  // A failed write is taken to leave its place empty, since the deck takes it
+  // to have stored nothing; one stored all the same can then let one like
+  // more through, as another device's like can. A decision on record leaves
+  // it empty only when it spends nothing from the hold's counter, as a pass
+  // does for a like. A like on record may have been counted after the hold's
+  // check, and stand in its place: another tab or device liking that person
+  // in the same moment, another page storing it from this deck's note, or
+  // this deck's own write, which the SDK runs again when the answer to one
+  // that committed is lost. Taken to leave it empty when another device
+  // liked that person once the deck's like was out, it let a like through
+  // with 24 stored and the next like out, and the day ended at 26. So a like
+  // found on record, there before the check, can still leave the last like
+  // refused with one left, until the like after it is answered. No check
+  // holds the day a hold's count is for: it is another day than a read's
+  // only when another device files the counters under another day.
   let settled = 0;
 
   /**
@@ -612,10 +650,12 @@
 
   /**
    * Give a hold back straight away, for a swipe that spent nothing: its write
-   * failed, or its card had gone. No read will ever include it, so there is
-   * nothing to wait for. A spend that went through is given back by the read
+   * failed, its card had gone, or it found on record a decision that spends
+   * nothing from its counter. No read will ever include it, so there is
+   * nothing to wait for, and the holds after it wait for a count one lower
+   * (`neverCounted`). A spend that went through is given back by the read
    * that includes it instead; see `settled`. A hold a read's count gave back
-   * before the write failed is already gone.
+   * before then is already gone.
    * @param {string|null} field usage counter, or null for a free action
    * @param {Object|null} hold the swipe's hold, from `reserve`
    * @returns {void}
@@ -623,9 +663,26 @@
   function releaseReservation(field, hold) {
     const holds = field ? reserved[field] : null;
     if (!holds) return;
+    neverCounted(field, hold);
     const at = holds.indexOf(hold);
     if (at !== -1) holds.splice(at, 1);
     paintBudgets();
+  }
+
+  /**
+   * Lower by one the count each hold made after `hold` waits for, its swipe
+   * having written no count: those counts took its spend to come first; see
+   * `settled`. Only while `hold` is held. One a read's count has given back
+   * already was taken for a spend made elsewhere, which stands in its place.
+   * @param {string|null} field usage counter, or null for a free action
+   * @param {Object|null} hold the swipe's hold, from `reserve`
+   * @returns {void}
+   */
+  function neverCounted(field, hold) {
+    const holds = field ? reserved[field] : null;
+    const at = holds ? holds.indexOf(hold) : -1;
+    if (at === -1) return;
+    for (let later = at + 1; later < holds.length; later += 1) holds[later].shows -= 1;
   }
 
   /**
@@ -1493,6 +1550,12 @@
     const stood = decided && decided.existing ? decided.action : null;
     const own = stood === entry.action && (stood === tried || decided.replayed === true);
     const earlier = stood && !own ? stood : null;
+    // This swipe wrote no count, and a decision on record that spends nothing
+    // from its counter, a pass for a like, leaves its place in the count
+    // empty, so its hold goes now, as a failed write's does. A like on record
+    // for a like may stand in that place, and its hold waits for the read
+    // below; see `settled`.
+    if (earlier && SPEND_FIELD[earlier] !== entry.field) releaseReservation(entry.field, entry.hold);
     if (earlier) {
       // A pass on record is said as a no: it is a pass made in another tab or
       // on another device, or what an unmatch leaves, and the store cannot

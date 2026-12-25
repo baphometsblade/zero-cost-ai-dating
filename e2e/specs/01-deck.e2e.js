@@ -101,8 +101,11 @@ function storedAction(page, me, uid) {
 /**
  * What the runs of likes with a write's answer held need, for one session's
  * page signed in as `me`: the day set to so many likes left, the first like's
- * answer held once the store has stored and counted it and let go again, and
- * what the deck shows and what a press of Like came to.
+ * answer held once the store has stored and counted it and let go again,
+ * every write held before the store and let through or failed in turn, the
+ * deck's next budget check or read held before it is answered, swipes and
+ * likes made elsewhere, and what the deck shows and what a press of Like came
+ * to.
  * @param {Object} p a Playwright Page, signed in
  * @param {string} base the site's origin
  * @param {string} me the signed-in account
@@ -228,6 +231,158 @@ function heldLikes(p, base, me) {
       delete window.__zcAnswer;
       if (held.release) held.release();
     });
+  };
+  // A press of Like on `uid`, with what the deck said last cleared first, so
+  // that a refusal already said is not taken for this press's.
+  run.likeAfresh = async function (uid) {
+    await p.evaluate(function () { document.getElementById('deck-status').textContent = ''; });
+    return run.likeOn(uid);
+  };
+  // Hold every like's write before it reaches the store, its hold sent and its
+  // like neither stored nor counted, until `writeGoes` lets the oldest through
+  // (holding its answer once the store has stored and counted it, when asked
+  // to) or `writeFails` rejects it, as a connection dropped before the store
+  // had it does. The deck writes one swipe at a time, so each write is asked
+  // for only once the one before it has been answered.
+  run.holdWrites = function () {
+    return p.evaluate(function () {
+      const store = window.ZC.store;
+      const held = { recordSwipe: store.recordSwipe, waiting: [], asked: 0, answer: null };
+      window.__zcWrites = held;
+      store.recordSwipe = function () {
+        const args = arguments;
+        held.asked += 1;
+        return new Promise(function (resolve, reject) {
+          held.waiting.push({ go: resolve, fail: reject });
+        }).then(function (holdAnswer) {
+          return held.recordSwipe.apply(store, args).then(function (answer) {
+            if (!holdAnswer) return answer;
+            return new Promise(function (resolve) { held.answer = function () { resolve(answer); }; });
+          });
+        });
+      };
+    });
+  };
+  // Whether the deck has asked for `count` writes, within five seconds.
+  run.writesAsked = function (count) {
+    return becomes(p, function (n) { return window.__zcWrites.asked >= n; }, count);
+  };
+  run.writeGoes = function (holdAnswer) {
+    return p.evaluate(function (keep) {
+      const write = window.__zcWrites.waiting.shift();
+      if (write) write.go(keep);
+      return !!write;
+    }, !!holdAnswer);
+  };
+  run.writeFails = function () {
+    return p.evaluate(function () {
+      const write = window.__zcWrites.waiting.shift();
+      if (write) write.fail(new Error('e2e: the connection dropped before the store had the swipe'));
+      return !!write;
+    });
+  };
+  run.writeAnswerHeld = function () {
+    return becomes(p, function () { return !!window.__zcWrites.answer; });
+  };
+  // Every write held let through, any answer held let go, and the store's own
+  // recordSwipe put back.
+  run.writesFree = function () {
+    return p.evaluate(function () {
+      const held = window.__zcWrites;
+      if (!held) return;
+      window.ZC.store.recordSwipe = held.recordSwipe;
+      delete window.__zcWrites;
+      held.waiting.splice(0).forEach(function (write) { write.go(false); });
+      if (held.answer) held.answer();
+    });
+  };
+  // Make the deck's next budget check (`holdNextCheck`) or its next full read
+  // of the budgets (`holdNextRead`) wait before the store answers it, until
+  // `checkGoes` or `readGoes`. Every other read goes straight to the store.
+  run.holdReads = function () {
+    return p.evaluate(function () {
+      const store = window.ZC.store;
+      const held = { canSpend: store.canSpend, canSpendAll: store.canSpendAll, check: null, read: null, nextCheck: false, nextRead: false };
+      window.__zcReads = held;
+      store.canSpend = function () {
+        const args = arguments;
+        if (!held.nextCheck) return held.canSpend.apply(store, args);
+        held.nextCheck = false;
+        return new Promise(function (resolve) { held.check = resolve; })
+          .then(function () { return held.canSpend.apply(store, args); });
+      };
+      store.canSpendAll = function () {
+        const args = arguments;
+        if (!held.nextRead) return held.canSpendAll.apply(store, args);
+        held.nextRead = false;
+        return new Promise(function (resolve) { held.read = resolve; })
+          .then(function () { return held.canSpendAll.apply(store, args); });
+      };
+    });
+  };
+  run.holdNextCheck = function () {
+    return p.evaluate(function () { window.__zcReads.nextCheck = true; });
+  };
+  run.holdNextRead = function () {
+    return p.evaluate(function () { window.__zcReads.nextRead = true; });
+  };
+  // Whether the check, or the read, held is waiting, within five seconds.
+  run.checkHeld = function () {
+    return becomes(p, function () { return !!window.__zcReads.check; });
+  };
+  run.readHeld = function () {
+    return becomes(p, function () { return !!window.__zcReads.read; });
+  };
+  run.checkGoes = function () {
+    return p.evaluate(function () {
+      const held = window.__zcReads;
+      const go = held.check;
+      held.check = null;
+      if (go) go();
+      return !!go;
+    });
+  };
+  // Any check or read held let go, and the store's own put back.
+  run.readsFree = function () {
+    return p.evaluate(function () {
+      const held = window.__zcReads;
+      if (!held) return;
+      window.ZC.store.canSpend = held.canSpend;
+      window.ZC.store.canSpendAll = held.canSpendAll;
+      delete window.__zcReads;
+      if (held.check) held.check();
+      if (held.read) held.read();
+    });
+  };
+  // A swipe made in another tab of the account, straight to the store, a like
+  // counted as the store counts any: the likes stored after it.
+  run.swipedElsewhere = function (uid, action) {
+    return p.evaluate(function (args) {
+      const store = window.ZC.store;
+      const record = window.__zcWrites ? window.__zcWrites.recordSwipe : store.recordSwipe;
+      return record.call(store, args.me, args.uid, args.action, { count: args.action === 'like' ? 'likes' : null })
+        .then(function () { return store.getUsage(args.me); })
+        .then(function (usage) { return usage.likes; });
+    }, { me: me, uid: uid, action: action });
+  };
+  // A like spent on another device of the account, the store's own count
+  // moved: the likes stored after it.
+  run.spentElsewhere = function () {
+    return p.evaluate(function (uid) {
+      return window.ZC.store.bumpUsage(uid, 'likes', 1).then(function (usage) { return usage.likes; });
+    }, me);
+  };
+  // The day's likes as stored.
+  run.likesStored = function () {
+    return p.evaluate(function (uid) {
+      return window.ZC.store.getUsage(uid).then(function (usage) { return usage.likes; });
+    }, me);
+  };
+  // The day's likes as stored, once every like on `uids` is, so the count has
+  // moved as far as it will.
+  run.endedAt = async function (uids) {
+    for (const uid of uids) await storedAction(p, me, uid);
+    return run.likesStored();
   };
   return run;
 }
@@ -1815,6 +1970,277 @@ module.exports = {
       await h.closeBurst(p);
     } finally {
       await spentAway.context.close();
+    }
+
+    /* ---- a like held behind one that writes no count ---- */
+
+    // Each hold waits for the count its like makes, the likes held before it
+    // taken to be counted first. One may never be: its write fails, or finds
+    // on record a decision made in another tab, and writes no count. The count
+    // then never reached what the next like's hold waited for, and a like
+    // checked once that next like was counted, before it was answered,
+    // counted it twice all the same. Round 31's review measured it with two
+    // likes left, the first like's write held before the store and the
+    // second's answer held once it was stored and counted: after the first
+    // write failed, or found a pass made in another tab, the last like was
+    // refused at 24 of 25, the deck saying the day's likes were used up and to
+    // go Premium, and the day ended at 24. Here every write is held before the
+    // store and let through, or failed, in turn. In a session of its own, for
+    // the cards.
+    const uncounted = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = uncounted.page;
+      await h.signIn(p, ctx.base);
+      const mine = await p.evaluate(function () { return window.ZC.auth.current.uid; });
+      const run = heldLikes(p, ctx.base, mine);
+
+      // A pass made in another tab on the card on top, and two likes left.
+      const passLeft = await run.likesLeft(2, 3);
+      const passRun = await run.stackOf();
+      const passedAt = passLeft ? await run.swipedElsewhere(passRun[0], 'pass') : null;
+      await run.holdWrites();
+      const onPass = typeof passedAt === 'number' ? await run.likeAfresh(passRun[0]) : 'not pressed';
+      const onPassOut = onPass === 'taken' && await run.writesAsked(1);
+      const afterPass = onPassOut ? await run.likeAfresh(passRun[1]) : 'not pressed';
+      // The first write finds the pass on record and writes no count, and the
+      // second goes out after it, its answer held once it is stored and
+      // counted.
+      const passFound = afterPass === 'taken' && await run.writeGoes(false);
+      const afterPassCounted = passFound && await run.writesAsked(2) && await run.writeGoes(true) &&
+        await run.writeAnswerHeld();
+      const passCount = afterPassCounted ? await run.likesStored() : null;
+      const lastAfterPass = afterPassCounted ? await run.likeAfresh(passRun[2]) : 'not pressed';
+      const atLastAfterPass = await run.deckShows();
+      await run.writesFree();
+      const passSpent = await run.allLikesSpent();
+      const lastAfterPassStored = lastAfterPass === 'taken' ? await storedAction(p, mine, passRun[2]) : null;
+      t.check('a like whose write finds on record a pass made in another tab, and writes no count, leaves no place for the like after it to wait for: with two likes left, the last like, pressed once that like is stored and counted and before it is answered, is taken and stored, and the day ends at 25 of 25',
+        lastAfterPass === 'taken' && lastAfterPassStored === 'like' && passSpent.likes === passSpent.limit &&
+          !run.usedUp(atLastAfterPass),
+        (passLeft ? '' : 'the deck never showed two likes left, three cards, and somebody who has not liked us on top; ') +
+        'the pass in another tab left ' + passedAt + ' stored, the like on its card came to ' + onPass +
+        (onPassOut ? ', its write held' : '') + ', the next like to ' + afterPass +
+        (afterPassCounted ? ', stored and counted at ' + passCount + ' with its answer held' : ', never stored with its answer held') +
+        '; the last like came to ' + lastAfterPass + ', said ' + JSON.stringify(atLastAfterPass.said) + ', toasts ' +
+        JSON.stringify(atLastAfterPass.toasts) + ', and was stored as ' + (lastAfterPassStored || 'nothing') + '; likes ' +
+        passSpent.likes + ' of ' + passSpent.limit + ' spent');
+      await h.closeBurst(p);
+
+      // A like whose write fails, its card put back on top, and two likes
+      // left.
+      const failLeft = await run.likesLeft(2, 2);
+      const failRun = await run.stackOf();
+      await run.holdWrites();
+      const lost = failLeft ? await run.likeAfresh(failRun[0]) : 'not pressed';
+      const lostOut = lost === 'taken' && await run.writesAsked(1);
+      const afterLost = lostOut ? await run.likeAfresh(failRun[1]) : 'not pressed';
+      // The first write fails, and the deck puts its card back; the second
+      // goes out after it, its answer held once it is stored and counted.
+      const putBack = afterLost === 'taken' && await run.writeFails() && await becomes(p, function (uid) {
+        const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+        return !!card && card.dataset.uid === uid;
+      }, failRun[0]);
+      const afterLostCounted = putBack && await run.writesAsked(2) && await run.writeGoes(true) &&
+        await run.writeAnswerHeld();
+      const lostCount = afterLostCounted ? await run.likesStored() : null;
+      const again = afterLostCounted ? await run.likeAfresh(failRun[0]) : 'not pressed';
+      const atAgain = await run.deckShows();
+      await run.writesFree();
+      const failSpent = await run.allLikesSpent();
+      const againStored = again === 'taken' ? await storedAction(p, mine, failRun[0]) : null;
+      t.check('and so does a like whose write failed: with two likes left, that like pressed again once the like after it is stored and counted, and before it is answered, is taken and stored, and the day ends at 25 of 25',
+        again === 'taken' && againStored === 'like' && failSpent.likes === failSpent.limit && !run.usedUp(atAgain),
+        (failLeft ? '' : 'the deck never showed two likes left, two cards, and somebody who has not liked us on top; ') +
+        'the first like came to ' + lost + (lostOut ? ', its write held' : '') + ', the next like to ' + afterLost +
+        (putBack ? ', the first write failed with its card put back' : ', the first card never put back') +
+        (afterLostCounted ? ', the next like stored and counted at ' + lostCount + ' with its answer held' : '') +
+        '; pressed again, the first like came to ' + again + ', said ' + JSON.stringify(atAgain.said) + ', toasts ' +
+        JSON.stringify(atAgain.toasts) + ', and was stored as ' + (againStored || 'nothing') + '; likes ' +
+        failSpent.likes + ' of ' + failSpent.limit + ' spent');
+      await h.closeBurst(p);
+
+      // But a like on record may have been counted after the deck's like was
+      // checked, and then it stands in that like's place: a like made on the
+      // same person on another device in that same moment, another page
+      // storing it from the deck's note, or the deck's own write run again by
+      // the SDK after the answer to one that committed was lost. Two likes
+      // left, a like made on another device on the card on top once the
+      // deck's like on it is out, and the deck's next like out after it, not
+      // yet counted: a like pressed then must be refused, and the day must end
+      // at 25 of 25.
+      const likeLeft = await run.likesLeft(2, 3);
+      const likeRun = await run.stackOf();
+      await run.holdWrites();
+      const onLike = likeLeft ? await run.likeAfresh(likeRun[0]) : 'not pressed';
+      const onLikeOut = onLike === 'taken' && await run.writesAsked(1);
+      const afterLike = onLikeOut ? await run.likeAfresh(likeRun[1]) : 'not pressed';
+      const likedAt = afterLike === 'taken' ? await run.swipedElsewhere(likeRun[0], 'like') : null;
+      // The first write finds that like on record and writes no count, and the
+      // second goes out after it and is held before the store.
+      const likeFound = typeof likedAt === 'number' && await run.writeGoes(false);
+      const afterLikeOut = likeFound && await run.writesAsked(2);
+      const overLike = afterLikeOut ? await run.likeAfresh(likeRun[2]) : 'not pressed';
+      const atOverLike = await run.deckShows();
+      await run.writesFree();
+      const likeSpent = await run.allLikesSpent();
+      const likeEnded = await run.endedAt([likeRun[1]].concat(overLike === 'taken' ? [likeRun[2]] : []));
+      t.check('but a like it finds on record, made on another device after its own like was checked, is taken to stand in that like\'s place: with two likes left, a like pressed while the like after it is out and not yet counted is refused, the day ends at 25 of 25, and the session logs nothing',
+        overLike === 'refused' && likeEnded === likeSpent.limit && uncounted.errors.length === 0,
+        (likeLeft ? '' : 'the deck never showed two likes left, three cards, and somebody who has not liked us on top; ') +
+        'the like on the card on top came to ' + onLike + (onLikeOut ? ', its write held' : '') + ', the next like to ' +
+        afterLike + ', the like on another device left ' + likedAt + ' stored, the first write ' +
+        (likeFound ? 'let through' : 'never let through') + ', the next ' + (afterLikeOut ? 'out and held' : 'never out') +
+        '; the like pressed then came to ' + overLike + ', and the deck said "' + atOverLike.hint + '", the banner ' +
+        (atOverLike.banner ? 'up' : 'down') + '; the day ended at ' + likeEnded + ' of ' + likeSpent.limit +
+        (uncounted.errors.length ? '; logged ' + uncounted.errors.slice(0, 3).join(' | ') : ''));
+      await h.closeBurst(p);
+    } finally {
+      await uncounted.context.close();
+    }
+
+    // A hold goes with a count only once its like can be in it: one more than
+    // the count its own check found, with the likes held before it on top.
+    // Round 31's review measured that count left one short of that: with
+    // three likes left and every write held before the store, the third
+    // like's check found the first like counted and the second out, not yet
+    // counted, and took the count for the second's, and the fourth like was
+    // taken, 26 of 25. And a like found on record as a pass lowers that count
+    // for the likes after it only while its own hold is held: once a like
+    // spent on another device has been taken for it, that like stands in its
+    // place. Its own hold goes as that answer comes. Kept until the read the
+    // answer asks for came back, it was counted by a check asked before the
+    // answer and answered after it: with two likes left, the deck said none
+    // were left as it said that like was not counted, and refused the last
+    // like, the day ending at 24. Here every write is held before the store
+    // and let through in turn, and in the last run the last like's check and
+    // that read too. In a session of its own, for the cards.
+    const standIn = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = standIn.page;
+      await h.signIn(p, ctx.base);
+      const mine = await p.evaluate(function () { return window.ZC.auth.current.uid; });
+      const run = heldLikes(p, ctx.base, mine);
+
+      const threeLeft = await run.likesLeft(3, 3);
+      const trio = await run.stackOf();
+      await run.holdWrites();
+      const first = threeLeft ? await run.likeAfresh(trio[0]) : 'not pressed';
+      const firstOut = first === 'taken' && await run.writesAsked(1);
+      const second = firstOut ? await run.likeAfresh(trio[1]) : 'not pressed';
+      // The first write goes through, stored and counted, and the second goes
+      // out after it and is held before the store.
+      const secondOut = second === 'taken' && await run.writeGoes(false) && await run.writesAsked(2);
+      const firstCount = secondOut ? await run.likesStored() : null;
+      const third = secondOut ? await run.likeAfresh(trio[2]) : 'not pressed';
+      const afterThird = await run.deckShows();
+      const fourthOn = (await run.stackOf())[0] || '';
+      const fourth = third === 'taken' && fourthOn ? await run.likeAfresh(fourthOn) : 'not pressed';
+      await run.writesFree();
+      const trioSpent = await run.allLikesSpent();
+      const trioEnded = await run.endedAt(trio.slice(0, 3).concat(fourth === 'taken' ? [fourthOn] : []));
+      t.check('a like out to the store and not yet counted keeps its hold through a count that holds only the likes before it: with three likes left, after the third like the deck says none are left, with the limit banner up, a fourth is refused, and the day ends at 25 of 25',
+        third === 'taken' && afterThird.hint.indexOf('0 of ') === 0 && afterThird.banner && fourth === 'refused' &&
+          trioEnded === trioSpent.limit,
+        (threeLeft ? '' : 'the deck never showed three likes left with somebody who has not liked us on top; ') +
+        'the first like came to ' + first + ', the second to ' + second + ', the first write ' +
+        (secondOut ? 'stored and counted at ' + firstCount + ' with the second out and held' : 'and the second never held') +
+        '; the third like came to ' + third + ', and the deck then said "' + afterThird.hint + '", the banner ' +
+        (afterThird.banner ? 'up' : 'down') + '; the fourth came to ' + fourth + '; the day ended at ' + trioEnded +
+        ' of ' + trioSpent.limit);
+      await h.closeBurst(p);
+
+      // Two likes left, a pass made in another tab on the card on top, the
+      // deck's like on it out, the next like pressed, and then a like spent on
+      // another device: a like pressed now is refused, the count taken to hold
+      // the like out, whose hold goes. That like then finds the pass on record
+      // and writes no count, and the next like goes out after it, not yet
+      // counted: a like pressed then must be refused too, and the day must end
+      // at 25 of 25.
+      const standLeft = await run.likesLeft(2, 3);
+      const standRun = await run.stackOf();
+      const standPassed = standLeft ? await run.swipedElsewhere(standRun[0], 'pass') : null;
+      await run.holdWrites();
+      const onStand = typeof standPassed === 'number' ? await run.likeAfresh(standRun[0]) : 'not pressed';
+      const onStandOut = onStand === 'taken' && await run.writesAsked(1);
+      const afterStand = onStandOut ? await run.likeAfresh(standRun[1]) : 'not pressed';
+      const awayAt = afterStand === 'taken' ? await run.spentElsewhere() : null;
+      const takenFor = typeof awayAt === 'number' ? await run.likeAfresh(standRun[2]) : 'not pressed';
+      const standOut = takenFor === 'refused' && await run.writeGoes(false) && await run.writesAsked(2);
+      const overStand = standOut ? await run.likeAfresh(standRun[2]) : 'not pressed';
+      const atOverStand = await run.deckShows();
+      await run.writesFree();
+      const standSpent = await run.allLikesSpent();
+      const standEnded = await run.endedAt([standRun[1]].concat(overStand === 'taken' ? [standRun[2]] : []));
+      t.check('and a like whose write finds on record a pass, once a like spent on another device has been taken for it, leaves the like after it waiting for the count it did: with two likes left, a like pressed while that like is out and not yet counted is refused, the day ends at 25 of 25, and the session logs nothing',
+        takenFor === 'refused' && overStand === 'refused' && standEnded === standSpent.limit &&
+          standIn.errors.length === 0,
+        (standLeft ? '' : 'the deck never showed two likes left, three cards, and somebody who has not liked us on top; ') +
+        'the pass in another tab left ' + standPassed + ' stored, the like on its card came to ' + onStand +
+        (onStandOut ? ', its write held' : '') + ', the next like to ' + afterStand + ', the like spent elsewhere left ' +
+        awayAt + ' stored, and a like pressed then came to ' + takenFor + '; the first write ' +
+        (standOut ? 'let through, the next out and held' : 'never let through') + ', and the like pressed then came to ' +
+        overStand + ', the deck saying "' + atOverStand.hint + '", the banner ' + (atOverStand.banner ? 'up' : 'down') +
+        '; the day ended at ' + standEnded + ' of ' + standSpent.limit +
+        (standIn.errors.length ? '; logged ' + standIn.errors.slice(0, 3).join(' | ') : ''));
+      await h.closeBurst(p);
+
+      // Two likes left, a pass made in another tab on the card on top, the
+      // deck's like on it out and held before the store, and the next like
+      // pressed. The last like's check is held before it is answered, and the
+      // first write let through: it finds the pass and writes no count. The
+      // read its answer asks for is held, and the check let go then, answered
+      // with 23 counted and the second like out. One like is left: the deck
+      // must say so at that answer, and the last like must be taken, stored
+      // and counted.
+      const straddleLeft = await run.likesLeft(2, 3);
+      const straddleRun = await run.stackOf();
+      const straddlePassed = straddleLeft ? await run.swipedElsewhere(straddleRun[0], 'pass') : null;
+      await run.holdWrites();
+      await run.holdReads();
+      const onStraddle = typeof straddlePassed === 'number' ? await run.likeAfresh(straddleRun[0]) : 'not pressed';
+      const onStraddleOut = onStraddle === 'taken' && await run.writesAsked(1);
+      const afterStraddle = onStraddleOut ? await run.likeAfresh(straddleRun[1]) : 'not pressed';
+      let checkOut = false;
+      let straddleAnswered = false;
+      let atStraddleAnswer = null;
+      let straddled = 'not pressed';
+      if (afterStraddle === 'taken') {
+        await run.holdNextCheck();
+        await p.evaluate(function () { document.getElementById('deck-status').textContent = ''; });
+        await p.keyboard.press('ArrowRight');
+        checkOut = await run.checkHeld();
+      }
+      if (checkOut) {
+        await run.holdNextRead();
+        straddleAnswered = await run.writeGoes(false) && await run.readHeld();
+      }
+      if (straddleAnswered) {
+        atStraddleAnswer = await run.deckShows();
+        await run.checkGoes();
+        straddled = await run.cameTo(straddleRun[2]);
+      }
+      const atStraddled = await run.deckShows();
+      await run.readsFree();
+      await run.writesFree();
+      const straddleSpent = await run.allLikesSpent();
+      const straddledStored = straddled === 'taken' ? await storedAction(p, mine, straddleRun[2]) : null;
+      t.check('and a like whose write finds on record a pass gives its hold back as that answer comes: with two likes left, the deck says one is left at that answer, with no banner, and the last like, whose check was asked before that answer and answered after it, is taken and stored, the day ends at 25 of 25, and the session logs nothing',
+        !!atStraddleAnswer && atStraddleAnswer.hint.indexOf('1 of ') === 0 && !atStraddleAnswer.banner &&
+          straddled === 'taken' && straddledStored === 'like' && straddleSpent.likes === straddleSpent.limit &&
+          !run.usedUp(atStraddled) && standIn.errors.length === 0,
+        (straddleLeft ? '' : 'the deck never showed two likes left, three cards, and somebody who has not liked us on top; ') +
+        'the pass in another tab left ' + straddlePassed + ' stored, the like on its card came to ' + onStraddle +
+        (onStraddleOut ? ', its write held' : '') + ', the next like to ' + afterStraddle +
+        (checkOut ? ', the last like\'s check held' : ', the last like\'s check never held') +
+        (straddleAnswered ? ', the first write let through and the read its answer asks for held, the deck then saying "' +
+          atStraddleAnswer.hint + '", the banner ' + (atStraddleAnswer.banner ? 'up' : 'down') : ', the first write never answered') +
+        '; the last like came to ' + straddled + ', said ' + JSON.stringify(atStraddled.said) + ', toasts ' +
+        JSON.stringify(atStraddled.toasts) + ', and was stored as ' + (straddledStored || 'nothing') + '; likes ' +
+        straddleSpent.likes + ' of ' + straddleSpent.limit + ' spent' +
+        (standIn.errors.length ? '; logged ' + standIn.errors.slice(0, 3).join(' | ') : ''));
+      await h.closeBurst(p);
+    } finally {
+      await standIn.context.close();
     }
 
     // Two decks open at once. Each built a swipe's learning on the copy of the
