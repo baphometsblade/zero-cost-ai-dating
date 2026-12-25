@@ -9,6 +9,8 @@
    ========================================================================== */
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -22,7 +24,8 @@ const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0].concat(Array(64).fill(7)))
 let createPhotos, PER_DAY, SITE_NEURONS_PER_DAY, TAKES, SIZE, LABEL;
 let createMaker, neuronsFor, microDollars, typeOf, PhotoError;
 let TIERS, SHOTS, SCENES, sceneById, tierAllows, tierFor;
-let COMPANIONS, portraitPrompt, scenePrompt;
+let COMPANIONS, PORTRAITS, portraitPrompt, scenePrompt;
+let main, portraitsFrom, FACE, TRIES, MOST;
 let closedHere, refuseHere, CLOSED_FROM;
 let ONE_PHOTO;
 
@@ -30,7 +33,9 @@ test.before(async function () {
   ({ createPhotos, PER_DAY, SITE_NEURONS_PER_DAY, TAKES, SIZE, LABEL } = await import('../server/photos.mjs'));
   ({ createMaker, neuronsFor, microDollars, typeOf, PhotoError } = await import('../server/cloudflare.mjs'));
   ({ TIERS, SHOTS, SCENES, sceneById, tierAllows, tierFor } = await import('../server/shots.mjs'));
-  ({ COMPANIONS } = await import('../server/companions.mjs'));
+  ({ COMPANIONS, PORTRAITS } = await import('../server/companions.mjs'));
+  ({ main, portraitsFrom } = await import('../server/main.mjs'));
+  ({ FACE, TRIES, MOST } = await import('../server/tries.mjs'));
   ({ portraitPrompt, scenePrompt } = await import('../server/prompts.mjs'));
   ({ closedHere, refuseHere, CLOSED_FROM } = await import('../server/where.mjs'));
   ONE_PHOTO = neuronsFor({ width: SIZE.width, height: SIZE.height, references: 1 });
@@ -282,8 +287,12 @@ function slowMaker() {
   };
 }
 
-/** Lets everything that can run without the maker do so. */
-const settle = function () { return new Promise(function (resolve) { setTimeout(resolve, 5); }); };
+const pause = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
+/** Waits until the maker has been asked so many times, however busy the machine is, and a little longer for one too many. */
+const settle = async function (maker, times) {
+  for (let i = 0; i < 1000 && maker.waiting.length < times; i += 1) await pause(5);
+  await pause(5);
+};
 
 test('people asking for the same new photo at once pay for it once', async function () {
   const maker = slowMaker();
@@ -293,7 +302,7 @@ test('people asking for the same new photo at once pay for it once', async funct
   const app = service({ maker, store });
   const asks = ['a', 'b', 'c'].map(function (id) { return app.ask(post(want('cafe'), { 'x-test-id': id })); });
   const other = app.ask(post(want('beach'), { 'x-test-id': 'd', 'x-test-plan': 'action' }));
-  await settle();
+  await settle(maker, 2);
   assert.equal(maker.waiting.length, 2, 'one for the photo three people want, and one for the other');
   maker.waiting.forEach(function (one) { one.resolve({ bytes: JPEG, type: 'image/jpeg' }); });
   const answers = await Promise.all(asks.concat(other));
@@ -310,7 +319,8 @@ test('when a photo others are waiting for cannot be made, they are told, and the
   const maker = slowMaker();
   const app = service({ maker });
   const asks = ['a', 'b'].map(function (id) { return app.ask(post(want('cafe'), { 'x-test-id': id })); });
-  await settle();
+  await settle(maker, 1);
+  await pause(20);
   maker.waiting[0].reject(new PhotoError('used-up', 'no'));
   for (const res of await Promise.all(asks)) {
     assert.equal(res.status, 429);
@@ -320,7 +330,7 @@ test('when a photo others are waiting for cannot be made, they are told, and the
   assert.equal(await app.parts.ledger.usedToday({ id: 'b', kind: 'photo' }), 0);
 
   const later = app.ask(post(want('cafe'), { 'x-test-id': 'b' }));
-  await settle();
+  await settle(maker, 2);
   maker.waiting[1].resolve({ bytes: JPEG, type: 'image/jpeg' });
   assert.equal((await later).status, 200);
 });
@@ -338,8 +348,8 @@ test('somebody with none left, or a store that fails, does not hold up the next 
   const maker = slowMaker();
   const busy = service({ maker, ledger: app.parts.ledger });
   const first = busy.ask(post(want('park'), { 'x-test-id': 'z' }));
-  await settle();
-  const none = await Promise.race([busy.ask(post(want('park'), { 'x-test-id': 'a' })), settle()]);
+  await settle(maker, 1);
+  const none = await Promise.race([busy.ask(post(want('park'), { 'x-test-id': 'a' })), new Promise(function (resolve) { setTimeout(resolve, 5000, null).unref(); })]);
   assert.ok(none, 'told at once, while the photo is still being made');
   assert.deepEqual(await none.json(), { error: 'day', perDay: PER_DAY.free });
   maker.waiting[0].resolve({ bytes: JPEG, type: 'image/jpeg' });
@@ -355,7 +365,7 @@ test('somebody with none left, or a store that fails, does not hold up the next 
 
 test('a call that never answers holds a photo up for a minute or so, not for good', async function (t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const breathe = async function () { for (let i = 0; i < 50; i += 1) await new Promise(setImmediate); };
+  const breathe = async function () { for (const end = performance.now() + 60; performance.now() < end;) await new Promise(setImmediate); };
   const store = memoryStore();
   const put = store.put;
   store.put = function () { store.put = put; return new Promise(function () {}); };
@@ -481,30 +491,42 @@ test('every photo comes labelled as AI-generated', async function () {
    Where companions are offered
    ------------------------------------------------------------------------ */
 
-test('companions close in New York and California on 1 January 2027, and nowhere else', async function () {
-  const from = function (country, region) {
-    return new Headers(Object.assign({}, country && { 'x-vercel-ip-country': country }, region && { 'x-vercel-ip-country-region': region }));
+test('companions close in New York, California and Colorado on 1 January 2027, and nowhere else', async function () {
+  const headers = function (country, region) {
+    return Object.assign({}, country && { 'x-vercel-ip-country': country }, region && { 'x-vercel-ip-country-region': region });
+  };
+  const from = function (country, region) { return get('/api/chat', headers(country, region)); };
+  // As vercel.json writes it into the address, with none of the headers.
+  const written = function (country, region) {
+    const q = new URLSearchParams(Object.assign({}, country && { country }, region && { region }));
+    return get('/api/chat?forceFunctionRegion=us-east-1&' + q, {});
   };
   const day = 86400000;
   assert.equal(new Date(CLOSED_FROM).toISOString(), '2027-01-01T00:00:00.000Z');
-  [['US', 'NY'], ['US', 'CA']].forEach(function (place) {
+  [['US', 'NY'], ['US', 'CA'], ['US', 'CO']].forEach(function (place) {
     assert.equal(closedHere(from(...place), CLOSED_FROM - 1), false, place + ' before');
     assert.equal(closedHere(from(...place), CLOSED_FROM), true, place + ' from the day');
+    assert.equal(closedHere(written(...place), CLOSED_FROM - 1), false, place + ' before, in the address');
+    assert.equal(closedHere(written(...place), CLOSED_FROM), true, place + ' from the day, in the address');
     assert.equal(closedHere(from(...place), CLOSED_FROM + 400 * day), true, place + ' a year on');
   });
   // Canada is "CA", and other countries have a region called CA or NY too.
   [['US', 'NJ'], ['US'], ['CA', 'ON'], ['CA'], ['IT', 'CA'], ['AU', 'QLD'], [null, 'CA'], []].forEach(function (place) {
     assert.equal(closedHere(from(...place), CLOSED_FROM + day), false, String(place));
+    assert.equal(closedHere(written(...place), CLOSED_FROM + day), false, place + ' in the address');
   });
 
-  const ask = function (place) { return get('/api/chat', Object.fromEntries(from(...place))); };
+  // A place added by hand does not hide the one Vercel wrote.
+  assert.equal(closedHere(get('/api/chat?country=AU&region=QLD&country=US&region=NY', {}), CLOSED_FROM), true);
+
+  const ask = function (place) { return from(...place); };
   assert.equal(refuseHere(ask(['US', 'NJ']), CLOSED_FROM), null);
   const refused = refuseHere(ask(['US', 'NY']), CLOSED_FROM);
   assert.equal(refused.status, 451);
   assert.equal(refused.headers.get('cache-control'), 'no-store');
   const body = await refused.json();
   assert.equal(body.error, 'where');
-  assert.match(body.message, /New York or California/);
+  assert.match(body.message, /New York, California or Colorado/);
 });
 
 /* ------------------------------------------------------------------------
@@ -572,4 +594,153 @@ test('without a token and a well-formed account id nothing is called', async fun
     await assert.rejects(maker.make({ prompt: 'p', width: 512, height: 512 }), { why: 'off' });
   }
   assert.equal(typeOf(Uint8Array.from(Buffer.from('GIF89a'))), '');
+});
+
+/* ------------------------------------------------------------------------
+   First portraits: trying them out, and the ones that were chosen
+   ------------------------------------------------------------------------ */
+
+const PLACES = ['https://site.example/faces/', 'https://backup.example/faces/'];
+
+/**
+ * The server as main.mjs puts it together, on a pretend internet: a database
+ * that knows `settings`, a bucket, and Cloudflare. What it asks for is kept.
+ */
+async function wholeServer(settings, how) {
+  const bucket = new Map(Object.entries((how && how.bucket) || {}));
+  const asked = [];
+  const real = globalThis.fetch;
+  const answer = function (body, status) { return new Response(typeof body === 'string' || body instanceof Uint8Array ? body : JSON.stringify(body), { status: status || 200 }); };
+  const pretend = async function (address, init) {
+    const url = String(address);
+    const rpc = /\/rest\/v1\/rpc\/(\w+)$/.exec(url);
+    if (rpc) return answer(JSON.stringify(rpc[1] === 'get_setting' ? settings[JSON.parse(init.body).p_key] || null : null));
+    const kept = /\/storage\/v1\/object\/companion-photos\/(.+)$/.exec(url);
+    if (kept && init.method === 'POST') { bucket.set(kept[1], init.body); return answer({}); }
+    if (kept) return bucket.has(kept[1]) ? answer(bucket.get(kept[1])) : answer({}, 400);
+    if (/\/storage\/v1\/object\/list\/companion-photos$/.test(url)) {
+      const under = JSON.parse(init.body).prefix + '/';
+      return answer(Array.from(bucket.keys()).filter(function (k) { return k.startsWith(under); }).map(function (k) { return { name: k.slice(under.length) }; }));
+    }
+    if (url.startsWith('https://api.cloudflare.com/')) {
+      asked.push(init.body);
+      await new Promise(setImmediate);
+      return how && how.cloudflare ? how.cloudflare() : answer({ success: true, errors: [], result: { image: Buffer.from(JPEG).toString('base64') } });
+    }
+    throw new Error('nothing answers at ' + url);
+  };
+  const env = Object.assign({
+    SUPABASE_URL: 'https://db.example', SUPABASE_SECRET_KEYS: '{"default":"k"}', CLOUDFLARE_ACCOUNT_ID: ACCOUNT, CLOUDFLARE_AI_TOKEN: 'tok'
+  }, how && how.env);
+  const ask = async function (at) {
+    globalThis.fetch = pretend;
+    try {
+      const handle = main({ env: function (name) { return env[name]; }, build: 'test', voices: [], faces: PLACES });
+      const all = await Promise.all([].concat(at).map(function (one) { return handle(new Request('https://' + HOST + '/api' + one)); }));
+      const read = await Promise.all(all.map(async function (res) { return { status: res.status, body: await res.json() }; }));
+      return Array.isArray(at) ? read : read[0];
+    } finally { globalThis.fetch = real; }
+  };
+  return { ask, asked, bucket };
+}
+
+const soon = function () { return new Date(Date.now() + 60000).toISOString(); };
+
+test('faces are tried out only while the database says so, and that ends by itself', async function () {
+  for (const until of [undefined, new Date(Date.now() - 1000).toISOString(), 'yes', '']) {
+    const site = await wholeServer({ tries_until: until });
+    const said = await site.ask('/try?with=maya-okonkwo');
+    assert.deepEqual([said.status, said.body], [404, { error: 'path' }], String(until));
+    assert.equal(site.asked.length + site.bucket.size, 0);
+  }
+});
+
+test('a try makes a portrait from words, a photo from that portrait, and each of them once', async function () {
+  const site = await wholeServer({ tries_until: soon() });
+  const scene = '/try?with=maya-okonkwo&n=1&scene=street';
+  const both = await site.ask([scene, scene]);
+  both.forEach(function (said) {
+    assert.equal(said.status, 200);
+    assert.deepEqual([said.body.with, said.body.n, said.body.scene, said.body.label, said.body.type], ['maya-okonkwo', 1, 'street', LABEL, 'image/jpeg']);
+    assert.deepEqual(Uint8Array.from(Buffer.from(said.body.image, 'base64')), JPEG);
+  });
+  const [face, photo] = site.asked;
+  assert.equal(site.asked.length, 2, 'one portrait and one photo, for two people asking');
+  assert.equal(face.get('prompt'), portraitPrompt('maya-okonkwo'));
+  assert.equal(face.get('input_image_0'), null);
+  assert.deepEqual([face.get('width'), face.get('height')], [String(FACE.width), String(FACE.height)]);
+  assert.ok(FACE.width < 512 && FACE.height < 512, 'the model takes nothing bigger to work from');
+  assert.equal(photo.get('prompt'), scenePrompt('maya-okonkwo', sceneById('street')));
+  assert.equal(photo.get('input_image_0').size, JPEG.length);
+  assert.deepEqual([photo.get('width'), photo.get('height')], [String(SIZE.width), String(SIZE.height)]);
+
+  assert.equal((await site.ask('/try?with=maya-okonkwo&n=1')).body.scene, null);
+  assert.equal((await site.ask(scene)).status, 200);
+  assert.equal(site.asked.length, 2, 'what is kept is not made again');
+  await site.ask('/try?with=maya-okonkwo&n=0');
+  assert.notEqual(site.asked[2].get('seed'), face.get('seed'), 'another try is another face');
+});
+
+test('only what is on the lists can be tried, and there is an end to it', async function () {
+  const site = await wholeServer({ tries_until: soon() });
+  for (const odd of ['', 'with=nobody', 'with=constructor', 'with=maya-okonkwo&n=' + TRIES, 'with=maya-okonkwo&n=-1', 'with=maya-okonkwo&scene=', 'with=maya-okonkwo&scene=bath']) {
+    assert.equal((await site.ask('/try?' + odd)).status, 400, odd);
+  }
+  assert.equal(site.asked.length, 0);
+
+  const full = Object.fromEntries(Array.from({ length: MOST }, function (x, i) { return ['tries/old.' + i, JPEG]; }));
+  const last = await wholeServer({ tries_until: soon() }, { bucket: full });
+  assert.deepEqual(await last.ask('/try?with=maya-okonkwo'), { status: 429, body: { error: 'full' } });
+  assert.equal(last.asked.length, 0);
+
+  const none = await wholeServer({ tries_until: soon() }, { env: { CLOUDFLARE_AI_TOKEN: '' } });
+  assert.deepEqual(await none.ask('/try?with=maya-okonkwo'), { status: 503, body: { error: 'off' } });
+  const spent = await wholeServer({ tries_until: soon() }, { cloudflare: function () { return new Response(JSON.stringify({ errors: [{ code: 3036 }] }), { status: 429 }); } });
+  assert.deepEqual(await spent.ask('/try?with=maya-okonkwo'), { status: 429, body: { error: 'used-up' } });
+  assert.equal(spent.bucket.size, 0);
+});
+
+test('only a companion whose portrait was chosen sends photos', async function () {
+  const site = await wholeServer({ photo_secret: 's', tries_until: soon() }, { bucket: { 'tries/maya-okonkwo.0': JPEG } });
+  const list = (await site.ask('/photos')).body;
+  assert.equal(list.ready, true);
+  assert.deepEqual(list.companions, PORTRAITS, 'a try is not a choice');
+});
+
+test('a portrait comes from the site, or from the repository, and is asked for once', async function () {
+  const asked = [];
+  const get = function (answers) {
+    return async function (url) { asked.push(url); const say = answers.shift(); if (!say) throw new TypeError('down'); return new Response(say); };
+  };
+  const faces = portraitsFrom(PLACES, ['maya-okonkwo'], get(['<html>404</html>', JPEG]));
+  assert.deepEqual(await faces.list(), ['maya-okonkwo']);
+  assert.equal(await faces.get('theo-lindqvist'), null);
+  assert.deepEqual(await faces.get('maya-okonkwo'), JPEG);
+  assert.deepEqual(await faces.get('maya-okonkwo'), JPEG);
+  assert.deepEqual(asked, PLACES.map(function (p) { return p + 'maya-okonkwo.jpg'; }));
+  await assert.rejects(portraitsFrom(PLACES, ['maya-okonkwo'], get([])).get('maya-okonkwo'), /no portrait/);
+});
+
+/** Width and height of a JPEG, from its frame header. */
+function sizeOf(jpeg) {
+  for (let i = 2; i < jpeg.length;) {
+    if (jpeg[i] !== 0xff) break;
+    const mark = jpeg[i + 1];
+    if (mark >= 0xc0 && mark <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(mark)) return [jpeg.readUInt16BE(i + 7), jpeg.readUInt16BE(i + 5)];
+    i += 2 + jpeg.readUInt16BE(i + 2);
+  }
+  return [0, 0];
+}
+
+test('the portraits on the list and the ones on the site are the same, and small enough to work from', function () {
+  const folder = path.join(__dirname, '..', 'public', 'img', 'faces');
+  const files = fs.existsSync(folder) ? fs.readdirSync(folder) : [];
+  assert.deepEqual(files.sort(), PORTRAITS.map(function (uid) { return uid + '.jpg'; }).sort());
+  PORTRAITS.forEach(function (uid) {
+    assert.ok(Object.hasOwn(COMPANIONS, uid), uid);
+    const bytes = fs.readFileSync(path.join(folder, uid + '.jpg'));
+    assert.equal(typeOf(bytes), 'image/jpeg', uid);
+    const [width, height] = sizeOf(bytes);
+    assert.ok(width > 0 && width < 512 && height > 0 && height < 512, uid + ' is ' + width + ' x ' + height);
+  });
 });

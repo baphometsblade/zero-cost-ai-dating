@@ -143,18 +143,9 @@
         </div>
       </section>
 
-      <!-- The companion plans, which the server keeps. js/plans.js fills this in
-           and shows it when there is a server to answer; until then nothing here
-           would be true, so nothing is shown. -->
-      <section class="stack hidden" id="companion-plans" aria-labelledby="companion-plans-heading">
-        <h2 id="companion-plans-heading">Companion plans</h2>
-        <p class="text-muted">
-          Companions can send you photos. Each one is made by AI, of someone who does not exist, and
-          says so.
-        </p>
-        <div class="plans" id="companion-plan-cards"></div>
-        <p class="field-hint" id="companion-plans-status" role="status"></p>
-      </section>
+      <p class="notice">
+        This page is about the matching demo. <a href="plans.html">Plans for the AI companions</a> have a page of their own.
+      </p>
 
       <!-- How the simulation works ----------------------------------------- -->
       <section class="card" aria-labelledby="how-heading">
@@ -190,6 +181,6 @@
 
   <!-- The page's scripts, which loader.js runs in this order, after the Firebase
        SDK on a page with a real config (firebase-config.js fetches it only then). -->
-  <script src="js/loader.js" data-scripts="js/utils.js js/seed-data.js js/data-store.js js/matching-engine.js js/auth.js js/app.js js/photos.js js/plans.js js/subscription.js"></script>
+  <script src="js/loader.js" data-scripts="js/utils.js js/seed-data.js js/data-store.js js/matching-engine.js js/auth.js js/app.js js/subscription.js"></script>
 </body>
 </html>

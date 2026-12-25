@@ -184,7 +184,7 @@ module.exports = {
         .then(function () { return true; }, function () { return false; });
     };
     await page.click('#delete-account');
-    t.check('deleting the account returns you to the landing page', await arrived('index'),
+    t.check('deleting the account returns you to the landing page', await arrived('swipe'),
       page.url().split('/').pop());
 
     // Nothing may survive: the guard on a signed-in page has to turn you away.

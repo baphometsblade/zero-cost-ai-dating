@@ -60,6 +60,35 @@ const CORE_SCRIPTS = [
   'js/app.js'
 ];
 
+// The companion pages have a block of their own. They keep nothing in the
+// browser but a token and ask the server for the rest, so none of the demo's
+// data layer is on them. utils.js is the one file both sites share.
+const SHELL_SCRIPTS = [
+  'js/utils.js',
+  'js/api.js',
+  'js/shell.js'
+];
+
+// What each companion page runs after that block: its own script, and before it
+// the features it shares with another page. A page in this list is a companion
+// page; every other page but 404.html is the demo's.
+const SHELL_PAGES = {
+  'account.html': ['js/account.js'],
+  'chat.html': ['js/photos.js', 'js/chat.js'],
+  'companions.html': ['js/browse.js'],
+  'create.html': ['js/create.js'],
+  'index.html': ['js/landing.js'],
+  'owner.html': ['js/owner.js'],
+  'plans.html': ['js/photos.js', 'js/plans.js'],
+  'privacy.html': [],
+  'refunds.html': [],
+  'safety.html': [],
+  'terms.html': []
+};
+// The page of one companion, scripts/build-companions.js writes them all.
+const COMPANION_PAGE = /^companions\/([a-z0-9-]+)\.html$/;
+const COMPANION_SCRIPTS = ['js/companion.js'];
+
 // The tag that runs a page's scripts, named in its data-scripts, after the
 // SDK where firebase-config.js fetched one; and the only names it will run.
 const LOADER = 'js/loader.js';
@@ -77,13 +106,9 @@ const MINIMAL_PAGES = {
 // is painted before any script at its end has run: the stored theme, and the
 // backend the page is about to try (<html data-backend>, which demo-only
 // notices are laid out from). See check (h).
+// A companion page has no Firebase to try, so it loads the first of them alone.
 const HEAD_SCRIPTS = ['js/theme-boot.js', 'js/firebase-config.js'];
-
-// Features more than one page draws, which run between the shared block and
-// the page's own script. Listed by page, so adding one is a decision made here.
-const FEATURE_SCRIPTS = {
-  'subscription.html': ['js/photos.js', 'js/plans.js']
-};
+const SHELL_HEAD_SCRIPTS = ['js/theme-boot.js'];
 
 // A script a page runs in its body ahead of the shared block, at the point in
 // the markup where it has to run. auth-boot.js sits under the sign-in page's
@@ -96,15 +121,28 @@ const EARLY_BODY_SCRIPTS = {
 
 // Every page the ownership map promises. A missing one is a dead link waiting
 // to happen, so assert the set rather than just walking whatever is there.
+// The pages in public/companions/ are one for each companion, so they are
+// checked against public/data/companions.json instead.
 const EXPECTED_PAGES = [
   '404.html',
+  'account.html',
   'auth.html',
+  'chat.html',
+  'companions.html',
+  'create.html',
   'dashboard.html',
   'index.html',
   'matches.html',
+  'owner.html',
+  'plans.html',
+  'privacy.html',
   'profile.html',
+  'refunds.html',
+  'safety.html',
   'settings.html',
-  'subscription.html'
+  'subscription.html',
+  'swipe.html',
+  'terms.html'
 ];
 
 /* ------------------------------------------------------------------------
@@ -213,7 +251,7 @@ function pageScripts(html) {
   const out = [];
   parseScripts(html).forEach(function (tag) {
     if (!tag.attrs.src) return;
-    if (tag.attrs.src === LOADER) Array.prototype.push.apply(out, loaderScripts(tag));
+    if (tag.attrs.src.replace(/^(?:\.\.\/)+/, '') === LOADER) Array.prototype.push.apply(out, loaderScripts(tag));
     else out.push(tag.attrs.src);
   });
   return out;
@@ -236,18 +274,33 @@ function attrValues(html, name) {
 }
 
 /**
- * Load every page in public/ once, so each check re-reads nothing.
- * @returns {Array<{name:string,rel:string,file:string,raw:string,html:string}>} pages
+ * Load every page in public/ once, so each check re-reads nothing. The pages in
+ * public/companions/ come with their folder in the name, and with `up`, what
+ * has to stand in front of a path for it to start at public/.
+ * @returns {Array<{name:string,rel:string,file:string,up:string,raw:string,html:string}>} pages
  */
 function loadPages() {
-  return fs.readdirSync(PUBLIC_DIR)
+  const nested = fs.readdirSync(path.join(PUBLIC_DIR, 'companions'))
+    .map(function (name) { return 'companions/' + name; });
+  return fs.readdirSync(PUBLIC_DIR).concat(nested)
     .filter(function (name) { return name.endsWith('.html'); })
     .sort()
     .map(function (name) {
       const file = path.join(PUBLIC_DIR, name);
       const raw = fs.readFileSync(file, 'utf8');
-      return { name: name, rel: 'public/' + name, file: file, raw: raw, html: blankHtmlComments(raw) };
+      const up = name.replace(/[^/]+\//g, '../').replace(/[^/]+$/, '');
+      return { name: name, rel: 'public/' + name, file: file, up: up, raw: raw, html: blankHtmlComments(raw) };
     });
+}
+
+/**
+ * What a companion page runs after the shared block.
+ * @param {string} name the page's name, e.g. 'chat.html'
+ * @returns {string[]|null} its scripts, or null for a page of the demo or 404
+ */
+function shellTail(name) {
+  if (COMPANION_PAGE.test(name)) return COMPANION_SCRIPTS;
+  return Object.prototype.hasOwnProperty.call(SHELL_PAGES, name) ? SHELL_PAGES[name] : null;
 }
 
 /**
@@ -271,7 +324,11 @@ const EXTERNAL_RE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)/;
 
 test('public/ contains exactly the pages the ownership map promises', function () {
   const found = PAGES.map(function (page) { return page.name; });
-  assert.deepEqual(found, EXPECTED_PAGES);
+  assert.deepEqual(found.filter(function (name) { return name.indexOf('/') === -1; }), EXPECTED_PAGES);
+  const uids = JSON.parse(fs.readFileSync(path.join(PUBLIC_DIR, 'data', 'companions.json'), 'utf8'))
+    .map(function (one) { return 'companions/' + one.uid + '.html'; }).sort();
+  assert.ok(uids.length >= 31, 'companions.json lists only ' + uids.length);
+  assert.deepEqual(found.filter(function (name) { return name.indexOf('/') !== -1; }), uids);
 });
 
 /* ------------------------------------------------------------------------
@@ -347,8 +404,8 @@ test('(b) the script block matches the load order in §2', function () {
     // Then one tag, loader.js, and nothing after it. A tag of its own would
     // run before the scripts loader.js adds, ahead of the SDK they wait on;
     // a gstatic tag would be fetched in demo mode, which never uses it.
-    if (srcs.join('|') !== LOADER) {
-      problems.push(page.rel + ' must end its body with exactly one script, ' + LOADER + '; it has [' +
+    if (srcs.join('|') !== page.up + LOADER) {
+      problems.push(page.rel + ' must end its body with exactly one script, ' + page.up + LOADER + '; it has [' +
         srcs.join(', ') + ']');
       return;
     }
@@ -370,6 +427,16 @@ test('(b) the script block matches the load order in §2', function () {
       }
     });
 
+    // A companion page's whole list is known, so it is compared whole.
+    const known = shellTail(page.name);
+    if (known) {
+      const expected = SHELL_SCRIPTS.concat(known);
+      if (named.join('|') !== expected.join('|')) {
+        problems.push(page.rel + ' runs [' + named.join(', ') + '], expected [' + expected.join(', ') + ']');
+      }
+      return;
+    }
+
     const head = named.slice(0, CORE_SCRIPTS.length);
     if (head.join('|') !== CORE_SCRIPTS.join('|')) {
       for (let i = 0; i < CORE_SCRIPTS.length; i += 1) {
@@ -380,15 +447,8 @@ test('(b) the script block matches the load order in §2', function () {
       }
     }
 
-    // After the shared block come the features a page shares with others, if
-    // it uses any, and then exactly one page script: its own.
-    const shares = FEATURE_SCRIPTS[page.name] || [];
+    // After the shared block comes at most one page script: its own.
     const tail = named.slice(CORE_SCRIPTS.length);
-    if (tail.slice(0, shares.length).join('|') !== shares.join('|')) {
-      problems.push(page.rel + ' must run [' + shares.join(', ') + '] straight after the shared block');
-      return;
-    }
-    tail.splice(0, shares.length);
     const pageScript = 'js/' + page.name.replace(/\.html$/, '') + '.js';
     if (tail.length > 1) {
       problems.push(page.rel + ' runs ' + tail.length + ' extra scripts [' + tail.join(', ') +
@@ -757,6 +817,16 @@ const CRAWLER_ONLY = {
   'sitemap.xml': 'read by crawlers only'
 };
 
+// Whole groups of files the shell does without, a megabyte and a half between
+// them: what crawlers and the server read, and a companion's own page and
+// large portrait, which are kept once somebody has opened them.
+const LEFT_OUT = [
+  { re: /^img\/share\/[a-z0-9-]+\.jpg$/, why: 'a link-preview image, read by crawlers' },
+  { re: /^data\/voices\/[a-z0-9-]+\.json$/, why: 'what the server knows a companion by' },
+  { re: COMPANION_PAGE, why: 'one companion\'s page, kept once it is opened' },
+  { re: /^img\/people\/[a-z0-9-]+-cut\.svg$/, why: 'a large portrait, kept once it is seen' }
+];
+
 test('(f) sw.js CORE precache list matches the shipped assets', function () {
   const swPath = path.join(PUBLIC_DIR, 'sw.js');
   assert.ok(fs.existsSync(swPath), 'public/sw.js is missing');
@@ -768,7 +838,9 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
   const listed = [];
   const entryRe = /'([^']+)'/g;
   let e;
-  while ((e = entryRe.exec(coreMatch[1])) !== null) listed.push(e[1]);
+  // Its comments hold apostrophes of their own, so they go first.
+  const entries = coreMatch[1].replace(/^\s*\/\/.*$/gm, '');
+  while ((e = entryRe.exec(entries)) !== null) listed.push(e[1]);
 
   const problems = [];
 
@@ -791,6 +863,7 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
   // firebase.json's "ignore" keeps off Hosting — dotfiles, node_modules and
   // *.test.js — because what is never deployed cannot be precached.
   const expected = [];
+  const left = LEFT_OUT.map(function () { return 0; });
   (function walk(dir) {
     fs.readdirSync(path.join(PUBLIC_DIR, dir)).forEach(function (name) {
       const rel = dir ? dir + '/' + name : name;
@@ -798,9 +871,21 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
       if (fs.statSync(path.join(PUBLIC_DIR, rel)).isDirectory()) { walk(rel); return; }
       if (rel === 'sw.js') return;
       if (Object.prototype.hasOwnProperty.call(CRAWLER_ONLY, rel)) return;
+      const group = LEFT_OUT.findIndex(function (one) { return one.re.test(rel); });
+      if (group !== -1) {
+        left[group] += 1;
+        if (listed.indexOf(rel) !== -1) {
+          problems.push('sw.js CORE lists "' + rel + '" (' + LEFT_OUT[group].why + '): every install would download it');
+        }
+        return;
+      }
       expected.push(rel);
     });
   })('');
+  // A group that names nothing any more is a hole waiting for a file.
+  left.forEach(function (count, i) {
+    if (!count) problems.push('LEFT_OUT names ' + LEFT_OUT[i].re + ', which matches nothing in public/: drop it');
+  });
   // A walk that stopped finding things would pass by checking nothing.
   assert.ok(expected.length >= listed.length,
     'the walk of public/ found ' + expected.length + ' files, fewer than the ' + listed.length + ' CORE lists');
@@ -831,7 +916,7 @@ test('(g) every glyph the stylesheets generate has alternative text', function (
   // way to say "decoration".
   const problems = [];
   let glyphs = 0;
-  ['style.css', 'components.css'].forEach(function (name) {
+  ['style.css', 'components.css', 'companions.css'].forEach(function (name) {
     const css = fs.readFileSync(path.join(PUBLIC_DIR, 'css', name), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const rule = /([^{}]+)\{([^{}]*)\}/g;
     let m;
@@ -869,7 +954,8 @@ test('(h) every page that themes itself applies the stored theme from <head>, wi
     // there: whether an inline body may exist on that page is (c)'s hash rule.
     const srcs = head.map(function (tag) { return tag.attrs.src || '<inline>'; })
       .filter(function (src) { return !minimal || src !== '<inline>'; });
-    const expected = minimal ? [] : HEAD_SCRIPTS;
+    const expected = minimal ? [] : (shellTail(page.name) ? SHELL_HEAD_SCRIPTS : HEAD_SCRIPTS)
+      .map(function (src) { return page.up + src; });
     if (srcs.join('|') !== expected.join('|')) {
       problems.push(page.rel + ' loads [' + srcs.join(', ') + '] in <head>; expected [' + expected.join(', ') + ']');
     }
@@ -989,6 +1075,29 @@ function pngInfo(file) {
 }
 
 /**
+ * What a link-preview picture is: a PNG (the demo's card) or a JPEG (the
+ * companions', where a PNG of the same drawing is four times the size).
+ * @param {string} file absolute path
+ * @returns {{type:string,width:number,height:number,bytes:number}|null} null for anything else
+ */
+function imageInfo(file) {
+  const png = pngInfo(file);
+  if (png) return { type: 'image/png', width: png.width, height: png.height, bytes: png.bytes };
+  const jpg = fs.readFileSync(file);
+  if (jpg.length < 4 || jpg[0] !== 0xff || jpg[1] !== 0xd8) return null;
+  // Segments, each with its length after its marker, up to the frame header.
+  let offset = 2;
+  while (offset + 9 < jpg.length && jpg[offset] === 0xff) {
+    const marker = jpg[offset + 1];
+    if (marker >= 0xc0 && marker <= 0xc3) {
+      return { type: 'image/jpeg', width: jpg.readUInt16BE(offset + 7), height: jpg.readUInt16BE(offset + 5), bytes: jpg.length };
+    }
+    offset += 2 + jpg.readUInt16BE(offset + 2);
+  }
+  return null;
+}
+
+/**
  * A page's <meta> tags, split by the attribute that names them: Open Graph
  * uses `property`, everything else (Twitter's included) uses `name`.
  * @param {string} html comment-blanked markup
@@ -1080,34 +1189,45 @@ test('(i) the landing page gives link previews its own copy and a 1200x630 image
   assert.equal(meta.name['twitter:image'], og['og:image'], 'twitter:image is not og:image');
   assert.ok((og['og:image:alt'] || '').trim(), 'og:image:alt is missing; the card is an image of text');
 
-  const file = publicFileAt(og['og:image'], 'og:image');
-  const png = pngInfo(file);
-  assert.ok(png, path.relative(ROOT, file) + ' is not a PNG');
-  assert.equal(og['og:image:type'], 'image/png', 'og:image:type does not say PNG');
-  // 1200x630 is the size Facebook, LinkedIn and X all crop the least.
-  assert.deepEqual([png.width, png.height], [1200, 630], path.relative(ROOT, file) + ' is not 1200x630');
-  assert.deepEqual([og['og:image:width'], og['og:image:height']], [String(png.width), String(png.height)],
-    'og:image:width/height do not state the image\'s real size');
-  // sw.js precaches it on every install, so it is paid for by every visitor
-  // who never shares a link: keep it small.
-  assert.ok(png.bytes <= 200 * 1024, path.relative(ROOT, file) + ' is ' + Math.round(png.bytes / 1024) +
-    ' KB; the service worker precaches it on every install, so keep it under 200 KB');
-
-  // Any other page that offers a preview offers the same picture, as stated here.
+  // Every page that offers a preview offers one that is there and is what it
+  // is said to be. A companion's page shows that companion, the demo keeps its
+  // own card, and the rest show the companions together.
   const problems = [];
+  let previews = 0;
   PAGES.forEach(function (page) {
-    if (page === LANDING) return;
     const other = metaTags(page.html);
+    const say = function (what) { problems.push(page.rel + ' ' + what); };
     if (!other.property['og:image'] && !other.name['twitter:image']) return;
-    ['og:image', 'og:image:width', 'og:image:height'].forEach(function (key) {
-      if (other.property[key] !== og[key]) problems.push(page.rel + ' ' + key + ' is "' + other.property[key] + '", not "' + og[key] + '"');
-    });
-    if (other.name['twitter:image'] && other.name['twitter:image'] !== og['og:image']) {
-      problems.push(page.rel + ' twitter:image is not the landing page\'s og:image');
+    previews += 1;
+    const one = COMPANION_PAGE.exec(page.name);
+    const wanted = one ? 'img/share/' + one[1] + '.jpg'
+      : shellTail(page.name) ? 'img/share/companions.jpg' : 'img/og-image.png';
+    if (other.property['og:image'] !== site.href + wanted) {
+      say('og:image is "' + other.property['og:image'] + '", not ' + wanted);
+      return;
     }
-    if (other.name['twitter:card'] !== 'summary_large_image') problems.push(page.rel + ' has no summary_large_image twitter:card');
+    const file = publicFileAt(other.property['og:image'], page.rel + ' og:image');
+    const picture = imageInfo(file);
+    if (!picture) { say('og:image is neither a PNG nor a JPEG'); return; }
+    if (other.property['og:image:type'] !== picture.type) say('og:image:type is not ' + picture.type);
+    // 1200x630 is the size Facebook, LinkedIn and X all crop the least.
+    if (picture.width !== 1200 || picture.height !== 630) say('og:image is ' + picture.width + 'x' + picture.height + ', not 1200x630');
+    if (other.property['og:image:width'] !== String(picture.width) || other.property['og:image:height'] !== String(picture.height)) {
+      say('og:image:width/height do not state the image\'s real size');
+    }
+    // Some apps drop a preview they find slow, WhatsApp above all.
+    if (picture.bytes > 200 * 1024) say('og:image is ' + Math.round(picture.bytes / 1024) + ' KB, over 200 KB');
+    if (!(other.property['og:image:alt'] || '').trim()) say('has no og:image:alt; the card is an image of text');
+    if (other.name['twitter:image'] && other.name['twitter:image'] !== other.property['og:image']) say('twitter:image is not its og:image');
+    if (other.name['twitter:card'] !== 'summary_large_image') say('has no summary_large_image twitter:card');
+    const own = linkHrefs(page.html, 'canonical');
+    // The sign-in form is no use as a result, so it claims no address.
+    if (page.name === 'auth.html' && !own.length) return;
+    if (own.length !== 1 || own[0] !== other.property['og:url']) say('og:url is not its canonical URL');
+    if (own[0] !== site.href + (page === LANDING ? '' : page.name)) say('canonical URL is "' + own[0] + '"');
   });
-  assert.equal(problems.length, 0, report('Previews that disagree with the landing page:', problems));
+  assert.ok(previews >= 40, 'only ' + previews + ' pages offer a preview');
+  assert.equal(problems.length, 0, report('Link previews:', problems));
 });
 
 test('(i) every page but 404\'s links an apple-touch-icon: a 180x180 PNG with no transparency', function () {
@@ -1139,7 +1259,11 @@ test('(i) every page but 404\'s links an apple-touch-icon: a 180x180 PNG with no
   assert.equal(problems.length, 0, report('Home-screen icon problems:', problems));
 });
 
-test('(i) exactly the pages behind sign-in ask search engines not to index them', function () {
+test('(i) exactly the pages meant for one person ask search engines not to index them', function () {
+  // The companion pages have no sign-in. Three of them hold nothing for
+  // anyone else, whatever they are asked: a visitor's own chats, their own
+  // account, and the owner's figures.
+  const PERSONAL = ['account.html', 'chat.html', 'owner.html'];
   // Behind sign-in means the page's own script runs one of the auth guards,
   // which send a visitor with no session to auth.html. The set is read from
   // the scripts so it cannot drift from them, and the check runs both ways:
@@ -1149,12 +1273,13 @@ test('(i) exactly the pages behind sign-in ask search engines not to index them'
   PAGES.forEach(function (page) {
     const own = path.join(PUBLIC_DIR, 'js', page.name.replace(/\.html$/, '.js'));
     const loadsOwn = pageScripts(page.html).indexOf('js/' + path.basename(own)) !== -1;
-    const behind = loadsOwn && fs.existsSync(own) &&
+    const signedIn = loadsOwn && fs.existsSync(own) &&
       /ZC\.auth\.require(?:Auth|Profile)\(/.test(fs.readFileSync(own, 'utf8'));
-    if (behind) guarded.push(page.name);
+    const behind = signedIn || PERSONAL.indexOf(page.name) !== -1;
+    if (signedIn) guarded.push(page.name);
     const robots = metaTags(page.html).name.robots || '';
     const noindex = /(?:^|[\s,])noindex(?:$|[\s,])/i.test(robots);
-    if (behind && !noindex) problems.push(page.rel + ' is behind sign-in but has no <meta name="robots" content="noindex">');
+    if (behind && !noindex) problems.push(page.rel + ' is for one person only but has no <meta name="robots" content="noindex">');
     if (!behind && noindex) problems.push(page.rel + ' is public but says "' + robots + '"');
   });
   // Five today; a pattern that stopped matching the guards would pass by checking nothing.
@@ -1162,7 +1287,7 @@ test('(i) exactly the pages behind sign-in ask search engines not to index them'
   assert.equal(problems.length, 0, report('Robots meta problems:', problems));
 });
 
-test('(i) robots.txt lets every page be crawled and names a sitemap listing the landing page', function () {
+test('(i) robots.txt lets every page be crawled and names a sitemap listing the public pages', function () {
   // Allowing everything is deliberate: a page a crawler may not fetch is a
   // page whose noindex it never reads, and could still be listed by its URL.
   const site = canonicalUrl();
@@ -1184,5 +1309,12 @@ test('(i) robots.txt lets every page be crawled and names a sitemap listing the 
   const re = /<loc>\s*([^<\s]+)\s*<\/loc>/g;
   let m;
   while ((m = re.exec(xml)) !== null) locs.push(m[1]);
-  assert.deepEqual(locs, [site.href], 'the sitemap should list the landing page and nothing else');
+  // Every page anyone may find, and no other: those that ask not to be
+  // indexed, the sign-in form and the error page are no use as a result.
+  const wanted = PAGES.filter(function (page) {
+    if (page.name === '404.html' || page.name === 'auth.html') return false;
+    return !/noindex/i.test(metaTags(page.html).name.robots || '');
+  }).map(function (page) { return site.href + (page === LANDING ? '' : page.name); });
+  assert.ok(wanted.length >= 40, 'only ' + wanted.length + ' pages to list');
+  assert.deepEqual(locs.slice().sort(), wanted.sort(), 'the sitemap does not list the pages it should');
 });

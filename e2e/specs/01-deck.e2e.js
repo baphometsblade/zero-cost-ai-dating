@@ -105,7 +105,7 @@ module.exports = {
   async run(t, page, ctx) {
     const h = ctx.harness;
 
-    await page.goto(ctx.base + '/index.html', { waitUntil: 'domcontentloaded' });
+    await page.goto(ctx.base + '/swipe.html', { waitUntil: 'domcontentloaded' });
     // The button ships with .hidden, and decorateLanding takes it off only
     // where a demo session is possible.
     const offered = await reached(page, '[data-cta="demo"]:not(.hidden)', 'visible');
