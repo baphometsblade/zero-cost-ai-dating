@@ -1173,6 +1173,137 @@ module.exports = {
       await leaving.context.close();
     }
 
+    /* ---- a tab opened while the deck still has likes waiting ---- */
+
+    // A page of the same browser stores what a deck noted and has not stored
+    // yet, as the page after a deck that went does, and it may do so while the
+    // deck is still open: a conversation opened in a new tab while the deck's
+    // likes wait their turn. The deck's own write then finds each like on
+    // record, and the store says it is the deck's own (`replayed`), so the
+    // deck says nothing of a decision made before, and teaches the like as
+    // its own. Round 31's review measured it with that word kept from the
+    // deck: ten likes from 15 of 25, each of the deck's writes 400 ms late,
+    // and matches.html open in a second tab for 2.5 s. Every like was stored
+    // and counted once, and the deck said "You had already liked <name> —
+    // that decision stands, and this one was not counted." of nine of the
+    // ten. Here the deck's writes are held until the second tab has stored all
+    // five likes and closed, and then let through. In a session of its own,
+    // since it spends five likes, and with nobody's like waiting on the
+    // account, as above.
+    const tabbed = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = tabbed.page;
+      await h.signIn(p, ctx.base);
+      const mine = await p.evaluate(function () {
+        const uid = window.ZC.auth.current.uid;
+        const key = window.ZC.store.KEYS.swipes;
+        const swipes = JSON.parse(localStorage.getItem(key) || '{}');
+        Object.keys(swipes).forEach(function (id) {
+          if (swipes[id] && swipes[id].to === uid) delete swipes[id];
+        });
+        localStorage.setItem(key, JSON.stringify(swipes));
+        return window.ZC.store.updateUser(uid, {
+          usage: { date: window.ZC.util.todayKey(), likes: 20, superLikes: 0, rewinds: 0 }
+        }).then(function () { return uid; });
+      });
+      // The likes among `uids` stored for this account, its count, and the
+      // likes its learning map has been taught, read straight out of storage.
+      const storedOf = function (tab, uids) {
+        return tab.evaluate(function (args) {
+          const store = window.ZC.store;
+          const swipes = JSON.parse(localStorage.getItem(store.KEYS.swipes) || '{}');
+          const account = JSON.parse(localStorage.getItem(store.KEYS.users) || '{}')[args.me] || {};
+          return {
+            liked: args.uids.filter(function (uid) {
+              return !!swipes[args.me + '_' + uid] && swipes[args.me + '_' + uid].action === 'like';
+            }).length,
+            counted: (account.usage || {}).likes,
+            taught: (account.learning || {}).likeCount || 0
+          };
+        }, { me: mine, uids: uids });
+      };
+      await p.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('#deck-stack .swipe-card');
+      const fiveLeft = await becomes(p, function () {
+        return /^5 of 25 likes left today/.test((document.getElementById('usage-hint').textContent || '').trim());
+      });
+      // The deck's writes wait for the gate, and its toasts are recorded as
+      // they are raised, since a toast removes itself after a few seconds.
+      await p.evaluate(function () {
+        const store = window.ZC.store;
+        const real = store.recordSwipe;
+        const gate = new Promise(function (resolve) { window.__zcLetThrough = resolve; });
+        window.__zcAnswered = 0;
+        store.recordSwipe = function () {
+          const args = arguments;
+          return gate.then(function () { return real.apply(store, args); }).then(function (answer) {
+            window.__zcAnswered += 1;
+            return answer;
+          }, function (err) {
+            window.__zcAnswered += 1;
+            throw err;
+          });
+        };
+        window.__zcToasts = [];
+        new window.MutationObserver(function (records) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes, function (node) {
+              if (node.classList && node.classList.contains('toast')) window.__zcToasts.push((node.textContent || '').trim());
+            });
+          });
+        }).observe(document.body, { childList: true, subtree: true });
+      });
+      const before = await storedOf(p, []);
+      const liked = [];
+      const said = [];
+      for (let i = 0; i < 5; i += 1) {
+        const top = await topCard(p);
+        await p.keyboard.press('ArrowRight');
+        if (!top.uid || !(await movedOff(p, top.uid))) break;
+        liked.push(top.uid);
+        said.push(((await p.textContent('#deck-status')) || '').split('.')[0]);
+      }
+      // The conversations, in a second tab, while the deck holds every like
+      // it announced.
+      const tab = tabbed.watch(await tabbed.context.newPage());
+      await tab.goto(ctx.base + '/matches.html');
+      const storedThere = await becomes(tab, function (args) {
+        const store = window.ZC && window.ZC.store;
+        const swipes = store ? JSON.parse(localStorage.getItem(store.KEYS.swipes) || '{}') : {};
+        return args.uids.every(function (uid) { return !!swipes[args.me + '_' + uid]; });
+      }, { me: mine, uids: liked });
+      const there = await storedOf(tab, liked);
+      await tab.close();
+      await p.bringToFront();
+      await p.evaluate(function () { window.__zcLetThrough(); });
+      // Done once the deck has had each write answered and taught each like.
+      const finished = await becomes(p, function (args) {
+        const account = JSON.parse(localStorage.getItem(window.ZC.store.KEYS.users) || '{}')[args.me] || {};
+        return window.__zcAnswered === args.answered && ((account.learning || {}).likeCount || 0) >= args.taught;
+      }, { me: mine, answered: liked.length, taught: before.taught + liked.length });
+      const after = await storedOf(p, liked);
+      const deck = await p.evaluate(function () {
+        return {
+          answered: window.__zcAnswered,
+          toasts: window.__zcToasts.slice(),
+          hint: (document.getElementById('usage-hint').textContent || '').split(' · ')[0]
+        };
+      });
+      t.check('a tab opened while the deck holds five likes stores and counts them, and the deck, told each is its own, says nothing of an earlier decision, counts none again and teaches each once',
+        fiveLeft && liked.length === 5 && said.every(function (line) { return /^Liked /.test(line); }) &&
+          storedThere && there.liked === 5 && there.counted === 25 && finished && deck.toasts.length === 0 &&
+          after.liked === 5 && after.counted === 25 && after.taught === before.taught + 5 &&
+          /^0 of 25 likes left today/.test(deck.hint) && tabbed.errors.length === 0,
+        (fiveLeft ? '' : 'the deck never showed 5 of 25 left; ') + 'said ' + JSON.stringify(said) +
+          '; the second tab stored ' + there.liked + ' of ' + liked.length + ', counted ' + there.counted +
+          ', taught ' + (there.taught - before.taught) + '; the deck had ' + deck.answered + ' writes answered and toasted ' +
+          JSON.stringify(deck.toasts) + '; then ' + after.liked + ' stored, counted ' + after.counted + ', taught ' +
+          (after.taught - before.taught) + ', "' + deck.hint + '"' +
+          (tabbed.errors.length ? '; logged ' + tabbed.errors.slice(0, 2).join(' | ') : ''));
+    } finally {
+      await tabbed.context.close();
+    }
+
     /* ---- the second-to-last like ---- */
 
     // A like is reserved the moment it is pressed, and the reservation has to

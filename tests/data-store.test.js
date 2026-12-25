@@ -2001,6 +2001,9 @@ test('a page leaves its own deck\'s swipes to that deck', async function () {
   store.noteSwipe(me, them, 'like', { count: 'likes' });
   const run = await store.finishOwedSwipes(me);
   assert.equal(raw(KEYS.swipes)[me + '_' + them], undefined, 'this page\'s run stores nothing of its own: ' + JSON.stringify(run));
+  // Nor counts it as owed: the note is the deck's, so to this page nothing is
+  // owed, and its run ends where a run with nothing owed ends.
+  assert.deepEqual(run, { settled: 0, pending: 0 }, 'and owes nothing');
   assert.ok(raw(KEYS.owedSwipes)[me][them], 'and leaves the note');
   await store.recordSwipe(me, them, 'like', { count: 'likes' });
   store.forgetSwipe(me, them);
@@ -2037,6 +2040,83 @@ test('a swipe another page stored from this page\'s note is told as this page\'s
   assert.equal(answer.replayed, true, 'and said to be this page\'s, stored from its note');
   assert.equal(other.existing, true, 'an identical like made in another tab is found on record too');
   assert.equal(other.replayed, undefined, 'and told as a decision made elsewhere');
+});
+
+/**
+ * Another page of this device: a second copy of the store, loaded as a page
+ * loads it, over the same storage, with none of this page's notes as its own.
+ * The copy under test stays `window.ZC.store`.
+ * @returns {Object} the other page's ZC.store
+ */
+function anotherPage() {
+  const here = window.ZC.store;
+  delete window.ZC.store;
+  delete require.cache[require.resolve('../public/js/data-store.js')];
+  require('../public/js/data-store.js');
+  const there = window.ZC.store;
+  window.ZC.store = here;
+  return there;
+}
+
+test('and so it is once the page that stored it has forgotten the note, as it does when its write is answered', async function () {
+  // The page that stores a note forgets it as soon as its own write is
+  // answered, so the deck's write, still waiting its turn, finds no note at
+  // all. Round 31's review measured that case: ten likes from 15 of 25 with
+  // each of the deck's writes 400 ms late and matches.html open in a second
+  // tab, and with the word said only while a note was still there, every like
+  // was stored and counted once, and the deck told the person they had
+  // already liked nine of the ten they had just liked.
+  await resetWorld();
+  const me = 'demo-you';
+  const taken = 'ava-nakamura';
+  const other = anotherPage();
+  store.noteSwipe(me, taken, 'like', { count: 'likes' });
+  const before = await storedLikes(me);
+  const run = await other.finishOwedSwipes(me);
+  assert.equal(run.settled, 1, 'the other page stored it: ' + JSON.stringify(run));
+  assert.equal((raw(KEYS.owedSwipes) || {})[me], undefined, 'and forgot the note');
+  const answer = await store.recordSwipe(me, taken, 'like', { count: 'likes' });
+  store.forgetSwipe(me, taken);
+  assert.equal(answer.existing, true, 'the deck\'s own write finds the like on record');
+  assert.equal(answer.replayed, true, 'and is told it is its own, stored from its note');
+  assert.equal(raw(KEYS.users)[me].usage.likes, before + 1, 'counted once, by the page that stored it');
+});
+
+test('and so it is while the page storing it has yet to forget the note, which it stamps before it writes', async function () {
+  // In firebase mode the page storing a note forgets it only once its write
+  // and the match check after it are answered, a round trip or more after the
+  // swipe is on record, and never when that page goes first. The deck's own
+  // write can be answered in between, and the stamp is what tells it the
+  // swipe on record is its own. The demo adapter answers in the same task, so
+  // the window is made here by dropping the other page's writes to the notes
+  // once its swipe is stored, as a page gone at that moment leaves them.
+  await resetWorld();
+  const me = 'demo-you';
+  const taken = 'ava-nakamura';
+  const other = anotherPage();
+  store.noteSwipe(me, taken, 'like', { count: 'likes' });
+  const before = await storedLikes(me);
+  const setItem = localStorageShim.setItem;
+  let stored = false;
+  localStorageShim.setItem = function (key, value) {
+    if (stored && key === KEYS.owedSwipes) return;
+    setItem.call(this, key, value);
+    if (key === KEYS.swipes && JSON.parse(value)[me + '_' + taken]) stored = true;
+  };
+  try {
+    await other.finishOwedSwipes(me);
+  } finally {
+    localStorageShim.setItem = setItem;
+  }
+  const left = ((raw(KEYS.owedSwipes) || {})[me] || {})[taken] || null;
+  const answer = await store.recordSwipe(me, taken, 'like', { count: 'likes' });
+  store.forgetSwipe(me, taken);
+  assert.equal(raw(KEYS.swipes)[me + '_' + taken].action, 'like', 'the other page stored the like');
+  assert.ok(left && left.last, 'and stamped the note before it wrote, which it left: ' + JSON.stringify(left));
+  assert.equal(answer.existing, true, 'the deck\'s own write finds the like on record');
+  assert.equal(answer.replayed, true, 'and is told it is its own, stored from its note');
+  assert.equal(raw(KEYS.users)[me].usage.likes, before + 1, 'counted once, by the page that stored it');
+  assert.equal((raw(KEYS.owedSwipes) || {})[me], undefined, 'and the deck forgets the note the other page left');
 });
 
 /** Resolve on a listener's first delivery, then unsubscribe. */
