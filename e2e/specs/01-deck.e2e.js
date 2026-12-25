@@ -1093,7 +1093,7 @@ module.exports = {
       const RUNS = [
         { name: 'with all five waiting behind the first', heldFrom: 1, countHeld: false, before: 0 },
         { name: 'with two stored and the third held', heldFrom: 3, countHeld: false, before: 2 },
-        { name: 'with the first stored and its count held', heldFrom: 0, countHeld: true, before: 1 }
+        { name: 'with the counter held on its own, as the deck used to count after the swipe', heldFrom: 0, countHeld: true, before: 1 }
       ];
       for (const run of RUNS) {
         const logged = leaving.errors.length;

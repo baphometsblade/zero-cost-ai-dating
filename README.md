@@ -929,7 +929,9 @@ The rest are about the matching demo:
     of its own: a rewind's, made after the rewind, when the connection goes in between. That is
     deliberate: a counter that could not save must never take the deck down. A like or a super
     like is written in the same transaction as its count, so with no connection neither is
-    stored, and the deck puts the card back and says the swipe did not save.
+    stored, and the deck puts the card back and says the swipe did not save. The same goes for
+    a count the rules refuse: the swipe is refused with it, and the deck says the same, where
+    it used to keep the swipe and say the count could not be updated.
   - **The day is the device's.** The counter is one per account, filed under the local day of
     the device that last rolled it over, so two devices of one account can be on different days: a
     laptop on UTC is on Saturday while a phone in New York is still on Friday evening. The
@@ -972,7 +974,10 @@ The rest are about the matching demo:
     after it, the deck loaded again offering one like more than the plan allows. And the deck
     notes each swipe on the device as its card leaves, since the swipes it has announced wait
     their turn behind it: the page loaded next stores whatever a page left before storing it,
-    counted on the day it was made, and until then the deck leaves those cards out. Left
+    counted on the day it was made, and until then the deck leaves those cards out. A swipe
+    stored that way is two writes, the swipe and its count, and three when it makes a match:
+    the page storing it teaches the learning map nothing, and the deck that made it teaches it
+    only if that deck is still open. Left
     straight after a run of five likes, a deck used to store one and deal three of the four it
     lost back on top of the next load. Device-local, like the match notes: a swipe noted on a
     phone is stored by the next page that phone loads.

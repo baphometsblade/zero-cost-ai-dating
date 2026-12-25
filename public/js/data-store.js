@@ -4905,7 +4905,8 @@
    *
    * Counted only on the day it was made, because a like spends that day's
    * budget, and stored on a later day it would take one of that day's likes
-   * instead. A note from an earlier day stores its swipe uncounted.
+   * instead. A note from an earlier day stores its swipe uncounted, dated the
+   * day it is stored.
    *
    * A page still open can have its notes stored by another one: a
    * conversation opened in a new tab while the deck behind it is still
@@ -4913,6 +4914,14 @@
    * `recordSwipe` says it was this page's (`replayed`), so the deck does not
    * tell the person they had decided already. A page never stores its own
    * notes this way: those swipes are its own to write.
+   *
+   * Two pages storing the same notes at once, a second tab or a deck given
+   * back by the back/forward cache, commit against the same documents, and
+   * the one that loses is answered 409 and run again by the SDK: round 31's
+   * review measured one to three 409s in the console, and every like stored
+   * and counted once. A write the page left had in flight can land under the
+   * next page's transaction the same way, a 400 on documents:commit in 2 of
+   * 39 leaves measured.
    *
    * The storage idiom is the match notes', a bare `setItem` with nothing to
    * tell anyone when it fails: a note that cannot be written leaves its swipe
@@ -5479,8 +5488,10 @@
      *
      * `options.count` names the counter the swipe spends, 'likes' or
      * 'superLikes', and it is moved with the swipe, in the same write, or not
-     * at all: a swipe this writes is counted, and one it finds on record is
-     * not counted again. When this page noted the swipe (`noteSwipe`) and
+     * at all: a swipe this writes is counted where the account's own document
+     * is there to count it in (without one the swipe is written alone, as
+     * bumpUsage fails open on one that is missing), and one it finds on record
+     * is not counted again. When this page noted the swipe (`noteSwipe`) and
      * another page stored it from that note meanwhile, the answer that finds
      * it on record says so with `replayed: true`.
      * @param {string} fromUid swiper
