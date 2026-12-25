@@ -25,7 +25,7 @@ const BASE = new URL('./', self.location).pathname;
 // this app there — a fork beside the original — would otherwise share a prefix,
 // and each one's `activate` would delete the other's shell.
 const CACHE_PREFIX = 'zc-static:' + BASE + ':';
-const CACHE = CACHE_PREFIX + 'v5';
+const CACHE = CACHE_PREFIX + 'v6';
 
 // Names this worker used before they were scoped. All of them predate the fix
 // above — and on Hosting all of them hold redirected responses — so they are
@@ -36,6 +36,17 @@ const LEGACY_CACHE = /^zc-static-v\d+$/;
 // The app shell, cached up front so a first visit can go offline immediately.
 const CORE = [
   'index.html',
+  'companions.html',
+  'chat.html',
+  'create.html',
+  'account.html',
+  'plans.html',
+  'owner.html',
+  'terms.html',
+  'privacy.html',
+  'refunds.html',
+  'safety.html',
+  'swipe.html',
   'auth.html',
   'dashboard.html',
   'profile.html',
@@ -47,13 +58,21 @@ const CORE = [
   'manifest.webmanifest',
   // The install icons (scripts/build-og-image.js). The link-preview image,
   // robots.txt and sitemap.xml are deliberately absent: only crawlers read
-  // them, and tests/static.test.js (f) keeps them out of this list.
+  // them, and tests/static.test.js (f) keeps them out of this list. So are
+  // the pictures in img/share/, each companion's own page and large portrait,
+  // and the lines in data/voices/, which the server reads. Those are a
+  // megabyte and a half, for a chat that needs a connection anyway; a page
+  // somebody has opened is kept from then on.
   'img/icons/apple-touch-icon.png',
   'img/icons/icon-192.png',
   'img/icons/icon-512.png',
   'img/icons/icon-maskable-512.png',
   'css/style.css',
   'css/components.css',
+  'css/companions.css',
+  'css/people.css',
+  'fonts/gabarito-latin.woff2',
+  'data/companions.json',
   'js/theme-boot.js',
   'js/auth-boot.js',
   'js/loader.js',
@@ -71,6 +90,15 @@ const CORE = [
   'js/subscription.js',
   'js/photos.js',
   'js/plans.js',
+  'js/api.js',
+  'js/shell.js',
+  'js/landing.js',
+  'js/browse.js',
+  'js/companion.js',
+  'js/chat.js',
+  'js/create.js',
+  'js/account.js',
+  'js/owner.js',
   // Portraits of the demo profiles (scripts/build-portraits.js), so the deck
   // still has faces offline. No apostrophes in here: tests/static.test.js
   // reads this list by its quotes.

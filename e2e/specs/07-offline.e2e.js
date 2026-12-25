@@ -301,7 +301,7 @@ async function deployedPageOffline(h, browser, viewport, mount) {
     server = await h.startServer(site, mount ? { mountPath: mount } : undefined);
     session = await h.openSession(browser, viewport);
     const page = session.page;
-    // signIn appends '/index.html' to what it is given.
+    // signIn appends '/swipe.html' to what it is given.
     await h.signIn(page, server.base.replace(/\/$/, ''));
     // An active worker has finished its install, and its install stores the
     // whole shell before it completes — so from here the cache holds deploy 1.
@@ -433,7 +433,7 @@ module.exports = {
       // behind the auth guard, and a signed-out visitor would simply be
       // redirected to auth.html before the cached page could prove anything.
       await h.signIn(page, server.origin);
-      await page.goto(server.origin + '/index.html', { waitUntil: 'domcontentloaded' });
+      await page.goto(server.origin + '/swipe.html', { waitUntil: 'domcontentloaded' });
       // `ready` settles only once a worker is active — never, when install
       // fails — and page.evaluate has no timeout of its own, so on its own
       // this check could not fail: a broken install hung the run at this line
@@ -515,7 +515,7 @@ module.exports = {
 
       // Matched on the tagline, not the product name: the 404 page carries the
       // name too, and a fallback that quietly served it would still "pass".
-      t.check('offline "/" serves the landing page', /explains itself/i.test(landed('/') || ''), shown('/'));
+      t.check('offline "/" serves the landing page', /AI companions/.test(landed('/') || ''), shown('/'));
       t.check('offline "/matches" serves the matches page', /Matches/i.test(landed('/matches') || ''), shown('/matches'));
       t.check('offline an unknown route serves the 404 page',
         /404|not found|lost/i.test(landed('/definitely-not-a-page') || ''), shown('/definitely-not-a-page'));

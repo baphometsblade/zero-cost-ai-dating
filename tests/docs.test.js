@@ -189,7 +189,7 @@ test('the docs describe as many unit suites as tests/ actually holds', function 
   // The README writes this one in words, so the words are what gets checked.
   const WORDS = ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven',
     'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen',
-    'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen', 'Twenty'];
+    'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen', 'Twenty', 'Twenty-one', 'Twenty-two'];
   const expected = WORDS[claims.UNIT_SUITE_FILES];
   assert.ok(expected, 'no word for ' + claims.UNIT_SUITE_FILES + ' — extend WORDS');
   assert.match(read('README.md'), new RegExp(expected + ' suites on Node'),
@@ -202,7 +202,7 @@ test('the docs describe as many unit suites as tests/ actually holds', function 
   // reading "four" all the way to fourteen. The vacuity guard is the load-bearing half:
   // rewording the count away is exactly how a pinned sentence escapes, and this test has
   // shipped two assertions that could not fail.
-  const phrase = /([A-Za-z]+|\d+) `tests\/` suites/g;
+  const phrase = /([A-Za-z-]+|\d+) `tests\/` suites/g;
   const counts = [];
   let found;
   while ((found = phrase.exec(read('docs/ARCHITECTURE.md'))) !== null) counts.push(found[1]);

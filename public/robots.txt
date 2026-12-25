@@ -1,7 +1,8 @@
 # Zero Cost AI Dating
-# Every page may be crawled. The signed-in pages (dashboard, matches, profile,
-# settings, subscription) carry <meta name="robots" content="noindex"> instead
-# of a Disallow here: a crawler kept out of a page never reads that tag.
+# Every page may be crawled. A visitor's own pages (chat, account, owner) and
+# the matching demo's (dashboard, matches, profile, settings, subscription)
+# carry <meta name="robots" content="noindex"> instead of a Disallow here: a
+# crawler kept out of a page never reads that tag.
 User-agent: *
 Allow: /
 

@@ -1002,10 +1002,10 @@ test('every seeded profile but the visitor\'s own has a portrait, and nothing el
   assert.ok(util.photoOf({ uid: 'demo-you', displayName: 'You', profile: { photos: [] } }).startsWith(AVATAR_PREFIX));
 });
 
-test('each portrait is on disk in both shapes, and no stray file ships beside them', function () {
+test('each portrait is on disk in every shape, and no stray file ships beside them', function () {
   const onDisk = fs.readdirSync(PEOPLE_DIR).sort();
   const expected = [];
-  servedUids().forEach(function (uid) { expected.push(uid + '-card.svg', uid + '.svg'); });
+  servedUids().forEach(function (uid) { expected.push(uid + '-card.svg', uid + '-cut.svg', uid + '.svg'); });
   assert.deepEqual(onDisk, expected.sort());
   servedUids().forEach(function (uid) {
     assert.equal(util.portraitOf(uid), 'img/people/' + uid + '.svg');
@@ -1016,8 +1016,10 @@ test('each portrait is on disk in both shapes, and no stray file ships beside th
 test('each portrait is a self-contained SVG: no script, no handler, nothing fetched', function () {
   fs.readdirSync(PEOPLE_DIR).forEach(function (name) {
     const svg = fs.readFileSync(path.join(PEOPLE_DIR, name), 'utf8');
-    const card = /-card\.svg$/.test(name);
-    assert.ok(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg" width="' + (card ? '600" height="840"' : '400" height="400"')),
+    // The card fills a swipe card, the square is an avatar, and the cut is the
+    // person alone, with no background, for the companion pages.
+    const size = /-card\.svg$/.test(name) ? '600" height="840"' : /-cut\.svg$/.test(name) ? '480" height="560"' : '400" height="400"';
+    assert.ok(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg" width="' + size),
       name + ' opens as a standalone SVG of its shape');
     assert.ok(svg.trimEnd().endsWith('</svg>'), name + ' is complete');
     assert.equal(/<script|<foreignObject|\son[a-z]+\s*=/i.test(svg), false, name + ' carries no script');
