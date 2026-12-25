@@ -528,28 +528,51 @@
      5. Controls, usage hint and the daily-limit banner
      ------------------------------------------------------------------------ */
 
-  // Spends the counters in `state.budget` are not known to include yet. canSpend()
-  // answers from the stored counter, and that counter only learns about a
-  // swipe once the write resolves — so without this every swipe in a fast run
-  // is measured against the same pre-run count, and the daily limit can be
-  // overrun by however many writes are in flight.
-  const reserved = { likes: 0, superLikes: 0 };
+  // Spends the counters in `state.budget` are not known to include yet, oldest
+  // first: a hold for each, made by `reserve`. canSpend() answers from the
+  // stored counter, and that counter only learns about a swipe once the write
+  // resolves — so without this every swipe in a fast run is measured against
+  // the same pre-run count, and the daily limit can be overrun by however many
+  // writes are in flight.
+  const reserved = { likes: [], superLikes: [] };
 
-  // How many reservations, since the page loaded, stand for a spend the store
-  // can already see, or never will: the spend is in the stored counter now, or
-  // never will be, because an earlier decision stood or the count failed. Any read asked
-  // for after that includes all there is to know about the spend, so its
-  // reservation is given back in the same step that applies that read, before
-  // anything paints; `givenBack` is how many have been. Kept a moment longer,
-  // the spend is counted twice, once by the counter and once by its own
-  // reservation. It used to be given back only after the re-read had been
+  // A hold is given back by the first read applied that includes its spend, in
+  // the same step that applies that read, before anything paints. Kept a
+  // moment longer, the spend is counted twice, once by the counter and once by
+  // its own hold. It used to be given back only after the re-read had been
   // painted, and with two likes left that paint said none were: it disabled
   // the Like button under the keyboard that had just pressed it, so the deck
   // moved the focus onto the card, and the next Enter opened the explanation
   // instead of liking. A like pressed before that re-read had come back was
   // measured the same way, and refused with a like still left.
-  const settled = { likes: 0, superLikes: 0 };
-  const givenBack = { likes: 0, superLikes: 0 };
+  //
+  // A read includes every spend answered before it was asked for: the spend is
+  // in the stored counter by then, or never will be, because an earlier
+  // decision stood or the count failed. `settled` numbers the spends answered,
+  // and a hold keeps its spend's number. A read asked for before that can
+  // include the spend as well, and that was the read the deck checked a like
+  // against: a like is counted in the write that stores it, and answered only
+  // once the store has looked for a match after it, so a check made in between
+  // found the like counted, its hold still held. Round 31 measured it against
+  // the emulators, four likes left and pressed as fast as the card moved. With
+  // the store timed, the third like's check, asked for at 148 ms, came back at
+  // 213 ms with the first like counted, and the first like was answered at
+  // 258 ms. With only the page watched, in 4 of 16 runs the third like left
+  // the deck saying 0 of 25 likes were left, with the limit banner up and Like
+  // disabled, for 27 to 73 ms, with one left; pressed in that time, as the
+  // arrow key presses whatever the button says, the fourth was refused in 3 of
+  // 16, the deck saying the day's likes were used up and to go Premium. So a
+  // hold whose spend has gone out to the store (`sent`) also goes with the
+  // first read whose count has reached the count that spend makes (`shows`):
+  // one more than the count the spend's own check found, with the holds
+  // before it on top. The deck writes one swipe at a time, so that is the
+  // hold of the like being written, or of one answered while the read was
+  // out. The count cannot say whose like moved it: another device of the
+  // account liking in that same moment moves it too, and until a read counts
+  // both, the deck takes that like for the one it has out, which can let one
+  // like more through. Two devices pressing the last like at the same moment
+  // always could.
+  let settled = 0;
 
   /**
    * What is left of a daily budget once the swipes still being written are
@@ -562,58 +585,96 @@
     if (!budget) return Infinity;
     const remaining = Number(budget.remaining);
     if (!isFinite(remaining)) return Infinity;
-    return Math.max(0, remaining - (reserved[field] || 0));
+    return Math.max(0, remaining - (reserved[field] ? reserved[field].length : 0));
   }
 
   /**
-   * Give a reservation back straight away, for a swipe that spent nothing: its
-   * write failed, or its card had gone. No read will ever include it, so there
-   * is nothing to wait for. A spend that went through is given back by the read
-   * that includes it instead; see `settled`.
+   * Hold a spend against its budget until a read that includes it is applied;
+   * see `settled`.
+   * @param {'likes'|'superLikes'} field usage counter
+   * @param {{remaining:number, limit:number, day?:string}} budget the answer
+   *   the spend was checked against, the holds it includes given back
+   * @returns {{shows:number, day:(string|null), sent:boolean, settled:number}} the hold
+   */
+  function reserve(field, budget) {
+    const counted = Number(budget.limit) - Number(budget.remaining);
+    const hold = {
+      // No count shows a spend on an unlimited plan, or one checked against
+      // an estimate; the read asked for after it is answered gives it back.
+      shows: isFinite(counted) ? counted + reserved[field].length + 1 : Infinity,
+      day: typeof budget.day === 'string' ? budget.day : null,
+      sent: false,
+      settled: 0
+    };
+    reserved[field].push(hold);
+    return hold;
+  }
+
+  /**
+   * Give a hold back straight away, for a swipe that spent nothing: its write
+   * failed, or its card had gone. No read will ever include it, so there is
+   * nothing to wait for. A spend that went through is given back by the read
+   * that includes it instead; see `settled`. A hold a read's count gave back
+   * before the write failed is already gone.
    * @param {string|null} field usage counter, or null for a free action
+   * @param {Object|null} hold the swipe's hold, from `reserve`
    * @returns {void}
    */
-  function releaseReservation(field) {
-    if (!field || reserved[field] === undefined) return;
-    reserved[field] = Math.max(0, reserved[field] - 1);
+  function releaseReservation(field, hold) {
+    const holds = field ? reserved[field] : null;
+    if (!holds) return;
+    const at = holds.indexOf(hold);
+    if (at !== -1) holds.splice(at, 1);
     paintBudgets();
   }
 
   /**
-   * Mark a reservation as standing for a spend the store can already see, or
-   * never will; see `settled`. The next read asked for that is applied with a
-   * real answer gives it back.
-   * @param {string|null} field usage counter, or null for a free action
+   * Mark a hold as standing for a spend the store can already see, or never
+   * will; see `settled`. The next read asked for that is applied with a real
+   * answer gives it back, if no read's count has.
+   * @param {Object|null} hold the swipe's hold, or null for a free action
    * @returns {void}
    */
-  function settleReservation(field) {
-    if (field && settled[field] !== undefined) settled[field] += 1;
+  function settleReservation(hold) {
+    if (hold) hold.settled = (settled += 1);
   }
 
   /**
-   * The settled spends a read asked for now will include. Taken as the
-   * question is asked: one settled while the read is in flight may have landed
-   * after the read did.
-   * @returns {{likes:number, superLikes:number}}
+   * How many spends a read asked for now comes after: those answered so far.
+   * Taken as the question is asked. One answered while the read is in flight
+   * may have landed after the read did, and the read's count says whether it
+   * did; see `giveBackIncluded`.
+   * @returns {number}
    */
   function settledSoFar() {
-    return { likes: settled.likes, superLikes: settled.superLikes };
+    return settled;
   }
 
   /**
-   * Give back the reservations a read includes, once its answer for `field` is
-   * in `state.budget` and before anything paints. Only for a real answer: an
-   * estimate stands in for a read that never came back, and includes nothing.
+   * Give back the holds a read includes, once its answer for `field` is in
+   * `state.budget` and before anything paints: those whose spend was answered
+   * before the read was asked for, and those whose spend has gone out and
+   * whose count the read's count has reached; see `settled`. Only for a real
+   * answer: an estimate stands in for a read that never came back, and
+   * includes nothing.
    * @param {string} field usage counter the read answered
-   * @param {{likes:number, superLikes:number}} included `settledSoFar()` from when the read was asked for
+   * @param {number} included `settledSoFar()` from when the read was asked for
+   * @param {{remaining:number, limit:number}} budget the read's answer for `field`
+   * @param {string} [day] the day the read's counters are filed under
    * @returns {void}
    */
-  function giveBackIncluded(field, included) {
-    if (reserved[field] === undefined) return;
-    const owed = included[field] - givenBack[field];
-    if (owed <= 0) return;
-    reserved[field] = Math.max(0, reserved[field] - owed);
-    givenBack[field] = included[field];
+  function giveBackIncluded(field, included, budget, day) {
+    const holds = reserved[field];
+    if (!holds) return;
+    // With none left, the limit, and the count is at least that, which no
+    // hold's count is past: a hold is only ever made with a spend left.
+    const counted = Number(budget.limit) - Number(budget.remaining);
+    for (let at = holds.length - 1; at >= 0; at -= 1) {
+      const hold = holds[at];
+      const answered = hold.settled > 0 && hold.settled <= included;
+      const shown = hold.sent && hold.day !== null && hold.day === day && counted >= hold.shows;
+      if (answered || shown) holds.splice(at, 1);
+    }
   }
 
   /** True when the field has a known, exhausted budget. */
@@ -909,7 +970,7 @@
     fields.forEach(function (field) {
       const answer = all && all[field];
       state.budget[field] = isBudget(answer) ? answer : estimatedBudget();
-      if (isBudget(answer)) giveBackIncluded(field, included);
+      if (isBudget(answer)) giveBackIncluded(field, included, answer, all.day);
     });
     countedDay = all && typeof all.day === 'string' ? all.day : null;
     paintBudgets();
@@ -1171,6 +1232,7 @@
 
     let card = topCard();
     const field = SPEND_FIELD[action];
+    let hold = null;
 
     // Daily limits are checked before anything is spent or animated — against
     // the stored counter *and* the swipes still being written, which the store
@@ -1188,7 +1250,7 @@
       // last like, the same until its write landed and the budgets were read
       // again.
       if (field === 'likes') countedDay = typeof budget.day === 'string' ? budget.day : null;
-      if (!budget.estimated) giveBackIncluded(field, included);
+      if (!budget.estimated) giveBackIncluded(field, included, budget, budget.day);
       if (!budget.allowed || remainingOf(field) <= 0) {
         state.busy = false;
         resetCard(card);
@@ -1197,7 +1259,7 @@
         return;
       }
       // Held until a read that includes the spend is applied; see `settled`.
-      reserved[field] += 1;
+      hold = reserve(field, budget);
       // And repainted, or the reservation is invisible. `remainingOf` subtracts
       // `reserved` precisely so the hint can drop the moment a swipe is
       // committed — which `updateUsageHint`'s own comment claims it does — but
@@ -1219,7 +1281,7 @@
     const at = state.queue.indexOf(result);
     if (at === -1) {
       state.busy = false;
-      releaseReservation(field);
+      releaseReservation(field, hold);
       return;
     }
     card = $$('.swipe-card:not([data-exiting])', stackEl).filter(function (node) {
@@ -1230,6 +1292,7 @@
       result: result,
       action: action,
       field: field,
+      hold: hold,
       matched: false,
       matchId: null,
       pending: true
@@ -1348,6 +1411,10 @@
       // the swipe and lost its count: a like at 24 of 25, the deck left 100
       // to 124 ms after it, was stored and never counted, and the deck loaded
       // again offered one more.
+      //
+      // From here a read's count may hold it, before it is answered; see
+      // `settled`.
+      if (entry.hold) entry.hold.sent = true;
       outcome = await ZC.store.recordSwipe(state.me.uid, entry.result.uid, entry.action, { count: entry.field });
     } catch (err) {
       console.warn('[zc] The swipe could not be saved:', err);
@@ -1367,7 +1434,7 @@
       // somebody swipes the other way the second time.
       if (!(err && err.swipeStored)) {
         entry.pending = false;
-        releaseReservation(entry.field);
+        releaseReservation(entry.field, entry.hold);
         putBack[entry.result.uid] = entry.action;
         restoreEntry(entry);
         toast('That swipe did not save. The card is back on top — try again.', 'error');
@@ -1492,10 +1559,12 @@
     // next swipe waits for this one.
     //
     // From here the stored counter says all it ever will about this swipe, so
-    // any read asked for from now on gives its reservation back as it is
-    // applied: the one below, or the budget check of a swipe pressed while the
-    // learning map saves, whichever comes back first.
-    settleReservation(entry.field);
+    // any read asked for from now on gives its hold back as it is applied: the
+    // one below, or the budget check of a swipe pressed while the learning map
+    // saves, whichever comes back first. One asked for before now may have
+    // given it back already, its count having reached the like's; see
+    // `settled`.
+    settleReservation(entry.hold);
     // Then the budgets' read, and the learning map after it, both after the
     // count rather than across it. The read comes first so the map can be built
     // on the table it holds: built on the copy this page loaded with, a swipe
