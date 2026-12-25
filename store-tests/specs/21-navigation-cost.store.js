@@ -165,6 +165,25 @@ module.exports = {
       secondTouch.value === false && secondTouch.writes === 0 && secondTouch.reads === 0,
       secondTouch.writes + ' write(s), ' + secondTouch.reads + ' read(s)');
 
+    // And the touches one page asks for at once. The stamp is saved only once
+    // a touch has been answered, so that a touch the page leaves before then
+    // holds back nothing (10-firebase pins that through the sign-in page), and
+    // so while one is out the stamp holds back nothing on the page either.
+    // Counted against the emulators, the sign-in page, the deck and the
+    // conversation list each asked four times, the deck's four within two
+    // milliseconds: auth.js's adoptNow and app.js's applyAuthState both ask.
+    // Each would be a touch of its own; one is, and the others answer false.
+    const together = await withConversations('nav-touch-together', 0);
+    const atOnce = await measure(function () {
+      return Promise.all([1, 2, 3, 4].map(function () { return k.store.touchActive(together); }));
+    });
+    k.ctx.drainWarnings();
+
+    t.check('and the four touches a page asks for at once are one touch: two writes, the first answering true and the rest false',
+      k.same(atOnce.value, [true, false, false, false]) && atOnce.writes === 2 &&
+      k.same(atOnce.wrote.slice().sort(), ['discovery/' + together + ':update', 'users/' + together + ':update']),
+      atOnce.writes + ' write(s): ' + k.show(atOnce.wrote) + ', answered ' + k.show(atOnce.value));
+
     /* ---- 3. the premium half: who liked you ------------------------------ */
 
     // M + 1 + ceil(M / 10) for M people waiting and nobody answered: the inbound

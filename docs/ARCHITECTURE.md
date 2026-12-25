@@ -734,6 +734,15 @@ asserted and the other remembered.
   stays authoritative whenever it works. A stamp in the future is refused as "inside the
   window" too: a fast device clock would otherwise wedge the account until real time
   caught up, with the projection every other deck ranks it by reading as maximally fresh.
+  The stamp is saved once Firestore has answered the touch, not as it goes out. Saved first,
+  it outlived every touch a page left before writing: the sign-in page leaves as soon as the
+  sign-in resolves, so the `discovery/{uid}` write, sent only once the first is acknowledged,
+  never went out from it, and the deck it went to, and every page for five minutes after, was
+  inside the window, while other decks walked and ranked the account by its last session's
+  date. A refusal is an answer, and keeps the stamp: a write the rules refuse would be refused
+  again on every page. While a touch is out, another on the same page answers false instead,
+  since every page asks four times at once. `e2e/specs/10-firebase.e2e.js` signs in through
+  the form to pin the first, and `specs/21-navigation-cost.store.js` counts the second.
   Failing to store the stamp is never reported to the user — in Firebase mode nothing
   about the account is in `localStorage`, so "changes will not be saved" would be false,
   and this is the one write in the app designed to be droppable.

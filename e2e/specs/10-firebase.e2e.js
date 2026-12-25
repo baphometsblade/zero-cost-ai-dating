@@ -1161,6 +1161,118 @@ module.exports = {
       t.check('neither swiped candidate comes back after signing in again',
         !!again && returned.length === 0, 'top card: ' + again);
 
+      /* ---- signing in says the account is around, on its projection too ---- */
+
+      // The touch that says an account is around is two writes, users/{uid}
+      // and then discovery/{uid}, the projection every other deck walks newest
+      // first and ranks by, and it is held to one every five minutes by a
+      // stamp each page reads from localStorage (touchActive in data-store.js).
+      // The stamp was saved as the touch went out, and the sign-in page leaves
+      // as soon as the sign-in resolves, without waiting for the touch it
+      // started: the projection write, which goes out only once the first is
+      // acknowledged, never did, and the deck the page went to was inside the
+      // five minutes, as was every page for five minutes after it. Measured
+      // against the emulators, a sign-in on a browser with no stamp left
+      // discovery/{uid}.lastActiveAt as it was three runs out of three,
+      // through the deck and two more page loads. Sessions of their own, with
+      // no stamp, sign in to an account of its own whose documents say it was
+      // last active on 1 August, as a session long over left them.
+      const visitEmail = 'e2e-visit-' + Date.now() + '@example.com';
+      const visitMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: visitEmail, password: password, returnSecureToken: true });
+      const visitWho = { uid: visitMade.body && visitMade.body.localId, name: 'Vida Visiting', age: 33, gender: 'woman' };
+      const visitSeed = async function () {
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + visitWho.uid, { fields: encodeFields(discoveryDoc(visitWho)) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + visitWho.uid,
+          { fields: encodeFields(Object.assign(userDoc(visitWho), { email: visitEmail })) });
+      };
+      // Signed in through the form, which goes on to the deck. What it gives
+      // back is the page's clock as Sign in is pressed and the moment the
+      // deck's page began, which is after the sign-in page had stopped.
+      // `arrived` runs as the deck's page comes, before it has loaded.
+      const visitDeck = async function (device, arrived) {
+        await device.page.goto(base + '/auth.html', { waitUntil: 'domcontentloaded' });
+        await h.formReady(device.page, '#auth-form');
+        await device.page.fill('#input-email', visitEmail);
+        await device.page.fill('#input-password', password);
+        const pressed = await device.page.evaluate(function () { return Date.now(); });
+        await device.page.click('#submit-btn');
+        await device.page.waitForURL(h.pageUrl('dashboard'), { waitUntil: 'commit' });
+        if (arrived) await arrived();
+        const began = await device.page.evaluate(function () { return performance.timeOrigin; });
+        await device.page.waitForSelector('#deck-stack .swipe-card');
+        return { pressed: pressed, began: began };
+      };
+      // Each document's lastActiveAt once it is dated `since` or later, or as
+      // it last read after ten seconds of asking.
+      const visitStamps = async function (since) {
+        const dated = function (doc) { return Date.parse(doc.lastActiveAt) >= since; };
+        const own = await awaitDoc('users/' + visitWho.uid, dated, 10000);
+        const shown = await awaitDoc('discovery/' + visitWho.uid, dated, 10000);
+        return { users: own && own.lastActiveAt, discovery: shown && shown.lastActiveAt };
+      };
+      const visitFresh = function (stamps, since) {
+        return [stamps.users, stamps.discovery].every(function (stamp) { return Date.parse(stamp) >= since; });
+      };
+      const visitSaid = function (device) {
+        return device.errors.length ? '; ' + device.errors.slice(0, 2).join(' | ') : '';
+      };
+
+      await visitSeed();
+      const visiting = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      let visited = null;
+      let visitedStamps = null;
+      try {
+        visited = await visitDeck(visiting);
+        visitedStamps = await visitStamps(visited.pressed);
+      } finally {
+        await visiting.context.close();
+      }
+      t.check('signing in through the sign-in page refreshes lastActiveAt on discovery/{uid}, the projection other decks rank by, as well as on users/{uid}',
+        visitFresh(visitedStamps, visited.pressed) && visiting.errors.length === 0,
+        JSON.stringify({ stored: visitedStamps, pressed: new Date(visited.pressed).toISOString(),
+          seeded: discoveryDoc(visitWho).lastActiveAt }) + visitSaid(visiting));
+
+      // And when the sign-in page's touch does not land at all. Every write it
+      // sends is held at the network until the deck's page has come, and the
+      // page leaving cuts each one off, so none reaches Firestore; the deck,
+      // inside the five minutes, has to write both documents itself. Held
+      // until then, nothing the sign-in page wrote could be dated after the
+      // deck's page began, so stamps dated after it are the deck's own. A held
+      // request is let go with fallback(), as above, and one whose page has
+      // gone has nothing left to let go.
+      await visitSeed();
+      const unlanded = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const WRITE_CALL = function (url) { return url.pathname.indexOf('/google.firestore.v1.Firestore/Write/') === 0; };
+      let releaseWrites = null;
+      const writesHeld = new Promise(function (resolve) { releaseWrites = resolve; });
+      const heldFrom = [];
+      let cut = null;
+      let cutStamps = null;
+      try {
+        await unlanded.page.route(WRITE_CALL, async function (route) {
+          let from = '';
+          try { from = new URL(route.request().frame().url()).pathname; } catch (err) { from = '(gone)'; }
+          heldFrom.push(from);
+          await writesHeld;
+          await route.fallback().catch(function () { /* its page has gone */ });
+        });
+        cut = await visitDeck(unlanded, async function () {
+          releaseWrites();
+          await unlanded.page.unroute(WRITE_CALL);
+        });
+        cutStamps = await visitStamps(cut.began);
+      } finally {
+        releaseWrites();
+        await unlanded.context.close();
+      }
+      t.check('and with every write the sign-in page sends held until it has gone, so that its touch never lands, the deck it goes to, inside the five minutes, refreshes both itself',
+        visitFresh(cutStamps, cut.began) && unlanded.errors.length === 0,
+        JSON.stringify({ held: heldFrom, stored: cutStamps, deckBegan: new Date(cut.began).toISOString(),
+          seeded: discoveryDoc(visitWho).lastActiveAt }) + visitSaid(unlanded));
+
       /* ---- a connection that drops and comes back, in an empty conversation ---- */
 
       // The live thread asks the SDK for snapshots whose metadata changes, so

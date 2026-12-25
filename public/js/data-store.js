@@ -4533,6 +4533,20 @@
     }
   }
 
+  /**
+   * The uids with a touch out from this page: sent, and not yet answered.
+   *
+   * `touchActive` saves its stamp only once a touch has been answered, so while
+   * one is out the stamp holds back nothing, and a page asks more than once:
+   * auth.js's `adoptNow` asks, and so does app.js's `applyAuthState`. Counted
+   * against the emulators, the sign-in page, the deck and the conversation list
+   * each asked four times, the deck's four within two milliseconds, and each
+   * would have been a touch of its own, two writes. Kept in memory, not in
+   * storage: a touch the page leaves before it is answered must not hold back
+   * the next page's, which is what the stamp waits for.
+   */
+  const touching = Object.create(null);
+
   /* ------------------------------------------------------------------------
      7c. The match checks this device started and never got an answer to
      ------------------------------------------------------------------------ */
@@ -5047,7 +5061,8 @@
      * Record that the user is around. Throttled to one touch per 5 minutes
      * across page loads (the stamp lives in localStorage); a touch that gets
      * through is setLastActive, which in firebase mode is two writes —
-     * `users/{uid}`, then `discovery/{uid}`.
+     * `users/{uid}`, then `discovery/{uid}`. The stamp is saved once both have
+     * been answered, so a touch the page leaves before then holds back nothing.
      * @param {string} uid user id
      * @returns {Promise<boolean>} true when a write happened
      */
@@ -5066,9 +5081,35 @@
       // the wedge outlives the clock correction that caused it.
       const elapsed = now - last;
       if (last && elapsed >= 0 && elapsed < TOUCH_THROTTLE_MS) return false;
-      seen[uid] = now;
-      saveLastTouch(seen);
-      return adapter.setLastActive(uid, new Date(now).toISOString());
+      if (touching[uid]) return false;
+      touching[uid] = true;
+      try {
+        const wrote = await adapter.setLastActive(uid, new Date(now).toISOString());
+        // Saved once the touch has been answered, not as it goes out. It was
+        // saved first, and the sign-in page leaves as soon as the sign-in
+        // resolves, without waiting for the touch `adoptNow` starts (auth.js):
+        // the stamp stood, the users/{uid} write went out or did not, and the
+        // discovery/{uid} write, which setLastActive sends only once the first
+        // is acknowledged, never did. The deck the page went to was inside the
+        // five minutes, and so was every page after it. Measured against the
+        // emulators, signing in through auth.html on a browser with no stamp
+        // left discovery/{uid}.lastActiveAt at the seeded 1 December three runs
+        // out of three, through the deck and two more page loads, while users/{uid}
+        // took the sign-in time in two of them: the page went 47 and 174 ms after
+        // that write was sent, and in the third run before it was sent. Every
+        // other deck went on walking and ranking the account by that date. A
+        // refusal is an answer, and keeps the stamp: a write the rules refuse is
+        // refused again on every page, as the projection half is for a device
+        // clock more than a day fast (store-tests/specs/04-rules-accept.store.js).
+        // Read again, not `seen`: another tab may have stamped another account
+        // while this touch was out.
+        const answered = readLastTouch();
+        answered[uid] = now;
+        saveLastTouch(answered);
+        return wrote;
+      } finally {
+        delete touching[uid];
+      }
     },
 
     /**
