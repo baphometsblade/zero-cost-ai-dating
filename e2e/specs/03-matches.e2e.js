@@ -763,95 +763,250 @@ module.exports = {
             ', the place ' + (tabbedRead.held === TABBED_KEPT ? 'as the store keeps it' : 'with its tab')
           : 'its bubble not drawn'));
 
-    /* ---- an opener whose closing mark a Backspace removed ---- */
+    /* ---- the marks of an opener's place, kept paired in the box ---- */
 
-    // The marks that set the place apart are text in the box. With the caret
-    // at the end of the opener that quotes it, a Backspace past the "?"
-    // removed the U+2069 after the place, which shows nothing, and a "!"
-    // typed then went inside the place's isolate: the message went out with
-    // U+2068 in front of "תל אביב, Israel!" and nothing to close it. Its
-    // bubble read "What’s the best thing about ! Israel , אביב תל" from the
-    // left at 1280x800, and "What’s the best thing about תל / ! Israel ,
-    // אביב" at 390x844, where the line broke inside the place, and the list
-    // row's preview read "What’s the best thing about ! Israel , אביב תל" at
-    // both sizes. Somebody who liked this account is liked back and given that
-    // place and no interests and no bio, in a session of its own. The opener
-    // is put in the box, Backspace is pressed until its "?" is gone and once
-    // more, "!" is typed and the message sent, and its bubble and then its
-    // row's preview are read with the place in its place and the "!" after
-    // it (harness.quotedAsWritten). The row is read from the list, which at
-    // 390x844 is hidden while a conversation is open.
+    // The marks that set the place apart are text in the box, and nobody sees
+    // them. Measured on the commit before the box kept them paired, in the
+    // demo, an ordinary edit could take one of the pair and leave the other,
+    // and the opener went out with the place's isolate open, its bubble and
+    // its list row's preview drawn out of order at 1280x800 and at 390x844.
+    // With the caret at the end of the opener, a Backspace past the "?" took
+    // the U+2069 after the place, which showed nothing, and a "!" typed then
+    // went inside the place's isolate: the bubble read "What’s the best thing
+    // about ! Israel , אביב תל" from the left at 1280x800, and "What’s the
+    // best thing about תל / ! Israel , אביב" at 390x844, where the line broke
+    // inside the place, and the row read "What’s the best thing about !
+    // Israel , אביב תל" at both sizes, before the bubble and the row closed
+    // what a message leaves open. With the caret just after that U+2069,
+    // before the "?", a Backspace took it and nothing else, and the bubble
+    // read "What’s the best thing about Israel ? I keep meaning to visit ,
+    // אביב תל ." from the left at 1280x800, the rest of the opener inside the
+    // place; a double-click on "Israel", which selected the word and the
+    // U+2069, with "Haifa" typed over it, read "What’s the best thing about
+    // Haifa ? I keep meaning to visit , אביב תל ."; and Ctrl+Backspace there
+    // took "Israel" and the mark, and "Haifa" typed then went out the same
+    // way. The box now keeps the pair (keepMarksPaired in matches.js): a
+    // Backspace next to a mark takes the character past it, so the press
+    // shows, an edit over a selection keeps a mark whose partner stays, a
+    // word deleted with its mark has the mark put back, and a letter typed
+    // against the place's word goes inside its marks while a "!" goes after
+    // them.
     //
-    // An isolate left open in front of every letter of its line is taken out
-    // rather than closed (ZC.util.withIsolatesClosed): closed after the last
-    // letter, it left the line nothing outside it with a direction, and
-    // "תל אביב, Israel!" with U+2068 in front of it read "! תל אביב , Israel"
-    // from the right at both sizes. The other person's client writes that
-    // straight into the demo store, past the app's composer, and its bubble
-    // is read as a quote that is the whole line, from the right.
+    // Somebody who liked this account is liked back and given that place and
+    // no interests and no bio, and so are four more, in a session of its own,
+    // each conversation for one edit. The opener is put in the box, the edit
+    // is made with key presses (the caret placed with setSelectionRange
+    // first, as a click or the arrow keys would put it) or a real
+    // double-click, and the message is sent. Its bubble is read with the
+    // place as the edit left it in its place, and the rest of the line after
+    // it (harness.quotedAsWritten). The first conversation's row is read too,
+    // from the list, which at 390x844 is hidden while a conversation is open.
+    //
+    // Two messages are written past the composer, by the other person's
+    // client straight into the demo store, as one that did not keep the pair
+    // could still store them, and the bubble and the row close what is left
+    // open (ZC.util.withIsolatesClosed). "What’s the best thing about" then
+    // U+2068 and "תל אביב, Israel!", with nothing to close it, must draw the
+    // place in its own direction and the "!" after it, in its bubble and its
+    // row: left open, both read "What’s the best thing about ! Israel , אביב
+    // תל" from the left at 1280x800. And an isolate left open in front of
+    // every letter of its line is taken out rather than closed: closed after
+    // the last letter, it left the line nothing outside it with a direction,
+    // and "תל אביב, Israel!" with U+2068 in front of it read "! תל אביב ,
+    // Israel" from the right at both sizes; its bubble is read as a quote
+    // that is the whole line, from the right.
     const EDITED_PLACE = 'תל אביב, Israel';
     const OPEN_LINE = 'תל אביב, Israel!';
+    const LEFT_OPEN = 'What’s the best thing about \u2068' + OPEN_LINE;
+    const marked = function (text) {
+      return typeof text === 'string' ? JSON.stringify(text.replace(/\u2068/g, '[U+2068]').replace(/\u2069/g, '[U+2069]')) : 'nothing';
+    };
     const editRead = {};
+    const edits = {};
     const editSession = await h.openSession(page.context().browser(), ctx.viewport);
     try {
       const p = editSession.page;
       await h.signIn(p, ctx.base);
-      const ids = await p.evaluate(async function (place) {
+      const made = await p.evaluate(async function (place) {
         const store = window.ZC.store;
         const me = window.ZC.auth.current.uid;
-        const liker = window.ZC.SEED_INBOUND_LIKES[0].from;
-        const made = (await store.recordSwipe(me, liker, 'like')).matchId;
-        const doc = await store.getUser(liker);
-        const at = (doc && doc.profile && doc.profile.location) || { lat: 47.6062, lng: -122.3321 };
-        await store.updateUser(liker, {
-          profile: { interests: [], bio: '', location: { label: place, lat: at.lat, lng: at.lng } }
-        });
-        return { made: made, liker: liker };
+        const out = [];
+        for (let i = 0; i < 6; i += 1) {
+          const liker = window.ZC.SEED_INBOUND_LIKES[i].from;
+          const id = (await store.recordSwipe(me, liker, 'like')).matchId;
+          const doc = await store.getUser(liker);
+          const at = (doc && doc.profile && doc.profile.location) || { lat: 47.6062, lng: -122.3321 };
+          await store.updateUser(liker, {
+            profile: { interests: [], bio: '', location: { label: place, lat: at.lat, lng: at.lng } }
+          });
+          out.push({ id: id, liker: liker });
+        }
+        return out;
       }, EDITED_PLACE);
-      const row = '#match-list .match-row[data-match-id="' + ids.made + '"]';
-      await p.goto(ctx.base + '/matches.html', { waitUntil: 'domcontentloaded' });
-      await p.locator(row).click();
-      editRead.offered = await p.waitForFunction(function (want) {
-        return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
-          if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
-          node.dataset.zcEdited = '1';
-          return true;
-        });
-      }, EDITED_PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
-      if (editRead.offered) {
-        await p.click('#chat-log .icebreaker[data-zc-edited="1"]');
-        const opener = await p.inputValue('#chat-input');
-        const presses = opener.length - opener.indexOf('?') + 1;
-        for (let i = 0; i < presses; i += 1) await p.keyboard.press('Backspace');
-        await p.keyboard.type('!');
-        editRead.typed = await p.inputValue('#chat-input');
-        await p.click('#chat-send');
-        editRead.sent = await p.waitForFunction(function (want) {
-          return Array.prototype.some.call(document.querySelectorAll('#chat-log .msg-me .msg-text'), function (node) {
+      const rowOf = function (match) {
+        return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
+      };
+      // The opener that quotes the place, put in the box of `match`'s
+      // conversation, `edit` made, and what the box then holds sent and read.
+      const sendEdited = async function (match, place, edit) {
+        const read = {};
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(match.id), { waitUntil: 'domcontentloaded' });
+        read.offered = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
             if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
             node.dataset.zcEdited = '1';
             return true;
           });
-        }, EDITED_PLACE + '!', { timeout: 5000 }).then(function () { return true; }, function () { return false; });
-        editRead.bubble = editRead.sent
-          ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-edited="1"]', EDITED_PLACE) : null;
-        if (editRead.sent) {
-          if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
-          editRead.listed = await p.waitForFunction(function (args) {
-            const node = document.querySelector(args.row + ' .match-row-preview');
-            return !!node && node.getBoundingClientRect().width > 0 &&
-              node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
-          }, { row: row, want: EDITED_PLACE + '!' }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
-          editRead.row = editRead.listed ? await h.quotedAsWritten(p, row + ' .match-row-preview', EDITED_PLACE) : null;
+        }, EDITED_PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        if (!read.offered) return read;
+        await p.click('#chat-log .icebreaker[data-zc-edited="1"]');
+        const opener = await p.inputValue('#chat-input');
+        await edit(opener, read);
+        read.typed = await p.inputValue('#chat-input');
+        await p.click('#chat-send');
+        read.sent = await p.waitForFunction(function () {
+          const node = document.querySelector('#chat-log .msg-me .msg-text');
+          if (node) node.dataset.zcEdited = '1';
+          return !!node;
+        }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        read.bubble = read.sent ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-edited="1"]', place) : null;
+        return read;
+      };
+      const caretAt = async function (at) {
+        await p.evaluate(function (where) {
+          const box = document.getElementById('chat-input');
+          box.focus();
+          box.setSelectionRange(where, where);
+        }, at);
+      };
+      const pastTheQuestion = async function (opener) {
+        await caretAt(opener.length);
+        const presses = opener.length - opener.indexOf('?') + 1;
+        for (let i = 0; i < presses; i += 1) await p.keyboard.press('Backspace');
+      };
+      const guarded = async function (name, run) {
+        try {
+          edits[name] = await run();
+        } catch (err) {
+          // Its own check says so, and the others are left to their own reads.
+          edits[name] = { error: String(err && err.message || err).split('\n')[0] };
         }
+      };
+
+      // Backspace past the "?" and once more, then a "!".
+      await guarded('lead', function () {
+        return sendEdited(made[0], 'תל אביב, Israe', async function (opener, read) {
+          await pastTheQuestion(opener);
+          read.pressed = await p.inputValue('#chat-input');
+          await p.keyboard.type('!');
+        });
+      });
+      if (edits.lead.sent) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        edits.lead.listed = await p.waitForFunction(function (args) {
+          const node = document.querySelector(args.row);
+          return !!node && node.getBoundingClientRect().width > 0 &&
+            node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
+        }, { row: rowOf(made[0]), want: 'תל אביב, Israe!' }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        edits.lead.row = edits.lead.listed ? await h.quotedAsWritten(p, rowOf(made[0]), 'תל אביב, Israe') : null;
+      }
+      // The same, with the "l" that press took typed back before the "!".
+      await guarded('retyped', function () {
+        return sendEdited(made[1], EDITED_PLACE, async function (opener) {
+          await pastTheQuestion(opener);
+          await p.keyboard.type('l!');
+        });
+      });
+      // A real double-click on "Israel", where the box draws it: a copy of
+      // the box with its style, the word's rectangle measured there.
+      await guarded('doubled', function () {
+        return sendEdited(made[2], 'תל אביב, Haifa', async function (opener, read) {
+          const from = opener.indexOf('Israel');
+          const point = await p.evaluate(function (args) {
+            const box = document.getElementById('chat-input');
+            const styles = getComputedStyle(box);
+            const rect = box.getBoundingClientRect();
+            const copy = document.createElement('div');
+            ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingRight',
+              'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+              'boxSizing', 'direction', 'unicodeBidi', 'textAlign', 'wordSpacing', 'tabSize', 'textIndent', 'textTransform',
+              'overflowWrap', 'wordBreak'].forEach(function (key) { copy.style[key] = styles[key]; });
+            copy.style.position = 'fixed';
+            copy.style.left = rect.left + 'px';
+            copy.style.top = (rect.top - box.scrollTop) + 'px';
+            copy.style.width = rect.width + 'px';
+            copy.style.whiteSpace = 'pre-wrap';
+            copy.style.borderStyle = 'solid';
+            copy.style.borderColor = 'transparent';
+            copy.style.visibility = 'hidden';
+            copy.setAttribute('dir', box.getAttribute('dir') || 'auto');
+            const text = document.createTextNode(box.value);
+            copy.appendChild(text);
+            document.body.appendChild(copy);
+            const range = document.createRange();
+            range.setStart(text, args.from);
+            range.setEnd(text, args.to);
+            const word = range.getBoundingClientRect();
+            copy.remove();
+            return { x: word.left + word.width / 2, y: word.top + word.height / 2 };
+          }, { from: from, to: from + 'Israel'.length });
+          await p.mouse.dblclick(point.x, point.y);
+          read.picked = await p.evaluate(function () {
+            const box = document.getElementById('chat-input');
+            return box.value.slice(box.selectionStart, box.selectionEnd);
+          });
+          await p.keyboard.type('Haifa');
+        });
+      });
+      // Backspace with the caret just after the U+2069, before the "?".
+      await guarded('pressed', function () {
+        return sendEdited(made[3], 'תל אביב, Israe', async function (opener, read) {
+          await caretAt(opener.indexOf('\u2069') + 1);
+          await p.keyboard.press('Backspace');
+          read.pressed = await p.inputValue('#chat-input');
+        });
+      });
+      // Ctrl+Backspace there, then "Haifa".
+      await guarded('worded', function () {
+        return sendEdited(made[4], 'תל אביב, Haifa', async function (opener, read) {
+          await caretAt(opener.indexOf('\u2069') + 1);
+          await p.keyboard.press('Control+Backspace');
+          read.pressed = await p.inputValue('#chat-input');
+          await p.keyboard.type('Haifa');
+        });
+      });
+
+      // Written past the composer: the opener as the box once sent it after
+      // the lead's presses, left open after the place.
+      try {
+        await p.evaluate(async function (args) {
+          await window.ZC.store.sendMessage(args.made, args.liker, args.text);
+        }, { made: made[5].id, liker: made[5].liker, text: LEFT_OPEN });
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(made[5].id), { waitUntil: 'domcontentloaded' });
+        editRead.leftOpen = await p.waitForFunction(function (want) {
+          const node = document.querySelector('#chat-log .msg-them .msg-text');
+          if (!node || node.textContent.replace(/[\u2066-\u2069]/g, '') !== want) return false;
+          node.dataset.zcLeftOpen = '1';
+          return true;
+        }, LEFT_OPEN.replace(/\u2068/g, ''), { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        editRead.leftOpenBubble = editRead.leftOpen
+          ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-left-open="1"]', EDITED_PLACE) : null;
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        editRead.leftOpenListed = await p.waitForFunction(function (args) {
+          const node = document.querySelector(args.row);
+          return !!node && node.getBoundingClientRect().width > 0 &&
+            node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
+        }, { row: rowOf(made[5]), want: OPEN_LINE }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        editRead.leftOpenRow = editRead.leftOpenListed ? await h.quotedAsWritten(p, rowOf(made[5]), EDITED_PLACE) : null;
+      } catch (err) {
+        editRead.leftOpenError = String(err && err.message || err).split('\n')[0];
       }
       // The line that opens with an isolate left open, from the other side.
       try {
         await p.evaluate(async function (args) {
           await window.ZC.store.sendMessage(args.made, args.liker, '\u2068' + args.line);
-        }, { made: ids.made, liker: ids.liker, line: OPEN_LINE });
-        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
-        await p.locator(row).click();
+        }, { made: made[0].id, liker: made[0].liker, line: OPEN_LINE });
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(made[0].id), { waitUntil: 'domcontentloaded' });
         editRead.arrived = await p.waitForFunction(function (want) {
           return Array.prototype.some.call(document.querySelectorAll('#chat-log .msg-them .msg-text'), function (node) {
             if (node.textContent.replace(/[\u2066-\u2069]/g, '') !== want) return false;
@@ -862,7 +1017,6 @@ module.exports = {
         editRead.line = editRead.arrived
           ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-open-line="1"]', OPEN_LINE) : null;
       } catch (err) {
-        // Its own check says so, and the others are left to their own reads.
         editRead.lineError = String(err && err.message || err).split('\n')[0];
       }
     } catch (err) {
@@ -874,23 +1028,57 @@ module.exports = {
     const fromTheLeft = function (drawn) {
       return drawn ? (drawn.ok ? '' : 'NOT ') + JSON.stringify(drawn.lines.join(' / ')) : 'not drawn';
     };
-    // What the box sent: the place's U+2068 with nothing after it to close it
-    // is the case these checks are about.
-    const boxSent = typeof editRead.typed === 'string'
-      ? (/\u2068[^\u2069]*$/.test(editRead.typed) ? 'the box sent the place\'s U+2068 with nothing to close it'
-        : 'the box sent the place closed') + '; '
-      : '';
-    const editWhy = editRead.error || (editRead.offered === false ? 'no opener quoted the place'
-      : (editRead.offered && !editRead.sent ? 'the message was not sent' : null));
-    t.check('an opener sent after a Backspace past its "?" removed the mark that closes the place it quotes, with a "!" typed, draws the place in its own direction in its bubble, and the "!" after it, where it was typed',
-      !editWhy && readsAsTyped(editRead.bubble) && editSession.errors.length === 0,
-      (editWhy ? editWhy + '; ' : '') + (editSession.errors.length ? editSession.errors[0] + '; ' : '') + boxSent +
-        'its bubble from the left ' + fromTheLeft(editRead.bubble));
-    const rowWhy = editWhy || (editRead.sent && !editRead.listed ? 'the list showed no row with the message' : null);
-    t.check('and the list row\'s preview of that message reads the same way',
-      !rowWhy && readsAsTyped(editRead.row) && editSession.errors.length === 0,
-      (rowWhy ? rowWhy + '; ' : '') + (editSession.errors.length ? editSession.errors[0] + '; ' : '') +
-        'its preview from the left ' + fromTheLeft(editRead.row));
+    const editWhy = function (read) {
+      if (editRead.error) return editRead.error;
+      if (!read) return 'not edited';
+      if (read.error) return read.error;
+      if (read.offered === false) return 'no opener quoted the place';
+      if (!read.sent) return 'the message was not sent';
+      return null;
+    };
+    const editCheck = function (name, title, holds, said) {
+      const read = edits[name];
+      const why = editWhy(read);
+      t.check(title, !why && holds(read) && editSession.errors.length === 0,
+        (why ? why + '; ' : '') + (editSession.errors.length ? editSession.errors[0] + '; ' : '') +
+          (said ? said(read) : 'its bubble from the left ' + fromTheLeft(read && read.bubble)) +
+          (read && read.pressed !== undefined ? '; the box after the press ' + marked(read.pressed) : '') +
+          (read && read.picked !== undefined ? '; the double-click selected ' + marked(read.picked) : '') +
+          (read && read.typed !== undefined ? '; the box sent ' + marked(read.typed) : ''));
+    };
+    const PRESSED_PAST = 'What’s the best thing about \u2068תל אביב, Israe\u2069';
+    editCheck('lead', 'an opener with a Backspace past its "?" and one press more, which takes the place\'s last letter where it took the mark that closes the place, and a "!" typed, draws the place in its own direction in its bubble, and the "!" after it, where it was typed',
+      function (read) { return read.pressed === PRESSED_PAST && readsAsTyped(read.bubble); });
+    editCheck('lead', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return read.pressed === PRESSED_PAST && readsAsTyped(read.row); },
+      function (read) {
+        return (read && read.listed === false ? 'the list showed no row with the message; ' : '') +
+          'its preview from the left ' + fromTheLeft(read && read.row);
+      });
+    editCheck('retyped', 'and with the letter that press took typed back before the "!", the letter joins the place inside its marks and the "!" goes after them: its bubble draws "תל אביב, Israel" in its own direction and the "!" after it',
+      function (read) { return read.typed === 'What’s the best thing about \u2068' + EDITED_PLACE + '\u2069!' && readsAsTyped(read.bubble); });
+    editCheck('doubled', 'an opener with "Israel" double-clicked in the box, which selects the word and the mark that closes the place, and "Haifa" typed over it, is sent with the place closed after "Haifa", its bubble drawing "תל אביב, Haifa" in its own direction and the rest of the opener after it',
+      function (read) {
+        return read.typed === 'What’s the best thing about \u2068תל אביב, Haifa\u2069? I keep meaning to visit.' && readsAsTyped(read.bubble);
+      });
+    editCheck('pressed', 'a Backspace with the caret just after the mark that closes the place takes the place\'s last letter, which shows, and keeps the mark: sent, the opener\'s bubble draws "תל אביב, Israe" in its own direction and the rest of the opener after it',
+      function (read) {
+        return read.pressed === PRESSED_PAST + '? I keep meaning to visit.' && readsAsTyped(read.bubble);
+      });
+    editCheck('worded', 'Ctrl+Backspace there takes "Israel" and has the mark put back, and "Haifa" typed then is sent inside the place: its bubble draws "תל אביב, Haifa" in its own direction and the rest of the opener after it',
+      function (read) {
+        return read.pressed === 'What’s the best thing about \u2068תל אביב, \u2069? I keep meaning to visit.' && readsAsTyped(read.bubble);
+      });
+    const leftOpenWhy = editRead.error || editRead.leftOpenError || (editRead.leftOpen === false ? 'the message did not arrive' : null);
+    t.check('a message written past the composer that leaves the place\'s isolate open after its last letter, "What’s the best thing about" then U+2068 and "תל אביב, Israel!", draws the place in its own direction in its bubble and the "!" after it',
+      !leftOpenWhy && readsAsTyped(editRead.leftOpenBubble) && editSession.errors.length === 0,
+      (leftOpenWhy ? leftOpenWhy + '; ' : '') + (editSession.errors.length ? editSession.errors[0] + '; ' : '') +
+        'its bubble from the left ' + fromTheLeft(editRead.leftOpenBubble));
+    const leftOpenRowWhy = leftOpenWhy || (editRead.leftOpen && !editRead.leftOpenListed ? 'the list showed no row with the message' : null);
+    t.check('and its list row\'s preview reads the same way',
+      !leftOpenRowWhy && readsAsTyped(editRead.leftOpenRow) && editSession.errors.length === 0,
+      (leftOpenRowWhy ? leftOpenRowWhy + '; ' : '') + (editSession.errors.length ? editSession.errors[0] + '; ' : '') +
+        'its preview from the left ' + fromTheLeft(editRead.leftOpenRow));
     const lineWhy = editRead.error || editRead.lineError || (editRead.arrived === false ? 'the message did not arrive' : null);
     t.check('a message that leaves an isolate open in front of every letter of its line, written past the composer, is drawn in its own direction: "תל אביב, Israel!" reads as written from the right, its "!" last',
       !lineWhy && readsAsTyped(editRead.line) && editSession.errors.length === 0,

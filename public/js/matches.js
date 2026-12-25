@@ -100,7 +100,9 @@
     putAway: false,      // whether the page was put away before its list's first delivery (see teardown and firstViews)
     ended: false,        // the open conversation was ended by the other side
     readRefused: null,   // matchId whose unread counter the store last refused to clear
-    offering: null       // the last offer to block, settled once it is answered and its block made (see offerBlock)
+    offering: null,      // the last offer to block, settled once it is answered and its block made (see offerBlock)
+    mending: false,      // the box is being edited by keepMarksPaired itself, not by the person
+    mendFrom: null       // the box's text before a delete only the browser knows the reach of (see keepMarksPaired)
   };
 
   // Wide enough for both panes at once — the same breakpoint .two-pane uses.
@@ -930,12 +932,14 @@
    *
    * An isolate the message leaves open is the exception: the bubble closes
    * it after the last letter of its line, or takes it out
-   * (ZC.util.withIsolatesClosed), while the box holds what was typed. An
-   * opener's marks are text in the box, and a Backspace past its "?" removed
-   * the one that closes the place it quotes: a "!" typed then was drawn in
-   * front of the place, at its left, in the box and in the bubble, "What’s
-   * the best thing about ! Israel , אביב תל" at 1280x800. The bubble now
-   * draws it after the place, where it was typed.
+   * (ZC.util.withIsolatesClosed). An opener's marks are text in the box, and
+   * a Backspace past its "?" removed the one that closes the place it
+   * quotes: a "!" typed then was drawn in front of the place, at its left,
+   * in the box and in the bubble, "What’s the best thing about ! Israel ,
+   * אביב תל" at 1280x800. The box now keeps the pair as it is edited
+   * (keepMarksPaired), and the bubble closes what a message still leaves
+   * open, one another client wrote among them, and draws the "!" after the
+   * place.
    * @param {Object} message a MessageDoc
    * @returns {HTMLElement}
    */
@@ -1355,6 +1359,144 @@
       dom.input.setSelectionRange(end, end);
     } catch (err) {
       // Some browsers refuse this on a hidden field; harmless either way.
+    }
+  }
+
+  /**
+   * Keep the marks that set a quote apart paired in the box, as the person
+   * edits it. An opener that quotes a place puts the place's marks in the
+   * box with it (buildNoMessages, and showMatchBurst in dashboard.js), and
+   * they are text there that nobody sees, so an ordinary edit took one of a
+   * pair and left the other: a Backspace or a Delete with the caret next to
+   * one, "Israel" double-clicked, which selected the word and the U+2069
+   * after it, with something typed over it, and Ctrl+Backspace there, which
+   * took the word and the mark. Measured on the commit before this in the
+   * demo, at 390x844 and at 1280x800, each sent the opener with the place's
+   * isolate open, its bubble and its list row drawing the rest of the
+   * opener inside the place, or with its U+2068 gone and the place drawn
+   * out of its own direction (ZC.util.editKeepingIsolates and
+   * ZC.util.pressPastIsolates say what each read).
+   *
+   * It is heard before the browser edits the box (`beforeinput`). A
+   * Backspace or a Delete next to a mark takes the character past the marks
+   * instead, so the press shows (pressPastIsolates); an edit over a
+   * selection that holds one mark of a pair and not the other keeps that
+   * mark (editKeepingIsolates); and a letter typed against the word a pair
+   * holds goes inside it, anything else outside (typedNextToIsolates). Each
+   * is made with execCommand('insertText'), which the browser keeps as one
+   * step to undo, as its own edit would have been, and which sends the
+   * `input` that grows the box and turns Send on. How far a word or a line
+   * reaches, for Ctrl+Backspace and its kin, only the browser knows, so
+   * those are let through and mended once they are made (mendMarks), as is
+   * an edit the browser does not let be cancelled. IME composition is left
+   * alone, and so are a drag within the box and the browser's own undo and
+   * redo. What the box still sends with an isolate open in it, a paste that
+   * holds one among them, the bubble and the row close where they draw it
+   * (ZC.util.withIsolatesClosed), as they do for what another client wrote.
+   * @param {InputEvent} event beforeinput on the composer
+   * @returns {void}
+   */
+  function keepMarksPaired(event) {
+    const box = dom.input;
+    state.mendFrom = null;
+    if (!box || state.mending) return;
+    const type = String(event.inputType || '');
+    if (event.isComposing || /Composition|Drag|Drop|^history|^format/.test(type)) return;
+    const value = box.value;
+    const start = box.selectionStart;
+    const end = box.selectionEnd;
+    let text = '';
+    if (type === 'insertLineBreak' || type === 'insertParagraph') text = '\n';
+    else if (typeof event.data === 'string') text = event.data;
+    else if (event.dataTransfer && typeof event.dataTransfer.getData === 'function') text = event.dataTransfer.getData('text/plain');
+    let next = null;
+    if (start === end) {
+      if (type === 'deleteContentBackward' || type === 'deleteContentForward') {
+        next = ZC.util.pressPastIsolates(value, start, type === 'deleteContentBackward');
+      } else if (type.indexOf('delete') === 0) {
+        state.mendFrom = value;
+        return;
+      } else if (/^insert(Text|FromPaste|LineBreak|Paragraph)$/.test(type) && text) {
+        next = ZC.util.typedNextToIsolates(value, start, text);
+      }
+    } else if (type.indexOf('delete') === 0) {
+      next = ZC.util.editKeepingIsolates(value, start, end, '');
+    } else if (type.indexOf('insert') === 0 && type !== 'insertTranspose' && text) {
+      next = ZC.util.editKeepingIsolates(value, start, end, text);
+    }
+    if (!next) return;
+    if (!event.cancelable) {
+      state.mendFrom = value;
+      return;
+    }
+    event.preventDefault();
+    replaceInBox(next);
+  }
+
+  /**
+   * Mend a delete keepMarksPaired let through: what it took is worked out
+   * from the box's text before and after, and a mark it took whose partner
+   * stayed is put back, as editKeepingIsolates puts it back for an edit over
+   * a selection. Ctrl+Backspace with the caret just after the U+2069 that
+   * closes the place in an opener took "Israel" and the mark, measured in
+   * Chromium, and "Haifa" typed next went out with the place's isolate open.
+   * @param {string} before the box's text before the delete
+   * @returns {void}
+   */
+  function mendMarks(before) {
+    const box = dom.input;
+    const now = box.value;
+    const at = box.selectionStart;
+    const gone = before.length - now.length;
+    if (gone <= 0 || box.selectionEnd !== at || before.slice(0, at) + before.slice(at + gone) !== now) return;
+    const next = ZC.util.editKeepingIsolates(before, at, at + gone, '');
+    if (next) replaceInBox(next);
+  }
+
+  /**
+   * Make the box hold `next.value`, with the caret at `next.caret`, by
+   * replacing only what differs, through execCommand('insertText') so the
+   * browser keeps it as one step to undo. A browser without the command gets
+   * the text set directly, and the `input` the command would have sent.
+   * What is replaced never starts or ends inside a character written as two
+   * UTF-16 units, an emoji among them, which two emoji next to each other
+   * can share the first unit of.
+   * @param {{value: string, caret: number}} next what the box is to hold
+   * @returns {void}
+   */
+  function replaceInBox(next) {
+    const box = dom.input;
+    const now = box.value;
+    const low = function (text, at) {
+      const unit = text.charCodeAt(at);
+      return unit >= 0xDC00 && unit <= 0xDFFF;
+    };
+    let start = 0;
+    while (start < now.length && start < next.value.length && now.charAt(start) === next.value.charAt(start)) start += 1;
+    if (start > 0 && (low(now, start) || low(next.value, start))) start -= 1;
+    let end = 0;
+    while (end < now.length - start && end < next.value.length - start &&
+      now.charAt(now.length - 1 - end) === next.value.charAt(next.value.length - 1 - end)) end += 1;
+    if (end > 0 && (low(now, now.length - end) || low(next.value, next.value.length - end))) end -= 1;
+    state.mending = true;
+    try {
+      if (now !== next.value) {
+        const text = next.value.slice(start, next.value.length - end);
+        box.setSelectionRange(start, now.length - end);
+        let done = false;
+        try {
+          done = document.execCommand('insertText', false, text);
+        } catch (err) {
+          done = false;
+        }
+        if (!done) {
+          box.setRangeText(text, start, now.length - end, 'end');
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      box.setSelectionRange(next.caret, next.caret);
+    } finally {
+      state.mending = false;
     }
   }
 
@@ -2701,7 +2843,13 @@
     }
 
     if (dom.input) {
+      dom.input.addEventListener('beforeinput', keepMarksPaired);
       dom.input.addEventListener('input', function () {
+        if (state.mendFrom !== null && !state.mending) {
+          const before = state.mendFrom;
+          state.mendFrom = null;
+          mendMarks(before);
+        }
         autoGrow();
         syncComposer();
       });

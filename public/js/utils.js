@@ -204,7 +204,7 @@
    * A name, pronouns and a place are kept so on every read and every save
    * (normalizeUser in data-store.js), and isolate() does the same to every
    * quote, a document another client wrote included. Messages and bios keep
-   * the controls and the separators, as written, but for an isolate a
+   * the controls and the separators as written, all but an isolate a
    * message leaves open, which is closed, or taken out, where the message
    * is drawn (withIsolatesClosed). Each is drawn in an element
    * of its own with dir="auto", and what the controls do ends where that
@@ -265,6 +265,10 @@
    * and the "!" after it, at the end of the line, in the bubble and the row
    * at both sizes. Closed at the end of the line instead, it was drawn as if
    * it were still open: the end of a line closes every isolate open in it.
+   * The box now keeps the pair as it is edited (keepMarksPaired in
+   * matches.js), so a message comes with an isolate open from a client that
+   * did not, or from what the box leaves alone: a paste that holds one, and
+   * IME composition.
    * Words typed after the place stay inside its isolate, as nothing in the
    * message says where the place ended: with " and the beach?" typed there,
    * the bubble reads "What’s the best thing about Israel and the beach ,
@@ -314,6 +318,251 @@
       }
       return end === line.length ? drawn + closes : drawn;
     }).join('');
+  }
+
+  // A mark that sets a quote apart: U+2066 to U+2068 open an isolate, U+2069
+  // closes the last one opened.
+  function isIsolateMark(ch) {
+    return ch >= '\u2066' && ch <= '\u2069';
+  }
+
+  /**
+   * Which mark closes which isolate, in text that a line feed or a carriage
+   * return does not end: for each index, the index of the mark it is paired
+   * with, or -1. The list row lays a message out on one line, where a line
+   * feed or a carriage return is drawn as a space and ends nothing, so an
+   * isolate opened on one line of the box and closed on the next is a pair
+   * there; the separators U+001C to U+001E, U+0085 and U+2029 end a
+   * paragraph wherever a message is drawn, and every isolate open in it.
+   * @param {string} text the box's text
+   * @returns {number[]}
+   */
+  function isolatePartners(text) {
+    const partner = [];
+    const open = [];
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text.charAt(i);
+      partner.push(-1);
+      if (/[\u001C-\u001E\u0085\u2029]/.test(ch)) open.length = 0;
+      else if (ch >= '\u2066' && ch <= '\u2068') open.push(i);
+      else if (ch === '\u2069' && open.length) {
+        const opened = open.pop();
+        partner[opened] = i;
+        partner[i] = opened;
+      }
+    }
+    return partner;
+  }
+
+  /**
+   * An isolate opened right before the mark that closes it holds nothing,
+   * and both marks go: between `from` and `to`, and in the marks on either
+   * side of that stretch. The caret moves with what is taken out in front
+   * of it.
+   * @param {string} value the box's text
+   * @param {number} from where the edit's stretch starts
+   * @param {number} to where it ends
+   * @param {number} caret where the caret is
+   * @returns {{value: string, caret: number}}
+   */
+  function withoutEmptyIsolates(value, from, to, caret) {
+    let text = value;
+    let start = from;
+    let end = to;
+    let at = caret;
+    while (start > 0 && isIsolateMark(text.charAt(start - 1))) start -= 1;
+    while (end < text.length && isIsolateMark(text.charAt(end))) end += 1;
+    for (let i = start; i + 1 < end;) {
+      const ch = text.charAt(i);
+      if (ch >= '\u2066' && ch <= '\u2068' && text.charAt(i + 1) === '\u2069') {
+        text = text.slice(0, i) + text.slice(i + 2);
+        end -= 2;
+        if (at >= i + 2) at -= 2;
+        else if (at > i) at = i;
+        i = Math.max(start, i - 1);
+      } else {
+        i += 1;
+      }
+    }
+    return { value: text, caret: at };
+  }
+
+  /**
+   * The box's text after an edit that puts `text` where `from` to `to` was,
+   * with the marks that set a quote apart kept paired, and the caret after
+   * it. An opener that quotes a place puts the place's marks in the box
+   * (see icebreakers in matching-engine.js), and they are text there that
+   * nobody sees. A double-click on "Israel" in "What’s the best thing about
+   * תל אביב, Israel? I keep meaning to visit." selected the word and the
+   * U+2069 after it, at 390x844 and at 1280x800, and "Haifa" typed over the
+   * selection went out with the U+2068 in front of the place and nothing to
+   * close it: its bubble read "What’s the best thing about Haifa ? I keep
+   * meaning to visit , אביב תל ." from the left at 1280x800, the rest of the
+   * opener drawn inside the place's isolate.
+   *
+   * A mark the edit would take while the mark it is paired with stays is
+   * kept, so the edit takes only what shows. Kept marks at the very start of
+   * what the edit takes stay in front of `text`, as nothing that shows is
+   * between them and where the edit starts; the others go after it. So
+   * "Haifa" typed over "Israel" and its U+2069 goes inside the place, the
+   * U+2069 after it, and so does "Haifa" typed over "Israel? I keep", where
+   * the selection started; "near " typed over "about " and the U+2068 goes
+   * in front of the place, the U+2068 after it. An isolate the edit leaves
+   * holding nothing goes with its marks. A mark whose partner the edit takes
+   * too goes with it, and so does a mark with no partner.
+   * @param {string} value the box's text before the edit
+   * @param {number} from where what the edit takes starts
+   * @param {number} to where it ends
+   * @param {string} text what the edit puts in its place
+   * @returns {?{value: string, caret: number}} the box's text and caret
+   *   after the edit, or null when the edit leaves every pair as it is
+   */
+  function editKeepingIsolates(value, from, to, text) {
+    const written = String(value === null || value === undefined ? '' : value);
+    const typed = String(text === null || text === undefined ? '' : text);
+    const partner = isolatePartners(written);
+    let front = '';
+    let back = '';
+    let leading = true;
+    for (let i = from; i < to; i += 1) {
+      const ch = written.charAt(i);
+      if (!isIsolateMark(ch)) {
+        leading = false;
+      } else if (partner[i] !== -1 && (partner[i] < from || partner[i] >= to)) {
+        if (leading) front += ch;
+        else back += ch;
+      }
+    }
+    if (!front && !back) return null;
+    const middle = front + typed + back;
+    return withoutEmptyIsolates(written.slice(0, from) + middle + written.slice(to),
+      from, from + middle.length, from + front.length + typed.length);
+  }
+
+  /**
+   * The box's text after `text` is typed with the caret next to the marks
+   * that set a quote apart, and the caret after it: a letter typed against a
+   * word the marks hold goes inside them, with the word, and anything else
+   * goes outside them. The marks show nothing, and what was typed went on
+   * whichever side of them the caret happened to be. Measured with
+   * pressPastIsolates and without this, at 1280x800: two Backspaces with the
+   * caret just after the U+2069 that closes the place in an opener took "el"
+   * off "Israel" and left the caret outside the place, and an "l" typed then
+   * went outside it, "What’s the best thing about Isra , אביב תל l ? I keep
+   * meaning to visit ." from the left; with the caret just before that
+   * U+2069, a "!" typed after "Israel" went inside the place and was drawn
+   * in front of it, "What’s the best thing about ! Israel , אביב תל ? I keep
+   * meaning to visit .". As
+   * the bubble closes an isolate a message leaves open after its last
+   * letter (withIsolatesClosed), a letter joins the word it is typed
+   * against, and a space, a line break or punctuation ends it.
+   * @param {string} value the box's text
+   * @param {number} caret where the caret is, with nothing selected
+   * @param {string} text what is typed
+   * @returns {?{value: string, caret: number}} the box's text and caret
+   *   after the typing, or null when the caret is where the text goes
+   */
+  function typedNextToIsolates(value, caret, text) {
+    const written = String(value === null || value === undefined ? '' : value);
+    const typed = String(text === null || text === undefined ? '' : text);
+    let from = caret;
+    let to = caret;
+    while (from > 0 && isIsolateMark(written.charAt(from - 1))) from -= 1;
+    while (to < written.length && isIsolateMark(written.charAt(to))) to += 1;
+    if (from === to || !typed) return null;
+    let at = caret;
+    if (/^\p{L}/u.test(typed)) {
+      if (written.charAt(from) === '\u2069' && /\p{L}\p{M}*$/u.test(written.slice(Math.max(0, from - 16), from))) at = from;
+      else if (/[\u2066-\u2068]/.test(written.charAt(to - 1)) && /^\p{L}/u.test(written.slice(to))) at = to;
+    } else {
+      // Outside: past the marks that close an isolate, short of those that open one.
+      let out = from;
+      while (out < to && written.charAt(out) === '\u2069') out += 1;
+      let upTo = to;
+      while (upTo > out && /[\u2066-\u2068]/.test(written.charAt(upTo - 1))) upTo -= 1;
+      if (caret < out) at = out;
+      else if (caret > upTo) at = upTo;
+    }
+    if (at === caret) return null;
+    return { value: written.slice(0, at) + typed + written.slice(at), caret: at + typed.length };
+  }
+
+  /**
+   * Where the character next to `at` starts (backward) or ends: one the
+   * reader sees as one, as Intl.Segmenter splits text, or else one code
+   * point with the marks that combine with it.
+   * @param {string} text the box's text
+   * @param {number} at an index in it
+   * @param {boolean} backward the character before `at`, not after it
+   * @returns {number}
+   */
+  function characterEdge(text, at, backward) {
+    if (backward ? at <= 0 : at >= text.length) return at;
+    if (typeof Intl === 'object' && Intl && typeof Intl.Segmenter === 'function') {
+      try {
+        const segment = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+          .segment(text).containing(backward ? at - 1 : at);
+        if (segment) return backward ? segment.index : segment.index + segment.segment.length;
+      } catch (err) {
+        // The code point below does instead.
+      }
+    }
+    if (backward) {
+      const low = text.charCodeAt(at - 1);
+      const high = at > 1 ? text.charCodeAt(at - 2) : 0;
+      return low >= 0xDC00 && low <= 0xDFFF && high >= 0xD800 && high <= 0xDBFF ? at - 2 : at - 1;
+    }
+    const point = String.fromCodePoint(text.codePointAt(at));
+    const marks = /^\p{M}*/u.exec(text.slice(at + point.length))[0];
+    return at + point.length + marks.length;
+  }
+
+  /**
+   * The box's text after a Backspace (backward) or a Delete with the caret
+   * next to the marks that set a quote apart, and the caret after it: the
+   * press takes the character on the far side of the marks, and leaves the
+   * marks and the caret where they were. The marks show nothing, and a press
+   * that took one took only that, measured at 390x844 and at 1280x800. With
+   * the caret just after the U+2069 that closes the place in an opener,
+   * before its "?", a Backspace changed nothing on screen, and the opener
+   * went out with the U+2068 in front of the place left open: its bubble
+   * read "What’s the best thing about Israel ? I keep meaning to visit ,
+   * אביב תל ." from the left at 1280x800, as it did with a Delete just
+   * before the U+2069. At the end of the line, once the "?" and all after it
+   * were taken, the press that took the mark showed nothing either, and a
+   * "!" typed then went inside the place. A Backspace just after the U+2068,
+   * or a Delete just before it, left the place nothing to set it apart:
+   * "What’s the best thing about אביב תל , Israel ? I keep meaning to visit
+   * ." from the left.
+   *
+   * The caret stays on its side of the marks, so a "!" typed after a
+   * Backspace at the end of the line goes after the place, where it was
+   * typed. A press that takes the last character an isolate holds takes its
+   * marks too, so a box Backspaced to nothing holds nothing, and Send stays
+   * off; with nothing on the far side of the marks, at the start of the box
+   * or its end, the press takes nothing.
+   * @param {string} value the box's text
+   * @param {number} caret where the caret is, with nothing selected
+   * @param {boolean} backward a Backspace, not a Delete
+   * @returns {?{value: string, caret: number}} the box's text and caret
+   *   after the press, or null when no mark is next to the caret on the side
+   *   the press takes from
+   */
+  function pressPastIsolates(value, caret, backward) {
+    const written = String(value === null || value === undefined ? '' : value);
+    let far = caret;
+    if (backward) {
+      while (far > 0 && isIsolateMark(written.charAt(far - 1))) far -= 1;
+    } else {
+      while (far < written.length && isIsolateMark(written.charAt(far))) far += 1;
+    }
+    if (far === caret) return null;
+    const edge = characterEdge(written, far, backward);
+    if (backward) {
+      const text = written.slice(0, edge) + written.slice(far);
+      return withoutEmptyIsolates(text, edge, edge + caret - far, caret - (far - edge));
+    }
+    return withoutEmptyIsolates(written.slice(0, far) + written.slice(edge), caret, far, caret);
   }
 
   /**
@@ -766,6 +1015,9 @@
     withoutDirectionControls: withoutDirectionControls,
     isolate: isolate,
     withIsolatesClosed: withIsolatesClosed,
+    editKeepingIsolates: editKeepingIsolates,
+    pressPastIsolates: pressPastIsolates,
+    typedNextToIsolates: typedNextToIsolates,
     visibleText: visibleText,
     clamp: clamp,
     debounce: debounce,

@@ -374,6 +374,105 @@ test('withIsolatesClosed works a line at a time and keeps everything else as wri
   assert.equal(util.withIsolatesClosed(0), '0');
 });
 
+// The box keeps an opener's marks paired as it is edited (keepMarksPaired in
+// matches.js), and these are the edits it makes instead of the browser's: an
+// ordinary edit took one mark of the pair and left the other, and the opener
+// went out with the place's isolate open (measured in utils.js). Each returns
+// the box's text and caret after the edit, the marks written out here as
+// FSI and PDI.
+const FSI = '\u2068';
+const PDI = '\u2069';
+const PLACE_AT = PLACE_OPENER.indexOf(FSI);
+const PLACE_END = PLACE_OPENER.indexOf(PDI);
+const edited = function (head, tail) {
+  return { value: head + tail, caret: head.length };
+};
+
+test('editKeepingIsolates keeps a mark an edit over a selection would take while its partner stays', function () {
+  const about = 'What’s the best thing about ';
+  const rest = '? I keep meaning to visit.';
+  // "Israel" double-clicked selects it and the PDI after it.
+  assert.deepEqual(util.editKeepingIsolates(PLACE_OPENER, PLACE_END - 6, PLACE_END + 1, 'H'),
+    edited(about + FSI + 'תל אביב, H', PDI + rest), 'a letter typed over "Israel" and its mark goes inside, the mark after it');
+  assert.deepEqual(util.editKeepingIsolates(PLACE_OPENER, PLACE_END - 6, PLACE_END + 1, ''),
+    edited(about + FSI + 'תל אביב, ', PDI + rest), 'deleted, the mark stays');
+  assert.deepEqual(util.editKeepingIsolates(PLACE_OPENER, PLACE_END - 6, PLACE_END + 9, 'Haifa'),
+    edited(about + FSI + 'תל אביב, Haifa', PDI + ' meaning to visit.'), '"Israel? I keep" selected: a mark inside it goes after the text');
+  assert.deepEqual(util.editKeepingIsolates(PLACE_OPENER, PLACE_AT - 6, PLACE_AT + 1, 'near '),
+    edited('What’s the best thing near ', FSI + 'תל אביב, Israel' + PDI + rest), 'so does one that opens the isolate');
+  // A kept mark at the very start of the selection stays in front.
+  assert.deepEqual(util.editKeepingIsolates(PLACE_OPENER, PLACE_AT, PLACE_AT + 3, 'x'),
+    edited(about + FSI + 'x', ' אביב, Israel' + PDI + rest));
+  assert.deepEqual(util.editKeepingIsolates(PLACE_OPENER, PLACE_END, PLACE_END + 2, '!'),
+    edited(about + FSI + 'תל אביב, Israel' + PDI + '!', ' I keep meaning to visit.'));
+  // An isolate left holding nothing goes with its marks.
+  assert.deepEqual(util.editKeepingIsolates(PLACE_OPENER, PLACE_AT + 1, PLACE_END + 1, ''), edited(about, rest));
+  assert.deepEqual(util.editKeepingIsolates(PLACE_OPENER, PLACE_AT, PLACE_END, ''), edited(about, rest));
+  // A pair the edit takes whole, a mark with no partner and a selection
+  // with no mark are the browser's to edit.
+  assert.equal(util.editKeepingIsolates(PLACE_OPENER, PLACE_AT, PLACE_END + 1, 'Haifa'), null);
+  assert.equal(util.editKeepingIsolates('Eve' + PDI + ' x', 2, 5, ''), null);
+  assert.equal(util.editKeepingIsolates(PLACE_OPENER, 0, 5, 'x'), null);
+  // A pair split by a line feed is a pair, as the list row draws it on one
+  // line; U+2029 ends the paragraph and every isolate open in it.
+  assert.deepEqual(util.editKeepingIsolates('a ' + FSI + 'b\nc' + PDI + '!', 5, 7, ''), edited('a ' + FSI + 'b\n', PDI + '!'));
+  assert.equal(util.editKeepingIsolates('a ' + FSI + 'b\u2029c' + PDI + '!', 5, 7, ''), null);
+});
+
+test('pressPastIsolates takes the character past the marks next to the caret and leaves the marks and the caret where they were', function () {
+  const about = 'What’s the best thing about ';
+  const rest = '? I keep meaning to visit.';
+  assert.deepEqual(util.pressPastIsolates(PLACE_OPENER, PLACE_END + 1, true),
+    edited(about + FSI + 'תל אביב, Israe' + PDI, rest), 'a Backspace just after the PDI takes the "l"');
+  assert.deepEqual(util.pressPastIsolates(PLACE_OPENER, PLACE_END, false),
+    edited(about + FSI + 'תל אביב, Israel', PDI + ' I keep meaning to visit.'), 'a Delete just before it takes the "?"');
+  assert.deepEqual(util.pressPastIsolates(PLACE_OPENER, PLACE_AT + 1, true),
+    edited('What’s the best thing about' + FSI, 'תל אביב, Israel' + PDI + rest), 'a Backspace just after the FSI takes the space');
+  assert.deepEqual(util.pressPastIsolates(PLACE_OPENER, PLACE_AT, false),
+    edited(about, FSI + 'ל אביב, Israel' + PDI + rest), 'a Delete just before it takes the "ת"');
+  // At the end of the line, as after the opener's "?" and all after it.
+  assert.deepEqual(util.pressPastIsolates(about + FSI + 'תל אביב, Israel' + PDI, PLACE_END + 1, true),
+    edited(about + FSI + 'תל אביב, Israe' + PDI, ''));
+  // The last character an isolate holds takes its marks with it.
+  assert.deepEqual(util.pressPastIsolates('Hi ' + FSI + 'x' + PDI, 6, true), edited('Hi ', ''));
+  assert.deepEqual(util.pressPastIsolates('Hi ' + FSI + 'x' + PDI + '!', 3, false), edited('Hi ', '!'));
+  assert.deepEqual(util.pressPastIsolates('a' + FSI + PDI, 3, true), edited('', ''), 'marks that hold nothing go too');
+  // Nothing on the far side: the press takes nothing.
+  assert.deepEqual(util.pressPastIsolates(FSI + 'x' + PDI, 1, true), edited(FSI, 'x' + PDI));
+  assert.deepEqual(util.pressPastIsolates(FSI + 'x' + PDI, 2, false), edited(FSI + 'x', PDI));
+  // One character as the reader sees it: an emoji with its skin tone, a
+  // letter with its accent.
+  assert.deepEqual(util.pressPastIsolates('a \uD83D\uDC4D\uD83C\uDFFD' + PDI + ' b', 7, true), edited('a ' + PDI, ' b'));
+  assert.deepEqual(util.pressPastIsolates('a' + FSI + 'e\u0301x' + PDI, 1, false), edited('a', FSI + 'x' + PDI));
+  // No mark next to the caret on that side: the browser's press.
+  assert.equal(util.pressPastIsolates(PLACE_OPENER, 5, true), null);
+  assert.equal(util.pressPastIsolates(PLACE_OPENER, PLACE_END + 1, false), null);
+});
+
+test('typedNextToIsolates puts a letter typed against a word the marks hold inside them, and anything else outside them', function () {
+  const about = 'What’s the best thing about ';
+  const pressed = about + FSI + 'תל אביב, Israe' + PDI;
+  // The caret just after the PDI, where a Backspace there leaves it.
+  assert.deepEqual(util.typedNextToIsolates(pressed + '?', pressed.length, 'l'),
+    edited(about + FSI + 'תל אביב, Israel', PDI + '?'), 'a letter joins "Israe"');
+  assert.equal(util.typedNextToIsolates(pressed + '?', pressed.length, '!'), null, 'a "!" stays outside');
+  // The caret just before it, after the letter typed back.
+  const typed = about + FSI + 'תל אביב, Israel';
+  assert.deepEqual(util.typedNextToIsolates(typed + PDI, typed.length, '!'), edited(typed + PDI + '!', ''), 'a "!" goes outside');
+  assert.deepEqual(util.typedNextToIsolates(typed + PDI, typed.length, ' '), edited(typed + PDI + ' ', ''), 'and so does a space');
+  assert.deepEqual(util.typedNextToIsolates(typed + PDI, typed.length, '\n'), edited(typed + PDI + '\n', ''), 'and a line break');
+  assert.equal(util.typedNextToIsolates(typed + PDI, typed.length, 's'), null, 'a letter is already inside');
+  // At the front of the place: a letter against its first word goes inside,
+  // a space outside.
+  assert.deepEqual(util.typedNextToIsolates(about + FSI + 'ל', about.length, '\u05EA'), edited(about + FSI + '\u05EA', 'ל'));
+  assert.deepEqual(util.typedNextToIsolates(about + FSI + 'ל', about.length + 1, ' '), edited(about + ' ', FSI + 'ל'));
+  assert.equal(util.typedNextToIsolates(about + FSI + 'ל', about.length, ' '), null);
+  // A letter with nothing to join stays where the caret is, and so does
+  // anything typed away from the marks.
+  assert.equal(util.typedNextToIsolates('a ' + PDI + 'b', 3, 'c'), null);
+  assert.equal(util.typedNextToIsolates(PLACE_OPENER, 5, '!'), null);
+});
+
 // A name, pronouns or a place can be nothing a reader sees: two marks, two
 // zero-width spaces or two Hangul fillers were each drawn 0px wide where a
 // name goes (measured in utils.js). visibleText is what is left to see, which
