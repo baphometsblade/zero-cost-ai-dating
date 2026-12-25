@@ -18,7 +18,12 @@ const path = require('node:path');
  * Wait up to 15 s, as the precache check below waits, for a service worker to
  * take the page. It installs while the first pages load and takes the tab once
  * it has stored the shell, 119 files since the companions' pages arrived, so a
- * page loaded before that ran nothing it handed over.
+ * page loaded before that ran nothing it handed over. The checks after a
+ * deploy read `controlled` once, after the visitor has signed in and opened
+ * two more pages, and that used to be all the time the worker had: it was
+ * false in four of eleven review runs of this spec, and in four of four runs
+ * while this wait was written, every one with the install and activate as
+ * shipped.
  * @param {Object} page a Playwright page
  * @returns {Promise<boolean>} whether a service worker controls the page
  */
@@ -73,8 +78,9 @@ async function deployedScriptRuns(h, workers) {
     const context = await browser.newContext({ serviceWorkers: workers });
     const page = await context.newPage();
     await h.signIn(page, server.origin);
-    // Two more pages, so the worker (when allowed) has installed and claimed
-    // the tab, and every script the next load asks for is in the HTTP cache.
+    if (workers === 'allow') await waitForControl(page);
+    // Two more pages, so the worker (when allowed) has the tab on both, and
+    // every script the next load asks for is in the HTTP cache.
     await page.goto(server.origin + '/matches.html', { waitUntil: 'load' });
     await page.goto(server.origin + '/settings.html', { waitUntil: 'load' });
     const controlled = await page.evaluate(function () {
@@ -223,8 +229,9 @@ async function deployedPageOnBack(h, opts) {
     const errors = [];
     page.on('pageerror', function (err) { errors.push(page.url() + ' :: ' + (err && err.message)); });
     await h.signIn(page, origin);
-    // The matches page and the deck again, so the worker has installed and
-    // claimed the tab, and the deck the visitor goes Back to ran under it.
+    await waitForControl(page);
+    // The matches page and the deck again, both under the worker, so the deck
+    // the visitor goes Back to ran under it.
     await page.goto(origin + '/matches.html', { waitUntil: 'load' });
     await page.goto(origin + '/dashboard.html', { waitUntil: 'load' });
     await page.waitForSelector('#deck-stack .swipe-card');
