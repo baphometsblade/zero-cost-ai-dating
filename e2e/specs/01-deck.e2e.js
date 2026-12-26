@@ -3673,7 +3673,8 @@ module.exports = {
     // and the deck's own region named the later midnight, but the banner's
     // region kept "at midnight", the one that comes first. It kept it too,
     // over 25h 29m, when the clock went back two hours under a deck with
-    // its own day spent (probe p4, S3); this is the press.
+    // its own day spent (round 31's review, probe q3, S3); this is the
+    // press.
     await page.evaluate(function (limit) {
       return window.ZC.store.updateUser(window.ZC.auth.current.uid, {
         usage: { date: window.ZC.util.todayKey(), likes: limit, superLikes: 0, rewinds: 0 }
