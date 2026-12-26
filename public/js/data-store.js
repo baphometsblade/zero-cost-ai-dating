@@ -4686,11 +4686,40 @@
       // person sent while this ran, and 7 in 42 messages from the account's
       // own other device, with this answering true each time. The look after
       // the delete takes them, and nothing can arrive after it.
+      //
+      // A match the other person ends while this runs is an end this asked
+      // for, too. Their unmatch, their own account deletion, or their delete
+      // of the match landing between this list and the delete below leaves
+      // that delete aimed at a match that has gone, and firestore.rules
+      // refuses it, to its own two people too. Measured against the emulator
+      // in round 32 under the real rules: with the other person's shipped
+      // unmatch, their deletion or their direct delete run to its end just
+      // before this one's delete, the purge rejected permission-denied in each
+      // case, part-way, with this account's documents still there, which
+      // Settings answers by asking for it to be run again; with the purge and
+      // the other person's unmatch started from two copies of the shipped
+      // store 0 to 140 ms apart, it rejected in 2 of 87, and 10 to 50 ms
+      // apart in 6 of 63; for an account with three matches, the partner of
+      // the last unmatching 0 to 150 ms into the purge, in 11 of 62; with
+      // the read below, in none of 63 and none of 62. So a refusal is
+      // followed by a read of the match, as unmatch does, and a match the
+      // server says is gone goes on to the look after the delete, as one this
+      // deleted does: a delete of their own takes nothing under the match,
+      // and what they wrote before it is there for that look to take. An
+      // answer from the cache, or none, says nothing either way, and the
+      // refusal stands. The read is spent only when the delete is refused.
       const matches = fromServer(await db().collection('matches').where('users', 'array-contains', uid).get(), 'Your matches');
       for (let i = 0; i < matches.docs.length; i += 1) {
-        await deleteMatchMessages(matches.docs[i].ref);
-        await matches.docs[i].ref.delete();
-        await deleteMatchMessages(matches.docs[i].ref);
+        const ref = matches.docs[i].ref;
+        await deleteMatchMessages(ref);
+        try {
+          await ref.delete();
+        } catch (err) {
+          if (!isPermissionDenied(err)) throw err;
+          const now = await ref.get().catch(function () { return null; });
+          if (!now || now.exists || (now.metadata && now.metadata.fromCache)) throw err;
+        }
+        await deleteMatchMessages(ref);
       }
 
       // This account's own words, wherever they are still stored, found by

@@ -33,16 +33,17 @@
    running. The third takes the connection away for one of the purge's reads,
    which must stop the purge there rather than let it finish past what that
    read could not see. The fourth leaves conversations under matches that have
-   already gone, which the purge must find from the likes that name them, and
-   the fifth stores a message just as the purge deletes its match, which must
-   not be left under it. The last five sections are what another device still
-   signed in to the account can do around a purge: a save after it, which must
-   not build it again; one landing while it deletes the account's two
-   documents, which must not leave the account in other people's decks, nor
-   may the save that finishes a profile, nor that page's next save, nor that
-   save when the SDK, or updateUser itself, runs it again; and a swipe from a
-   deck left open there, which must not be stored, even when the deck's reads
-   before it answer out of order.
+   already gone, which the purge must find from the likes that name them; the
+   fifth stores a message just as the purge deletes its match, which must not
+   be left under it; and the sixth has the other person end a match just as
+   the purge deletes it, which must not stop the purge. The last five sections
+   are what another device still signed in to the account can do around a
+   purge: a save after it, which must not build it again; one landing while it
+   deletes the account's two documents, which must not leave the account in
+   other people's decks, nor may the save that finishes a profile, nor that
+   page's next save, nor that save when the SDK, or updateUser itself, runs it
+   again; and a swipe from a deck left open there, which must not be stored,
+   even when the deck's reads before it answer out of order.
    ========================================================================== */
 'use strict';
 
@@ -786,6 +787,113 @@ module.exports = {
       landed.length === 2 && landed.every(function (one) { return one === true; }) && landingOutcome === true &&
         landingAfter.partner.length === 0 && landingAfter.ownDevice.length === 0,
       'stored ' + k.show(landed) + '; returned ' + k.show(landingOutcome) + '; left ' + k.show(landingAfter));
+
+    /* ---- a match the other person ends as the purge deletes it ---------- */
+
+    // The rules refuse a delete of a match that has gone, to its own two
+    // people too, and the other person may end a match at any time: by their
+    // unmatch, by their own account's deletion, or by deleting it directly.
+    // One that landed between the purge's list of matches and its delete of
+    // that match left the delete refused, and the purge rejected
+    // permission-denied part-way, the account's two documents still there,
+    // which Settings answers by asking for it to be run again. Measured in
+    // round 32 with the shipped store under these rules: each of the three,
+    // run to its end just before the purge's delete; and 2 purges in 87
+    // raced against the other person's unmatch, from two copies of the
+    // shipped store started 0 to 140 ms apart, and 6 in 63 started 10 to
+    // 50 ms apart, where a purge that reads the match after the refusal
+    // rejected in none. Here each lands at exactly that point: the purge's
+    // delete of the match waits for the other person's end to finish first,
+    // through the shipped store as them, on a client of their own. Their
+    // unmatch and their deletion take what is under the match themselves; a
+    // delete of their own takes nothing, so before it they write once more,
+    // after the purge's look at the conversation, and only the purge's look
+    // after its refused delete can take that.
+    const exists = async function (path) {
+      let out = false;
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        out = (await k.fs.getDoc(k.fs.doc(rdb(c), path))).exists();
+      });
+      return out;
+    };
+    const matchProto = Object.getPrototypeOf(signedAs(departing).collection('matches').doc('x'));
+    const realMatchDelete = matchProto.delete;
+    const endedAs = async function (how) {
+      const leaver = 'purge-ended-' + how;
+      const ender = leaver + '-other';
+      const pair = await seedMatched(leaver, ender);
+      await sendAs(leaver, pair, 'one from the account');
+      await sendAs(ender, pair, 'one from the other person');
+      const out = { how: how, theirs: null };
+      matchProto.delete = function () {
+        const ref = this;
+        const args = arguments;
+        if (out.theirs !== null || ref.path !== 'matches/' + pair) return realMatchDelete.apply(ref, args);
+        out.theirs = 'started';
+        const deleting = k.ctx.ZC.firebase.db;
+        k.ctx.ZC.firebase.db = signedAs(ender);
+        const end = how === 'unmatch' ? k.store.unmatch(pair, ender)
+          : how === 'deletion' ? k.store.deleteAccountData(ender)
+            : k.store.sendMessage(pair, ender, 'one more, then I am gone').then(function (sent) {
+              return signedAs(ender).collection('matches').doc(pair).delete().then(function () {
+                return (sent && sent.id ? 'wrote, then ' : '') + 'deleted';
+              });
+            });
+        return end.then(function (said) { out.theirs = said; }, function (err) { out.theirs = (err && err.code) || String(err); })
+          .then(function () {
+            k.ctx.ZC.firebase.db = deleting;
+            return realMatchDelete.apply(ref, args);
+          });
+      };
+      try {
+        out.outcome = await purgeAs(leaver);
+      } finally {
+        matchProto.delete = realMatchDelete;
+      }
+      out.left = {
+        users: await exists('users/' + leaver), discovery: await exists('discovery/' + leaver),
+        match: await exists('matches/' + pair), messages: (await leftUnder(pair)).length
+      };
+      return out;
+    };
+    const ended = [];
+    for (const how of ['unmatch', 'deletion', 'direct']) ended.push(await endedAs(how));
+    const theirsSaid = { unmatch: { ok: true, removed: true }, deletion: true, direct: 'wrote, then deleted' };
+
+    // And a refusal with the match still there is not an end: the read after
+    // it finds the match, and the refusal stands, before the account's two
+    // documents go, so a retry has them to start from. The delete is refused
+    // here as the rules refuse one, before it reaches the server. One check
+    // holds both sides of what a refused delete decides: on 68e3c1e, which
+    // read nothing after a refusal, the three ends fail it; with every
+    // refusal taken for an end, the refused delete does, the purge answering
+    // true with the match still there.
+    const refusedLeaver = 'purge-refused';
+    const refusedPair = await seedMatched(refusedLeaver, refusedLeaver + '-other');
+    matchProto.delete = function () {
+      if (this.path !== 'matches/' + refusedPair) return realMatchDelete.apply(this, arguments);
+      return Promise.reject(Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }));
+    };
+    let refusedOutcome;
+    try {
+      refusedOutcome = await purgeAs(refusedLeaver);
+    } finally {
+      matchProto.delete = realMatchDelete;
+    }
+    const refusedLeft = {
+      users: await exists('users/' + refusedLeaver), discovery: await exists('discovery/' + refusedLeaver),
+      match: await exists('matches/' + refusedPair)
+    };
+
+    t.check('a match the other person ends just before the purge deletes it, by their unmatch, their own deletion or a delete of their own, does not stop the purge, which leaves nothing of the account or the conversation, while a delete refused with the match still there does, the match and the account\'s documents kept',
+      ended.every(function (one) {
+        return k.same(one.theirs, theirsSaid[one.how]) && one.outcome === true &&
+          !one.left.users && !one.left.discovery && !one.left.match && one.left.messages === 0;
+      }) && !!refusedOutcome && refusedOutcome.rejected === 'permission-denied' &&
+        refusedLeft.users && refusedLeft.discovery && refusedLeft.match,
+      ended.map(function (one) {
+        return one.how + ': theirs ' + k.show(one.theirs) + ', purge ' + k.show(one.outcome) + ', left ' + k.show(one.left);
+      }).join(' · ') + ' · refused with the match there: purge ' + k.show(refusedOutcome) + ', left ' + k.show(refusedLeft));
 
     /* ---- and a save from another device does not bring it back ---------- */
 
