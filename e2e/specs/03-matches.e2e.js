@@ -1665,15 +1665,16 @@ module.exports = {
     // at 1280x800, and the bubble "…about תל / אביב יפו ? …" at 390x844. And
     // "-יפו" typed with the caret just before the U+2069 went after it, the
     // hyphen being punctuation and "יפו" going with it: "…about אביב תל - יפו
-    // ? …" in the bubble and the row at both sizes, where it read "…about יפו
-    // - אביב תל ? …" before the box kept the marks paired. A letter typed
-    // past the U+2069, where only white space and dashes lie between the
-    // caret and it, now goes in front of the U+2069 with them when it is
-    // written in the place's direction (ZC.util.typedNextToIsolates). And a
-    // dagesh typed with the caret just after the U+2069 was drawn apart from
-    // its letter, "…about אביב תל ּ ? …" from the left in the bubble and the
-    // row at both sizes; a mark that combines goes on the place's last
-    // letter now.
+    // ? …" in the bubble and the row at 1280x800, the bubble "…about תל /
+    // אביב - יפו ? …" at 390x844, where it read "…about יפו - אביב תל ? …"
+    // before the box kept the marks paired. A letter typed past the U+2069,
+    // where only white space and dashes lie between the caret and it, now
+    // goes in front of the U+2069 with them when it is written in the place's
+    // direction (ZC.util.typedNextToIsolates). And a dagesh typed with the
+    // caret just after the U+2069 was drawn apart from its letter, "…about
+    // אביב תל ּ ? …" from the left in the bubble and the row at 1280x800, the
+    // bubble "…about תל / אביב ּ ? …" at 390x844; a mark that combines goes
+    // on the place's last letter now.
     //
     // Three more people are liked back, in a session of their own, and given
     // the place "תל אביב". In the first conversation the box is clicked just

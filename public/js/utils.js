@@ -651,10 +651,11 @@
    *   1280x800, and "…about תל / אביב יפו ? …" in the bubble at 390x844. A
    *   hyphen typed on either side of the U+2069 went after it, being
    *   punctuation, and "יפו" typed next with it: "…about אביב תל - יפו ? …"
-   *   at both sizes. Before the box kept the marks paired (5375689), "-יפו"
-   *   typed just before the U+2069 went inside and read "…about יפו - אביב
-   *   תל ? …", the place as written read from the right, and so do these
-   *   now.
+   *   in the bubble and the row at 1280x800, and "…about תל / אביב - יפו ? …"
+   *   in the bubble at 390x844. Before the box kept the marks paired
+   *   (5375689), "-יפו" typed just before the U+2069 went inside and read
+   *   "…about יפו - אביב תל ? …", the place as written read from the right,
+   *   and so do these now.
    * - Punctuation or a symbol goes outside the marks, after the U+2069 or in
    *   front of the U+2068, with the white space the place ends with in front
    *   of it: with the caret just before the U+2069, a "!" typed after
@@ -666,7 +667,8 @@
    *   the U+2069, where a click just left of the "?" puts the caret, a
    *   dagesh was drawn apart from its letter: "What’s the best thing about
    *   אביב תל ּ ? I keep meaning to visit ." from the left in the bubble and
-   *   the row, at 390x844 and at 1280x800.
+   *   the row at 1280x800, and "…about תל / אביב ּ ? …" in the bubble at
+   *   390x844.
    * - White space, a digit or anything else goes in front of the U+2068
    *   when it is typed against the place's first word, and stays where the
    *   caret is at the place's end. A space typed with the caret just before
@@ -758,9 +760,9 @@
    * a textarea with a maxlength of 10: nine letters and an emoji pasted into
    * it left the nine letters, eight letters, an emoji and a letter left the
    * eight and the emoji, and a letter and eleven marks that combine with it
-   * were cut after the tenth unit all the same. A line feed and a carriage
-   * return together count as one there, which the box holds as a line feed
-   * alone (see keepMarksPaired in matches.js).
+   * were cut after the tenth unit all the same. A carriage return and the
+   * line feed after it count as one there, which the box holds as a line
+   * feed alone (see keepMarksPaired in matches.js).
    * @param {string} text what goes in
    * @param {number} room how many units the box has room for; anything but
    *   a number smaller than the text's length leaves it whole
