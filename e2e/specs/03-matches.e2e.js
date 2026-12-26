@@ -1685,15 +1685,21 @@ module.exports = {
     // every word 4px from the next in the bubble and 3px in the row. So the
     // letter goes in front of the U+2069 now only when white space or the end
     // of the text follows the caret, with nothing between them but
-    // punctuation that can end a word. A straight quote counts as such
-    // punctuation in Unicode, but in front of "Jaffa" it opens a word.
-    // Measured on a copy of bb06132 that asked only for punctuation after the
-    // caret, "יפו " typed just before the quote of ' "Jaffa"' past the U+2069
-    // was sent as '…[U+2068]תל אביב יפו [U+2069]"Jaffa"? …', and the quote
-    // was drawn 0 px from the word to its left in the bubble and the row, at
-    // both sizes.
+    // punctuation that ends a clause or a sentence, an ellipsis, a closing
+    // bracket or quote, or a straight quote. A straight quote is punctuation
+    // Unicode calls other (Po), as the "?" is, but in front of "Jaffa" it
+    // opens a word. Measured on a copy of bb06132 that asked only for
+    // punctuation after the caret, "יפו " typed just before the quote of '
+    // "Jaffa"' past the U+2069 was sent as '…[U+2068]תל אביב יפו
+    // [U+2069]"Jaffa"? …', and the quote was drawn 0 px from the word to its
+    // left in the bubble and the row, at both sizes. And an "&" with white
+    // space after it stands as a word of its own: measured on e8a224b, which
+    // asked for all of Po, "יפו " typed just before the "&" of " & Jaffa" was
+    // sent as '…[U+2068]תל אביב יפו [U+2069]& Jaffa? …', and the "&" was
+    // drawn 0 px from the word to its left in the bubble and the row, at both
+    // sizes.
     //
-    // Five more people are liked back, in a session of their own, and given
+    // Six more people are liked back, in a session of their own, and given
     // the place "תל אביב". In the first conversation the box is clicked just
     // left of the "?" of the opener, where a copy of the box with its style
     // draws it, and the caret must then be just after the U+2069; in the
@@ -1705,9 +1711,11 @@ module.exports = {
     // the place; the left edge of "and" is then clicked, which must leave the
     // caret just before it, and "יפו " typed. In the fifth ' "Jaffa"' is
     // typed with the caret just after the U+2069, the caret put just before
-    // the quote and "יפו " typed. Each of those two is sent, and "and", or
-    // the quote, must be drawn more than 1 px from the word to its left in
-    // its bubble and its row.
+    // the quote and "יפו " typed. In the sixth " & Jaffa" is typed after the
+    // same click as in the fourth, the left edge of the "&" clicked and "יפו
+    // " typed. Each of those three is sent, and "and", the quote or the "&"
+    // must be drawn more than 1 px from the word to its left in its bubble
+    // and its row.
     const pastEdits = {};
     const pastRead = {};
     const pastSession = await h.openSession(page.context().browser(), ctx.viewport);
@@ -1729,7 +1737,7 @@ module.exports = {
           out.push({ id: id, liker: liker });
         }
         return out;
-      }, [TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE]);
+      }, [TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE]);
       const rowOf = function (match) {
         return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
       };
@@ -1897,6 +1905,22 @@ module.exports = {
         pastEdits.apart = { error: String(err && err.message || err).split('\n')[0] };
       }
       try {
+        pastEdits.amp = await typedPast(made[5], TYPED_PLACE, async function (opener, read) {
+          const point = await leftEdgeOf(opener.indexOf('?'));
+          await p.mouse.click(point.x, point.y);
+          read.caret = await p.evaluate(function () { return document.getElementById('chat-input').selectionStart; });
+          await p.keyboard.type(' & Jaffa');
+          read.followed = await p.inputValue('#chat-input');
+          const word = await leftEdgeOf(read.followed.indexOf(' & Jaffa') + 1);
+          await p.mouse.click(word.x, word.y);
+          read.wordCaret = await p.evaluate(function () { return document.getElementById('chat-input').selectionStart; });
+          await p.keyboard.type('יפו ');
+        }, '&');
+      } catch (err) {
+        // Its own checks say so.
+        pastEdits.amp = { error: String(err && err.message || err).split('\n')[0] };
+      }
+      try {
         pastEdits.quoted = await typedPast(made[4], TYPED_PLACE, async function (opener, read) {
           const put = function (where) {
             return p.evaluate(function (at) {
@@ -1957,6 +1981,13 @@ module.exports = {
         read.wordCaret === read.followed.indexOf(' and Jaffa') + 1 &&
         read.typed.indexOf(' and Jaffa?') !== -1 && read.typed.indexOf('יפו') !== -1;
     };
+    const ampRight = function (read) {
+      const pdi = read.opener.indexOf('\u2069');
+      return read.caret === pdi + 1 &&
+        read.followed === read.opener.slice(0, pdi + 1) + ' & Jaffa' + read.opener.slice(pdi + 1) &&
+        read.wordCaret === read.followed.indexOf(' & Jaffa') + 1 &&
+        read.typed.indexOf(' & Jaffa?') !== -1 && read.typed.indexOf('יפו') !== -1;
+    };
     const quotedRight = function (read) {
       const pdi = read.opener.indexOf('\u2069');
       return read.followed === read.opener.slice(0, pdi + 1) + ' "Jaffa"' + read.opener.slice(pdi + 1) &&
@@ -1967,13 +1998,17 @@ module.exports = {
         const gap = read && read[where + 'Gap'];
         return 'the ' + where + ' from the left ' + (gap ? gap.line + ', ' + word + ' ' + gap.gap + ' px from the word left of it' : 'not read') +
           (read && read.followed !== undefined ? '; before "יפו " the box held ' + marked(read.followed) : '') +
-          (read && read.wordCaret !== undefined ? '; the click on "and" left the caret at ' + read.wordCaret : '');
+          (read && read.wordCaret !== undefined ? '; the click on ' + word + ' left the caret at ' + read.wordCaret : '');
       };
     };
     pastCheck('apart', '" and Jaffa" typed after a click just left of the "?", written the other way from "תל אביב", stays after the mark that closes it, and "יפו " typed after a real click on the left edge of "and" keeps "and" apart from the place: sent, the bubble draws "and" more than 1 px from the word to its left',
       function (read) { return apartRight(read) && !!read.bubbleGap && read.bubbleGap.gap > 1; }, apartSaid('bubble', '"and"'));
     pastCheck('apart', 'and the list row\'s preview of that message draws "and" apart from the place too',
       function (read) { return apartRight(read) && !!read.rowGap && read.rowGap.gap > 1; }, apartSaid('row', '"and"'));
+    pastCheck('amp', '" & Jaffa" typed after that click, and "יפו " typed after a real click on the left edge of the "&", keeps the "&" apart from the place: sent, the bubble draws the "&" more than 1 px from the word to its left',
+      function (read) { return ampRight(read) && !!read.bubbleGap && read.bubbleGap.gap > 1; }, apartSaid('bubble', 'the "&"'));
+    pastCheck('amp', 'and the list row\'s preview of that message draws the "&" apart from the place too',
+      function (read) { return ampRight(read) && !!read.rowGap && read.rowGap.gap > 1; }, apartSaid('row', 'the "&"'));
     pastCheck('quoted', '"יפו " typed with the caret just before a straight quote that opens "Jaffa" past that mark keeps the quote apart from the place: sent, the bubble draws the quote more than 1 px from the word to its left',
       function (read) { return quotedRight(read) && !!read.bubbleGap && read.bubbleGap.gap > 1; }, apartSaid('bubble', 'the quote'));
     pastCheck('quoted', 'and the list row\'s preview of that message draws the quote apart from the place too',

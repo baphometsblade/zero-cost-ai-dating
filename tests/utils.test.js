@@ -676,14 +676,16 @@ test('typedNextToIsolates puts a letter typed past the PDI after white space or 
 
 // With " and Jaffa" typed past the place's PDI, "יפו " typed just before
 // "and" took the space in front of "and" into the place, and "and" was drawn
-// against the place, 0 px from the word to its left (measured in utils.js).
-test('typedNextToIsolates leaves a letter typed past the PDI where it is when a word, a digit or a quote that opens a word follows the caret', function () {
+// against the place, 0 px from the word to its left, and an "&" with a space
+// after it the same (measured in utils.js).
+test('typedNextToIsolates leaves a letter typed past the PDI where it is when a word, a digit, a quote that opens a word or punctuation that stands as a word of its own follows the caret', function () {
   const about = 'What’s the best thing about ';
   const telAviv = about + FSI + 'תל אביב';
   const rest = '? I keep meaning to visit.';
   // The caret just after the space past the PDI, in front of what follows.
   const at = telAviv.length + 2;
-  ['and Jaffa', '2024', '\uD83D\uDE00', '(Jaffa)', '-x', '"Jaffa"', '\'Jaffa\'', '»Jaffa«', '#Jaffa', 'יפו'].forEach(function (what) {
+  ['and Jaffa', '2024', '\uD83D\uDE00', '(Jaffa)', '-x', '"Jaffa"', '\'Jaffa\'', '»Jaffa«', '#Jaffa', 'יפו',
+    '& Jaffa', '/ Jaffa', '• Jaffa', '* Jaffa', '@ Jaffa', '# Jaffa', '\uFEFFand Jaffa'].forEach(function (what) {
     assert.equal(util.typedNextToIsolates(telAviv + PDI + ' ' + what + rest, at, 'י'), null, 'in front of ' + what);
   });
   // Pasted as typed: the browser's own paste, "יפו" outside the place.
