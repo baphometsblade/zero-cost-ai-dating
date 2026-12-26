@@ -108,10 +108,12 @@
    * later. The cached document is the whole `discovery/{uid}` projection, and
    * `matches.js` renders "Active 4h ago" out of its `lastActiveAt` — so this
    * constant is not only "how stale may a name be", it is "how wrong may the
-   * activity line be". `setLastActive` already only writes that field once per
-   * TOUCH_THROTTLE_MS, so serving a copy no older than one throttle window keeps
-   * the error the same order of magnitude as the one the throttle already
-   * introduces, rather than adding a new and larger one on top.
+   * activity line be". `setLastActive` writes that field once per
+   * TOUCH_THROTTLE_MS, or sooner when a page leaves before its touch is answered
+   * or two tabs open together, and sooner only makes it fresher, so serving a
+   * copy no older than one throttle window keeps the error the same order of
+   * magnitude as the one the throttle already introduces, rather than adding a
+   * new and larger one on top.
    *
    * What is enforced is the NUMBER, not the reasoning:
    * `store-tests/specs/17-face-cache.store.js` ages a stored entry past five
@@ -4887,6 +4889,38 @@
     }
   }
 
+  /**
+   * The uids with a touch out from this page, sent and not yet answered, each
+   * with the time that touch was asked.
+   *
+   * `touchActive` saves its stamp only once a touch has been answered, so while
+   * one is out the stamp holds back nothing, and a page asks more than once:
+   * auth.js's `adoptNow` asks, and so does app.js's `applyAuthState`. Counted
+   * against the emulators, the sign-in page, the deck and the conversation list
+   * each asked four times, the deck's four within two milliseconds, and each
+   * would have been a touch of its own, two writes. Kept in memory, not in
+   * storage: a touch the page leaves before it is answered must not hold back
+   * the next page's, which is what the stamp waits for.
+   *
+   * It holds back only inside the five minutes, as the stamp does. A touch sent
+   * with the browser offline is out until the connection comes back, however
+   * long that is, and the page asks again only when auth.js publishes the
+   * account again. While a touch out held back every other for as long as it
+   * was out, the deck opened offline and back after 390 s, against the
+   * emulators, answered its two asks on coming back false and wrote the time
+   * it opened, 390.5 s before, to both documents, three runs out of three,
+   * saving it as the stamp; with the stamp saved as the touch went out, as
+   * before, the first ask on coming back went out and both took the time it
+   * came back, two runs out of two. A touch asked five minutes or more after
+   * the one out now goes out too, behind it: on that deck the one out was
+   * answered first and the later one 24 and 31 ms after it, and both
+   * documents ended with the time it came back, two runs out of two, four
+   * writes, as before. The first one's answer leaves the later one's entry
+   * here alone. A touch out with a time ahead of the clock, as a fast clock
+   * set right while it waited leaves it, holds nothing back either.
+   */
+  const touching = Object.create(null);
+
   /* ------------------------------------------------------------------------
      7c. The match checks this device started and never got an answer to
      ------------------------------------------------------------------------ */
@@ -5215,8 +5249,12 @@
 
   let owedRun = null;
 
-  /** This page's touch of users/{uid} (`touchActive`), while it may be out. */
-  let touching = null;
+  /**
+   * This page's touch of users/{uid} (`touchActive`), while it may be out: the
+   * write itself, which `runOwed` waits for. Not `touching`, which says when
+   * each account's touch went out, for the five minutes it holds back.
+   */
+  let touchOut = null;
 
   /** One run per account at a time; a second caller waits for the first. */
   function finishOwed(uid) {
@@ -5242,7 +5280,7 @@
     // swipe's transaction that read the account before that write landed and
     // committed after it would be refused and replayed, a 400 on
     // documents:commit in the console.
-    await Promise.resolve(touching).catch(function () {});
+    await Promise.resolve(touchOut).catch(function () {});
     const mine = readOwed()[uid] || {};
     const owed = due().sort(function (a, b) {
       return (Date.parse((mine[a] || {}).at || '') || 0) - (Date.parse((mine[b] || {}).at || '') || 0);
@@ -5614,7 +5652,8 @@
      * Record that the user is around. Throttled to one touch per 5 minutes
      * across page loads (the stamp lives in localStorage); a touch that gets
      * through is setLastActive, which in firebase mode is two writes —
-     * `users/{uid}`, then `discovery/{uid}`.
+     * `users/{uid}`, then `discovery/{uid}`. The stamp is saved once both have
+     * been answered, so a touch the page leaves before then holds back nothing.
      * @param {string} uid user id
      * @returns {Promise<boolean>} true when a write happened
      */
@@ -5633,11 +5672,48 @@
       // the wedge outlives the clock correction that caused it.
       const elapsed = now - last;
       if (last && elapsed >= 0 && elapsed < TOUCH_THROTTLE_MS) return false;
-      seen[uid] = now;
-      saveLastTouch(seen);
-      // Kept for `finishOwedSwipes`, which waits for it; see there.
-      touching = adapter.setLastActive(uid, new Date(now).toISOString());
-      return touching;
+      // The touch out from this page holds back the same five minutes, and
+      // `outFor >= 0` for the same reason; see `touching`.
+      const out = touching[uid];
+      const outFor = now - out;
+      if (out && outFor >= 0 && outFor < TOUCH_THROTTLE_MS) return false;
+      touching[uid] = now;
+      // Kept for `finishOwedSwipes`, which waits for it; see `touchOut`.
+      const write = adapter.setLastActive(uid, new Date(now).toISOString());
+      touchOut = write;
+      try {
+        const wrote = await write;
+        // Saved once the touch has been answered, not as it goes out. It was
+        // saved first, and the sign-in page leaves as soon as the sign-in
+        // resolves, without waiting for the touch `adoptNow` starts (auth.js):
+        // the stamp stood, the users/{uid} write went out or did not, and the
+        // discovery/{uid} write, which setLastActive sends only once the first
+        // is acknowledged, never did, or did and was cut off with the page. The
+        // deck the page went to was inside the five minutes, and so was every
+        // page after it. Measured against the emulators, signing in through
+        // auth.html on a browser with no stamp left discovery/{uid}.lastActiveAt
+        // at the seeded 1 December three runs out of three, through the deck and
+        // two more page loads, while users/{uid} took the sign-in time in two of
+        // them: the page went 47 and 174 ms after that write was sent, and in the
+        // third run before it was sent. With 150 ms of latency added, two runs
+        // out of two, the discovery/{uid} write went out after the first was
+        // answered and was cut off with the page, and the projection kept its
+        // date through the deck and four more pages. Every other deck went on
+        // walking and ranking the account by that date. A refusal is an answer,
+        // and keeps the stamp: a write the rules refuse is refused again on
+        // every page, as the projection half is for a device clock more than a
+        // day fast (store-tests/specs/04-rules-accept.store.js). Read again, not
+        // `seen`: another tab may have stamped another account while this touch
+        // was out.
+        const answered = readLastTouch();
+        answered[uid] = now;
+        saveLastTouch(answered);
+        return wrote;
+      } finally {
+        // Only while the entry is this touch's: one asked after the window, or
+        // behind a time ahead of the clock, has put its own there, and is out.
+        if (touching[uid] === now) delete touching[uid];
+      }
     },
 
     /**
@@ -6080,7 +6156,9 @@
     },
 
     /**
-     * Clear this user's unread counter on a match.
+     * Clear this user's unread counter on a match. In firebase mode that is a
+     * write Firestore bills whatever the counter held, 0 included, which is
+     * why matches.js markRead says when the page asks.
      * @param {string} matchId match id
      * @param {string} uid the reader
      * @returns {Promise<boolean>}

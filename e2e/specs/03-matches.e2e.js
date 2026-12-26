@@ -763,6 +763,1086 @@ module.exports = {
             ', the place ' + (tabbedRead.held === TABBED_KEPT ? 'as the store keeps it' : 'with its tab')
           : 'its bubble not drawn'));
 
+    /* ---- the marks of an opener's place, kept paired in the box ---- */
+
+    // The marks that set the place apart are text in the box, and nobody sees
+    // them. Measured on the commit before the box kept them paired, in the
+    // demo, an ordinary edit could take one of the pair and leave the other,
+    // and the opener went out with the place's isolate open, its bubble and
+    // its list row's preview drawn out of order at 1280x800 and at 390x844.
+    // With the caret at the end of the opener, a Backspace past the "?" took
+    // the U+2069 after the place, which showed nothing, and a "!" typed then
+    // went inside the place's isolate: the bubble read "What’s the best thing
+    // about ! Israel , אביב תל" from the left at 1280x800, and "What’s the
+    // best thing about תל / ! Israel , אביב" at 390x844, where the line broke
+    // inside the place, and the row read "What’s the best thing about !
+    // Israel , אביב תל" at both sizes, before the bubble and the row closed
+    // what a message leaves open. With the caret just after that U+2069,
+    // before the "?", a Backspace took it and nothing else, and the bubble
+    // read "What’s the best thing about Israel ? I keep meaning to visit ,
+    // אביב תל ." from the left at 1280x800, the rest of the opener inside the
+    // place; a double-click on "Israel", which selected the word and the
+    // U+2069, with "Haifa" typed over it, read "What’s the best thing about
+    // Haifa ? I keep meaning to visit , אביב תל ."; and Ctrl+Backspace there
+    // took "Israel" and the mark, and "Haifa" typed then went out the same
+    // way. The box now keeps the pair (keepMarksPaired in matches.js): a
+    // Backspace next to a mark takes the character past it, so the press
+    // shows, an edit over a selection keeps a mark whose partner stays, a
+    // word deleted with its mark has the mark put back, and a letter typed
+    // against the place's word goes inside its marks while a "!" goes after
+    // them.
+    //
+    // Somebody who liked this account is liked back and given that place and
+    // no interests and no bio, and so are six more, in a session of its own:
+    // a conversation for each edit, and one for a message written past the
+    // composer (below). The opener is put in the box, the edit is made with
+    // key presses (the caret placed with setSelectionRange first, as a click
+    // or the arrow keys would put it) or a real double-click, and the message
+    // is sent. Its bubble is read with the place as the edit left it in its
+    // place, and the rest of the line after it (harness.quotedAsWritten). The
+    // first conversation's row is read too, from the list, which at 390x844
+    // is hidden while a conversation is open.
+    //
+    // A line break typed inside the place, Shift+Enter after "תל אביב,", is
+    // left where it was typed, inside the place's marks, and the last of
+    // those conversations has its row read: the row lays its preview out on
+    // one line and draws the line break as a space, so the place's isolate,
+    // closed on the next line, is closed there, and the place must read in
+    // its own direction. Closed at the line feed, as the bubble's lines
+    // are, the row read "What’s the best thing about אביב תל , Israel ? I
+    // keep meaning to visit ." from the left at both sizes.
+    //
+    // Two messages are written past the composer, by the other person's
+    // client straight into the demo store, as one that did not keep the pair
+    // could still store them, and the bubble and the row close what is left
+    // open (ZC.util.withIsolatesClosed). "What’s the best thing about" then
+    // U+2068 and "תל אביב, Israel!", with nothing to close it, must draw the
+    // place in its own direction and the "!" after it, in its bubble and its
+    // row: left open, both read "What’s the best thing about ! Israel , אביב
+    // תל" from the left at 1280x800. And an isolate left open in front of
+    // every letter of its line is taken out rather than closed: closed after
+    // the last letter, it left the line nothing outside it with a direction,
+    // and "תל אביב, Israel!" with U+2068 in front of it read "! תל אביב ,
+    // Israel" from the right at both sizes; its bubble is read as a quote
+    // that is the whole line, from the right.
+    const EDITED_PLACE = 'תל אביב, Israel';
+    const OPEN_LINE = 'תל אביב, Israel!';
+    const LEFT_OPEN = 'What’s the best thing about \u2068' + OPEN_LINE;
+    const BROKEN_PLACE = 'תל אביב,\n Israel';
+    const marked = function (text) {
+      return typeof text === 'string' ? JSON.stringify(text.replace(/\u2068/g, '[U+2068]').replace(/\u2069/g, '[U+2069]')) : 'nothing';
+    };
+    const editRead = {};
+    const edits = {};
+    const editSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = editSession.page;
+      await h.signIn(p, ctx.base);
+      const made = await p.evaluate(async function (place) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const out = [];
+        for (let i = 0; i < 7; i += 1) {
+          const liker = window.ZC.SEED_INBOUND_LIKES[i].from;
+          const id = (await store.recordSwipe(me, liker, 'like')).matchId;
+          const doc = await store.getUser(liker);
+          const at = (doc && doc.profile && doc.profile.location) || { lat: 47.6062, lng: -122.3321 };
+          await store.updateUser(liker, {
+            profile: { interests: [], bio: '', location: { label: place, lat: at.lat, lng: at.lng } }
+          });
+          out.push({ id: id, liker: liker });
+        }
+        return out;
+      }, EDITED_PLACE);
+      const rowOf = function (match) {
+        return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
+      };
+      // The opener that quotes the place, put in the box of `match`'s
+      // conversation, `edit` made, and what the box then holds sent and read.
+      const sendEdited = async function (match, place, edit) {
+        const read = {};
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(match.id), { waitUntil: 'domcontentloaded' });
+        read.offered = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
+            if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
+            node.dataset.zcEdited = '1';
+            return true;
+          });
+        }, EDITED_PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        if (!read.offered) return read;
+        await p.click('#chat-log .icebreaker[data-zc-edited="1"]');
+        const opener = await p.inputValue('#chat-input');
+        await edit(opener, read);
+        read.typed = await p.inputValue('#chat-input');
+        await p.click('#chat-send');
+        read.sent = await p.waitForFunction(function () {
+          const node = document.querySelector('#chat-log .msg-me .msg-text');
+          if (node) node.dataset.zcEdited = '1';
+          return !!node;
+        }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        read.bubble = read.sent ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-edited="1"]', place) : null;
+        return read;
+      };
+      const caretAt = async function (at) {
+        await p.evaluate(function (where) {
+          const box = document.getElementById('chat-input');
+          box.focus();
+          box.setSelectionRange(where, where);
+        }, at);
+      };
+      const pastTheQuestion = async function (opener) {
+        await caretAt(opener.length);
+        const presses = opener.length - opener.indexOf('?') + 1;
+        for (let i = 0; i < presses; i += 1) await p.keyboard.press('Backspace');
+      };
+      const guarded = async function (name, run) {
+        try {
+          edits[name] = await run();
+        } catch (err) {
+          // Its own check says so, and the others are left to their own reads.
+          edits[name] = { error: String(err && err.message || err).split('\n')[0] };
+        }
+      };
+
+      // Backspace past the "?" and once more, then a "!".
+      await guarded('lead', function () {
+        return sendEdited(made[0], 'תל אביב, Israe', async function (opener, read) {
+          await pastTheQuestion(opener);
+          read.pressed = await p.inputValue('#chat-input');
+          await p.keyboard.type('!');
+        });
+      });
+      if (edits.lead.sent) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        edits.lead.listed = await p.waitForFunction(function (args) {
+          const node = document.querySelector(args.row);
+          return !!node && node.getBoundingClientRect().width > 0 &&
+            node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
+        }, { row: rowOf(made[0]), want: 'תל אביב, Israe!' }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        edits.lead.row = edits.lead.listed ? await h.quotedAsWritten(p, rowOf(made[0]), 'תל אביב, Israe') : null;
+      }
+      // The same, with the "l" that press took typed back before the "!".
+      await guarded('retyped', function () {
+        return sendEdited(made[1], EDITED_PLACE, async function (opener) {
+          await pastTheQuestion(opener);
+          await p.keyboard.type('l!');
+        });
+      });
+      // A real double-click on "Israel", where the box draws it: a copy of
+      // the box with its style, the word's rectangle measured there.
+      await guarded('doubled', function () {
+        return sendEdited(made[2], 'תל אביב, Haifa', async function (opener, read) {
+          const from = opener.indexOf('Israel');
+          const point = await p.evaluate(function (args) {
+            const box = document.getElementById('chat-input');
+            const styles = getComputedStyle(box);
+            const rect = box.getBoundingClientRect();
+            const copy = document.createElement('div');
+            ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingRight',
+              'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+              'boxSizing', 'direction', 'unicodeBidi', 'textAlign', 'wordSpacing', 'tabSize', 'textIndent', 'textTransform',
+              'overflowWrap', 'wordBreak'].forEach(function (key) { copy.style[key] = styles[key]; });
+            copy.style.position = 'fixed';
+            copy.style.left = rect.left + 'px';
+            copy.style.top = (rect.top - box.scrollTop) + 'px';
+            copy.style.width = rect.width + 'px';
+            copy.style.whiteSpace = 'pre-wrap';
+            copy.style.borderStyle = 'solid';
+            copy.style.borderColor = 'transparent';
+            copy.style.visibility = 'hidden';
+            copy.setAttribute('dir', box.getAttribute('dir') || 'auto');
+            const text = document.createTextNode(box.value);
+            copy.appendChild(text);
+            document.body.appendChild(copy);
+            const range = document.createRange();
+            range.setStart(text, args.from);
+            range.setEnd(text, args.to);
+            const word = range.getBoundingClientRect();
+            copy.remove();
+            return { x: word.left + word.width / 2, y: word.top + word.height / 2 };
+          }, { from: from, to: from + 'Israel'.length });
+          await p.mouse.dblclick(point.x, point.y);
+          read.picked = await p.evaluate(function () {
+            const box = document.getElementById('chat-input');
+            return box.value.slice(box.selectionStart, box.selectionEnd);
+          });
+          await p.keyboard.type('Haifa');
+        });
+      });
+      // Backspace with the caret just after the U+2069, before the "?".
+      await guarded('pressed', function () {
+        return sendEdited(made[3], 'תל אביב, Israe', async function (opener, read) {
+          await caretAt(opener.indexOf('\u2069') + 1);
+          await p.keyboard.press('Backspace');
+          read.pressed = await p.inputValue('#chat-input');
+        });
+      });
+      // Ctrl+Backspace there, then "Haifa".
+      await guarded('worded', function () {
+        return sendEdited(made[4], 'תל אביב, Haifa', async function (opener, read) {
+          await caretAt(opener.indexOf('\u2069') + 1);
+          await p.keyboard.press('Control+Backspace');
+          read.pressed = await p.inputValue('#chat-input');
+          await p.keyboard.type('Haifa');
+        });
+      });
+      // Shift+Enter with the caret after "תל אביב,", inside the place: the
+      // line break goes inside, and the place's isolate is closed on the
+      // next line. Its row is read from the list, as the lead's is.
+      await guarded('broken', function () {
+        return sendEdited(made[6], BROKEN_PLACE, async function (opener) {
+          await caretAt(opener.indexOf(',') + 1);
+          await p.keyboard.press('Shift+Enter');
+        });
+      });
+      if (edits.broken.sent) {
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        edits.broken.listed = await p.waitForFunction(function (args) {
+          const node = document.querySelector(args.row);
+          return !!node && node.getBoundingClientRect().width > 0 &&
+            node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
+        }, { row: rowOf(made[6]), want: BROKEN_PLACE }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        edits.broken.row = edits.broken.listed ? await h.quotedAsWritten(p, rowOf(made[6]), BROKEN_PLACE) : null;
+      }
+
+      // Written past the composer: the opener as the box once sent it after
+      // the lead's presses, left open after the place.
+      try {
+        await p.evaluate(async function (args) {
+          await window.ZC.store.sendMessage(args.made, args.liker, args.text);
+        }, { made: made[5].id, liker: made[5].liker, text: LEFT_OPEN });
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(made[5].id), { waitUntil: 'domcontentloaded' });
+        editRead.leftOpen = await p.waitForFunction(function (want) {
+          const node = document.querySelector('#chat-log .msg-them .msg-text');
+          if (!node || node.textContent.replace(/[\u2066-\u2069]/g, '') !== want) return false;
+          node.dataset.zcLeftOpen = '1';
+          return true;
+        }, LEFT_OPEN.replace(/\u2068/g, ''), { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        editRead.leftOpenBubble = editRead.leftOpen
+          ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-left-open="1"]', EDITED_PLACE) : null;
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        editRead.leftOpenListed = await p.waitForFunction(function (args) {
+          const node = document.querySelector(args.row);
+          return !!node && node.getBoundingClientRect().width > 0 &&
+            node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
+        }, { row: rowOf(made[5]), want: OPEN_LINE }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        editRead.leftOpenRow = editRead.leftOpenListed ? await h.quotedAsWritten(p, rowOf(made[5]), EDITED_PLACE) : null;
+      } catch (err) {
+        editRead.leftOpenError = String(err && err.message || err).split('\n')[0];
+      }
+      // The line that opens with an isolate left open, from the other side.
+      try {
+        await p.evaluate(async function (args) {
+          await window.ZC.store.sendMessage(args.made, args.liker, '\u2068' + args.line);
+        }, { made: made[0].id, liker: made[0].liker, line: OPEN_LINE });
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(made[0].id), { waitUntil: 'domcontentloaded' });
+        editRead.arrived = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .msg-them .msg-text'), function (node) {
+            if (node.textContent.replace(/[\u2066-\u2069]/g, '') !== want) return false;
+            node.dataset.zcOpenLine = '1';
+            return true;
+          });
+        }, OPEN_LINE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        editRead.line = editRead.arrived
+          ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-open-line="1"]', OPEN_LINE) : null;
+      } catch (err) {
+        editRead.lineError = String(err && err.message || err).split('\n')[0];
+      }
+    } catch (err) {
+      // The checks below say so, rather than the spec stopping here.
+      editRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await editSession.context.close();
+    }
+    const fromTheLeft = function (drawn) {
+      return drawn ? (drawn.ok ? '' : 'NOT ') + JSON.stringify(drawn.lines.join(' / ')) : 'not drawn';
+    };
+    const editWhy = function (read) {
+      if (editRead.error) return editRead.error;
+      if (!read) return 'not edited';
+      if (read.error) return read.error;
+      if (read.offered === false) return 'no opener quoted the place';
+      if (!read.sent) return 'the message was not sent';
+      return null;
+    };
+    const editCheck = function (name, title, holds, said) {
+      const read = edits[name];
+      const why = editWhy(read);
+      t.check(title, !why && holds(read) && editSession.errors.length === 0,
+        (why ? why + '; ' : '') + (editSession.errors.length ? editSession.errors[0] + '; ' : '') +
+          (said ? said(read) : 'its bubble from the left ' + fromTheLeft(read && read.bubble)) +
+          (read && read.pressed !== undefined ? '; the box after the press ' + marked(read.pressed) : '') +
+          (read && read.picked !== undefined ? '; the double-click selected ' + marked(read.picked) : '') +
+          (read && read.typed !== undefined ? '; the box sent ' + marked(read.typed) : ''));
+    };
+    const PRESSED_PAST = 'What’s the best thing about \u2068תל אביב, Israe\u2069';
+    editCheck('lead', 'an opener with a Backspace past its "?" and one press more, which takes the place\'s last letter where it took the mark that closes the place, and a "!" typed, draws the place in its own direction in its bubble, and the "!" after it, where it was typed',
+      function (read) { return read.pressed === PRESSED_PAST && readsAsTyped(read.bubble); });
+    editCheck('lead', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return read.pressed === PRESSED_PAST && readsAsTyped(read.row); },
+      function (read) {
+        return (read && read.listed === false ? 'the list showed no row with the message; ' : '') +
+          'its preview from the left ' + fromTheLeft(read && read.row);
+      });
+    editCheck('retyped', 'and with the letter that press took typed back before the "!", the letter joins the place inside its marks and the "!" goes after them: its bubble draws "תל אביב, Israel" in its own direction and the "!" after it',
+      function (read) { return read.typed === 'What’s the best thing about \u2068' + EDITED_PLACE + '\u2069!' && readsAsTyped(read.bubble); });
+    editCheck('doubled', 'an opener with "Israel" double-clicked in the box, which selects the word and the mark that closes the place, and "Haifa" typed over it, is sent with the place closed after "Haifa", its bubble drawing "תל אביב, Haifa" in its own direction and the rest of the opener after it',
+      function (read) {
+        return read.typed === 'What’s the best thing about \u2068תל אביב, Haifa\u2069? I keep meaning to visit.' && readsAsTyped(read.bubble);
+      });
+    editCheck('pressed', 'a Backspace with the caret just after the mark that closes the place takes the place\'s last letter, which shows, and keeps the mark: sent, the opener\'s bubble draws "תל אביב, Israe" in its own direction and the rest of the opener after it',
+      function (read) {
+        return read.pressed === PRESSED_PAST + '? I keep meaning to visit.' && readsAsTyped(read.bubble);
+      });
+    editCheck('worded', 'Ctrl+Backspace there takes "Israel" and has the mark put back, and "Haifa" typed then is sent inside the place: its bubble draws "תל אביב, Haifa" in its own direction and the rest of the opener after it',
+      function (read) {
+        return read.pressed === 'What’s the best thing about \u2068תל אביב, \u2069? I keep meaning to visit.' && readsAsTyped(read.bubble);
+      });
+    editCheck('broken', 'an opener with a line break typed inside the place, Shift+Enter after "תל אביב,", has its list row draw the place in its own direction, the line break as a space, where the place\'s isolate is closed on the next line',
+      function (read) {
+        return read.typed === 'What’s the best thing about \u2068' + BROKEN_PLACE + '\u2069? I keep meaning to visit.' && readsAsTyped(read.row);
+      },
+      function (read) {
+        return (read && read.listed === false ? 'the list showed no row with the message; ' : '') +
+          'its preview from the left ' + fromTheLeft(read && read.row);
+      });
+    const leftOpenWhy = editRead.error || editRead.leftOpenError || (editRead.leftOpen === false ? 'the message did not arrive' : null);
+    t.check('a message written past the composer that leaves the place\'s isolate open after its last letter, "What’s the best thing about" then U+2068 and "תל אביב, Israel!", draws the place in its own direction in its bubble and the "!" after it',
+      !leftOpenWhy && readsAsTyped(editRead.leftOpenBubble) && editSession.errors.length === 0,
+      (leftOpenWhy ? leftOpenWhy + '; ' : '') + (editSession.errors.length ? editSession.errors[0] + '; ' : '') +
+        'its bubble from the left ' + fromTheLeft(editRead.leftOpenBubble));
+    const leftOpenRowWhy = leftOpenWhy || (editRead.leftOpen && !editRead.leftOpenListed ? 'the list showed no row with the message' : null);
+    t.check('and its list row\'s preview reads the same way',
+      !leftOpenRowWhy && readsAsTyped(editRead.leftOpenRow) && editSession.errors.length === 0,
+      (leftOpenRowWhy ? leftOpenRowWhy + '; ' : '') + (editSession.errors.length ? editSession.errors[0] + '; ' : '') +
+        'its preview from the left ' + fromTheLeft(editRead.leftOpenRow));
+    const lineWhy = editRead.error || editRead.lineError || (editRead.arrived === false ? 'the message did not arrive' : null);
+    t.check('a message that leaves an isolate open in front of every letter of its line, written past the composer, is drawn in its own direction: "תל אביב, Israel!" reads as written from the right, its "!" last',
+      !lineWhy && readsAsTyped(editRead.line) && editSession.errors.length === 0,
+      (lineWhy ? lineWhy + '; ' : '') + (editSession.errors.length ? editSession.errors[0] + '; ' : '') +
+        'its bubble from the left ' + fromTheLeft(editRead.line));
+
+    /* ---- what is typed next to the place's marks, and a word delete undone ---- */
+
+    // The marks show nothing, and the caret on either side of one is drawn
+    // in the same place: in the demo's box at 1280x800, the caret just before
+    // or just after the place's U+2068 was drawn at the place's left edge,
+    // right after "about ", and just before or just after its U+2069 at its
+    // right edge, before the "?". Measured before the changes below, at
+    // 1280x800 and at 390x844, the box put what was typed there on the wrong
+    // side of a mark. "living in " typed with the caret just before the
+    // U+2068, where a click just right of the space after "about" puts it,
+    // went inside the place, which then took its direction from the "l": the
+    // bubble read "What’s the best thing about living in אביב תל , Israel ? I
+    // keep meaning to / visit ." from the left at 1280x800, and the row
+    // "What’s the best thing about living in אביב תל , Israel ? I keep
+    // meaning to visit ." at both sizes; so it did with the caret just after
+    // the U+2068, one ArrowRight on, where a click on the left edge of a
+    // place that is "תל אביב" puts it too. A space typed with the caret just
+    // before the U+2069 of a place that is "תל אביב" went after the U+2069,
+    // and "יפו" typed next with it: "What’s the best thing about אביב תל יפו
+    // ? I keep meaning to visit ." in the bubble and the row at 1280x800. A
+    // "?" typed over ", Israel", its U+2069 and the rest of the opener,
+    // selected with Ctrl+Shift+End from the comma, went in front of the
+    // U+2069 and was drawn in front of the place, "What’s the best thing
+    // about ? אביב תל" in the bubble and the row at 1280x800. And with
+    // Ctrl+Backspace just after the U+2069, the mark the box put back was a
+    // step to undo of its own: one Ctrl+Z took back only that, and left the
+    // U+2068 with nothing to close it, and the box Backspaced from its end
+    // then came down to that mark alone, which no Backspace or Delete took,
+    // its counter at "1 / 1000" and Send on.
+    //
+    // The box now puts a letter typed against the place's first word inside
+    // the marks only when it is written in the place's direction, leaves a
+    // space where the caret is and lets the word typed next decide, puts
+    // punctuation outside, makes a word delete and the mark put back one step
+    // to undo, and lets a press take a mark with no partner
+    // (ZC.util.typedNextToIsolates, editKeepingIsolates and pressPastIsolates,
+    // and mendMarks in matches.js). Seven more people are liked back, in a
+    // session of their own, and given a place, "תל אביב" for one and "תל
+    // אביב, Israel" for the rest. In five conversations an edit is made as
+    // above and sent, and its bubble read, and for three of them its row.
+    // " and the beach" typed with the caret just before the U+2069 must
+    // follow the place, as it did before this: kept inside with the space,
+    // it was drawn "What’s the best thing about Israel and the beach , אביב
+    // תל ? I keep / meaning to visit ." from the left at 1280x800. In the
+    // other two the box is read and nothing is sent. A mark with no partner
+    // gets into the box there the way a paste brings one: "Israel"
+    // double-clicked, which selects the word and its U+2069, cut and pasted
+    // back puts both back in front of the U+2069 the box kept.
+    const TYPED_PLACE = 'תל אביב';
+    const typedEdits = {};
+    const typedRead = {};
+    const typedSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = typedSession.page;
+      await h.signIn(p, ctx.base);
+      const places = [EDITED_PLACE, EDITED_PLACE, TYPED_PLACE, EDITED_PLACE, EDITED_PLACE, EDITED_PLACE, EDITED_PLACE];
+      const made = await p.evaluate(async function (labels) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const out = [];
+        for (let i = 0; i < labels.length; i += 1) {
+          const liker = window.ZC.SEED_INBOUND_LIKES[i].from;
+          const id = (await store.recordSwipe(me, liker, 'like')).matchId;
+          const doc = await store.getUser(liker);
+          const at = (doc && doc.profile && doc.profile.location) || { lat: 47.6062, lng: -122.3321 };
+          await store.updateUser(liker, {
+            profile: { interests: [], bio: '', location: { label: labels[i], lat: at.lat, lng: at.lng } }
+          });
+          out.push({ id: id, liker: liker });
+        }
+        return out;
+      }, places);
+      const rowOf = function (match) {
+        return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
+      };
+      const caretAt = async function (at) {
+        await p.evaluate(function (where) {
+          const box = document.getElementById('chat-input');
+          box.focus();
+          box.setSelectionRange(where, where);
+        }, at);
+      };
+      const boxNow = function () {
+        return p.evaluate(function () {
+          const box = document.getElementById('chat-input');
+          return { value: box.value, sendOff: document.getElementById('chat-send').disabled };
+        });
+      };
+      // The opener that quotes `place`, put in the box of `match`'s
+      // conversation, `edit` made, and, for `quote`, what the box then holds
+      // sent and its bubble read with `quote` as the place.
+      const typedEdit = async function (match, place, edit, quote) {
+        const read = {};
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(match.id), { waitUntil: 'domcontentloaded' });
+        read.offered = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
+            if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
+            node.dataset.zcTyped = '1';
+            return true;
+          });
+        }, place, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        if (!read.offered) return read;
+        await p.click('#chat-log .icebreaker[data-zc-typed="1"]');
+        read.opener = await p.inputValue('#chat-input');
+        await edit(read.opener, read);
+        read.typed = await p.inputValue('#chat-input');
+        if (!quote) return read;
+        await p.click('#chat-send');
+        read.sent = await p.waitForFunction(function () {
+          const node = document.querySelector('#chat-log .msg-me .msg-text');
+          if (node) node.dataset.zcTyped = '1';
+          return !!node;
+        }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        read.bubble = read.sent ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-typed="1"]', quote) : null;
+        return read;
+      };
+      // The row of a conversation whose message was just sent, read from the
+      // list, which at 390x844 is hidden while a conversation is open.
+      const typedRow = async function (match, read, quote) {
+        if (!read.sent) return;
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        const want = read.typed.replace(/[\u2066-\u2069]/g, '');
+        read.listed = await p.waitForFunction(function (args) {
+          const node = document.querySelector(args.row);
+          return !!node && node.getBoundingClientRect().width > 0 &&
+            node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
+        }, { row: rowOf(match), want: want }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        read.row = read.listed ? await h.quotedAsWritten(p, rowOf(match), quote) : null;
+      };
+      // Backspace pressed from the end of the box five times more than it
+      // holds characters, a mark that shows nothing counted among them, and
+      // then Delete three times from its start.
+      const backspacedAway = async function (read) {
+        const length = (await p.inputValue('#chat-input')).length;
+        await caretAt(length);
+        for (let i = 0; i < length + 5; i += 1) await p.keyboard.press('Backspace');
+        read.emptied = await boxNow();
+        await p.evaluate(function () {
+          const box = document.getElementById('chat-input');
+          box.setSelectionRange(0, 0);
+        });
+        for (let i = 0; i < 3; i += 1) await p.keyboard.press('Delete');
+        read.deleted = await boxNow();
+      };
+      const guarded = async function (name, run) {
+        try {
+          typedEdits[name] = await run();
+        } catch (err) {
+          // Its own check says so, and the others are left to their own reads.
+          typedEdits[name] = { error: String(err && err.message || err).split('\n')[0] };
+        }
+      };
+
+      // "living in " with the caret just before the U+2068.
+      await guarded('living', async function () {
+        const read = await typedEdit(made[0], EDITED_PLACE, async function (opener) {
+          await caretAt(opener.indexOf('\u2068'));
+          await p.keyboard.type('living in ');
+        }, EDITED_PLACE);
+        await typedRow(made[0], read, EDITED_PLACE);
+        return read;
+      });
+      // The same with the caret just after it.
+      await guarded('inside', function () {
+        return typedEdit(made[1], EDITED_PLACE, async function (opener) {
+          await caretAt(opener.indexOf('\u2068') + 1);
+          await p.keyboard.type('living in ');
+        }, EDITED_PLACE);
+      });
+      // " יפו" with the caret just before the U+2069 of "תל אביב".
+      await guarded('yafo', async function () {
+        const read = await typedEdit(made[2], TYPED_PLACE, async function (opener) {
+          await caretAt(opener.indexOf('\u2069'));
+          await p.keyboard.type(' יפו');
+        }, 'תל אביב יפו');
+        await typedRow(made[2], read, 'תל אביב יפו');
+        return read;
+      });
+      // " and the beach" with the caret just before the U+2069.
+      await guarded('beach', function () {
+        return typedEdit(made[3], EDITED_PLACE, async function (opener) {
+          await caretAt(opener.indexOf('\u2069'));
+          await p.keyboard.type(' and the beach');
+        }, EDITED_PLACE);
+      });
+      // Ctrl+Shift+End from the comma, then "?".
+      await guarded('ended', async function () {
+        const read = await typedEdit(made[4], EDITED_PLACE, async function (opener, at) {
+          await caretAt(opener.indexOf(','));
+          await p.keyboard.press('Control+Shift+End');
+          at.picked = await p.evaluate(function () {
+            const box = document.getElementById('chat-input');
+            return box.value.slice(box.selectionStart, box.selectionEnd);
+          });
+          await p.keyboard.type('?');
+        }, TYPED_PLACE);
+        await typedRow(made[4], read, TYPED_PLACE);
+        return read;
+      });
+      // Ctrl+Backspace just after the U+2069, one Ctrl+Z, and the box
+      // Backspaced away; nothing sent.
+      await guarded('undone', function () {
+        return typedEdit(made[5], EDITED_PLACE, async function (opener, read) {
+          await caretAt(opener.indexOf('\u2069') + 1);
+          await p.keyboard.press('Control+Backspace');
+          read.pressed = await p.inputValue('#chat-input');
+          await p.keyboard.press('Control+z');
+          read.undone = await p.inputValue('#chat-input');
+          await backspacedAway(read);
+        });
+      });
+      // "Israel" double-clicked, cut and pasted back, and the box Backspaced
+      // away; nothing sent.
+      await guarded('pasted', function () {
+        return typedEdit(made[6], EDITED_PLACE, async function (opener, read) {
+          const from = opener.indexOf('Israel');
+          const point = await p.evaluate(function (args) {
+            const box = document.getElementById('chat-input');
+            const styles = getComputedStyle(box);
+            const rect = box.getBoundingClientRect();
+            const copy = document.createElement('div');
+            ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingRight',
+              'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+              'boxSizing', 'direction', 'unicodeBidi', 'textAlign', 'wordSpacing', 'tabSize', 'textIndent', 'textTransform',
+              'overflowWrap', 'wordBreak'].forEach(function (key) { copy.style[key] = styles[key]; });
+            copy.style.position = 'fixed';
+            copy.style.left = rect.left + 'px';
+            copy.style.top = (rect.top - box.scrollTop) + 'px';
+            copy.style.width = rect.width + 'px';
+            copy.style.whiteSpace = 'pre-wrap';
+            copy.style.borderStyle = 'solid';
+            copy.style.borderColor = 'transparent';
+            copy.style.visibility = 'hidden';
+            copy.setAttribute('dir', box.getAttribute('dir') || 'auto');
+            const text = document.createTextNode(box.value);
+            copy.appendChild(text);
+            document.body.appendChild(copy);
+            const range = document.createRange();
+            range.setStart(text, args.from);
+            range.setEnd(text, args.to);
+            const word = range.getBoundingClientRect();
+            copy.remove();
+            return { x: word.left + word.width / 2, y: word.top + word.height / 2 };
+          }, { from: from, to: from + 'Israel'.length });
+          await p.mouse.dblclick(point.x, point.y);
+          await p.keyboard.press('Control+x');
+          await p.keyboard.press('Control+v');
+          read.pressed = await p.inputValue('#chat-input');
+          await backspacedAway(read);
+        });
+      });
+    } catch (err) {
+      // The checks below say so, rather than the spec stopping here.
+      typedRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await typedSession.context.close();
+    }
+    const typedCheck = function (name, title, holds, said) {
+      const read = typedEdits[name];
+      let why = typedRead.error || (!read ? 'not edited' : read.error || (read.offered === false ? 'no opener quoted the place' : null));
+      if (!why && read.sent === false) why = 'the message was not sent';
+      t.check(title, !why && holds(read) && typedSession.errors.length === 0,
+        (why ? why + '; ' : '') + (typedSession.errors.length ? typedSession.errors[0] + '; ' : '') +
+          (said ? said(read) : 'its bubble from the left ' + fromTheLeft(read && read.bubble)) +
+          (read && read.picked !== undefined ? '; the selection held ' + marked(read.picked) : '') +
+          (read && read.typed !== undefined ? '; the box held ' + marked(read.typed) : ''));
+    };
+    const rowSaid = function (read) {
+      return (read && read.listed === false ? 'the list showed no row with the message; ' : '') +
+        'its preview from the left ' + fromTheLeft(read && read.row);
+    };
+    const boxSaid = function (read) {
+      return !read ? 'not read' : 'after the press ' + marked(read.pressed) +
+        (read.undone !== undefined ? '; after one Ctrl+Z ' + marked(read.undone) : '') +
+        (read.emptied ? '; Backspaced away ' + marked(read.emptied.value) + ', Send ' + (read.emptied.sendOff ? 'off' : 'on') : '') +
+        (read.deleted ? '; then Delete ' + marked(read.deleted.value) + ', Send ' + (read.deleted.sendOff ? 'off' : 'on') : '');
+    };
+    const LIVING = 'What’s the best thing about living in \u2068' + EDITED_PLACE + '\u2069? I keep meaning to visit.';
+    typedCheck('living', '"living in " typed with the caret just before the mark that opens the place goes in front of it, where it was typed: the bubble draws "living in" and then the place in its own direction',
+      function (read) { return read.typed === LIVING && readsAsTyped(read.bubble); });
+    typedCheck('living', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return read.typed === LIVING && readsAsTyped(read.row); }, rowSaid);
+    typedCheck('inside', 'and "living in " typed with the caret just after that mark, one ArrowRight on, goes in front of the place too, which keeps its own direction in the bubble',
+      function (read) { return read.typed === LIVING && readsAsTyped(read.bubble); });
+    const YAFO = 'What’s the best thing about \u2068תל אביב יפו\u2069? I keep meaning to visit.';
+    typedCheck('yafo', '" יפו" typed with the caret just before the mark that closes "תל אביב" lengthens the place: the bubble draws "תל אביב יפו" in its own direction, read from the right',
+      function (read) { return read.typed === YAFO && readsAsTyped(read.bubble); });
+    typedCheck('yafo', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return read.typed === YAFO && readsAsTyped(read.row); }, rowSaid);
+    typedCheck('beach', '" and the beach" typed with the caret just before the mark that closes "תל אביב, Israel" follows the place, the space with it: the bubble draws the place in its own direction and "and the beach" after it',
+      function (read) {
+        return read.typed === 'What’s the best thing about \u2068' + EDITED_PLACE + '\u2069 and the beach? I keep meaning to visit.' &&
+          readsAsTyped(read.bubble);
+      });
+    const ENDED = 'What’s the best thing about \u2068' + TYPED_PLACE + '\u2069?';
+    typedCheck('ended', 'a "?" typed over ", Israel", the mark after it and the rest of the opener, selected with Ctrl+Shift+End from the comma, goes after the mark: the bubble draws "תל אביב" in its own direction and the "?" after it',
+      function (read) { return read.typed === ENDED && readsAsTyped(read.bubble); });
+    typedCheck('ended', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return read.typed === ENDED && readsAsTyped(read.row); }, rowSaid);
+    typedCheck('undone', 'Ctrl+Backspace just after the mark that closes the place, then one Ctrl+Z, puts the opener back as it was, its marks paired',
+      function (read) {
+        return read.pressed === 'What’s the best thing about \u2068תל אביב, \u2069? I keep meaning to visit.' && read.undone === read.opener;
+      }, boxSaid);
+    // This one holds while either of two changes is in: one Ctrl+Z gives the
+    // whole opener back (mendMarks), or a Backspace takes a mark with no
+    // partner (pressPastIsolates). Measured at 1280x800 with one of them
+    // taken out, it held, and the check before it or the paste's check after
+    // it failed; with both taken out, it failed with them, the box come down
+    // to the lone U+2068 with Send on.
+    typedCheck('undone', 'and the box then Backspaced from its end holds nothing, with Send off',
+      function (read) { return !!read.emptied && read.emptied.value === '' && read.emptied.sendOff; }, boxSaid);
+    typedCheck('pasted', 'a mark that closes nothing, pasted back with "Israel" after a cut, is taken by a Backspace as any character is: the box Backspaced from its end holds nothing, with Send off',
+      function (read) {
+        return read.pressed === 'What’s the best thing about \u2068' + EDITED_PLACE + '\u2069\u2069? I keep meaning to visit.' &&
+          !!read.emptied && read.emptied.value === '' && read.emptied.sendOff;
+      }, boxSaid);
+
+    /* ---- an opener pasted with its marks ---- */
+
+    // Typed a character at a time all through, a paste's own marks were
+    // taken for the box's (ZC.util.typedNextToIsolates). Measured on the
+    // commit before this, in the demo: the opener copied from the box with
+    // Ctrl+A and Ctrl+C and pasted with Ctrl+V into another conversation's
+    // empty box went in as "What’s the best thing about תל אביב,
+    // [U+2068]Israel[U+2069]? I keep meaning to visit.", the place's U+2068
+    // moved past its Hebrew, and its bubble and its list row read "What’s the
+    // best thing about אביב תל , Israel ? I keep meaning to visit ." from the
+    // left at 1280x800, where the opener sent as it is reads "…about Israel ,
+    // אביב תל ? …"; at 390x844 the bubble read "…about תל / אביב , Israel ?
+    // …" and the row as at 1280x800. So it went with the opener copied from
+    // its sent bubble, and with it pasted after "Hi! ". A paste is now typed
+    // a character at a time up to the first mark it brings, and the rest goes
+    // in as it is.
+    //
+    // Typed a character at a time all through, a long paste also froze the
+    // page before the browser cut it to the box's 1000 characters: measured
+    // on the same commit at 1280x800, from the paste's beforeinput to the
+    // box's input, 200,000 letters and spaces pasted at the end of the opener
+    // took 9,846 ms, and 20,000 characters of Hebrew pasted with the caret
+    // just before the place's U+2069 took 12,779 ms, where the commit before
+    // the box kept the marks paired took 2 and 3 ms. And a carriage return
+    // in a paste, which the box drops, left the caret a character further on
+    // than what was pasted: with "a", a carriage return, a line feed and "b"
+    // pasted just before the U+2069, an "X" typed next went after the "?". A
+    // paste is now cut first to the room the box has, as the browser cuts
+    // it, typed a character at a time only while a mark is next to the
+    // caret, and taken with its line breaks as line feeds.
+    //
+    // Three more people are liked back, in a session of their own, and given
+    // the place "תל אביב, Israel". The opener is put in the first one's box
+    // and copied from there, and pasted into the second one's box and sent;
+    // its bubble and its row are read. In the third one's conversation
+    // nothing is sent: the opener is put in the box three times, and each
+    // time pasted into, through the clipboard. 200,000 letters and spaces at
+    // its end, and 20,000 characters of Hebrew just before the U+2069, are
+    // timed as above, and must go in within 1000 ms each, the box then
+    // holding the 1000 characters the browser keeps. That leaves room for a
+    // loaded machine: with this, the first took 3 to 5 ms and the second 28
+    // to 46 ms, at both sizes. Then "a", a carriage return, a line feed and
+    // "b" are pasted just before the U+2069 and an "X" typed, which must go
+    // right after the "b".
+    const LONG_LATIN = 'Lorem ipsum dolor sit amet, '.repeat(8000).slice(0, 200000);
+    const LONG_HEBREW = 'שלום עולם '.repeat(2000);
+    const pasteEdits = {};
+    const pasteRead = {};
+    const pasteSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = pasteSession.page;
+      await pasteSession.context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: ctx.base });
+      await h.signIn(p, ctx.base);
+      const made = await p.evaluate(async function (labels) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const out = [];
+        for (let i = 0; i < labels.length; i += 1) {
+          const liker = window.ZC.SEED_INBOUND_LIKES[i].from;
+          const id = (await store.recordSwipe(me, liker, 'like')).matchId;
+          const doc = await store.getUser(liker);
+          const at = (doc && doc.profile && doc.profile.location) || { lat: 47.6062, lng: -122.3321 };
+          await store.updateUser(liker, {
+            profile: { interests: [], bio: '', location: { label: labels[i], lat: at.lat, lng: at.lng } }
+          });
+          out.push({ id: id, liker: liker });
+        }
+        return out;
+      }, [EDITED_PLACE, EDITED_PLACE, EDITED_PLACE]);
+      const rowOf = function (match) {
+        return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
+      };
+      // `text` pasted through the clipboard with the caret at `at`, and how
+      // long the page took over it: from the paste's beforeinput, heard on
+      // the window before the page's own listener, to the box's input, heard
+      // after the page's own.
+      const pastedAt = async function (text, at) {
+        await p.evaluate(function (args) {
+          const box = document.getElementById('chat-input');
+          if (!window.__zcPasted) {
+            window.__zcPasted = {};
+            window.addEventListener('beforeinput', function () { window.__zcPasted.before = performance.now(); }, true);
+            box.addEventListener('input', function () { window.__zcPasted.input = performance.now(); });
+          }
+          window.__zcPasted.before = null;
+          window.__zcPasted.input = null;
+          return navigator.clipboard.writeText(args.text).then(function () {
+            box.focus();
+            box.setSelectionRange(args.at, args.at);
+          });
+        }, { text: text, at: at });
+        await p.keyboard.press('Control+v');
+        return p.evaluate(function () {
+          const heard = window.__zcPasted;
+          return {
+            ms: heard.before === null || heard.input === null ? null : Math.round(heard.input - heard.before),
+            value: document.getElementById('chat-input').value
+          };
+        });
+      };
+      // `match`'s conversation opened, with its icebreakers offered once
+      // one quotes `place`, the first such marked.
+      const opened = async function (match, place) {
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(match.id), { waitUntil: 'domcontentloaded' });
+        return p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
+            if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
+            node.dataset.zcPasted = '1';
+            return true;
+          });
+        }, place, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      };
+      // What the box holds sent, and its bubble read with `quote` as the
+      // place, then its row, from the list, which at 390x844 is hidden
+      // while a conversation is open.
+      const sentAndRead = async function (match, read, quote) {
+        read.typed = await p.inputValue('#chat-input');
+        await p.click('#chat-send');
+        read.sent = await p.waitForFunction(function () {
+          const node = document.querySelector('#chat-log .msg-me .msg-text');
+          if (node) node.dataset.zcPasted = '1';
+          return !!node;
+        }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        if (!read.sent) return;
+        read.bubble = await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-pasted="1"]', quote);
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        read.listed = await p.waitForFunction(function (args) {
+          const node = document.querySelector(args.row);
+          return !!node && node.getBoundingClientRect().width > 0 &&
+            node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
+        }, { row: rowOf(match), want: read.typed.replace(/[\u2066-\u2069]/g, '') }, { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        read.row = read.listed ? await h.quotedAsWritten(p, rowOf(match), quote) : null;
+      };
+      try {
+        const read = pasteEdits.copied = {};
+        read.offered = await opened(made[0], EDITED_PLACE);
+        if (read.offered) {
+          await p.click('#chat-log .icebreaker[data-zc-pasted="1"]');
+          read.opener = await p.inputValue('#chat-input');
+          await p.focus('#chat-input');
+          await p.keyboard.press('Control+a');
+          await p.keyboard.press('Control+c');
+          read.offered = await opened(made[1], EDITED_PLACE);
+        }
+        if (read.offered) {
+          await p.focus('#chat-input');
+          await p.keyboard.press('Control+v');
+          await sentAndRead(made[1], read, EDITED_PLACE);
+        }
+      } catch (err) {
+        // Its own checks say so.
+        pasteEdits.copied = { error: String(err && err.message || err).split('\n')[0] };
+      }
+      // Three pastes into the third box, each into the opener put back.
+      try {
+        const read = pasteEdits.long = {};
+        read.offered = await opened(made[2], EDITED_PLACE);
+        if (read.offered) {
+          await p.click('#chat-log .icebreaker[data-zc-pasted="1"]');
+          read.opener = await p.inputValue('#chat-input');
+          read.latin = await pastedAt(LONG_LATIN, read.opener.length);
+          await p.click('#chat-log .icebreaker[data-zc-pasted="1"]');
+          read.hebrew = await pastedAt(LONG_HEBREW, read.opener.indexOf('\u2069'));
+          await p.click('#chat-log .icebreaker[data-zc-pasted="1"]');
+          read.crlf = await pastedAt('a\r\nb', read.opener.indexOf('\u2069'));
+          await p.keyboard.type('X');
+          read.crlf.typed = await p.inputValue('#chat-input');
+        }
+      } catch (err) {
+        // Its own checks say so.
+        pasteEdits.long = { error: String(err && err.message || err).split('\n')[0] };
+      }
+    } catch (err) {
+      // The checks below say so, rather than the spec stopping here.
+      pasteRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await pasteSession.context.close();
+    }
+    const pasteCheck = function (name, title, holds, said) {
+      const read = pasteEdits[name];
+      let why = pasteRead.error || (!read ? 'not edited' : read.error || (read.offered === false ? 'no opener quoted the place' : null));
+      if (!why && read.sent === false) why = 'the message was not sent';
+      t.check(title, !why && holds(read) && pasteSession.errors.length === 0,
+        (why ? why + '; ' : '') + (pasteSession.errors.length ? pasteSession.errors[0] + '; ' : '') +
+          (said ? said(read) : 'its bubble from the left ' + fromTheLeft(read && read.bubble)) +
+          (read && read.typed !== undefined ? '; the box held ' + marked(read.typed) : ''));
+    };
+    pasteCheck('copied', 'the opener copied from the box with Ctrl+A and Ctrl+C and pasted into another conversation\'s empty box keeps its marks where they were: sent, its bubble draws "תל אביב, Israel" in its own direction, as the opener sent as it is does',
+      function (read) { return !!read.opener && read.typed === read.opener && readsAsTyped(read.bubble); });
+    pasteCheck('copied', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return !!read.opener && read.typed === read.opener && readsAsTyped(read.row); }, rowSaid);
+    pasteCheck('long', 'a paste of 200,000 letters and spaces at the end of the opener, and one of 20,000 characters of Hebrew with the caret just before the mark that closes the place, each go into the box within 1000 ms, the box then holding the 1000 characters the browser keeps',
+      function (read) {
+        if (!read.opener || !read.latin || !read.hebrew) return false;
+        const pdi = read.opener.indexOf('\u2069');
+        const room = 1000 - read.opener.length;
+        return read.latin.ms !== null && read.latin.ms < 1000 && read.latin.value === read.opener + LONG_LATIN.slice(0, room) &&
+          read.hebrew.ms !== null && read.hebrew.ms < 1000 &&
+          read.hebrew.value === read.opener.slice(0, pdi) + LONG_HEBREW.slice(0, room) + read.opener.slice(pdi);
+      },
+      function (read) {
+        const said = function (pasted) {
+          return pasted ? pasted.ms + ' ms, leaving ' + pasted.value.length + ' characters' : 'not pasted';
+        };
+        return 'at the end ' + said(read && read.latin) + '; just before the mark ' + said(read && read.hebrew);
+      });
+    pasteCheck('long', 'and "a", a carriage return, a line feed and "b" pasted just before that mark leave the caret after the "b": an "X" typed next goes there, in front of the "?"',
+      function (read) {
+        if (!read.opener || !read.crlf) return false;
+        const pdi = read.opener.indexOf('\u2069');
+        return read.crlf.typed === read.opener.slice(0, pdi) + 'a\u2069\nbX' + read.opener.slice(pdi + 1);
+      },
+      function (read) { return 'the box held ' + marked(read && read.crlf && read.crlf.typed); });
+
+    /* ---- what is typed just past the place's marks ---- */
+
+    // A click just left of the "?" puts the caret just after the U+2069 of
+    // the place, at 390x844 and at 1280x800, as does one ArrowLeft from after
+    // the "?". Measured on the commit before this, in the demo, " יפו" typed
+    // there went out of a place that is "תל אביב", its space after the
+    // U+2069 and the word with it: the bubble and the row read "What’s the
+    // best thing about אביב תל יפו ? I keep meaning to visit ." from the left
+    // at 1280x800, and the bubble "…about תל / אביב יפו ? …" at 390x844. And
+    // "-יפו" typed with the caret just before the U+2069 went after it, the
+    // hyphen being punctuation and "יפו" going with it: "…about אביב תל - יפו
+    // ? …" in the bubble and the row at both sizes, where it read "…about יפו
+    // - אביב תל ? …" before the box kept the marks paired. A letter typed
+    // past the U+2069, where only white space and dashes lie between the
+    // caret and it, now goes in front of the U+2069 with them when it is
+    // written in the place's direction (ZC.util.typedNextToIsolates). And a
+    // dagesh typed with the caret just after the U+2069 was drawn apart from
+    // its letter, "…about אביב תל ּ ? …" from the left in the bubble and the
+    // row at both sizes; a mark that combines goes on the place's last
+    // letter now.
+    //
+    // Three more people are liked back, in a session of their own, and given
+    // the place "תל אביב". In the first conversation the box is clicked just
+    // left of the "?" of the opener, where a copy of the box with its style
+    // draws it, and the caret must then be just after the U+2069; in the
+    // second the caret is put just before the U+2069. The word is typed, the
+    // message sent, and its bubble and its row read. In the third the caret
+    // is put just after the U+2069, a dagesh typed and the message sent, and
+    // its bubble read.
+    const pastEdits = {};
+    const pastRead = {};
+    const pastSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = pastSession.page;
+      await h.signIn(p, ctx.base);
+      const made = await p.evaluate(async function (labels) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const out = [];
+        for (let i = 0; i < labels.length; i += 1) {
+          const liker = window.ZC.SEED_INBOUND_LIKES[i].from;
+          const id = (await store.recordSwipe(me, liker, 'like')).matchId;
+          const doc = await store.getUser(liker);
+          const at = (doc && doc.profile && doc.profile.location) || { lat: 47.6062, lng: -122.3321 };
+          await store.updateUser(liker, {
+            profile: { interests: [], bio: '', location: { label: labels[i], lat: at.lat, lng: at.lng } }
+          });
+          out.push({ id: id, liker: liker });
+        }
+        return out;
+      }, [TYPED_PLACE, TYPED_PLACE, TYPED_PLACE]);
+      const rowOf = function (match) {
+        return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
+      };
+      // The opener that quotes "תל אביב" put in the box of `match`'s
+      // conversation, `edit` made, and what the box then holds sent, its
+      // bubble read with `quote` as the place and then its row, from the
+      // list, which at 390x844 is hidden while a conversation is open.
+      const typedPast = async function (match, quote, edit) {
+        const read = {};
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(match.id), { waitUntil: 'domcontentloaded' });
+        read.offered = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
+            if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
+            node.dataset.zcPast = '1';
+            return true;
+          });
+        }, TYPED_PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        if (!read.offered) return read;
+        await p.click('#chat-log .icebreaker[data-zc-past="1"]');
+        read.opener = await p.inputValue('#chat-input');
+        await edit(read.opener, read);
+        read.typed = await p.inputValue('#chat-input');
+        await p.click('#chat-send');
+        read.sent = await p.waitForFunction(function () {
+          const node = document.querySelector('#chat-log .msg-me .msg-text');
+          if (node) node.dataset.zcPast = '1';
+          return !!node;
+        }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        if (!read.sent) return read;
+        read.bubble = await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-past="1"]', quote);
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        read.listed = await p.waitForFunction(function (args) {
+          const node = document.querySelector(args.row);
+          return !!node && node.getBoundingClientRect().width > 0 &&
+            node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
+        }, { row: rowOf(match), want: read.typed.replace(/[\u2066-\u2069]/g, '') }, { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        read.row = read.listed ? await h.quotedAsWritten(p, rowOf(match), quote) : null;
+        return read;
+      };
+      try {
+        pastEdits.clicked = await typedPast(made[0], 'תל אביב יפו', async function (opener, read) {
+          const at = opener.indexOf('?');
+          const point = await p.evaluate(function (args) {
+            const box = document.getElementById('chat-input');
+            const styles = getComputedStyle(box);
+            const rect = box.getBoundingClientRect();
+            const copy = document.createElement('div');
+            ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingRight',
+              'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+              'boxSizing', 'direction', 'unicodeBidi', 'textAlign', 'wordSpacing', 'tabSize', 'textIndent', 'textTransform',
+              'overflowWrap', 'wordBreak'].forEach(function (key) { copy.style[key] = styles[key]; });
+            copy.style.position = 'fixed';
+            copy.style.left = rect.left + 'px';
+            copy.style.top = (rect.top - box.scrollTop) + 'px';
+            copy.style.width = rect.width + 'px';
+            copy.style.whiteSpace = 'pre-wrap';
+            copy.style.borderStyle = 'solid';
+            copy.style.borderColor = 'transparent';
+            copy.style.visibility = 'hidden';
+            copy.setAttribute('dir', box.getAttribute('dir') || 'auto');
+            const text = document.createTextNode(box.value);
+            copy.appendChild(text);
+            document.body.appendChild(copy);
+            const range = document.createRange();
+            range.setStart(text, args.at);
+            range.setEnd(text, args.at + 1);
+            const mark = range.getBoundingClientRect();
+            copy.remove();
+            return { x: mark.left + 1, y: mark.top + mark.height / 2 };
+          }, { at: at });
+          await p.mouse.click(point.x, point.y);
+          read.caret = await p.evaluate(function () { return document.getElementById('chat-input').selectionStart; });
+          await p.keyboard.type(' יפו');
+        });
+      } catch (err) {
+        // Its own checks say so.
+        pastEdits.clicked = { error: String(err && err.message || err).split('\n')[0] };
+      }
+      try {
+        pastEdits.hyphen = await typedPast(made[1], 'תל אביב-יפו', async function (opener) {
+          await p.evaluate(function (where) {
+            const box = document.getElementById('chat-input');
+            box.focus();
+            box.setSelectionRange(where, where);
+          }, opener.indexOf('\u2069'));
+          await p.keyboard.type('-יפו');
+        });
+      } catch (err) {
+        // Its own checks say so.
+        pastEdits.hyphen = { error: String(err && err.message || err).split('\n')[0] };
+      }
+      try {
+        pastEdits.pointed = await typedPast(made[2], 'תל אביב\u05BC', async function (opener) {
+          await p.evaluate(function (where) {
+            const box = document.getElementById('chat-input');
+            box.focus();
+            box.setSelectionRange(where, where);
+          }, opener.indexOf('\u2069') + 1);
+          await p.keyboard.type('\u05BC');
+        });
+      } catch (err) {
+        // Its own check says so.
+        pastEdits.pointed = { error: String(err && err.message || err).split('\n')[0] };
+      }
+    } catch (err) {
+      // The checks below say so, rather than the spec stopping here.
+      pastRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await pastSession.context.close();
+    }
+    const pastCheck = function (name, title, holds, said) {
+      const read = pastEdits[name];
+      let why = pastRead.error || (!read ? 'not edited' : read.error || (read.offered === false ? 'no opener quoted the place' : null));
+      if (!why && read.sent === false) why = 'the message was not sent';
+      t.check(title, !why && holds(read) && pastSession.errors.length === 0,
+        (why ? why + '; ' : '') + (pastSession.errors.length ? pastSession.errors[0] + '; ' : '') +
+          (said ? said(read) : 'its bubble from the left ' + fromTheLeft(read && read.bubble)) +
+          (read && read.caret !== undefined ? '; the click left the caret at ' + read.caret + ', the mark at ' + read.opener.indexOf('\u2069') : '') +
+          (read && read.typed !== undefined ? '; the box held ' + marked(read.typed) : ''));
+    };
+    const clickedRight = function (read) {
+      return read.caret === read.opener.indexOf('\u2069') + 1 && read.typed === YAFO;
+    };
+    const HYPHENED = 'What’s the best thing about \u2068תל אביב-יפו\u2069? I keep meaning to visit.';
+    pastCheck('clicked', '" יפו" typed after a click just left of the "?", which puts the caret just after the mark that closes "תל אביב", lengthens the place: the bubble draws "תל אביב יפו" in its own direction, read from the right',
+      function (read) { return clickedRight(read) && readsAsTyped(read.bubble); });
+    pastCheck('clicked', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return clickedRight(read) && readsAsTyped(read.row); }, rowSaid);
+    pastCheck('hyphen', '"-יפו" typed with the caret just before the mark that closes "תל אביב", where the hyphen goes after the mark, lengthens the place with it: the bubble draws "תל אביב-יפו" in its own direction, read from the right',
+      function (read) { return read.typed === HYPHENED && readsAsTyped(read.bubble); });
+    pastCheck('hyphen', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return read.typed === HYPHENED && readsAsTyped(read.row); }, rowSaid);
+    pastCheck('pointed', 'a dagesh typed with the caret just after the mark that closes "תל אביב" goes on the place\'s last letter, in front of the mark: the bubble draws "תל אביבּ" in its own direction, read from the right',
+      function (read) {
+        return read.typed === 'What’s the best thing about \u2068תל אביב\u05BC\u2069? I keep meaning to visit.' && readsAsTyped(read.bubble);
+      });
+
     /* ---- a name's own direction controls stay inside its quote ---- */
 
     // A line of ours sets a name it quotes apart: U+2068 in front of it and
@@ -2084,6 +3164,7 @@ module.exports = {
       // subscription's deliveries wait for `__e2eDeliver()`; with `e2ehold`
       // they wait the same way with the browser online, so nothing is said
       // to fail, as with a first delivery still on its way.
+      // `__e2eListCalls` counts the page's subscriptions.
       await mt.addInitScript(function () {
         const params = new URLSearchParams(window.location.search);
         const failFirst = params.get('e2efail') === '1';
@@ -2097,6 +3178,7 @@ module.exports = {
           const real = window.ZC.store.listenMatchViews;
           window.ZC.store.listenMatchViews = function (uid, onViews, onError) {
             calls += 1;
+            window.__e2eListCalls = calls;
             if (failFirst && calls === 1) {
               window.setTimeout(function () { onError(new Error('Missing or insufficient permissions.')); }, 0);
               return function () { /* already over */ };
@@ -2472,17 +3554,26 @@ module.exports = {
       // back sent all nine likers to Discover where a load sent them to
       // Settings. The restore is dispatched by hand, as the checks of a
       // restored conversation below dispatch it, in the order Chromium fired
-      // it there: `pagehide`; then `visibilitychange`, the visible one, on
-      // which the page subscribes again (Chromium fired a hidden one first,
-      // and this one is dispatched with the page still visible); then
-      // `pageshow`, each in an evaluation of its own.
-      // The draw is read before `pageshow`, since in demo mode the new
-      // subscription's first delivery draws the panel ahead of it, as it did
-      // in Chromium: a page that took note of the restore only on `pageshow`
-      // drew it with the old copy all the same. Here the first
-      // subscription's deliveries are held (`e2ehold`) with the browser
-      // online, and the range is widened back while the page is away, by a
-      // write no tab hears of.
+      // it there: `pagehide`; then `visibilitychange`, the visible one
+      // (Chromium fired a hidden one first, and this one is dispatched with
+      // the page still visible); then `pageshow`, each in an evaluation of
+      // its own. The held first delivery is let through after the
+      // `visibilitychange`, as one on its way lands once the page is back.
+      // The draw is read before `pageshow`, the earliest a delivery can draw
+      // it: in demo mode the first delivery of the subscription the page
+      // used to open again on the `visibilitychange` drew the panel ahead of
+      // `pageshow`, as it did in Chromium, and a page that took note of the
+      // restore only on `pageshow` drew it with the old copy all the same.
+      // Here the first subscription's deliveries are held (`e2ehold`) with
+      // the browser online, and the range is widened back while the page is
+      // away, by a write no tab hears of.
+      //
+      // Until round 31 the page dropped its subscription on that `pagehide`,
+      // and this check waited for the draw the new one made. A page the
+      // back-forward cache keeps now keeps its subscription (matches.js
+      // teardown): opening another paid for the whole list again in firebase
+      // mode, with in-app notifications off. So the draw comes on the first
+      // subscription's delivery, and the page must have opened no other.
       await mt.goto(ctx.base + '/matches.html?e2ehold=1', { waitUntil: 'domcontentloaded' });
       // Subscribed, and nothing delivered, said to fail or drawn.
       const waiting = await becomes(mt, function () {
@@ -2496,19 +3587,57 @@ module.exports = {
       const widenedAway = await quietAgeMax(ageMaxWas);
       await holdReads();
       await mt.evaluate(function () { document.dispatchEvent(new Event('visibilitychange')); });
+      await mt.evaluate(function () { window.__e2eDeliver(); });
       const drawnRestored = (await firstDrawn()) && await panelNow();
       const heldRestored = await readsHeld();
       await mt.evaluate(function () {
         window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
       });
+      const subscriptions = await mt.evaluate(function () { return window.__e2eListCalls; });
       const afterRestore = await reloaded(true);
       t.check('and so does its first draw on a page the back-forward cache hands back before its list came, once the range is widened on another device while it was away',
-        waiting && widenedAway && !!drawnRestored && heldRestored > 0 && afterRestore.discover.length > 0 &&
+        waiting && widenedAway && !!drawnRestored && heldRestored > 0 && subscriptions === 1 && afterRestore.discover.length > 0 &&
           afterRestore.settings.length === 0 && sameAs(drawnRestored, afterRestore) && panelSession.errors.length === 0,
         (waiting ? '' : 'the list delivered, failed or drew the panel before the page was put away; ') +
           (widenedAway ? '' : 'the range did not move quietly; ') + (heldRestored > 0 ? '' : 'no read of the account was held; ') +
+          (subscriptions === 1 ? '' : subscriptions + ' subscriptions, where the one kept through the cache should be the only one; ') +
           (afterRestore.discover.length > 0 && afterRestore.settings.length === 0 ? '' : 'a load sent likers to Settings, so this tested nothing — ') +
           'drawn: ' + (drawnRestored ? said(drawnRestored) : 'never drawn') + '; load: ' + said(afterRestore) + errorsSaid());
+
+      // And its deadline. A page put away before its list came goes on
+      // waiting on the subscription it kept through the cache, and `pageshow`
+      // starts the deadline `teardown` stopped (matches.js); while the page
+      // subscribed again, the new subscription started it. So with the
+      // browser offline once the page is back, the page says at once that
+      // the list could not load, as a load offline does. Kept without it,
+      // the page waited on its skeleton with nothing said, however long the
+      // first delivery took. The restore is the one above, with the first
+      // subscription's deliveries held throughout.
+      await mt.goto(ctx.base + '/matches.html?e2ehold=1', { waitUntil: 'domcontentloaded' });
+      const waitingAgain = await becomes(mt, function () {
+        return typeof window.__e2eDeliver === 'function' &&
+          document.getElementById('list-error').classList.contains('hidden') &&
+          document.getElementById('likes-card').classList.contains('hidden');
+      });
+      await mt.evaluate(function () {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      });
+      panelSession.expectConsoleError(/conversation list stopped/);
+      panelSession.expectNetworkErrors(true);
+      await panelSession.context.setOffline(true);
+      await mt.evaluate(function () { document.dispatchEvent(new Event('visibilitychange')); });
+      await mt.evaluate(function () {
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      });
+      const failedOffline = await failedUndrawn();
+      const subscriptionsOffline = await mt.evaluate(function () { return window.__e2eListCalls; });
+      await panelSession.context.setOffline(false);
+      panelSession.expectNetworkErrors(false);
+      panelSession.expectConsoleError(null);
+      t.check('and one handed back while the browser is offline says at once that its matches could not load, as a load offline does',
+        waitingAgain && failedOffline && subscriptionsOffline === 1 && panelSession.errors.length === 0,
+        (waitingAgain ? '' : 'the list delivered, failed or drew the panel before the page was put away; ') +
+          (failedOffline ? 'said it could not load' : 'nothing said') + ', ' + subscriptionsOffline + ' subscription(s)' + errorsSaid());
     } finally {
       await panelSession.context.close();
     }
@@ -3173,6 +4302,48 @@ module.exports = {
     const keptBox = await page.inputValue('#chat-input');
     t.check('and it keeps what was typed in its box',
       keptBox === KEPT, 'the box holds ' + JSON.stringify(keptBox));
+
+    // The restore above dispatches a `pagehide` without `persisted`, as an
+    // unload's is, so it holds the page whose `teardown` released the
+    // listener. Every page round 31 saw Chromium hand back had a `pagehide`
+    // with `persisted` set first, and since round 31 such a page keeps the
+    // conversation's listener (matches.js teardown), and the restore leaves
+    // it alone: in firebase mode, opening the conversation again paid for its
+    // whole window, 200 reads on each Back to a long conversation, which
+    // 10-firebase counts. Each ZC.store.listenMessages made by the restore is
+    // counted, and a message sent after it must still reach the thread.
+    const keptRestore = await page.evaluate(async function () {
+      const store = window.ZC.store;
+      const listen = store.listenMessages;
+      let opened = 0;
+      store.listenMessages = function () {
+        opened += 1;
+        return listen.apply(store, arguments);
+      };
+      try {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      } finally {
+        store.listenMessages = listen;
+      }
+      const me = window.ZC.auth.current.uid;
+      const matchId = window.ZC.util.qs('m');
+      const list = await store.getMatches(me);
+      const target = list.filter(function (m) { return m.matchId === matchId; })[0];
+      const text = 'sent after a restore that kept the listener ' + Date.now();
+      await store.sendMessage(matchId, target.otherUid, text);
+      return { opened: opened, text: text };
+    });
+    const keptReached = await page.waitForFunction(function (want) {
+      const log = document.getElementById('chat-log');
+      return !!log && log.textContent.indexOf(want) !== -1;
+    }, keptRestore.text, { timeout: 3000 }).then(function () { return true; }, function () { return false; });
+    const keptBoxAgain = await page.inputValue('#chat-input');
+    t.check('a conversation the back-forward cache keeps is not opened again, and a message sent after the restore still reaches it',
+      keptRestore.opened === 0 && keptReached && keptBoxAgain === KEPT,
+      'listeners opened by the restore: ' + keptRestore.opened + '; ' +
+        (keptReached ? 'the message reached the thread' : 'nothing reached the thread in 3s') +
+        '; the box holds ' + JSON.stringify(keptBoxAgain));
 
     /* ---- and a conversation the other side ends keeps what was typed ---- */
 

@@ -2089,9 +2089,12 @@
     // and ", תל אביב Israel" at 390x844, where the line broke inside it. The
     // marks go into the box with the opener, so the message it becomes draws
     // the place the same way. The marks are text in the box: a Backspace past
-    // the "?" removes the closing one, which shows nothing, and what is typed
-    // after it goes inside the place's isolate, where a "!" typed there was
-    // drawn in front of the place, at its left, at 1280x800.
+    // the "?" removed the closing one, which shows nothing, and what was typed
+    // after it went inside the place's isolate, where a "!" typed there was
+    // drawn in front of the place, at its left, at 1280x800. The box now keeps
+    // the marks paired as it is edited (keepMarksPaired in matches.js): that
+    // Backspace takes the place's last letter, and the "!" goes after the
+    // place.
     let lines = [];
     try {
       lines = ZC.matching.icebreakers(state.me, other, { count: 3, quote: ZC.util.isolate }) || [];
