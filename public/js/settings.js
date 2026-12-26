@@ -1666,11 +1666,11 @@
    * purge is cut off.
    *
    * A deletion run again finishes it, but only a person who knows it stopped
-   * runs it again, so the next load of this page for the account says it did
-   * not finish (see sayUnfinishedDeletion). The question goes when the
-   * deletion does, when Firebase refuses the answer, and when the app leaves
-   * by itself (`zc:leaving`, see wire), as matches.js's does for a message
-   * still sending.
+   * runs it again, so the next load of this page for the account in this
+   * browser says it did not finish (see sayUnfinishedDeletion). The question
+   * goes when the deletion does, when Firebase refuses the answer, and when
+   * the app leaves by itself (`zc:leaving`, see wire), as matches.js's does
+   * for a message still sending.
    * @param {boolean} on true while a deletion runs
    * @returns {void}
    */

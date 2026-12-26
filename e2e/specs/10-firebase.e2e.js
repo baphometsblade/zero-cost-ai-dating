@@ -1290,9 +1290,9 @@ module.exports = {
       // write, which took 12 to 53 ms, and that write is held until the page
       // has gone, then dropped. The write being seen is part of the check,
       // since setLastActive sends it only once the first has been answered.
-      // With the stamp saved on the first answer, and with it saved
-      // as the touch went out, as before, discovery/{uid} kept its seeded date
-      // six runs out of six and four out of four, and users/{uid} the sign-in
+      // With the stamp saved on the first answer, and with it saved as the
+      // touch went out, as before, discovery/{uid} kept its seeded date six
+      // runs out of six and four out of four, and users/{uid} the sign-in
       // page's time, 36 to 56 ms before the deck's page began: the deck was
       // inside the five minutes and wrote nothing.
       await visitSeed();
@@ -2297,14 +2297,15 @@ module.exports = {
       // did not go through. Please try again." and returned before saving the
       // block "Block and unmatch" had asked for. Measured in round 31 with both
       // people choosing it at once: the slower page saved no block in 4 of 4
-      // tries at 1280x800, and in 3 of 6 at 390x844, clicks 0 to 40 ms apart.
-      // Here the page's unmatch is held at that point: its pass reaches the
-      // server and its answer is held while the other person's end lands, as
-      // the emulator's owner (their pass, the conversation's one message, then
-      // the match), and is then let go. Run on the code before round 31's fix,
-      // the page said "That did not go through. Please try again." and
-      // users/{uid}.blocked stayed empty. A session of its own, with an
-      // account of its own.
+      // tries at 1280x800, and at 390x844 in each of the 3 tries with the
+      // clicks 0 to 40 ms apart (the 3 at 80 to 300 ms apart saved both
+      // blocks). Here the page's unmatch is held at that point: its pass
+      // reaches the server and its answer is held while the other person's end
+      // lands, as the emulator's owner (their pass, the conversation's one
+      // message, then the match), and is then let go. Run on the code before
+      // round 31's fix, the page said "That did not go through. Please try
+      // again." and users/{uid}.blocked stayed empty. A session of its own,
+      // with an account of its own.
       const blockEmail = 'e2e-block-race-' + Date.now() + '@example.com';
       const blockMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
         { email: blockEmail, password: password, returnSecureToken: true });
@@ -2488,8 +2489,8 @@ module.exports = {
         return { pair: pair, ids: ids };
       };
       const anaBen = await seedLong(purgeAna, purgeBen);
-      // The newest 200 all Ana's, so that Cal has nothing on screen when the
-      // old page's purge below begins.
+      // The newest 200 all Ana's, so that none of Cal's messages is on screen
+      // when the old page's purge below begins.
       const anaCal = await seedLong(purgeAna, purgeCal, function (i) { return i >= 250 || i % 2 === 1; });
       // What reaches the page, as an evaluate script: each delivery of the
       // store's listener, each markRead, each sentence of the status line and
@@ -2622,12 +2623,12 @@ module.exports = {
         // messages, and clear no counter. Run without the rule in
         // renderMessages that keeps those quiet, with every other message
         // Cal's, her page said "New message from" Cal for old messages and
-        // wrote markRead 39 times. The newest 200 are hers now, so that Cal
-        // has nothing on screen when the purge begins: the rule as round 31
-        // first wrote it, nothing stamped at or before the oldest message its
-        // author had on screen, had nothing of Cal's to go by, and her page
-        // said "New message from Cal of an Old Page: old message 246" and
-        // wrote markRead once, with 92 messages drawn from below; with no
+        // wrote markRead 39 times. The newest 200 are hers now, so that none of
+        // Cal's messages is on screen when the purge begins: the rule as
+        // round 31 first wrote it, nothing stamped at or before the oldest
+        // message its author had on screen, had nothing of Cal's to go by, and
+        // her page said "New message from Cal of an Old Page: old message 246"
+        // and wrote markRead once, with 92 messages drawn from below; with no
         // rule at all, it said "New message from" Cal for 50 old messages and
         // wrote markRead 50 times, with 100 drawn from below. The emulator's
         // owner deleting the 450 over REST instead, three commits sent at
