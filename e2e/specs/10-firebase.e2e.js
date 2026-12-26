@@ -4662,6 +4662,64 @@ module.exports = {
           '; left ' + halfOut.leaving + 'x; kept ' + (halfOut.kept.join(' ') || 'nothing') + '; at ' + halfOut.at.replace(base, '') +
           '; ' + JSON.stringify(halfOut.as) + '; ' + halfRefused.length + ' refusal(s), ' + halving.errors.length + ' other');
 
+      // The note can also be written after Settings has loaded: a deletion
+      // that stops part-way on this page ("Deletion did not finish", which
+      // the check with no connection further down reaches) leaves it, and the page
+      // stays for the person to press Delete again. Only a note read when
+      // Firebase refuses sees it, not one read as the page loads
+      // (sayUnfinishedDeletion), so a session of its own writes it once
+      // Settings is up, and the sign-in page must still say that nothing
+      // more was deleted.
+      const hereEmail = 'e2e-disabled-here-' + Date.now() + '@example.com';
+      const hereMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: hereEmail, password: password, returnSecureToken: true });
+      const hereWho = { uid: hereMade.body && hereMade.body.localId, name: 'Hera Here', age: 36, gender: 'woman' };
+      const hereFootprint = { users: ['users/' + hereWho.uid, Object.assign(userDoc(hereWho), { email: hereEmail })] };
+      await seedFootprint(hereFootprint);
+      const hereing = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const herePage = hereing.page;
+      const hereOut = { opened: false, disabled: 0, at: '', kept: [], signIn: { text: '', drawn: false, at: '' } };
+      try {
+        await herePage.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(herePage, '#auth-form');
+        await herePage.fill('#input-email', hereEmail);
+        await herePage.fill('#input-password', password);
+        await herePage.click('#submit-btn');
+        await herePage.waitForURL(h.pageUrl('settings'));
+        await settingsReady(herePage);
+        await herePage.evaluate(function (uid) {
+          const noted = {};
+          noted[uid] = true;
+          window.localStorage.setItem('zc.deleting', JSON.stringify(noted));
+        }, hereWho.uid);
+        await herePage.fill('#delete-confirm', 'DELETE');
+        await herePage.click('#delete-account');
+        hereOut.opened = await promptOpen(herePage);
+        hereOut.disabled = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:update',
+          { localId: hereWho.uid, disableUser: true })).status;
+        if (hereOut.opened) {
+          await herePage.fill('.modal-backdrop input[type="password"]', password);
+          await h.clickModalAction(herePage, 'Continue');
+        }
+        // Bounded: a page that stays signed in never goes.
+        await herePage.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        hereOut.signIn = await signInPageSays(herePage);
+        hereOut.at = herePage.url();
+      } finally {
+        await hereing.context.close();
+      }
+      hereOut.kept = await storedOf(hereFootprint, hereWho.uid);
+      const hereRefused = drain(hereing.errors, 'accounts:signInWithPassword', 400)
+        .concat(drain(hereing.errors, 'accounts:lookup', 400));
+      t.check('and so it does for one whose note was written after Settings had loaded, as a deletion that stopped part-way on that page leaves it',
+        hereOut.opened && hereOut.disabled === 200 && hereOut.signIn.text === halfSentence && hereOut.signIn.drawn &&
+          hereOut.kept.length === 2 && h.pageUrl('auth').test(hereOut.at) &&
+          hereRefused.length === 2 && hereing.errors.length === 0,
+        'sign-in page says ' + JSON.stringify(hereOut.signIn.text) + (hereOut.signIn.drawn ? '' : ' (not drawn)') +
+          '; kept ' + (hereOut.kept.join(' ') || 'nothing') + '; at ' + hereOut.at.replace(base, '') + '; ' +
+          hereRefused.length + ' refusal(s), ' + hereing.errors.length + ' other');
+
       /* ---- the page left while Firebase is asked about a refused prompt ---- */
 
       // A prompt refused in a way that can mean the account has gone is

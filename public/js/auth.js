@@ -2392,9 +2392,9 @@
     // with one in demo mode. Said after the first paint, it moves the form
     // down. Measured against the emulators, whose sessions also show the
     // saved-config notice above after the first paint: the page's one layout
-    // shift, 0.189 without a sentence, was 0.227 and 0.241 with the first two
-    // of ENDED_TEXT at 390x844, and 0.044 against 0.054 and 0.057 at
-    // 1280x800; with the third, the longest, it was 0.269 and 0.061.
+    // shift, 0.189 without a sentence, was 0.241 and 0.227 with the first two
+    // of ENDED_TEXT, in its order, at 390x844, and 0.044 against 0.057 and
+    // 0.054 at 1280x800; with the third, the longest, it was 0.269 and 0.061.
     const ended = MODE === 'firebase' ? endedText(readQuery('ended')) : '';
     const requested = String(readQuery('mode') || '').toLowerCase();
     setView(requested === 'signup' || requested === 'register' ? 'signup' : 'signin', false);

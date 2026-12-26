@@ -1073,7 +1073,9 @@ The rest are about the matching demo:
   change its Save button has not stored, except when the page leaves because the account
   signed out, here or in another tab, or another account signed in in another tab. The edit
   belonged to the account that left and could no longer be saved as it, so the page goes
-  without asking and the edit is lost.
+  without asking and the edit is lost. Settings also goes without asking when it reloads
+  itself, once a Firebase config is saved or cleared or the demo data is reset, and when it
+  leaves for the landing page once the account has been deleted.
 - **Deleting an account is not all-or-nothing, and a page left while it runs stops it
   part-way.** In firebase mode Settings asks who you are first, then deletes the account's
   documents and its sign-in in a walk of round trips that no transaction can cover from a

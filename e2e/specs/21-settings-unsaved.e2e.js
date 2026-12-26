@@ -89,8 +89,19 @@ module.exports = {
       await p.fill('#input-name', 'Renamed Before Leaving');
       await p.fill('#input-name', before.name);
     });
-    t.check('and leaving it with the display name changed and not saved asks first too; with the name typed back as it was, it does not',
-      renamed === 1 && afterRenamed.name === before.name && typedBack === 0,
-      JSON.stringify({ renamed: renamed, storedAfterLeaving: afterRenamed.name, typedBack: typedBack }));
+    // Saved, it is stored, and leaving asks nothing again. With the name
+    // compared against the one the page loaded with, leaving after a saved
+    // rename asked once, at 390x844 and at 1280x800.
+    const nameSaved = await leaveAfter(page, ctx, async function (p) {
+      await p.fill('#input-name', 'Renamed And Saved');
+      await p.click('#save-account');
+      await p.waitForFunction(function () { return /Saved/.test(document.getElementById('account-status').textContent); });
+    });
+    const afterNameSaved = await stored(page);
+    t.check('and leaving it with the display name changed and not saved asks first too; with the name typed back as it was, or once saved, it does not',
+      renamed === 1 && afterRenamed.name === before.name && typedBack === 0 &&
+        nameSaved === 0 && afterNameSaved.name === 'Renamed And Saved',
+      JSON.stringify({ renamed: renamed, storedAfterLeaving: afterRenamed.name, typedBack: typedBack,
+        saved: nameSaved, storedOnceSaved: afterNameSaved.name }));
   }
 };

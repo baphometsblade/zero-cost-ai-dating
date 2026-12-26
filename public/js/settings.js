@@ -2110,7 +2110,10 @@
       leaving = true;
       window.removeEventListener('beforeunload', askBeforeLeaving);
     });
-    // Leaving with a name or a discovery change not saved asks first.
+    // Leaving with a name or a discovery change not saved asks first. The
+    // listener stays for the page's life, as profile.js's does; matches.js
+    // adds its own only while it asks, for Firefox's back-forward cache (see
+    // startAsking there).
     window.addEventListener('beforeunload', askIfUnsaved);
     // A page the back-forward cache hands back is in use again, as profile.js
     // has it: left set, `leaving` would keep a later refusal from being said,
