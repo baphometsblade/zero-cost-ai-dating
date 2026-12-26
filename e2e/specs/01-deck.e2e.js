@@ -2810,9 +2810,11 @@ module.exports = {
     // likes left today · unlimited super likes · Free plan" after a super
     // like whose own read failed, and "24 of 25 likes left today · unlimited
     // super likes · Free plan" after a like whose own read was answered while
-    // the deck's full reads failed, as round 31's review saw it. Here each of
-    // those two writes is held before the store, so the hint stays as the
-    // press left it until it is read, and every text the hint takes is kept.
+    // the deck's full reads failed. Round 31's review saw the second at
+    // 390x844, as "0 of 25 likes left today · unlimited super likes". Here
+    // each of those two writes is held before the store, so the hint stays as
+    // the press left it until it is read, and every text the hint takes is
+    // kept.
     // In a session of its own, because it spends a super like and a like.
     const guessed = await h.openSession(page.context().browser(), ctx.viewport);
     try {
@@ -2890,6 +2892,47 @@ module.exports = {
         '", after its write "' + atSuperBack + '"; after the pass "' + atPass + '" with ' + guessFailed +
         ' full read(s) rejected; the like came to ' + likeGuess + (likeOut ? ', its write held' : '') + ', the hint then "' +
         atLikeGuess + '", after its write "' + atLikeBack + '"; every hint ' + JSON.stringify(guessHints) +
+        (guessed.errors.length ? '; logged ' + guessed.errors.slice(0, 3).join(' | ') : ''));
+
+      // Premium's super likes are counted too, five a day, so its guess is as
+      // wrong. The same account, on Premium with two super likes left, the
+      // super like's own read rejected and its write held as above.
+      const premiumLeft = await run.superLikesLeft(2, 1);
+      const premiumRun = await run.stackOf();
+      await p.evaluate(function () {
+        const el = document.getElementById('usage-hint');
+        window.__zcHints = [];
+        new MutationObserver(function () { window.__zcHints.push((el.textContent || '').trim()); })
+          .observe(el, { childList: true, characterData: true, subtree: true });
+        const store = window.ZC.store;
+        const canSpend = store.canSpend;
+        window.__zcSuperRead = canSpend;
+        store.canSpend = function (uid, field) {
+          if (field === 'superLikes') return Promise.reject(new Error('e2e: the connection dropped before the super likes were read'));
+          return canSpend.apply(store, arguments);
+        };
+      });
+      await run.holdWrites();
+      const premiumGuess = premiumLeft ? await run.superAfresh(premiumRun[0]) : 'not pressed';
+      const premiumOut = premiumGuess === 'taken' && await run.writesAsked(1);
+      const atPremiumGuess = await hint();
+      await p.evaluate(function () {
+        window.ZC.store.canSpend = window.__zcSuperRead;
+        delete window.__zcSuperRead;
+      });
+      await run.writesFree();
+      const premiumBack = premiumOut && await becomes(p, function () {
+        return / · 1 super like left · /.test(document.getElementById('usage-hint').textContent || '');
+      });
+      const atPremiumBack = await hint();
+      const premiumHints = await p.evaluate(function () { return window.__zcHints.slice(); });
+      t.check('and nor does a Premium account\'s: with two super likes left, after a super like whose own read failed, it says its likes are unlimited and its plan, and the super like left once a read answers for it',
+        premiumOut && atPremiumGuess === 'Unlimited likes · Premium' && premiumBack &&
+          atPremiumBack === 'Unlimited likes · 1 super like left · Premium' &&
+          !premiumHints.some(function (text) { return /unlimited super/i.test(text); }) && guessed.errors.length === 0,
+        (premiumLeft ? '' : 'the deck never showed two super likes left on Premium; ') + 'the super like came to ' + premiumGuess +
+        (premiumOut ? ', its write held' : '') + ', the hint then "' + atPremiumGuess + '", after its write "' + atPremiumBack +
+        '"; every hint ' + JSON.stringify(premiumHints) +
         (guessed.errors.length ? '; logged ' + guessed.errors.slice(0, 3).join(' | ') : ''));
     } finally {
       await guessed.context.close();
