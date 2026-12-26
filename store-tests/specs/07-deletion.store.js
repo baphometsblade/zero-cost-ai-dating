@@ -34,15 +34,18 @@
    which must stop the purge there rather than let it finish past what that
    read could not see. The fourth leaves conversations under matches that have
    already gone, which the purge must find from the likes that name them, and
-   the fifth stores a message just as the purge deletes its match, which must
-   not be left under it. The last five sections are what another device still
-   signed in to the account can do around a purge: a save after it, which must
-   not build it again; one landing while it deletes the account's two
-   documents, which must not leave the account in other people's decks, nor
-   may the save that finishes a profile, nor that page's next save, nor that
-   save when the SDK, or updateUser itself, runs it again; and a swipe from a
-   deck left open there, which must not be stored, even when the deck's reads
-   before it answer out of order.
+   refuses the one query that needs an index of its own, which must stop the
+   purge before it deletes anything; the fifth stores a message just as the
+   purge deletes its match, which must not be left under it; and the sixth has
+   the other person end a match just as the purge deletes it, which must not
+   stop the purge. The last five sections are what another device still signed
+   in to the account can do around a purge: a save after it, which must not
+   build it again; one landing while it deletes the account's two documents,
+   which must not leave the account in other people's decks, nor may the save
+   that finishes a profile, nor that page's next save, nor that save when the
+   SDK, or updateUser itself, runs it again; and a swipe from a deck left open
+   there, which must not be stored, even when the deck's reads before it
+   answer out of order.
    ========================================================================== */
 'use strict';
 
@@ -411,8 +414,13 @@ module.exports = {
     // account's own messages wherever they are stored, since the other person
     // can leave nothing else naming their conversation (see "a conversation
     // nothing names any longer" below): an eighth read, held like the seventh
-    // to the account's two documents and nothing else.
+    // to the account's two documents and nothing else. Since round 32 the
+    // same look is asked once first, before anything goes, because it is the
+    // one read that needs an index of its own (see "a project whose
+    // collection-group index is not built" below): a ninth read, the first,
+    // held like the reports' to everything.
     const READS = [
+      ['own messages first', 'Your messages', ['users', 'discovery', 'match', 'message']],
       ['reports', 'Your reports', ['users', 'discovery', 'match', 'message']],
       ['swipes', 'Your swipes', ['users', 'discovery', 'match', 'message']],
       ['likes', 'The likes aimed at you', ['users', 'discovery', 'match', 'message']],
@@ -655,6 +663,203 @@ module.exports = {
       oddOutcome === true && !oddLeft.user && !oddLeft.like,
       'returned ' + k.show(oddOutcome) + '; left ' + k.show(oddLeft));
 
+    // A look under every pair a like names is a round trip each, and likes
+    // accumulate for as long as an account is used: one at a time, the wait
+    // grew with every like. Measured in round 32 against the emulator under
+    // these rules, a purge of an account with 150 likes and no match made 155
+    // queries one after another, and with 20 ms added to each it took 4.2 s.
+    // It looks under several at once now, each look the one read it was. Here
+    // an account with 30 likes, each naming a pair with nothing under it, is
+    // purged as itself, and its looks under those pairs are counted as they
+    // go out and as they answer, each answer held back 20 ms so that the
+    // looks out at once can be seen.
+    const likedMany = 'purge-many-likes';
+    const MANY = 30;
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const db = rdb(c);
+      await k.fs.setDoc(k.fs.doc(db, 'users', likedMany), k.h.userDoc(likedMany));
+      await k.fs.setDoc(k.fs.doc(db, 'discovery', likedMany), k.h.discoveryDoc(likedMany));
+      const batch = k.fs.writeBatch(db);
+      for (let i = 0; i < MANY; i += 1) {
+        batch.set(k.fs.doc(db, 'swipes', likedMany + '_' + likedMany + '-liked-' + i), k.h.swipeDoc(likedMany, likedMany + '-liked-' + i, 'like'));
+      }
+      await batch.commit();
+    });
+    // The account's own database, with its looks under a pair counted: each
+    // is a query on the messages under a document of `matches` reached by
+    // name, which is how the purge reaches a pair a like names. `answer`
+    // decides what the nth look's get() does, once it has gone out, and each
+    // batch's commit is answered `commitHeld` ms after the server answers it.
+    const heldFor = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
+    const counted = function (own, answer, commitHeld) {
+      const looks = { started: 0, out: 0, most: 0, startedAfterFailure: 0, failed: false, besideFailure: 0, commitsOut: 0 };
+      const chain = function (query) {
+        return new Proxy(query, {
+          get: function (obj, prop) {
+            const value = obj[prop];
+            if (typeof value !== 'function') return value;
+            if (prop === 'orderBy' || prop === 'limit' || prop === 'where') {
+              return function () { return chain(value.apply(obj, arguments)); };
+            }
+            if (prop !== 'get') return value.bind(obj);
+            return function () {
+              const args = arguments;
+              looks.started += 1;
+              if (looks.failed) looks.startedAfterFailure += 1;
+              looks.out += 1;
+              looks.most = Math.max(looks.most, looks.out);
+              return Promise.resolve(answer(looks.started, function () { return value.apply(obj, args); }, looks))
+                .finally(function () { looks.out -= 1; });
+            };
+          }
+        });
+      };
+      const pairRef = function (ref) {
+        return new Proxy(ref, {
+          get: function (obj, prop) {
+            const value = obj[prop];
+            if (typeof value !== 'function') return value;
+            if (prop !== 'collection') return value.bind(obj);
+            return function () { return chain(value.apply(obj, arguments)); };
+          }
+        });
+      };
+      const db = new Proxy(own, {
+        get: function (obj, prop) {
+          const value = obj[prop];
+          if (typeof value !== 'function') return value;
+          if (prop === 'batch') {
+            return function () {
+              const batch = value.apply(obj, arguments);
+              const commit = batch.commit.bind(batch);
+              batch.commit = function () {
+                looks.commitsOut += 1;
+                return commit().then(function (done) { return heldFor(commitHeld || 0).then(function () { return done; }); })
+                  .finally(function () { looks.commitsOut -= 1; });
+              };
+              return batch;
+            };
+          }
+          if (prop !== 'collection') return value.bind(obj);
+          return function (name) {
+            const col = value.apply(obj, arguments);
+            if (name !== 'matches') return col;
+            return new Proxy(col, {
+              get: function (c, p) {
+                const v = c[p];
+                if (typeof v !== 'function') return v;
+                if (p !== 'doc') return v.bind(c);
+                return function () { return pairRef(v.apply(c, arguments)); };
+              }
+            });
+          };
+        }
+      });
+      return { db: db, looks: looks };
+    };
+    const likedRun = counted(k.rulesEnv.authenticatedContext(likedMany).firestore(), function (n, go) {
+      return go().then(function (snap) { return heldFor(20).then(function () { return snap; }); });
+    });
+    let likedOutcome;
+    try {
+      k.ctx.ZC.firebase.db = likedRun.db;
+      likedOutcome = await k.store.deleteAccountData(likedMany).catch(function (err) {
+        return { rejected: (err && err.code) || String(err) };
+      });
+    } finally {
+      k.ctx.ZC.firebase.db = real;
+      k.ctx.drainWarnings();
+    }
+    let likedLeft = null;
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const db = rdb(c);
+      likedLeft = {
+        user: (await k.fs.getDoc(k.fs.doc(db, 'users', likedMany))).exists(),
+        swipes: (await k.fs.getDocs(k.fs.query(k.fs.collection(db, 'swipes'), k.fs.where('from', '==', likedMany)))).size
+      };
+    });
+
+    t.check('an account whose likes name many pairs is looked under several at once, never more than eight, and each pair once',
+      likedOutcome === true && likedRun.looks.started === MANY && likedRun.looks.most > 1 && likedRun.looks.most <= 8 &&
+        !likedLeft.user && likedLeft.swipes === 0,
+      'returned ' + k.show(likedOutcome) + '; ' + likedRun.looks.started + ' looks, at most ' + likedRun.looks.most +
+        ' out at once; left ' + k.show(likedLeft));
+
+    // And a look that fails stops it: no look starts after it, and the purge
+    // rejects only once the looks already out have answered and nothing it
+    // started is still writing, before any swipe goes, so a retry finds the
+    // same pairs from them. Each pair here has a message under it, so a look
+    // that answers goes on to delete it. The fifth look fails as a cut
+    // connection fails one, 60 ms after it went out, by when the looks beside
+    // it have answered, each answer held back 20 ms, and their deletes are
+    // out, each held back 100 ms: a purge that rejected at the failure would
+    // do so with those deletes still going, or, on a slower machine, with
+    // those looks still out. The check asks that other looks were still going
+    // beside the fifth when it failed, looking or deleting, which they never
+    // are in a purge that looks one at a time, so that it holds only of a
+    // purge that looks several at once.
+    const stopped = 'purge-many-stopped';
+    const stoppedPairs = [];
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const db = rdb(c);
+      await k.fs.setDoc(k.fs.doc(db, 'users', stopped), k.h.userDoc(stopped));
+      await k.fs.setDoc(k.fs.doc(db, 'discovery', stopped), k.h.discoveryDoc(stopped));
+      const batch = k.fs.writeBatch(db);
+      for (let i = 0; i < MANY; i += 1) {
+        const liked = stopped + '-liked-' + i;
+        const pair = k.h.pairId(stopped, liked);
+        stoppedPairs.push(pair);
+        batch.set(k.fs.doc(db, 'swipes', stopped + '_' + liked), k.h.swipeDoc(stopped, liked, 'like'));
+        batch.set(k.fs.doc(db, 'matches', pair, 'messages', 'm'), k.h.messageDoc(liked, 'still around?'));
+      }
+      await batch.commit();
+    });
+    const stoppedRun = counted(k.rulesEnv.authenticatedContext(stopped).firestore(), function (n, go, looks) {
+      if (n === 5) {
+        return heldFor(60).then(function () {
+          looks.failed = true;
+          looks.besideFailure = looks.out - 1 + looks.commitsOut;
+          throw Object.assign(new Error('This conversation could not be fetched: the server was not reached.'), { code: 'unavailable' });
+        });
+      }
+      return go().then(function (snap) { return heldFor(20).then(function () { return snap; }); });
+    }, 100);
+    let stoppedOutcome;
+    try {
+      k.ctx.ZC.firebase.db = stoppedRun.db;
+      stoppedOutcome = await k.store.deleteAccountData(stopped).then(function (value) { return { value: value }; }, function (err) {
+        return { rejected: (err && err.code) || String(err) };
+      });
+      stoppedOutcome.lookingOnReject = stoppedRun.looks.out;
+      stoppedOutcome.writingOnReject = stoppedRun.looks.commitsOut;
+    } finally {
+      k.ctx.ZC.firebase.db = real;
+      k.ctx.drainWarnings();
+    }
+    let stoppedLeft = null;
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const db = rdb(c);
+      stoppedLeft = {
+        user: (await k.fs.getDoc(k.fs.doc(db, 'users', stopped))).exists(),
+        discovery: (await k.fs.getDoc(k.fs.doc(db, 'discovery', stopped))).exists(),
+        swipes: (await k.fs.getDocs(k.fs.query(k.fs.collection(db, 'swipes'), k.fs.where('from', '==', stopped)))).size,
+        messages: 0
+      };
+      for (const pair of stoppedPairs) {
+        stoppedLeft.messages += (await k.fs.getDocs(k.fs.collection(db, 'matches', pair, 'messages'))).size;
+      }
+    });
+
+    // Every look started but the one that failed took its pair's message.
+    t.check('and a look that fails with others still going beside it starts no more, and the purge rejects with it only once those have answered and their deletes are done, before any swipe goes',
+      stoppedOutcome.rejected === 'unavailable' && stoppedRun.looks.besideFailure > 0 && stoppedRun.looks.startedAfterFailure === 0 &&
+        stoppedOutcome.lookingOnReject === 0 && stoppedOutcome.writingOnReject === 0 &&
+        stoppedLeft.user && stoppedLeft.discovery && stoppedLeft.swipes === MANY &&
+        stoppedLeft.messages === MANY - (stoppedRun.looks.started - 1),
+      'returned ' + k.show(stoppedOutcome) + '; ' + stoppedRun.looks.started + ' looks started, ' +
+        stoppedRun.looks.besideFailure + ' still going beside the one that failed, ' +
+        stoppedRun.looks.startedAfterFailure + ' after the failure; left ' + k.show(stoppedLeft));
+
     /* ---- a conversation nothing names any longer ------------------------ */
 
     // Everything the purge found a conversation through above, the other
@@ -738,6 +943,90 @@ module.exports = {
       k.same(manyBefore, [2, 2, 2]) && manyOutcome === true && manyAfter.every(function (left) { return left.length === 0; }),
       'before ' + k.show(manyBefore) + '; returned ' + k.show(manyOutcome) + '; left ' + k.show(manyAfter));
 
+    /* ---- a project whose collection-group index is not built ------------ */
+
+    // That look is a collection-group query, the one read here that needs an
+    // index of its own, which firestore.indexes.json declares and `npm run
+    // deploy` creates. Until the index is built, or on a project it was never
+    // deployed to, Firestore refuses the query with failed-precondition, and
+    // the emulator, which needs no index, cannot be made to. Asked only last,
+    // the refusal came after everything but the account's two documents had
+    // gone: measured in round 32 with the refusal put in the query's place,
+    // the purge rejected failed-precondition having deleted the account's
+    // report, its swipe, the like aimed at it, the match and both messages,
+    // which no retry could bring back. It is asked once first now. Here the
+    // account's own database refuses every collection-group query as
+    // Firestore refuses one without its index, under the real rules, as the
+    // account; then, as Settings tells the person to, the purge is run again
+    // with the index there.
+    const unindexed = 'purge-unindexed';
+    const unindexedOther = unindexed + '-other';
+    const unindexedPair = await seedMatched(unindexed, unindexedOther);
+    await sendAs(unindexed, unindexedPair, 'one from the account');
+    await sendAs(unindexedOther, unindexedPair, 'one from the other person');
+    const unindexedNamed = {
+      users: 'users/' + unindexed,
+      discovery: 'discovery/' + unindexed,
+      report: 'reports/' + unindexed + '_' + unindexedOther,
+      swipe: 'swipes/' + unindexed + '_' + unindexedOther,
+      like: 'swipes/' + unindexedOther + '_' + unindexed,
+      match: 'matches/' + unindexedPair
+    };
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      await k.fs.setDoc(k.fs.doc(rdb(c), unindexedNamed.report), k.h.reportDoc(unindexed, unindexedOther));
+    });
+    const unindexedLeft = async function () {
+      const out = [];
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        const db = rdb(c);
+        for (const name of Object.keys(unindexedNamed)) {
+          if ((await k.fs.getDoc(k.fs.doc(db, unindexedNamed[name]))).exists()) out.push(name);
+        }
+      });
+      return out.concat((await leftUnder(unindexedPair)).map(function () { return 'message'; }));
+    };
+    const unindexedOwn = signedAs(unindexed);
+    let groupAsks = 0;
+    const withoutIndex = new Proxy(unindexedOwn, {
+      get: function (obj, prop) {
+        const value = obj[prop];
+        if (typeof value !== 'function') return value;
+        if (prop !== 'collectionGroup') return value.bind(obj);
+        return function () {
+          const refused = {
+            where: function () { return refused; },
+            limit: function () { return refused; },
+            orderBy: function () { return refused; },
+            get: function () {
+              groupAsks += 1;
+              return Promise.reject(Object.assign(new Error('The query requires an index.'), { code: 'failed-precondition' }));
+            }
+          };
+          return refused;
+        };
+      }
+    });
+    let unindexedOutcome;
+    try {
+      k.ctx.ZC.firebase.db = withoutIndex;
+      unindexedOutcome = await k.store.deleteAccountData(unindexed).catch(function (err) {
+        return { rejected: (err && err.code) || String(err) };
+      });
+    } finally {
+      k.ctx.ZC.firebase.db = real;
+      k.ctx.drainWarnings();
+    }
+    const unindexedKept = await unindexedLeft();
+    const unindexedAgain = await purgeAs(unindexed);
+    const unindexedAfter = await unindexedLeft();
+
+    t.check('a purge on a project whose collection-group index is not built is refused before it deletes anything, and run again once it is, takes everything',
+      !!unindexedOutcome && unindexedOutcome.rejected === 'failed-precondition' && groupAsks === 1 &&
+        k.same(unindexedKept.slice().sort(), ['discovery', 'like', 'match', 'message', 'message', 'report', 'swipe', 'users']) &&
+        unindexedAgain === true && unindexedAfter.length === 0,
+      'returned ' + k.show(unindexedOutcome) + ' after ' + groupAsks + ' collection-group ask(s), kept ' + k.show(unindexedKept) +
+        '; again ' + k.show(unindexedAgain) + ', left ' + k.show(unindexedAfter));
+
     /* ---- a message that lands as the purge deletes a match -------------- */
 
     // The purge used to read a conversation, delete what it found and then
@@ -786,6 +1075,113 @@ module.exports = {
       landed.length === 2 && landed.every(function (one) { return one === true; }) && landingOutcome === true &&
         landingAfter.partner.length === 0 && landingAfter.ownDevice.length === 0,
       'stored ' + k.show(landed) + '; returned ' + k.show(landingOutcome) + '; left ' + k.show(landingAfter));
+
+    /* ---- a match the other person ends as the purge deletes it ---------- */
+
+    // The rules refuse a delete of a match that has gone, to its own two
+    // people too, and the other person may end a match at any time: by their
+    // unmatch, by their own account's deletion, or by deleting it directly.
+    // One that landed between the purge's list of matches and its delete of
+    // that match left the delete refused, and the purge rejected
+    // permission-denied part-way, the account's two documents still there,
+    // which Settings answers by asking for it to be run again. Measured in
+    // round 32 with the shipped store under these rules: each of the three,
+    // run to its end just before the purge's delete; and 2 purges in 87
+    // raced against the other person's unmatch, from two copies of the
+    // shipped store started 0 to 140 ms apart, and 6 in 63 started 10 to
+    // 50 ms apart, where a purge that reads the match after the refusal
+    // rejected in none of those 63. Here each lands at exactly that point:
+    // the purge's delete of the match waits for the other person's end to
+    // finish first, through the shipped store as them, on a client of their
+    // own. Their unmatch and their deletion take what is under the match
+    // themselves; a delete of their own takes nothing, so before it they
+    // write once more, after the purge's look at the conversation, and only
+    // the purge's look after its refused delete can take that.
+    const exists = async function (path) {
+      let out = false;
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        out = (await k.fs.getDoc(k.fs.doc(rdb(c), path))).exists();
+      });
+      return out;
+    };
+    const matchProto = Object.getPrototypeOf(signedAs(departing).collection('matches').doc('x'));
+    const realMatchDelete = matchProto.delete;
+    const endedAs = async function (how) {
+      const leaver = 'purge-ended-' + how;
+      const ender = leaver + '-other';
+      const pair = await seedMatched(leaver, ender);
+      await sendAs(leaver, pair, 'one from the account');
+      await sendAs(ender, pair, 'one from the other person');
+      const out = { how: how, theirs: null };
+      matchProto.delete = function () {
+        const ref = this;
+        const args = arguments;
+        if (out.theirs !== null || ref.path !== 'matches/' + pair) return realMatchDelete.apply(ref, args);
+        out.theirs = 'started';
+        const deleting = k.ctx.ZC.firebase.db;
+        k.ctx.ZC.firebase.db = signedAs(ender);
+        const end = how === 'unmatch' ? k.store.unmatch(pair, ender)
+          : how === 'deletion' ? k.store.deleteAccountData(ender)
+            : k.store.sendMessage(pair, ender, 'one more, then I am gone').then(function (sent) {
+              return signedAs(ender).collection('matches').doc(pair).delete().then(function () {
+                return (sent && sent.id ? 'wrote, then ' : '') + 'deleted';
+              });
+            });
+        return end.then(function (said) { out.theirs = said; }, function (err) { out.theirs = (err && err.code) || String(err); })
+          .then(function () {
+            k.ctx.ZC.firebase.db = deleting;
+            return realMatchDelete.apply(ref, args);
+          });
+      };
+      try {
+        out.outcome = await purgeAs(leaver);
+      } finally {
+        matchProto.delete = realMatchDelete;
+      }
+      out.left = {
+        users: await exists('users/' + leaver), discovery: await exists('discovery/' + leaver),
+        match: await exists('matches/' + pair), messages: (await leftUnder(pair)).length
+      };
+      return out;
+    };
+    const ended = [];
+    for (const how of ['unmatch', 'deletion', 'direct']) ended.push(await endedAs(how));
+    const theirsSaid = { unmatch: { ok: true, removed: true }, deletion: true, direct: 'wrote, then deleted' };
+
+    // And a refusal with the match still there is not an end: the read after
+    // it finds the match, and the refusal stands, before the account's two
+    // documents go, so a retry has them to start from. The delete is refused
+    // here as the rules refuse one, before it reaches the server. One check
+    // holds both sides of what a refused delete decides: on 68e3c1e, which
+    // read nothing after a refusal, the three ends fail it; with every
+    // refusal taken for an end, the refused delete does, the purge answering
+    // true with the match still there.
+    const refusedLeaver = 'purge-refused';
+    const refusedPair = await seedMatched(refusedLeaver, refusedLeaver + '-other');
+    matchProto.delete = function () {
+      if (this.path !== 'matches/' + refusedPair) return realMatchDelete.apply(this, arguments);
+      return Promise.reject(Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }));
+    };
+    let refusedOutcome;
+    try {
+      refusedOutcome = await purgeAs(refusedLeaver);
+    } finally {
+      matchProto.delete = realMatchDelete;
+    }
+    const refusedLeft = {
+      users: await exists('users/' + refusedLeaver), discovery: await exists('discovery/' + refusedLeaver),
+      match: await exists('matches/' + refusedPair)
+    };
+
+    t.check('a match the other person ends just before the purge deletes it, by their unmatch, their own deletion or a delete of their own, does not stop the purge, which leaves nothing of the account or the conversation, while a delete refused with the match still there does, the match and the account\'s documents kept',
+      ended.every(function (one) {
+        return k.same(one.theirs, theirsSaid[one.how]) && one.outcome === true &&
+          !one.left.users && !one.left.discovery && !one.left.match && one.left.messages === 0;
+      }) && !!refusedOutcome && refusedOutcome.rejected === 'permission-denied' &&
+        refusedLeft.users && refusedLeft.discovery && refusedLeft.match,
+      ended.map(function (one) {
+        return one.how + ': theirs ' + k.show(one.theirs) + ', purge ' + k.show(one.outcome) + ', left ' + k.show(one.left);
+      }).join(' · ') + ' · refused with the match there: purge ' + k.show(refusedOutcome) + ', left ' + k.show(refusedLeft));
 
     /* ---- and a save from another device does not bring it back ---------- */
 

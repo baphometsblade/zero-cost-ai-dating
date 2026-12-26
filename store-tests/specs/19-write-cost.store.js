@@ -441,21 +441,24 @@ module.exports = {
     // bills the one read an empty answer costs. The other person can delete
     // the match and both likes, which left this account's message where none
     // of the looks above could find it (07-deletion does that too). It was
-    // 6 + MESSAGES in seven queries before that look.
+    // 6 + MESSAGES in seven queries before that look. And a ninth, round
+    // 32's: the same look asked once first, before anything goes, so that a
+    // project without the index it needs refuses it there and not after the
+    // rest has gone. It finds the account's one message here, a read.
     t.check('and the messages it looks for under that match are reads, not free',
-      gone.calls === 8 && gone.reads === 7 + MESSAGES,
-      gone.reads + ' read(s) in ' + gone.calls + ' quer(ies), against ' + (7 + MESSAGES) +
-      ' in 8 billed — one query and ' + MESSAGES + ' reads of it are the message scan, one read each the looks under the match\'s ref before and after its delete, and one the look for the account\'s own messages');
+      gone.calls === 9 && gone.reads === 8 + MESSAGES,
+      gone.reads + ' read(s) in ' + gone.calls + ' quer(ies), against ' + (8 + MESSAGES) +
+      ' in 9 billed — one query and ' + MESSAGES + ' reads of it are the message scan, one read each the looks under the match\'s ref before and after its delete, and one each the looks for the account\'s own messages first and last');
 
     // And that look asks for one of the account's messages at a time, so a
     // conversation nothing names any longer, with many of them in it, is read
     // once, by its sweep, and not once more by the look. Here 30 of the
     // account's messages and 2 of the other person's under a pair with no
     // match and no likes left (07-deletion takes them away through the rules):
-    // four empty queries (reports, swipes each way, matches), the look's one
-    // message, the sweep's 32, and the look again, empty. Asked for all of
-    // them at once, the look bills the account's 30 before the sweep reads
-    // them again.
+    // the look asked first, one message, four empty queries (reports, swipes
+    // each way, matches), the look's one message, the sweep's 32, and the
+    // look again, empty. Asked for all of them at once, the look bills the
+    // account's 30 before the sweep reads them again.
     const owner = 'wc-owner';
     const ownerOther = 'wc-owner-other';
     const ownerPair = k.h.pairId(owner, ownerOther);
@@ -477,8 +480,8 @@ module.exports = {
     const ownerLeft = (await k.admin.list('matches/' + ownerPair + '/messages')) || [];
 
     t.check('and that look reads one of the account\'s messages at a time: a conversation nothing names, with 30 of them in it, is read once, by its sweep',
-      ownerGone.value === true && ownerGone.calls === 7 && ownerGone.reads === 6 + OWN + THEIRS && ownerLeft.length === 0,
-      ownerGone.reads + ' read(s) in ' + ownerGone.calls + ' quer(ies), against ' + (6 + OWN + THEIRS) + ' in 7; left ' + ownerLeft.length);
+      ownerGone.value === true && ownerGone.calls === 8 && ownerGone.reads === 7 + OWN + THEIRS && ownerLeft.length === 0,
+      ownerGone.reads + ' read(s) in ' + ownerGone.calls + ' quer(ies), against ' + (7 + OWN + THEIRS) + ' in 8; left ' + ownerLeft.length);
 
     /* ---- 10. the instrument: more ways a reference reaches the app ------- */
 
