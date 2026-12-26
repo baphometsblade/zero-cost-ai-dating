@@ -413,9 +413,8 @@
     return ch >= '\u2066' && ch <= '\u2069';
   }
 
-  // What typed text starts with, besides a letter (see typedNextToIsolates):
-  // white space, or punctuation or a symbol, an emoji among the symbols.
-  const STARTS_WITH_SPACE = /^[\p{Zs}\t\n\r]/u;
+  // Typed text that starts with punctuation or a symbol, an emoji among the
+  // symbols, which typedNextToIsolates puts outside the marks.
   const STARTS_WITH_PUNCTUATION = /^[\p{P}\p{S}]/u;
   // The white space an isolate's text ends with, and that white space after a
   // letter: what a space typed after the isolate's last word left there.
