@@ -3786,9 +3786,11 @@ module.exports = {
       // a run (leftOverPresses in utils.js); pressed at rest it is 56px from
       // it. On a loaded machine the menu held still at its first frame for
       // two frames, its slide-in not yet started, and Playwright pressed it
-      // there: measured on 68e3c1e with eight busy loops on four CPUs and a
-      // log of each press added to the page, in 3 of 8 runs of this spec at
-      // 390x844, at 291,749 where it settles at 293,733. The confirmation's
+      // there: measured on 68e3c1e with eight busy loops on four CPUs, in 3
+      // of 8 runs of this spec at 390x844 with a log added to the page that
+      // read each press's dialog, its box and its animations, at 291,749
+      // where it settles at 293,733, and in none of 5 with a log that read
+      // only the events, nor of 3 with no log. The confirmation's
       // Unmatch was pressed 311 to 345 ms later at 293,789, inside the half
       // second too, so the confirmation let the press go as the rest of the
       // run and stayed up, and the wait below for it to go timed out at 20 s.

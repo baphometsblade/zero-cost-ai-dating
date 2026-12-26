@@ -1672,9 +1672,9 @@
    * of the conversation's menu that opened it, at 390x844, and it waits now
    * too: on a loaded machine Playwright pressed the menu while it was still
    * drawn on its first frame, 16px below where it settles, 40px from the
-   * confirmation's Unmatch, which let its press go and stayed up
-   * (03-matches.e2e.js). Half a second is longer than Chromium ran taps on
-   * for.
+   * confirmation's Unmatch, and the confirmation let that press go and
+   * stayed up (03-matches.e2e.js). Half a second is longer than Chromium
+   * ran taps on for.
    *
    * Where a press lands is read on the screen (screenX and screenY), not in
    * the page (clientX and clientY), which can move under the finger between
