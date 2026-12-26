@@ -483,11 +483,13 @@
     const partner = [];
     const open = [];
     for (let i = 0; i < text.length; i += 1) {
-      const ch = text.charAt(i);
+      // By the character's code: a paste typed a character at a time works
+      // this out for each one it types (typedNextToIsolates).
+      const code = text.charCodeAt(i);
       partner.push(-1);
-      if (/[\u001C-\u001E\u0085\u2029]/.test(ch)) open.length = 0;
-      else if (ch >= '\u2066' && ch <= '\u2068') open.push(i);
-      else if (ch === '\u2069' && open.length) {
+      if ((code >= 0x1C && code <= 0x1E) || code === 0x85 || code === 0x2029) open.length = 0;
+      else if (code >= 0x2066 && code <= 0x2068) open.push(i);
+      else if (code === 0x2069 && open.length) {
         const opened = open.pop();
         partner[opened] = i;
         partner[i] = opened;
@@ -564,12 +566,13 @@
    * @param {number} from where what the edit takes starts
    * @param {number} to where it ends
    * @param {string} text what the edit puts in its place
+   * @param {number} [max] the most characters the box holds: `text` is cut
+   *   to what fits with what the edit keeps, a kept mark counted
    * @returns {?{value: string, caret: number}} the box's text and caret
    *   after the edit, or null when the browser's own edit gives the same
    */
-  function editKeepingIsolates(value, from, to, text) {
+  function editKeepingIsolates(value, from, to, text, max) {
     const written = String(value === null || value === undefined ? '' : value);
-    const typed = String(text === null || text === undefined ? '' : text);
     const partner = isolatePartners(written);
     let front = '';
     let back = '';
@@ -583,8 +586,9 @@
         else back += ch;
       }
     }
-    if (!front && !back && !typed) return null;
     const kept = written.slice(0, from) + front + back + written.slice(to);
+    const typed = cutToRoom(String(text === null || text === undefined ? '' : text), max - kept.length);
+    if (!front && !back && !typed) return null;
     const caret = from + front.length;
     const next = (typed && typedNextToIsolates(kept, caret, typed)) ||
       { value: kept.slice(0, caret) + typed + kept.slice(caret), caret: caret + typed.length };
@@ -644,11 +648,25 @@
    * marks; anything else is typed inside it.
    *
    * Text of more than one character, a paste among them, goes in as if
-   * typed a character at a time, so " and the beach" pasted at the place's
-   * end follows it as it does typed, up to the first mark the text brings
-   * with it, U+2066 to U+2069: from there the rest goes in as it is, in one
-   * piece. Typed a character at a time all through, a paste's own marks
-   * were taken for the box's. A U+2068 just typed, with nothing yet to close
+   * typed a character at a time while a mark of the box is next to the
+   * caret, so " and the beach" pasted at the place's end follows it as it
+   * does typed. From the first character typed with no mark next to the
+   * caret, as nothing typed from there on can go anywhere but the caret, or
+   * from the first mark the text brings with it, U+2066 to U+2069, the rest
+   * goes in as it is, in one piece.
+   *
+   * Typed a character at a time all through, a paste took time that grew
+   * with the square of its length, before the browser cut it to the room the
+   * box has. Measured in the page at 1280x800, from the paste's beforeinput
+   * to the box's input: 200,000 letters and spaces pasted at the end of the
+   * opener took 9,846 ms, and 20,000 characters of Hebrew pasted with the
+   * caret just before the place's U+2069 took 12,779 ms, where d919724 took
+   * 2 and 3 ms; the box held its 1000 characters after each. So `text` is
+   * cut first to the room `max` leaves (cutToRoom), and the characters typed
+   * one at a time are no more than that.
+   *
+   * Typed a character at a time all through, a paste's own marks were also
+   * taken for the box's. A U+2068 just typed, with nothing yet to close
    * it, was taken to be left to right, so the Hebrew letters after it went
    * in front of it, and so did the U+2069 after them: the opener "What’s the
    * best thing about [U+2068]תל אביב, Israel[U+2069]? I keep meaning to
@@ -662,17 +680,19 @@
    * @param {string} value the box's text
    * @param {number} caret where the caret is, with nothing selected
    * @param {string} text what is typed
+   * @param {number} [max] the most characters the box holds: `text` is cut
+   *   to what fits with the box's text, as the browser cuts it
    * @returns {?{value: string, caret: number}} the box's text and caret
    *   after the typing, or null when the caret is where the text goes
    */
-  function typedNextToIsolates(value, caret, text) {
+  function typedNextToIsolates(value, caret, text, max) {
     const written = String(value === null || value === undefined ? '' : value);
-    const typed = String(text === null || text === undefined ? '' : text);
+    const typed = cutToRoom(String(text === null || text === undefined ? '' : text), max - written.length);
     let now = { value: written, caret: caret };
     let at = 0;
     while (at < typed.length) {
       const ch = String.fromCodePoint(typed.codePointAt(at));
-      if (isIsolateMark(ch)) break;
+      if (isIsolateMark(ch) || !nextToIsolates(now.value, now.caret)) break;
       now = typedCharacterNextToIsolates(now.value, now.caret, ch) ||
         { value: now.value.slice(0, now.caret) + ch + now.value.slice(now.caret), caret: now.caret + ch.length };
       at += ch.length;
@@ -681,6 +701,41 @@
     if (rest) now = { value: now.value.slice(0, now.caret) + rest + now.value.slice(now.caret), caret: now.caret + rest.length };
     if (now.value === written.slice(0, caret) + typed + written.slice(caret) && now.caret === caret + typed.length) return null;
     return now;
+  }
+
+  /**
+   * Whether a character typed at `caret` can go anywhere but the caret
+   * (typedCharacterNextToIsolates): only when a mark that sets a quote apart
+   * is next to it.
+   * @param {string} value the box's text
+   * @param {number} caret where the caret is
+   * @returns {boolean}
+   */
+  function nextToIsolates(value, caret) {
+    return isIsolateMark(value.charAt(caret - 1)) || isIsolateMark(value.charAt(caret));
+  }
+
+  /**
+   * `text` cut to `room` UTF-16 units, as Chromium cuts what goes into a box
+   * with a maxlength: never between the two units of a character written as
+   * two, an emoji among them, which goes in whole or not at all. Measured in
+   * a textarea with a maxlength of 10: nine letters and an emoji pasted into
+   * it left the nine letters, eight letters, an emoji and a letter left the
+   * eight and the emoji, and a letter and eleven marks that combine with it
+   * were cut after the tenth unit all the same. A line feed and a carriage
+   * return together count as one there, which the box holds as a line feed
+   * alone (see keepMarksPaired in matches.js).
+   * @param {string} text what goes in
+   * @param {number} room how many units the box has room for; anything but
+   *   a number smaller than the text's length leaves it whole
+   * @returns {string}
+   */
+  function cutToRoom(text, room) {
+    if (!(room < text.length)) return text;
+    let end = Math.max(0, Math.floor(room));
+    const unit = text.charCodeAt(end - 1);
+    if (unit >= 0xD800 && unit <= 0xDBFF) end -= 1;
+    return text.slice(0, end);
   }
 
   /**

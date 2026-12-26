@@ -1449,15 +1449,41 @@ module.exports = {
     // a character at a time up to the first mark it brings, and the rest goes
     // in as it is.
     //
-    // Two more people are liked back, in a session of their own, and given
+    // Typed a character at a time all through, a long paste also froze the
+    // page before the browser cut it to the box's 1000 characters: measured
+    // on the same commit at 1280x800, from the paste's beforeinput to the
+    // box's input, 200,000 letters and spaces pasted at the end of the opener
+    // took 9,846 ms, and 20,000 characters of Hebrew pasted with the caret
+    // just before the place's U+2069 took 12,779 ms, where the commit before
+    // the box kept the marks paired took 2 and 3 ms. And a carriage return
+    // in a paste, which the box drops, left the caret a character further on
+    // than what was pasted: with "a", a carriage return, a line feed and "b"
+    // pasted just before the U+2069, an "X" typed next went after the "?". A
+    // paste is now cut first to the room the box has, as the browser cuts
+    // it, typed a character at a time only while a mark is next to the
+    // caret, and taken with its line breaks as line feeds.
+    //
+    // Three more people are liked back, in a session of their own, and given
     // the place "תל אביב, Israel". The opener is put in the first one's box
     // and copied from there, and pasted into the second one's box and sent;
-    // its bubble and its row are read.
+    // its bubble and its row are read. In the third one's conversation
+    // nothing is sent: the opener is put in the box three times, and each
+    // time pasted into, through the clipboard. 200,000 letters and spaces at
+    // its end, and 20,000 characters of Hebrew just before the U+2069, are
+    // timed as above, and must go in within 1000 ms each, the box then
+    // holding the 1000 characters the browser keeps. That leaves room for a
+    // loaded machine: with this, the first took 3 to 5 ms and the second 28
+    // to 46 ms, at both sizes. Then "a", a carriage return, a line feed and
+    // "b" are pasted just before the U+2069 and an "X" typed, which must go
+    // right after the "b".
+    const LONG_LATIN = 'Lorem ipsum dolor sit amet, '.repeat(8000).slice(0, 200000);
+    const LONG_HEBREW = 'שלום עולם '.repeat(2000);
     const pasteEdits = {};
     const pasteRead = {};
     const pasteSession = await h.openSession(page.context().browser(), ctx.viewport);
     try {
       const p = pasteSession.page;
+      await pasteSession.context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: ctx.base });
       await h.signIn(p, ctx.base);
       const made = await p.evaluate(async function (labels) {
         const store = window.ZC.store;
@@ -1474,9 +1500,37 @@ module.exports = {
           out.push({ id: id, liker: liker });
         }
         return out;
-      }, [EDITED_PLACE, EDITED_PLACE]);
+      }, [EDITED_PLACE, EDITED_PLACE, EDITED_PLACE]);
       const rowOf = function (match) {
         return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
+      };
+      // `text` pasted through the clipboard with the caret at `at`, and how
+      // long the page took over it: from the paste's beforeinput, heard on
+      // the window before the page's own listener, to the box's input, heard
+      // after the page's own.
+      const pastedAt = async function (text, at) {
+        await p.evaluate(function (args) {
+          const box = document.getElementById('chat-input');
+          if (!window.__zcPasted) {
+            window.__zcPasted = {};
+            window.addEventListener('beforeinput', function () { window.__zcPasted.before = performance.now(); }, true);
+            box.addEventListener('input', function () { window.__zcPasted.input = performance.now(); });
+          }
+          window.__zcPasted.before = null;
+          window.__zcPasted.input = null;
+          return navigator.clipboard.writeText(args.text).then(function () {
+            box.focus();
+            box.setSelectionRange(args.at, args.at);
+          });
+        }, { text: text, at: at });
+        await p.keyboard.press('Control+v');
+        return p.evaluate(function () {
+          const heard = window.__zcPasted;
+          return {
+            ms: heard.before === null || heard.input === null ? null : Math.round(heard.input - heard.before),
+            value: document.getElementById('chat-input').value
+          };
+        });
       };
       // `match`'s conversation opened, with its icebreakers offered once
       // one quotes `place`, the first such marked.
@@ -1532,6 +1586,25 @@ module.exports = {
         // Its own checks say so.
         pasteEdits.copied = { error: String(err && err.message || err).split('\n')[0] };
       }
+      // Three pastes into the third box, each into the opener put back.
+      try {
+        const read = pasteEdits.long = {};
+        read.offered = await opened(made[2], EDITED_PLACE);
+        if (read.offered) {
+          await p.click('#chat-log .icebreaker[data-zc-pasted="1"]');
+          read.opener = await p.inputValue('#chat-input');
+          read.latin = await pastedAt(LONG_LATIN, read.opener.length);
+          await p.click('#chat-log .icebreaker[data-zc-pasted="1"]');
+          read.hebrew = await pastedAt(LONG_HEBREW, read.opener.indexOf('\u2069'));
+          await p.click('#chat-log .icebreaker[data-zc-pasted="1"]');
+          read.crlf = await pastedAt('a\r\nb', read.opener.indexOf('\u2069'));
+          await p.keyboard.type('X');
+          read.crlf.typed = await p.inputValue('#chat-input');
+        }
+      } catch (err) {
+        // Its own checks say so.
+        pasteEdits.long = { error: String(err && err.message || err).split('\n')[0] };
+      }
     } catch (err) {
       // The checks below say so, rather than the spec stopping here.
       pasteRead.error = String(err && err.message || err).split('\n')[0];
@@ -1551,6 +1624,28 @@ module.exports = {
       function (read) { return !!read.opener && read.typed === read.opener && readsAsTyped(read.bubble); });
     pasteCheck('copied', 'and the list row\'s preview of that message reads the same way',
       function (read) { return !!read.opener && read.typed === read.opener && readsAsTyped(read.row); }, rowSaid);
+    pasteCheck('long', 'a paste of 200,000 letters and spaces at the end of the opener, and one of 20,000 characters of Hebrew with the caret just before the mark that closes the place, each go into the box within 1000 ms, the box then holding the 1000 characters the browser keeps',
+      function (read) {
+        if (!read.opener || !read.latin || !read.hebrew) return false;
+        const pdi = read.opener.indexOf('\u2069');
+        const room = 1000 - read.opener.length;
+        return read.latin.ms !== null && read.latin.ms < 1000 && read.latin.value === read.opener + LONG_LATIN.slice(0, room) &&
+          read.hebrew.ms !== null && read.hebrew.ms < 1000 &&
+          read.hebrew.value === read.opener.slice(0, pdi) + LONG_HEBREW.slice(0, room) + read.opener.slice(pdi);
+      },
+      function (read) {
+        const said = function (pasted) {
+          return pasted ? pasted.ms + ' ms, leaving ' + pasted.value.length + ' characters' : 'not pasted';
+        };
+        return 'at the end ' + said(read && read.latin) + '; just before the mark ' + said(read && read.hebrew);
+      });
+    pasteCheck('long', 'and "a", a carriage return, a line feed and "b" pasted just before that mark leave the caret after the "b": an "X" typed next goes there, in front of the "?"',
+      function (read) {
+        if (!read.opener || !read.crlf) return false;
+        const pdi = read.opener.indexOf('\u2069');
+        return read.crlf.typed === read.opener.slice(0, pdi) + 'a\u2069\nbX' + read.opener.slice(pdi + 1);
+      },
+      function (read) { return 'the box held ' + marked(read && read.crlf && read.crlf.typed); });
 
     /* ---- a name's own direction controls stay inside its quote ---- */
 

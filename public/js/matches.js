@@ -1390,10 +1390,22 @@
    * written in the place's direction, or one that goes on the place's last
    * word, inside, punctuation outside, and a space where the caret is, and a
    * paste goes in as typed, its own marks left as they are
-   * (typedNextToIsolates). Each is made with
-   * execCommand('insertText'), which the browser keeps as one step to undo,
-   * as its own edit would have been, and which sends the `input` that grows
-   * the box and turns Send on.
+   * (typedNextToIsolates). Each is made with execCommand('insertText'),
+   * which the browser keeps as one step to undo, as its own edit would have
+   * been, and which sends the `input` that grows the box and turns Send on.
+   *
+   * What goes in is cut first to the room the box has, MESSAGE_MAX
+   * characters with what it keeps (its maxlength), as the browser cuts it,
+   * and a carriage return in it goes in as a line feed, as the box holds a
+   * line break. Worked on whole, a long paste froze the page before the
+   * browser cut it: measured at 1280x800 on fb8a229, 200,000 letters and
+   * spaces pasted at the end of the opener took 9,846 ms, and 20,000
+   * characters of Hebrew with the caret just before the place's U+2069 took
+   * 12,779 ms (ZC.util.typedNextToIsolates). And a carriage return the box
+   * then dropped put the caret one character further on for each: "a", a
+   * carriage return, a line feed and "b" pasted just before the place's
+   * U+2069 left the caret after the "?", where an "X" typed next went.
+   *
    * How far a word or a line reaches, for Ctrl+Backspace and its kin, only
    * the browser knows, so those are let through and mended once they are
    * made, in the same step to undo (mendMarks), as is an edit the browser
@@ -1418,6 +1430,9 @@
     if (type === 'insertLineBreak' || type === 'insertParagraph') text = '\n';
     else if (typeof event.data === 'string') text = event.data;
     else if (event.dataTransfer && typeof event.dataTransfer.getData === 'function') text = event.dataTransfer.getData('text/plain');
+    // The box holds a line break as a line feed alone, whatever a paste
+    // brings, and the helpers cut what goes in to the room the box has.
+    text = text.replace(/\r\n?/g, '\n');
     let next = null;
     if (start === end) {
       if (type === 'deleteContentBackward' || type === 'deleteContentForward') {
@@ -1426,12 +1441,12 @@
         state.mendFrom = value;
         return;
       } else if (/^insert(Text|FromPaste|LineBreak|Paragraph)$/.test(type) && text) {
-        next = ZC.util.typedNextToIsolates(value, start, text);
+        next = ZC.util.typedNextToIsolates(value, start, text, MESSAGE_MAX);
       }
     } else if (type.indexOf('delete') === 0) {
       next = ZC.util.editKeepingIsolates(value, start, end, '');
     } else if (type.indexOf('insert') === 0 && type !== 'insertTranspose' && text) {
-      next = ZC.util.editKeepingIsolates(value, start, end, text);
+      next = ZC.util.editKeepingIsolates(value, start, end, text, MESSAGE_MAX);
     }
     if (!next) return;
     if (!event.cancelable) {

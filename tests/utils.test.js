@@ -681,6 +681,54 @@ test('typedNextToIsolates leaves the marks a paste brings as they are', function
     edited(typed + PDI + ' and ' + FSI + 'Haifa' + PDI, '?'));
 });
 
+// The box holds 1000 characters (its maxlength), and the browser cuts what
+// goes in to the room left, never inside an emoji. Worked on whole before
+// that, a long paste froze the page (measured in utils.js), so the helpers
+// cut it first, the same way.
+test('typedNextToIsolates and editKeepingIsolates cut what goes in to the room the box has, as the browser cuts it', function () {
+  const about = 'What’s the best thing about ';
+  const rest = '? I keep meaning to visit.';
+  const room = 1000 - PLACE_OPENER.length;
+  // A "!" pasted just before the PDI goes after it, and the rest of the
+  // paste after the "!", up to the room.
+  assert.deepEqual(util.typedNextToIsolates(PLACE_OPENER, PLACE_END, '!' + 'x'.repeat(5000), 1000),
+    edited(about + FSI + 'תל אביב, Israel' + PDI + '!' + 'x'.repeat(room - 1), rest));
+  assert.deepEqual(util.typedNextToIsolates(PLACE_OPENER, PLACE_END, '!' + 'x'.repeat(room - 2) + '\uD83D\uDE00y', 1000),
+    edited(about + FSI + 'תל אביב, Israel' + PDI + '!' + 'x'.repeat(room - 2), rest), 'an emoji the cut would split stays out');
+  assert.equal(util.typedNextToIsolates(PLACE_OPENER, PLACE_END, '!', PLACE_OPENER.length), null, 'with no room, nothing goes in');
+  // Over a selection, a mark the edit keeps takes room too: typed over
+  // "Israel" and its PDI, which stays, the paste has the room "Israel" took
+  // and no more.
+  assert.deepEqual(util.editKeepingIsolates(PLACE_OPENER, PLACE_END - 6, PLACE_END + 1, 'H' + 'a'.repeat(5000), 1000),
+    edited(about + FSI + 'תל אביב, H' + 'a'.repeat(room + 5), PDI + rest));
+});
+
+// Typed a character at a time all through, a paste took time that grew with
+// the square of its length: in the page, 200,000 characters at the end of the
+// opener took 9,846 ms, and 20,000 characters of Hebrew just before the
+// place's PDI took 12,779 ms (measured in utils.js).
+test('typedNextToIsolates and editKeepingIsolates take no time, however long the paste', function () {
+  const latin = 'Lorem ipsum dolor sit amet, '.repeat(8000).slice(0, 200000);
+  const hebrew = 'שלום עולם '.repeat(2000);
+  const timed = function (label, run) {
+    const at = process.hrtime.bigint();
+    run();
+    const ms = Number(process.hrtime.bigint() - at) / 1e6;
+    assert.ok(ms < 1000, label + ' took ' + ms.toFixed(0) + ' ms');
+  };
+  // Away from the marks the paste goes in whole, given no room at all.
+  timed('200,000 characters at the end of the opener', function () {
+    util.typedNextToIsolates(PLACE_OPENER, PLACE_OPENER.length, latin);
+  });
+  // Next to them it is typed a character at a time, after the cut.
+  timed('20,000 characters of Hebrew just before the PDI, the box holding 1000', function () {
+    util.typedNextToIsolates(PLACE_OPENER, PLACE_END, hebrew, 1000);
+  });
+  timed('200,000 characters over the whole opener, the box holding 1000', function () {
+    util.editKeepingIsolates(PLACE_OPENER, 0, PLACE_OPENER.length, latin, 1000);
+  });
+});
+
 // A name, pronouns or a place can be nothing a reader sees: two marks, two
 // zero-width spaces or two Hangul fillers were each drawn 0px wide where a
 // name goes (measured in utils.js). visibleText is what is left to see, which
