@@ -1667,9 +1667,14 @@
    * 49px along it still blocked. The suite's quick presses that landed 21 to
    * 39px from the press before, on a full card's Close, an offer's "Block and
    * unmatch" and a confirmation's Cancel or "Block and unmatch", now wait out
-   * the half second first (h.waitOutRun in e2e/harness.js); the nearest of
-   * the others landed 56px away. Half a second is longer than Chromium ran
-   * taps on for.
+   * the half second first (h.waitOutRun in e2e/harness.js). The nearest of
+   * the others landed 56px away, a confirmation's Unmatch from the Unmatch
+   * of the conversation's menu that opened it, at 390x844, and it waits now
+   * too: on a loaded machine Playwright pressed the menu while it was still
+   * drawn on its first frame, 16px below where it settles, 40px from the
+   * confirmation's Unmatch, which let its press go and stayed up
+   * (03-matches.e2e.js). Half a second is longer than Chromium ran taps on
+   * for.
    *
    * Where a press lands is read on the screen (screenX and screenY), not in
    * the page (clientX and clientY), which can move under the finger between

@@ -3751,21 +3751,62 @@ module.exports = {
       if (await mt.locator('#chat-back').isVisible()) await mt.click('#chat-back');
       await mt.locator('#match-list .match-row', { hasText: 'Sam' }).first().click();
       await mt.waitForSelector('#chat:not(.hidden)');
+      // The conversation's menu, the one dialog here with five buttons, is
+      // held at its first frame while it is pressed, as a loaded machine held
+      // it (see the half second below): its slide-in is paused before it
+      // starts, so Playwright finds it still and presses its Unmatch where it
+      // is drawn first, 16px below where it settles at 390x844 and 15px at
+      // 1280x800. The confirmation slides in as ever. The check after the
+      // unmatch says so if nothing was held.
+      await mt.evaluate(function () {
+        window.__e2eMenuHeld = 0;
+        new MutationObserver(function (records, observer) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes, function (node) {
+              const dialog = node.querySelector ? node.querySelector('.modal') : null;
+              if (!dialog || dialog.querySelectorAll('.modal-foot button').length !== 5) return;
+              dialog.getAnimations().forEach(function (animation) {
+                animation.pause();
+                window.__e2eMenuHeld += 1;
+              });
+              observer.disconnect();
+            });
+          });
+        }).observe(document.body, { childList: true });
+      });
       await mt.click('#chat-menu');
       await h.clickModalAction(mt, 'Unmatch');
       await mt.waitForFunction(function () {
         const body = document.querySelector('.modal-backdrop .modal-body');
         return !!body && /^Unmatching/.test(body.textContent.trim());
       });
+      // After the half second (h.waitOutRun), as a person presses once they
+      // have read what opened. At 390x844 the menu's Unmatch, pressed where
+      // it is drawn first, is 40px from the confirmation's, inside the 48px of
+      // a run (leftOverPresses in utils.js); pressed at rest it is 56px from
+      // it. On a loaded machine the menu held still at its first frame for
+      // two frames, its slide-in not yet started, and Playwright pressed it
+      // there: measured on 68e3c1e with eight busy loops on four CPUs and a
+      // log of each press added to the page, in 3 of 8 runs of this spec at
+      // 390x844, at 291,749 where it settles at 293,733. The confirmation's
+      // Unmatch was pressed 311 to 345 ms later at 293,789, inside the half
+      // second too, so the confirmation let the press go as the rest of the
+      // run and stayed up, and the wait below for it to go timed out at 20 s.
+      // Without the half second, with the menu held at its first frame
+      // (above), the confirmation stayed up in every run at 390x844, idle as
+      // well. At 1280x800 the two presses are 150px apart.
+      await h.waitOutRun(mt);
       await h.clickModalAction(mt, 'Unmatch');
       await mt.waitForSelector('.modal-backdrop', { state: 'detached' });
       const drawnForUnmatch = (await drawnAgain()) && await panelNow();
       const heldForUnmatch = await readsHeld();
+      const menuHeld = await mt.evaluate(function () { return window.__e2eMenuHeld || 0; });
       const afterUnmatch = await reloaded();
       t.check('and so does its draw after an unmatch here once a birthdate is saved in another tab, which tells this one nothing',
-        aged && !!drawnForUnmatch && heldForUnmatch > 0 && afterUnmatch.discover.length === 0 && afterUnmatch.settings.length === 0 &&
+        aged && !!drawnForUnmatch && heldForUnmatch > 0 && menuHeld > 0 && afterUnmatch.discover.length === 0 && afterUnmatch.settings.length === 0 &&
           afterUnmatch.unlinked.length > 0 && sameAs(drawnForUnmatch, afterUnmatch),
         (aged ? '' : 'the birthdate did not save; ') + (heldForUnmatch > 0 ? '' : 'no read of the account was held; ') +
+          (menuHeld > 0 ? '' : 'the menu was not held at its first frame; ') +
           (afterUnmatch.unlinked.length > 0 && afterUnmatch.settings.length === 0 ? '' : 'a reload did not list them all apart, so this tested nothing — ') +
           'drawn: ' + (drawnForUnmatch ? said(drawnForUnmatch) : 'not drawn again') + '; reload: ' + said(afterUnmatch) + errorsSaid());
 
