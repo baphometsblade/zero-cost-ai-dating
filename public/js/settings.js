@@ -46,8 +46,9 @@
   // messages half of one press of the button; the swipe history is read whole.
   // Measured against the emulator: 750 swipes and ten conversations of 40
   // messages cost 1,170 reads, and ten of 600 cost 5,780, of the 50,000 a day
-  // the whole deployment shares. A conversation longer than this is cut, and
-  // the file says so (see collectExport).
+  // the whole deployment shares, before the export read the account's own
+  // document as well, which adds one to each. A conversation longer than this
+  // is cut, and the file says so (see collectExport).
   const EXPORT_MESSAGE_LIMIT = 500;
 
   /** Where the Firebase override lives, mirroring firebase-config.js. */
@@ -1191,8 +1192,8 @@
   }
 
   /**
-   * Build the export payload: everything of yours, and only a name and an id
-   * for the people you matched with.
+   * Build the export payload: everything of yours, as stored when it is made,
+   * and only a name and an id for the people you matched with.
    *
    * Complete, or saying where it is not. Each conversation carries `complete`,
    * with a `note` when it is false, and the file carries `complete` for the
@@ -1208,9 +1209,20 @@
    * @returns {Promise<Object>} JSON-serialisable export
    */
   async function collectExport(uid) {
-    const [swipes, matches] = await Promise.all([
+    // The account is read again with the rest, not taken from the copy this
+    // page holds (`me`). That copy is the one the page loaded with, or the one
+    // its own saves, or a theme, notifications or plan change or a demo reset
+    // made in another tab of this browser, had it read again (onAccountDoc); a
+    // profile saved since in another tab, or on another device, is not in it.
+    // Measured in demo mode at 390x844 and at 1280x800, with Settings open and
+    // the bio and pronouns saved from the profile editor in a second tab: the
+    // file held the old bio and "she/they" under "complete": true, while the
+    // store held the new ones. In firebase mode it costs one more read per
+    // press, of users/{uid}.
+    const [swipes, matches, account] = await Promise.all([
       ZC.store.getSwipes(uid),
-      ZC.store.getMatches(uid)
+      ZC.store.getMatches(uid),
+      ZC.store.getUser(uid)
     ]);
 
     const conversations = [];
@@ -1249,7 +1261,8 @@
       storage: ZC.store.mode,
       exportedAt: new Date().toISOString(),
       complete: conversations.every(function (entry) { return entry.complete; }),
-      account: me,
+      // With no document read back, the page's copy is the account there is.
+      account: account || me,
       swipes: swipes,
       conversations: conversations
     };
