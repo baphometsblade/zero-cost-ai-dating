@@ -33,17 +33,19 @@
    running. The third takes the connection away for one of the purge's reads,
    which must stop the purge there rather than let it finish past what that
    read could not see. The fourth leaves conversations under matches that have
-   already gone, which the purge must find from the likes that name them; the
-   fifth stores a message just as the purge deletes its match, which must not
-   be left under it; and the sixth has the other person end a match just as
-   the purge deletes it, which must not stop the purge. The last five sections
-   are what another device still signed in to the account can do around a
-   purge: a save after it, which must not build it again; one landing while it
-   deletes the account's two documents, which must not leave the account in
-   other people's decks, nor may the save that finishes a profile, nor that
-   page's next save, nor that save when the SDK, or updateUser itself, runs it
-   again; and a swipe from a deck left open there, which must not be stored,
-   even when the deck's reads before it answer out of order.
+   already gone, which the purge must find from the likes that name them, and
+   refuses the one query that needs an index of its own, which must stop the
+   purge before it deletes anything; the fifth stores a message just as the
+   purge deletes its match, which must not be left under it; and the sixth has
+   the other person end a match just as the purge deletes it, which must not
+   stop the purge. The last five sections are what another device still signed
+   in to the account can do around a purge: a save after it, which must not
+   build it again; one landing while it deletes the account's two documents,
+   which must not leave the account in other people's decks, nor may the save
+   that finishes a profile, nor that page's next save, nor that save when the
+   SDK, or updateUser itself, runs it again; and a swipe from a deck left open
+   there, which must not be stored, even when the deck's reads before it
+   answer out of order.
    ========================================================================== */
 'use strict';
 
@@ -412,8 +414,13 @@ module.exports = {
     // account's own messages wherever they are stored, since the other person
     // can leave nothing else naming their conversation (see "a conversation
     // nothing names any longer" below): an eighth read, held like the seventh
-    // to the account's two documents and nothing else.
+    // to the account's two documents and nothing else. Since round 32 the
+    // same look is asked once first, before anything goes, because it is the
+    // one read that needs an index of its own (see "a project whose
+    // collection-group index is not built" below): a ninth read, the first,
+    // held like the reports' to everything.
     const READS = [
+      ['own messages first', 'Your messages', ['users', 'discovery', 'match', 'message']],
       ['reports', 'Your reports', ['users', 'discovery', 'match', 'message']],
       ['swipes', 'Your swipes', ['users', 'discovery', 'match', 'message']],
       ['likes', 'The likes aimed at you', ['users', 'discovery', 'match', 'message']],
@@ -935,6 +942,90 @@ module.exports = {
     t.check('and one purge takes every such conversation the account has words in, three of them, not only the first it finds',
       k.same(manyBefore, [2, 2, 2]) && manyOutcome === true && manyAfter.every(function (left) { return left.length === 0; }),
       'before ' + k.show(manyBefore) + '; returned ' + k.show(manyOutcome) + '; left ' + k.show(manyAfter));
+
+    /* ---- a project whose collection-group index is not built ------------ */
+
+    // That look is a collection-group query, the one read here that needs an
+    // index of its own, which firestore.indexes.json declares and `npm run
+    // deploy` creates. Until the index is built, or on a project it was never
+    // deployed to, Firestore refuses the query with failed-precondition, and
+    // the emulator, which needs no index, cannot be made to. Asked only last,
+    // the refusal came after everything but the account's two documents had
+    // gone: measured in round 32 with the refusal put in the query's place,
+    // the purge rejected failed-precondition having deleted the account's
+    // report, its swipe, the like aimed at it, the match and both messages,
+    // which no retry could bring back. It is asked once first now. Here the
+    // account's own database refuses every collection-group query as
+    // Firestore refuses one without its index, under the real rules, as the
+    // account; then, as Settings tells the person to, the purge is run again
+    // with the index there.
+    const unindexed = 'purge-unindexed';
+    const unindexedOther = unindexed + '-other';
+    const unindexedPair = await seedMatched(unindexed, unindexedOther);
+    await sendAs(unindexed, unindexedPair, 'one from the account');
+    await sendAs(unindexedOther, unindexedPair, 'one from the other person');
+    const unindexedNamed = {
+      users: 'users/' + unindexed,
+      discovery: 'discovery/' + unindexed,
+      report: 'reports/' + unindexed + '_' + unindexedOther,
+      swipe: 'swipes/' + unindexed + '_' + unindexedOther,
+      like: 'swipes/' + unindexedOther + '_' + unindexed,
+      match: 'matches/' + unindexedPair
+    };
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      await k.fs.setDoc(k.fs.doc(rdb(c), unindexedNamed.report), k.h.reportDoc(unindexed, unindexedOther));
+    });
+    const unindexedLeft = async function () {
+      const out = [];
+      await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+        const db = rdb(c);
+        for (const name of Object.keys(unindexedNamed)) {
+          if ((await k.fs.getDoc(k.fs.doc(db, unindexedNamed[name]))).exists()) out.push(name);
+        }
+      });
+      return out.concat((await leftUnder(unindexedPair)).map(function () { return 'message'; }));
+    };
+    const unindexedOwn = signedAs(unindexed);
+    let groupAsks = 0;
+    const withoutIndex = new Proxy(unindexedOwn, {
+      get: function (obj, prop) {
+        const value = obj[prop];
+        if (typeof value !== 'function') return value;
+        if (prop !== 'collectionGroup') return value.bind(obj);
+        return function () {
+          const refused = {
+            where: function () { return refused; },
+            limit: function () { return refused; },
+            orderBy: function () { return refused; },
+            get: function () {
+              groupAsks += 1;
+              return Promise.reject(Object.assign(new Error('The query requires an index.'), { code: 'failed-precondition' }));
+            }
+          };
+          return refused;
+        };
+      }
+    });
+    let unindexedOutcome;
+    try {
+      k.ctx.ZC.firebase.db = withoutIndex;
+      unindexedOutcome = await k.store.deleteAccountData(unindexed).catch(function (err) {
+        return { rejected: (err && err.code) || String(err) };
+      });
+    } finally {
+      k.ctx.ZC.firebase.db = real;
+      k.ctx.drainWarnings();
+    }
+    const unindexedKept = await unindexedLeft();
+    const unindexedAgain = await purgeAs(unindexed);
+    const unindexedAfter = await unindexedLeft();
+
+    t.check('a purge on a project whose collection-group index is not built is refused before it deletes anything, and run again once it is, takes everything',
+      !!unindexedOutcome && unindexedOutcome.rejected === 'failed-precondition' && groupAsks === 1 &&
+        k.same(unindexedKept.slice().sort(), ['discovery', 'like', 'match', 'message', 'message', 'report', 'swipe', 'users']) &&
+        unindexedAgain === true && unindexedAfter.length === 0,
+      'returned ' + k.show(unindexedOutcome) + ' after ' + groupAsks + ' collection-group ask(s), kept ' + k.show(unindexedKept) +
+        '; again ' + k.show(unindexedAgain) + ', left ' + k.show(unindexedAfter));
 
     /* ---- a message that lands as the purge deletes a match -------------- */
 

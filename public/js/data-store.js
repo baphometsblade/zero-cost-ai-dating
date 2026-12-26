@@ -4582,14 +4582,31 @@
     },
 
     async deleteAccountData(uid) {
+      // The look for this account's own messages wherever they are stored,
+      // asked once before anything goes. It is the one read here that needs
+      // an index of its own, the collection-group index on `messages.from`
+      // that firestore.indexes.json declares, and until that index is built,
+      // or on a project it was never deployed to, Firestore refuses it with
+      // failed-precondition. Asked only at the end (see there), that refusal
+      // came after everything but the account's two documents had gone:
+      // measured against the emulator in round 32, with the refusal put in
+      // that query's place, the purge rejected failed-precondition having
+      // deleted the account's report, its swipe, the like aimed at it, the
+      // match and both messages. Asked here first, the refusal comes before
+      // anything irreversible, for one read: one of the account's messages,
+      // or the one an empty answer costs. The look at the end is still made,
+      // for what the sweeps before it leave.
+      fromServer(await db().collectionGroup('messages').where('from', '==', uid).limit(1).get(), 'Your messages');
+
       // Reports this account filed — readable and deletable only by their
       // author, which is exactly what makes this purge possible. Reports about
       // the account are someone else's documents and stay in the queue.
       //
-      // FIRST, and not wrapped in a warn-and-carry-on. It used to be both: last,
-      // and swallowed — so a rejected query left this account's reports in the
-      // abuse queue, carrying `from:` an account that no longer existed, while
-      // the deletes below still ran and this still returned true.
+      // First of the deletes, and not wrapped in a warn-and-carry-on. It used
+      // to be both: last, and swallowed — so a rejected query left this
+      // account's reports in the abuse queue, carrying `from:` an account that
+      // no longer existed, while the deletes below still ran and this still
+      // returned true.
       //
       // Letting it throw was half the fix. Done in its old position it threw
       // only after the swipes and matches had gone, so the failure it reported
@@ -4800,7 +4817,10 @@
       // the likes' look gives. A message found again in a conversation this
       // has already swept ends the look rather than going round on it: it was
       // stored since, under a match made since, and a match made during the
-      // purge is past what it can promise.
+      // purge is past what it can promise. The same query was asked once at
+      // the start, so that a project without its index refuses it there,
+      // before anything has gone; its answer then is no use here, where only
+      // what the sweeps left is wanted.
       const swept = {};
       for (;;) {
         const mine = fromServer(await db().collectionGroup('messages').where('from', '==', uid).limit(1).get(), 'Your messages');

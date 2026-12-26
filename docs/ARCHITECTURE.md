@@ -560,18 +560,23 @@ a like names, before any swipe goes, so that a conversation whose match has alre
 found too; each match is ended as `unmatch` ends one, its own ref looked under before and
 after its delete; and last the account's own messages are asked for wherever they are
 stored, for a conversation the other person has left nothing naming. Each of those looks
-that finds nothing bills the one read an empty answer costs. The looks under the pairs its
-likes name are a round trip each: measured on the shipped SDK, an account with 150 likes and
-no match was 304 reads in 155 queries, where it was 153 reads in 4 before round 31. They
-went one after another, and since round 32 go eight at a time, for the same reads: with
-20 ms added to each query's answer against the emulator, that purge took 4.2 s, and takes
-0.9 s (medians of three runs). Nor does it bill what never reached Firestore — a write the
-SDK refuses before sending it, or a read the client's own cache answers. It can count too
-much as well as too little: a `get()` of a query a live listener on the same page already
-holds is counted document by document, while the SDK can answer it from the listener's
-target, so such a count is an upper bound. The ways out it is known to leave open, among them
-a reference stored as a field's value, a converter, the database's `app` and `namedQuery`,
-are listed in `store-tests/harness.js`, and the store takes none of them.
+that finds nothing bills the one read an empty answer costs. That deletion is 10 reads since
+round 32, which asks that last look once first as well, before anything goes: it is the one
+read that needs an index of its own, and a project whose collection-group index on
+`messages.from` is not built refuses it with `failed-precondition`, which, asked only last,
+came after everything but the account's two documents had gone. The looks under the pairs
+its likes name are a round trip each: measured on the shipped SDK, an account with 150 likes
+and no match was 304 reads in 155 queries, where it was 153 reads in 4 before round 31, and
+is 305 in 156 with that first look. They went one after another, and since round 32 go eight
+at a time, for the same reads: with 20 ms added to each query's answer against the emulator,
+that purge took 4.2 s, and takes 0.95 s with that first look (medians of three runs). Nor
+does it bill what never reached Firestore — a write the SDK refuses before sending it, or a
+read the client's own cache answers. It can count too much as well as too little: a `get()`
+of a query a live listener on the same page already holds is counted document by document,
+while the SDK can answer it from the listener's target, so such a count is an upper bound.
+The ways out it is known to leave open, among them a reference stored as a field's value, a
+converter, the database's `app` and `namedQuery`, are listed in `store-tests/harness.js`,
+and the store takes none of them.
 
 A transaction's own `tx.get` is counted too, and was not until `specs/20-spend-cost` needed
 it. The helper's header had defended that omission on two grounds — that nothing measured

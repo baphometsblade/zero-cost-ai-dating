@@ -306,7 +306,8 @@ anywhere else was free to rot. It now reads every document.
   match goes and again after; create only as yourself, with 1–1000 characters of text, into a
   match that is still there. Never editable. `data-store.js` relies on this and goes out with
   it, as `npm run deploy` sends both: under the rules before it, unmatch is refused its look
-  after the match's delete, and account deletion its first look under a pair with no match.
+  after the match's delete, and account deletion is refused its first read, the look the next
+  item allows, which those rules lacked as well, and stops before it has deleted anything.
 - `{path=**}/messages/{msgId}`, a list across every conversation — of the caller's own
   messages and nothing more: the query must ask for `from == you`, and one message is still
   read through the rule above, never through this. Account deletion asks it last, for its
@@ -314,8 +315,9 @@ anywhere else was free to rot. It now reads every document.
   likes, or pass on their own, and every other way deletion finds a conversation goes through
   one of those. It needs the collection-group index on `messages.from` that
   `firestore.indexes.json` declares. Until that index is built, account deletion stops with
-  `failed-precondition` rather than answer that it took everything, and pressed again once it
-  is built, it finishes; under the rules before this one, it is refused that look and stops.
+  `failed-precondition` before it has deleted anything, since it asks that look once first,
+  and pressed again once the index is built, it finishes; under the rules before this one, it
+  is refused that look and stops the same way.
 - `reports/{reportId}` — the abuse queue, id fixed to `from_about` so each account can file
   at most one report per existing user (bounding queue floods and quota burn), and the
   subject must exist: in `discovery`, or as the reporter's match, so a match who deletes
