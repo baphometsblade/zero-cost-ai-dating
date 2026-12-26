@@ -820,6 +820,39 @@ module.exports = {
       'reply ' + (afterReply && afterReply.id ? 'stored' : k.show(afterReply)) + '; cut ' + afterCuts + '; unmatch ' + k.show(afterEnded) +
         '; left ' + k.show(afterState));
 
+    // And an end asked for again whose look the server does not answer still
+    // answers that it removed nothing, rather than failing: the match was gone
+    // before it asked. Its one query, that look, is cut as the one above was,
+    // and the reply stays for the next look.
+    const cutProto = Object.getPrototypeOf(afterClient.collection('swipes').limit(1));
+    const cutGet = cutProto.get;
+    let cutAgain = 0;
+    cutProto.get = function () {
+      const query = this;
+      const args = arguments;
+      if (query.firestore !== afterClient) return cutGet.apply(query, args);
+      cutAgain += 1;
+      return afterClient.disableNetwork()
+        .then(function () { return cutGet.apply(query, args); })
+        .finally(function () { return afterClient.enableNetwork(); });
+    };
+    let cutEnded = null;
+    try {
+      k.ctx.ZC.firebase.db = afterClient;
+      cutEnded = await k.store.unmatch(afterPair, afterEnder).catch(function (err) {
+        return { rejected: (err && err.code) || String(err), said: String((err && err.message) || '') };
+      });
+    } finally {
+      cutProto.get = cutGet;
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    const cutLeft = await leftUnder(afterPair);
+
+    t.check('and one asked again whose look the server does not answer answers that it removed nothing, and leaves the reply for the next look',
+      cutAgain === 1 && !!cutEnded && cutEnded.ok === true && cutEnded.removed === false && cutLeft.length === 1,
+      'cut ' + cutAgain + '; unmatch ' + k.show(cutEnded) + '; left ' + k.show(cutLeft));
+
     // And what that look could not take is taken by an end asked for again,
     // as a page that still shows the conversation asks it: here the other
     // person's, under the real rules, which let either of the two the id
