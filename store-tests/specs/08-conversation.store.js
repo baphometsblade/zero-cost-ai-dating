@@ -762,12 +762,14 @@ module.exports = {
     // rejected with `unavailable`, and asked again it answered removed: false
     // without looking, the reply still there. In a page, matches.js said
     // "That did not go through. Please try again." over a conversation that
-    // had ended, and saved no block for "Block and unmatch"
-    // (e2e/specs/10-firebase runs that page). The end stands now, whatever
-    // that look answers, and an end asked for again looks once more. The
-    // reply lands as in section 9, and the cut is made as in section 8, on
-    // the ender's client alone: its first query is the look before the
-    // delete, and its second the look after.
+    // had ended, and saved no block for "Block and unmatch" (measured in a
+    // page of its own against the emulators; e2e/specs/10-firebase runs that
+    // page, but its "Block and unmatch" only as the other person's end lands,
+    // never with this look cut). The end stands now, whatever that look
+    // answers, and an end asked for again looks once more. The reply lands as
+    // in section 9, and the cut is made as in section 8, on the ender's client
+    // alone: its first query is the look before the delete, and its second the
+    // look after.
     const afterEnder = 'conv-after-ender';
     const afterReplier = 'conv-after-replier';
     const afterPair = await seedMatched(afterEnder, afterReplier);
@@ -929,7 +931,8 @@ module.exports = {
     // milliseconds apart at most, each from a copy of the shipped store of its
     // own over a signed-in client of its own, as two people's pages run them.
     // A copy is evaluated as a page evaluates the store, with a ZC of its own,
-    // so the two share nothing but the emulator. Whichever is slower, both
+    // so the two share no state of the store's own, only the emulator, the
+    // config and this process's localStorage. Whichever is slower, both
     // resolve, and one of the two answers that it removed the match.
     const pageStore = function (client) {
       const kept = globalThis.window.ZC;
@@ -983,10 +986,10 @@ module.exports = {
     // And "Block and unmatch" against the other person's plain unmatch, held
     // the same way. matches.js saves the block once the unmatch has answered,
     // and only then, so that a block never lands on its own; with the unmatch
-    // rejected, the block that person had asked for was never saved. Done
-    // here as matches.js does it, as the account blocking, under these rules:
-    // the unmatch, then its own document read again and its list saved with
-    // the other person on it.
+    // rejected, the block that person had asked for was not saved by that try.
+    // Done here as matches.js does it, as the account blocking, under these
+    // rules: the unmatch, then its own document read again and its list saved
+    // with the other person on it.
     const blockerUid = 'conv-both-blocker';
     const enderUid = 'conv-both-ender';
     const blockPair = await seedMatched(blockerUid, enderUid);
