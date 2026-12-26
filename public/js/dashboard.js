@@ -731,9 +731,8 @@
    * already was taken for a spend made elsewhere, which stands in its place,
    * and so was a count on its day that has reached its `shows` (`countSeen`).
    * For a like or a super like found on record for its own counter, called
-   * by the first read asked for after its
-   * answer that is applied (`giveBackIncluded`), whose count is then the one
-   * that says.
+   * by the first read asked for after its answer that is applied
+   * (`giveBackIncluded`), whose count is then the one that says.
    * @param {string|null} field usage counter, or null for a free action
    * @param {Object|null} hold the swipe's hold, from `reserve`
    * @returns {void}
@@ -860,7 +859,16 @@
     parts.push(likes.limit === Infinity
       ? 'Unlimited likes'
       : remainingOf('likes') + ' of ' + likes.limit + ' likes left today');
-    if (supers) {
+    // The super likes are left out while their budget is a guess
+    // (`estimatedBudget`, standing in for a read that failed, its limit
+    // Infinity), and drawn again once a read answers for them. Drawn, the
+    // guess told a free account it had unlimited super likes: in demo mode, at
+    // 390x844 and at 1280x800, the hint said "25 of 25 likes left today ·
+    // unlimited super likes · Free plan" after a super like whose own read
+    // failed, and "24 of 25 likes left today · unlimited super likes · Free
+    // plan" after a like whose own read was answered while the deck's full
+    // reads failed.
+    if (supers && !supers.estimated) {
       const left = remainingOf('superLikes');
       parts.push(supers.limit === Infinity
         ? 'unlimited super likes'
@@ -998,8 +1006,8 @@
       // it went up, the region kept "They come back at midnight." over a
       // countdown of 25h 59m after a press found the next day spent
       // elsewhere, and over 25h 29m after the clock went back two hours
-      // under a deck with its own day spent (round 31's review, probe p4).
-      // A like refused on the day the banner went up for leaves the
+      // under a deck with its own day spent (round 31's review, probe q3, S2
+      // and S3). A like refused on the day the banner went up for leaves the
       // sentence as it was, and the region alone (12-accessibility). The
       // sentence also changes at this device's midnight on a deck a day
       // behind, from naming the later day to "at midnight", both true, and
@@ -2430,6 +2438,10 @@
       // dealt again and the budgets read below include them (see commit).
       // Free when nothing is owed; a swipe still owed after a failure keeps its
       // card out of the list all the same (data-store.js listCandidates).
+      // When swipes are owed, the first card waits for them: round 31's review,
+      // against the emulators with the rules and 150 ms of latency, saw it at
+      // 6.0 s on a reload straight after a ten-like run with nine notes left,
+      // all ten counted, where a plain reload showed it at 2.0 s.
       await ZC.store.finishOwedSwipes(state.me.uid).catch(function () {});
       const candidates = await ZC.store.listCandidates(state.me.uid, { limit: CANDIDATE_LIMIT });
       const list = Array.isArray(candidates) ? candidates : [];

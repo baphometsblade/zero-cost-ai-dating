@@ -3809,6 +3809,50 @@ module.exports = {
         waitingAgain && failedOffline && subscriptionsOffline === 1 && panelSession.errors.length === 0,
         (waitingAgain ? '' : 'the list delivered, failed or drew the panel before the page was put away; ') +
           (failedOffline ? 'said it could not load' : 'nothing said') + ', ' + subscriptionsOffline + ' subscription(s)' + errorsSaid());
+
+      // But a page that says so already is not made to say it again:
+      // `pageshow` starts the deadline again only for a page that does not
+      // already say its list failed (matches.js), and offline the deadline
+      // says it at once. Here the page is loaded with `e2elate`, whose
+      // browser says it is offline, so its deadline says the list failed as
+      // it loads; it is then put away and handed back as above, the browser
+      // still saying it is offline, and every report of the failure made
+      // after the load is counted, in the console and in the status line.
+      panelSession.expectConsoleError(/conversation list stopped/);
+      await mt.goto(ctx.base + '/matches.html?e2elate=1', { waitUntil: 'domcontentloaded' });
+      const failedAtLoad = await failedUndrawn();
+      await mt.evaluate(function () {
+        const probe = window.__zcReported = { logged: 0, said: 0 };
+        const error = console.error;
+        console.error = function (first) {
+          if (/^\[zc\] The conversation list stopped/.test(String(first))) probe.logged += 1;
+          return error.apply(console, arguments);
+        };
+        const status = document.getElementById('chat-status');
+        new MutationObserver(function (records) {
+          records.forEach(function () {
+            if (/could not load/.test(status.textContent || '')) probe.said += 1;
+          });
+        }).observe(status, { childList: true, characterData: true, subtree: true });
+      });
+      await mt.evaluate(function () {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      });
+      await mt.evaluate(function () { document.dispatchEvent(new Event('visibilitychange')); });
+      await mt.evaluate(function () {
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      });
+      await mt.waitForTimeout(300);
+      const reportedAgain = await mt.evaluate(function () { return window.__zcReported; });
+      const stillFailed = await failedUndrawn();
+      const subscriptionsFailed = await mt.evaluate(function () { return window.__e2eListCalls; });
+      panelSession.expectConsoleError(null);
+      t.check('and one whose list had already been said to fail, handed back while the browser says it is offline, does not say so a second time',
+        failedAtLoad && reportedAgain.logged === 0 && reportedAgain.said === 0 && stillFailed && subscriptionsFailed === 1 &&
+          panelSession.errors.length === 0,
+        (failedAtLoad ? '' : 'the list was not said to fail as the page loaded; ') + 'after the restore, logged ' +
+          reportedAgain.logged + ' and said ' + reportedAgain.said + ' more, ' + (stillFailed ? 'still failed' : 'no longer failed') +
+          ', ' + subscriptionsFailed + ' subscription(s)' + errorsSaid());
     } finally {
       await panelSession.context.close();
     }
@@ -4072,6 +4116,31 @@ module.exports = {
       !!refusing.sam && afterDelivery.calls === afterRefusal.calls && afterFocus.calls > afterDelivery.calls,
       'calls: ' + afterRefusal.calls + ' after opening, ' + afterDelivery.calls + ' after a delivery, ' +
       afterFocus.calls + ' after a focus');
+
+    // And when a new message lands in the open conversation: the page
+    // forgets the refusal before it asks (renderMessages). With the list
+    // live, as it is here, the message and the list's raised count each ask
+    // unforced, and an unforced ask is not made while the counter's refusal
+    // is remembered, so with the refusal kept through the message neither
+    // was made. The store still refuses, so the row stays unread, as the nav
+    // badge shows it.
+    const landing = 'one more to read ' + Date.now();
+    await page.evaluate(async function (send) {
+      const store = window.ZC.store;
+      const list = await store.getMatches(window.ZC.auth.current.uid);
+      const open = list.filter(function (m) { return m.matchId === send.matchId; })[0];
+      return store.sendMessage(open.matchId, open.otherUid, send.text);
+    }, { matchId: refusing.devin, text: landing });
+    const landedOpen = await page.waitForFunction(function (needle) {
+      return document.getElementById('chat-log').textContent.indexOf(needle) !== -1;
+    }, landing, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    await page.waitForTimeout(600);
+    const afterLanding = await readState();
+    t.check('and when a new message lands in the open conversation, the store still refusing it, with the row left unread as the nav badge shows it',
+      landedOpen && afterLanding.calls > afterFocus.calls && afterLanding.row === true && afterLanding.page > 0 &&
+        afterLanding.page === afterLanding.nav,
+      (landedOpen ? '' : 'the message never showed; ') + 'calls: ' + afterFocus.calls + ' after a focus, ' +
+        afterLanding.calls + ' once a message landed; ' + JSON.stringify(afterLanding));
 
     // ...and once the store takes it, the row clears and the two badges agree —
     // on the one message still waiting in the other conversation.
