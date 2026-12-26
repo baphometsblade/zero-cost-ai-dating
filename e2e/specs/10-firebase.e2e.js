@@ -3942,18 +3942,25 @@ module.exports = {
       // localStorage that the deletion has begun, as the purge begins, and
       // takes the note away once the sign-in has gone, and says on a load
       // meanwhile that the deletion did not finish. A session of its own,
-      // with an account of its own that has something in every collection
-      // the purge reaches. Every batch the page commits is counted, and the
-      // purge's second is held, as a slow connection holds it, once its first,
-      // the account's report, has landed; then the page is reloaded, as a
-      // person reloads it, and the question is answered Leave (see
-      // harness.openSession). The load before the deletion must have said
+      // with an account of its own that has something in every collection the
+      // purge reaches; another account is in the note before it signs in, as a
+      // deletion of that account begun in this browser and cut off leaves it.
+      // Every batch the page commits is counted, and the purge's second is
+      // held, as a slow connection holds it, once its first, the account's
+      // report, has landed; then the page is reloaded, as a person reloads it,
+      // and the question is answered Leave (see harness.openSession). The load
+      // before the deletion, with only the other account noted, must have said
       // nothing, and the one after it must say the deletion did not finish,
-      // with only the report gone. Then the tab is closed, and Settings
-      // opened in a new one, which has a sessionStorage of its own, must say
-      // the same; the deletion finished from there, the password asked
-      // again, must delete the rest and the sign-in, land on the home page,
-      // and take the note away.
+      // with only the report gone. There, Cancel on the prompt, and Continue
+      // with its box empty, must delete nothing more and say so, and that the
+      // deletion that did not finish may already have removed some of the
+      // data, never that nothing was deleted: before onDeleteAccount read the
+      // note, Cancel there said "Nothing was deleted." in place of the notice.
+      // Then the tab is closed, and Settings opened in a new one, which has a
+      // sessionStorage of its own, must say the same as it loads; the deletion
+      // finished from there, the password asked again, must delete the rest
+      // and the sign-in, land on the home page, and take the account out of
+      // the note.
       const resumeEmail = 'e2e-resume-' + Date.now() + '@example.com';
       const resumeMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
         { email: resumeEmail, password: password, returnSecureToken: true });
@@ -3984,14 +3991,27 @@ module.exports = {
       const unfinished = 'Your account’s deletion did not finish, and it is not all-or-nothing — some of your data may already be gone. ' +
         'Your sign-in still works, so type DELETE and press “Delete my account” to remove the rest.';
       const unfinishedToast = 'Your account’s deletion did not finish. Run it again to remove the rest.';
+      // What Cancel, and Continue with the box empty, say on an account whose
+      // deletion did not finish.
+      const nothingMore = ' The deletion that did not finish may already have removed some of your data.';
+      const cancelledMore = 'Nothing more was deleted.' + nothingMore;
+      const emptyMore = 'No password was entered, so nothing more was deleted. Enter it and try again.' + nothingMore;
+      // The other account in the note, by its uid.
+      const resumeOther = 'e2e-resume-other-' + Date.now();
       const notRead = { error: 'not read', toasts: [] };
       const resumeOut = {
-        before: [], loaded: notRead, held: false, asked: null, reloaded: notRead, left: [],
+        before: [], loaded: notRead, othersNoted: null, held: false, asked: null, reloaded: notRead, left: [],
+        cancelled: false, cancelSaid: nothingSaid, emptied: false, emptySaid: nothingSaid, answered: [],
         tab: notRead, again: false, at: '', after: [], noted: null
       };
       try {
         await np.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
         await h.formReady(np, '#auth-form');
+        await np.evaluate(function (other) {
+          const noted = {};
+          noted[other] = true;
+          window.localStorage.setItem('zc.deleting', JSON.stringify(noted));
+        }, resumeOther);
         await np.fill('#input-email', resumeEmail);
         await np.fill('#input-password', password);
         await np.click('#submit-btn');
@@ -3999,6 +4019,14 @@ module.exports = {
         await settingsReady(np);
         resumeOut.before = await storedOf(resumeFootprint, resumeWho.uid);
         resumeOut.loaded = await loadSaid(np);
+        // Which accounts the note held as the page loaded.
+        resumeOut.othersNoted = await np.evaluate(function () {
+          try {
+            return Object.keys(JSON.parse(window.localStorage.getItem('zc.deleting') || '{}'));
+          } catch (err) {
+            return 'unreadable: ' + err.message;
+          }
+        }).catch(function () { return null; });
         // The purge's batches are its deletes: the reports' first, then a
         // conversation's messages (see deleteAccountData). No other write
         // Settings makes is a batch.
@@ -4028,6 +4056,28 @@ module.exports = {
         resumeOut.asked = resumeAsked.slice(askedBefore);
         resumeOut.reloaded = await loadSaid(np);
         resumeOut.left = await storedOf(resumeFootprint, resumeWho.uid);
+        // Asked there, and answered Cancel, then Continue with the box
+        // empty, Delete pressed again as the box still reads DELETE once the
+        // page has given the button back, and after the half second in which
+        // a press near Cancel's is taken as the rest of its run
+        // (swallowRestOfRun in settings.js). The reload left the box empty,
+        // so it is filled first.
+        await np.fill('#delete-confirm', 'DELETE');
+        await np.click('#delete-account');
+        resumeOut.cancelled = await promptOpen(np);
+        if (resumeOut.cancelled) {
+          await h.clickModalAction(np, 'Cancel');
+          resumeOut.cancelSaid = await deleteSaid(np);
+          await h.waitOutRun(np);
+          const given = await np.evaluate(function () {
+            const button = document.getElementById('delete-account');
+            return !!button && !button.disabled;
+          }).catch(function () { return false; });
+          if (given) await np.click('#delete-account');
+          resumeOut.emptied = given && await confirmItsMe(np, '');
+          resumeOut.emptySaid = await deleteSaid(np);
+        }
+        resumeOut.answered = await storedOf(resumeFootprint, resumeWho.uid);
         // The tab closed, and Settings opened in a new one, as when the person
         // comes back another day. The sign-in is the session's, and stays.
         await np.close();
@@ -4054,6 +4104,11 @@ module.exports = {
       } finally {
         await resuming.context.close();
       }
+      t.check('Settings says nothing as it loads of a deletion this browser began for another account and did not see finish',
+        resumeOut.before.length === resumeWhole && JSON.stringify(resumeOut.othersNoted) === JSON.stringify([resumeOther]) &&
+          resumeOut.loaded.error === '' && resumeOut.loaded.toasts.length === 0,
+        'noted ' + JSON.stringify(resumeOut.othersNoted) + ' (the other account ' + resumeOther + '); loaded saying ' +
+          JSON.stringify(resumeOut.loaded.error.slice(0, 44)) + ', toasts ' + JSON.stringify(resumeOut.loaded.toasts));
       t.check('a deletion cut off by a reload part-way through its purge, answered Leave, is said on the next load of Settings, which said nothing before it began: it did not finish, and how to finish it',
         resumeOut.before.length === resumeWhole && resumeOut.loaded.error === '' && resumeOut.loaded.toasts.length === 0 &&
           resumeOut.held && JSON.stringify(resumeOut.asked) === '["beforeunload"]' &&
@@ -4063,7 +4118,17 @@ module.exports = {
           ' toast(s); ' + (resumeOut.held ? 'purge held at its second commit' : 'no purge held') + '; leaving asked ' +
           askedOf(resumeOut.asked) + '; reloaded saying ' + JSON.stringify(resumeOut.reloaded.error.slice(0, 44)) +
           ', toasts ' + JSON.stringify(resumeOut.reloaded.toasts) + '; left: ' + (resumeOut.left.join(' ') || 'nothing'));
-      t.check('and so does Settings opened in a new tab once that one is closed, and the deletion finished from there, the password asked again, deletes the rest and the sign-in, lands on the home page and takes the note away',
+      t.check('and there Cancel on the prompt, and Continue with its box empty, delete nothing more and say so, and that the deletion that did not finish may already have removed some of the data, never that nothing was deleted',
+        resumeOut.cancelled && resumeOut.cancelSaid.error === cancelledMore && resumeOut.cancelSaid.toasts.indexOf(cancelledMore) !== -1 &&
+          resumeOut.cancelSaid.button === 'Delete my account' && resumeOut.emptied &&
+          resumeOut.emptySaid.error === emptyMore && resumeOut.emptySaid.toasts.indexOf(emptyMore) !== -1 &&
+          resumeOut.emptySaid.button === 'Delete my account' &&
+          resumeOut.answered.join(' ') === 'signIn users discovery swipe likeAtIt match message',
+        (resumeOut.cancelled ? '' : 'no prompt; ') + 'Cancel said ' + JSON.stringify(resumeOut.cancelSaid.error) + ', toasts ' +
+          JSON.stringify(resumeOut.cancelSaid.toasts) + ', button ' + JSON.stringify(resumeOut.cancelSaid.button) + '; ' +
+          (resumeOut.emptied ? '' : 'not asked again; ') + 'the box empty said ' + JSON.stringify(resumeOut.emptySaid.error) +
+          ', button ' + JSON.stringify(resumeOut.emptySaid.button) + '; left: ' + (resumeOut.answered.join(' ') || 'nothing'));
+      t.check('and Settings opened in a new tab once that one is closed says the same as it loads, and the deletion finished from there, the password asked again, deletes the rest and the sign-in, lands on the home page and takes the account out of the note',
         resumeOut.tab.error === unfinished && resumeOut.tab.toasts.indexOf(unfinishedToast) !== -1 && resumeOut.again &&
           h.pageUrl('swipe').test(resumeOut.at) && resumeOut.after.length === 0 && resumeOut.noted === false &&
           resuming.errors.length === 0,
