@@ -5544,6 +5544,161 @@ module.exports = {
         await leaver.context.close();
       }
 
+      /* ---- a like an earlier page left, stored behind this page's touch ---- */
+
+      // A swipe a page announced and went before storing is stored by the
+      // next page that loads, from the note the deck left (runOwed in
+      // data-store.js): a like in one transaction with its count, which reads
+      // users/{uid}. A page also touches the account once its stamp has run
+      // out, users/{uid} and then discovery/{uid} (touchActive), and the
+      // transaction waits for that touch: one that read the account before
+      // the touch's write landed and committed after it would be refused and
+      // replayed by the SDK, a 400 on documents:commit in the console. The
+      // leave checks above store their notes on a page inside the five
+      // minutes of the account's last touch, which makes none. Measured
+      // against the emulators on a copy without that wait, at 390x844 and at
+      // 1280x800: with nothing held, the transaction's first read went 26 and
+      // 51 ms before the touch's users/{uid} write, and its commit was
+      // answered 400 and logged, and replayed 1.2 and 0.5 s later; with that
+      // write held 2.5 s, the whole transaction was answered before the write
+      // was let go. A session of its own, with an account of its own at 20 of
+      // its 25 likes and two people of its own. Each time, the page before
+      // takes the account's stamp away and notes one like as the deck notes
+      // it, and the conversation list is loaded, once with nothing held and
+      // once with the touch's users/{uid} write held 2.5 s at the network: the
+      // transaction must go after both of the touch's writes, no commit may be
+      // answered 400, and the like must be stored and counted, 21 of 25, with
+      // its note gone and nothing logged.
+      const owedEmail = 'e2e-owed-' + Date.now() + '@example.com';
+      const owedMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: owedEmail, password: password, returnSecureToken: true });
+      const owedWho = { uid: owedMade.body && owedMade.body.localId, name: 'Oda Owing', age: 31, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + owedWho.uid, { fields: encodeFields(discoveryDoc(owedWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + owedWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(owedWho), { email: owedEmail })) });
+      const owedTo = [];
+      for (let i = 1; i <= 2; i += 1) {
+        const liked = { uid: 'e2e-owed-to-' + i, name: 'Owed ' + i + ' of the Emulator', age: 28 + i, gender: ['woman', 'man'][i % 2] };
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + liked.uid, { fields: encodeFields(discoveryDoc(liked)) });
+        owedTo.push(liked);
+      }
+      const owing = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const owedRuns = [];
+      try {
+        const op = owing.page;
+        await op.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(op, '#auth-form');
+        await op.fill('#input-email', owedEmail);
+        await op.fill('#input-password', password);
+        await op.click('#submit-btn');
+        await op.waitForURL(h.pageUrl('settings'));
+        // Whether the page has saved the account's stamp, which it does once
+        // its touch has been answered, waiting for it a while.
+        const stamped = function () {
+          return op.waitForFunction(function (uid) {
+            try {
+              return !!JSON.parse(window.localStorage.getItem(window.ZC.store.KEYS.lastTouch) || '{}')[uid];
+            } catch (err) {
+              return false;
+            }
+          }, owedWho.uid, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+        };
+        // Which of the touch's two writes a Write-channel post carries, told
+        // by the document its decoded body names, or '' for any other post.
+        const touchOf = function (request) {
+          if (request.method() !== 'POST') return '';
+          let body = request.postData() || '';
+          try { body = decodeURIComponent(body.replace(/\+/g, ' ')); } catch (err) { /* read as sent */ }
+          if (body.indexOf('lastActiveAt') === -1) return '';
+          if (body.indexOf('documents/users/' + owedWho.uid) !== -1) return 'users';
+          if (body.indexOf('documents/discovery/' + owedWho.uid) !== -1) return 'discovery';
+          return '';
+        };
+        for (const run of [{ name: 'with nothing held', hold: 0, to: owedTo[0] },
+          { name: 'with the touch\'s users/{uid} write held 2.5 s at the network', hold: 2500, to: owedTo[1] }]) {
+          const out = { name: run.name, ready: await stamped(), heard: [], swipe: null, counted: null, noteLeft: null, answered: false, logged: [] };
+          const today = await op.evaluate(function () { return window.ZC.util.todayKey(); });
+          await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + owedWho.uid + '?updateMask.fieldPaths=usage',
+            { fields: encodeFields({ usage: { date: today, likes: 20, superLikes: 0, rewinds: 0 } }) });
+          // The page that notes a swipe stores it itself, so the next page is
+          // the one that stores this one.
+          await op.evaluate(function (a) {
+            const key = window.ZC.store.KEYS.lastTouch;
+            const touched = JSON.parse(window.localStorage.getItem(key) || '{}');
+            delete touched[a.uid];
+            window.localStorage.setItem(key, JSON.stringify(touched));
+            window.ZC.store.noteSwipe(a.uid, a.to, 'like', { count: 'likes' });
+          }, { uid: owedWho.uid, to: run.to.uid });
+          // Everything below in the order this side hears it, with the time
+          // since the page was asked for.
+          const asked = Date.now();
+          const heard = function (what) { out.heard.push({ what: what, at: Date.now() - asked }); };
+          const holdTouch = async function (route) {
+            const touch = touchOf(route.request());
+            if (touch === 'users') {
+              heard('users');
+              if (run.hold) await new Promise(function (resolve) { setTimeout(resolve, run.hold); });
+              heard('users let go');
+            } else if (touch === 'discovery') {
+              heard('discovery');
+            }
+            await route.fallback().catch(function () { /* its page has gone */ });
+          };
+          const onRequest = function (request) {
+            const where = new URL(request.url()).pathname;
+            if (/\/documents:batchGet$/.test(where)) heard('batchGet');
+            else if (/\/documents:commit$/.test(where)) heard('commit');
+          };
+          const onResponse = function (response) {
+            if (/\/documents:commit$/.test(new URL(response.url()).pathname)) heard('commit ' + response.status());
+          };
+          const logged = owing.errors.length;
+          await op.route(WRITE_CALL, holdTouch);
+          op.on('request', onRequest);
+          op.on('response', onResponse);
+          try {
+            await op.goto(base + '/matches.html', { waitUntil: 'domcontentloaded' });
+            out.swipe = await awaitDoc('swipes/' + owedWho.uid + '_' + run.to.uid, function (doc) { return doc.action === 'like'; });
+            // The touch answered, and a second for anything heard after it.
+            out.answered = await stamped();
+            await op.waitForTimeout(1000);
+            out.counted = (((await readDoc('users/' + owedWho.uid)) || {}).usage || {}).likes;
+            out.noteLeft = await op.evaluate(function (a) {
+              const mine = JSON.parse(window.localStorage.getItem(window.ZC.store.KEYS.owedSwipes) || '{}')[a.uid];
+              return !!mine && Object.prototype.hasOwnProperty.call(mine, a.to);
+            }, { uid: owedWho.uid, to: run.to.uid }).catch(function () { return 'not read'; });
+          } finally {
+            op.off('request', onRequest);
+            op.off('response', onResponse);
+            await op.unroute(WRITE_CALL, holdTouch).catch(function () {});
+          }
+          out.logged = owing.errors.slice(logged);
+          owedRuns.push(out);
+        }
+      } finally {
+        await owing.context.close();
+      }
+      owedRuns.forEach(function (out) {
+        const at = function (what) {
+          for (let i = 0; i < out.heard.length; i += 1) if (out.heard[i].what === what) return i;
+          return -1;
+        };
+        const firstRead = at('batchGet');
+        const firstCommit = at('commit');
+        const answers = out.heard.filter(function (e) { return /^commit \d+$/.test(e.what); }).map(function (e) { return e.what.slice(7); });
+        const afterTouch = at('users') !== -1 && at('discovery') > at('users let go') && firstRead > at('discovery') &&
+          firstCommit > firstRead;
+        t.check('a like an earlier page left unstored, ' + out.name + ', is stored by a transaction sent after both of the page\'s touch writes, users/{uid} and then discovery/{uid}, with no commit answered 400, and counted once, its note gone and nothing logged',
+          out.ready && afterTouch && answers.length > 0 && answers.every(function (s) { return s === '200'; }) &&
+            !!out.swipe && out.swipe.action === 'like' && out.counted === 21 && out.noteLeft === false && out.answered &&
+            out.logged.length === 0,
+          (out.ready ? '' : 'the page before never saved its stamp; ') + 'heard ' +
+            out.heard.map(function (e) { return e.what + ' ' + e.at; }).join(', ') + '; swipe ' + (out.swipe ? out.swipe.action : 'none') +
+            ', counted ' + out.counted + ', note ' + (out.noteLeft === false ? 'gone' : 'left: ' + out.noteLeft) +
+            (out.answered ? '' : ', the touch never answered') + (out.logged.length ? '; logged ' + out.logged.slice(0, 2).join(' | ') : ''));
+      });
+
       /* ---- a like checked against a count that holds the like before it ---- */
 
       // A like is counted in the write that stores it, and answered only once
