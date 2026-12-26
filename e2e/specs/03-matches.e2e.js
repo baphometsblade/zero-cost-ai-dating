@@ -1697,9 +1697,13 @@ module.exports = {
     // asked for all of Po, "יפו " typed just before the "&" of " & Jaffa" was
     // sent as '…[U+2068]תל אביב יפו [U+2069]& Jaffa? …', and the "&" was
     // drawn 0 px from the word to its left in the bubble and the row, at both
-    // sizes.
+    // sizes. A smiley stands as a word of its own too, though a colon and a
+    // bracket make it: measured on 687eca8, "יפו " typed just before the ":)"
+    // of " :) Jaffa" was sent as '…[U+2068]תל אביב יפו [U+2069]:) Jaffa? …',
+    // and the smiley was drawn 0 px from the word to its left in the bubble
+    // and the row, at both sizes.
     //
-    // Six more people are liked back, in a session of their own, and given
+    // Seven more people are liked back, in a session of their own, and given
     // the place "תל אביב". In the first conversation the box is clicked just
     // left of the "?" of the opener, where a copy of the box with its style
     // draws it, and the caret must then be just after the U+2069; in the
@@ -1713,9 +1717,10 @@ module.exports = {
     // typed with the caret just after the U+2069, the caret put just before
     // the quote and "יפו " typed. In the sixth " & Jaffa" is typed after the
     // same click as in the fourth, the left edge of the "&" clicked and "יפו
-    // " typed. Each of those three is sent, and "and", the quote or the "&"
-    // must be drawn more than 1 px from the word to its left in its bubble
-    // and its row.
+    // " typed; in the seventh " :) Jaffa" the same, the left edge of the ":"
+    // clicked. Each of those four is sent, and "and", the quote, the "&" or
+    // the smiley must be drawn more than 1 px from the word to its left in
+    // its bubble and its row.
     const pastEdits = {};
     const pastRead = {};
     const pastSession = await h.openSession(page.context().browser(), ctx.viewport);
@@ -1737,7 +1742,7 @@ module.exports = {
           out.push({ id: id, liker: liker });
         }
         return out;
-      }, [TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE]);
+      }, [TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE]);
       const rowOf = function (match) {
         return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
       };
@@ -1921,6 +1926,22 @@ module.exports = {
         pastEdits.amp = { error: String(err && err.message || err).split('\n')[0] };
       }
       try {
+        pastEdits.smiley = await typedPast(made[6], TYPED_PLACE, async function (opener, read) {
+          const point = await leftEdgeOf(opener.indexOf('?'));
+          await p.mouse.click(point.x, point.y);
+          read.caret = await p.evaluate(function () { return document.getElementById('chat-input').selectionStart; });
+          await p.keyboard.type(' :) Jaffa');
+          read.followed = await p.inputValue('#chat-input');
+          const word = await leftEdgeOf(read.followed.indexOf(' :) Jaffa') + 1);
+          await p.mouse.click(word.x, word.y);
+          read.wordCaret = await p.evaluate(function () { return document.getElementById('chat-input').selectionStart; });
+          await p.keyboard.type('יפו ');
+        }, ':)');
+      } catch (err) {
+        // Its own checks say so.
+        pastEdits.smiley = { error: String(err && err.message || err).split('\n')[0] };
+      }
+      try {
         pastEdits.quoted = await typedPast(made[4], TYPED_PLACE, async function (opener, read) {
           const put = function (where) {
             return p.evaluate(function (at) {
@@ -1988,6 +2009,13 @@ module.exports = {
         read.wordCaret === read.followed.indexOf(' & Jaffa') + 1 &&
         read.typed.indexOf(' & Jaffa?') !== -1 && read.typed.indexOf('יפו') !== -1;
     };
+    const smileyRight = function (read) {
+      const pdi = read.opener.indexOf('\u2069');
+      return read.caret === pdi + 1 &&
+        read.followed === read.opener.slice(0, pdi + 1) + ' :) Jaffa' + read.opener.slice(pdi + 1) &&
+        read.wordCaret === read.followed.indexOf(' :) Jaffa') + 1 &&
+        read.typed.indexOf(' :) Jaffa?') !== -1 && read.typed.indexOf('יפו') !== -1;
+    };
     const quotedRight = function (read) {
       const pdi = read.opener.indexOf('\u2069');
       return read.followed === read.opener.slice(0, pdi + 1) + ' "Jaffa"' + read.opener.slice(pdi + 1) &&
@@ -2009,6 +2037,10 @@ module.exports = {
       function (read) { return ampRight(read) && !!read.bubbleGap && read.bubbleGap.gap > 1; }, apartSaid('bubble', 'the "&"'));
     pastCheck('amp', 'and the list row\'s preview of that message draws the "&" apart from the place too',
       function (read) { return ampRight(read) && !!read.rowGap && read.rowGap.gap > 1; }, apartSaid('row', 'the "&"'));
+    pastCheck('smiley', '" :) Jaffa" typed after that click, and "יפו " typed after a real click on the left edge of the ":", keeps the smiley apart from the place: sent, the bubble draws the smiley more than 1 px from the word to its left',
+      function (read) { return smileyRight(read) && !!read.bubbleGap && read.bubbleGap.gap > 1; }, apartSaid('bubble', 'the smiley'));
+    pastCheck('smiley', 'and the list row\'s preview of that message draws the smiley apart from the place too',
+      function (read) { return smileyRight(read) && !!read.rowGap && read.rowGap.gap > 1; }, apartSaid('row', 'the smiley'));
     pastCheck('quoted', '"יפו " typed with the caret just before a straight quote that opens "Jaffa" past that mark keeps the quote apart from the place: sent, the bubble draws the quote more than 1 px from the word to its left',
       function (read) { return quotedRight(read) && !!read.bubbleGap && read.bubbleGap.gap > 1; }, apartSaid('bubble', 'the quote'));
     pastCheck('quoted', 'and the list row\'s preview of that message draws the quote apart from the place too',
