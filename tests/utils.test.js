@@ -685,7 +685,8 @@ test('typedNextToIsolates leaves a letter typed past the PDI where it is when a 
   // The caret just after the space past the PDI, in front of what follows.
   const at = telAviv.length + 2;
   ['and Jaffa', '2024', '\uD83D\uDE00', '(Jaffa)', '-x', '"Jaffa"', '\'Jaffa\'', '»Jaffa«', '#Jaffa', 'יפו',
-    '& Jaffa', '/ Jaffa', '• Jaffa', '* Jaffa', '@ Jaffa', '# Jaffa', '\uFEFFand Jaffa'].forEach(function (what) {
+    '& Jaffa', '/ Jaffa', '• Jaffa', '* Jaffa', '@ Jaffa', '# Jaffa', '\uFEFFand Jaffa',
+    ':) Jaffa', ';) Jaffa', ':] Jaffa', ';} Jaffa', ':\') Jaffa', ':\u2019)', ':)'].forEach(function (what) {
     assert.equal(util.typedNextToIsolates(telAviv + PDI + ' ' + what + rest, at, 'י'), null, 'in front of ' + what);
   });
   // Pasted as typed: the browser's own paste, "יפו" outside the place.
@@ -703,6 +704,10 @@ test('typedNextToIsolates leaves a letter typed past the PDI where it is when a 
     edited(telAviv + ' י', PDI + '”, she said'), 'in front of a closing quote and a comma');
   assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + ' ")', at, 'י'), edited(telAviv + ' י', PDI + '")'),
     'in front of a straight quote and a bracket that close what the place is in');
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + ' .) and Jaffa', at, 'י'), edited(telAviv + ' י', PDI + '.) and Jaffa'),
+    'in front of a period and a bracket');
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + ' !:) Jaffa', at, 'י'), edited(telAviv + ' י', PDI + '!:) Jaffa'),
+    'in front of a smiley the punctuation it follows holds to the word');
 });
 
 // Typed just after the place's PDI, where a click just left of the "?" puts

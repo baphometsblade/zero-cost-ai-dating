@@ -432,28 +432,37 @@
   const JOINS_WORDS = /^[\p{Zs}\p{Pd}]$/u;
   // What can follow the word typed there with nothing between them, which
   // typedPastIsolate asks of what follows the caret: white space (a space
-  // Unicode calls Zs, a tab or a line break) or the end of the text, with
-  // nothing in front of it but the punctuation that ends a clause or a
-  // sentence (Unicode's Terminal_Punctuation: a "?", a "!", a comma, a
-  // period, a colon or a semicolon, and their kin in other scripts, the
-  // Arabic comma and question mark and the sof pasuq among them), an
+  // Unicode calls Zs, a tab, a line feed or a carriage return) or the end of
+  // the text, with nothing in front of it but the punctuation that ends a
+  // clause or a sentence (Unicode's Terminal_Punctuation: a "?", a "!", a
+  // comma, a period, a colon or a semicolon, and their kin in other scripts,
+  // the Arabic comma and question mark and the sof pasuq among them), an
   // ellipsis, a closing bracket (Pe), a closing quote (Pf) or a straight one.
-  // Punctuation with a letter after it starts a word, as a straight quote or
-  // a "»" in front of "Jaffa" does, and is not. Asked only for that
-  // punctuation after the caret, a copy of bb06132 sent "יפו " typed just
-  // before the quote of ' "Jaffa"' past a place's U+2069 as '…[U+2068]תל אביב
-  // יפו [U+2069]"Jaffa"? …', and the quote was drawn 0 px from the word to
-  // its left in the bubble and the row, at 390x844 and at 1280x800; a "»" the
-  // same. Nor is the rest of the punctuation Unicode calls other (Po), which
-  // stands as a word of its own in front of white space: with all of it
-  // asked for, e8a224b sent "יפו " typed just before the "&" of " & Jaffa" as
-  // '…[U+2068]תל אביב יפו [U+2069]& Jaffa? …', and the "&" was drawn 0 px
-  // from the word to its left in the bubble and the row, at both sizes; a
-  // "/" the same. JavaScript's \s also takes a U+FEFF, which draws nothing:
-  // with \s asked for, a letter typed in front of a U+FEFF and "and" joined
-  // the place in Node, leaving "and" after the U+2069 with nothing drawn
-  // between them.
-  const FOLLOWS_A_WORD = /^[\p{Terminal_Punctuation}\p{Pe}\p{Pf}"'\u2026]*(?:[\p{Zs}\t\n\r]|$)/u;
+  // Such punctuation is drawn against the place even where a space stood
+  // before it, as French puts one before "?", "!", ":", ";" and "»".
+  // Punctuation with a letter after it starts a word, as a straight quote or a
+  // "»" in front of "Jaffa" does, and is not. Asked only for that punctuation
+  // after the caret, a copy of bb06132 sent "יפו " typed just before the quote
+  // of ' "Jaffa"' past a place's U+2069 as '…[U+2068]תל אביב יפו
+  // [U+2069]"Jaffa"? …', and the quote was drawn 0 px from the word to its
+  // left in the bubble and the row, at 390x844 and at 1280x800; a "»" the
+  // same. Nor is the rest of the punctuation Unicode calls other (Po): an "&",
+  // a "/", a "#" or a "•" in front of white space stands as a word of its own,
+  // and a geresh or a gershayim is part of a Hebrew word (LETTER), as "יפו"
+  // after the caret is: with all of it asked for, e8a224b sent "יפו " typed
+  // just before the "&" of " & Jaffa" as '…[U+2068]תל אביב יפו [U+2069]&
+  // Jaffa? …', and the "&" was drawn 0 px from the word to its left in the
+  // bubble and the row, at both sizes; a "/" the same. JavaScript's \s also
+  // takes a U+FEFF, which draws nothing: with \s asked for, a letter typed in
+  // front of a U+FEFF and "and" joined the place in Node, leaving "and" after
+  // the U+2069 with nothing drawn between them. Nor is a smiley, a colon or a
+  // semicolon with a closing bracket after it, as in ":)" or ";]", an
+  // apostrophe between them or not, which stands as a word of its own though
+  // it is made of that punctuation: 687eca8 sent "יפו " typed just before the
+  // ":)" of " :) Jaffa" as '…[U+2068]תל אביב יפו [U+2069]:) Jaffa? …', and the
+  // smiley was drawn 0 px from the word to its left in the bubble and the row,
+  // at both sizes.
+  const FOLLOWS_A_WORD = /^(?![:;]['\u2019]?\p{Pe})[\p{Terminal_Punctuation}\p{Pe}\p{Pf}"'\u2026]*(?:[\p{Zs}\t\n\r]|$)/u;
   // The blocks Unicode gives the letters written right to left, Hebrew's,
   // Arabic's, Syriac's and Thaana's among them: U+0590 to U+08FF, U+FB1D to
   // U+FDFF and U+FE70 to U+FEFF, and U+10800 to U+10FFF and U+1E800 to
@@ -684,15 +693,15 @@
    *   and so do these now. In front of anything else, a word, a digit, an
    *   emoji, an opening bracket, a quote that opens a word, or punctuation
    *   that stands as a word of its own, an "&" or a "/" with white space
-   *   after it, the white space and dashes keep what follows apart from the
-   *   place, and the letter stays where the caret is. Measured on bb06132,
-   *   with " and Jaffa" typed after that click, "יפו " typed after a click on
-   *   the left edge of "and" went in front of the U+2069 with the space, as
-   *   "…about [U+2068]תל אביב יפו [U+2069]and Jaffa? …", and "and" was drawn
-   *   0 px from the word to its left in the bubble and the row, at 390x844
-   *   and at 1280x800, where fb8a229, before a letter typed there joined the
-   *   place, drew every word 4 px from the next in the bubble and 3 px in the
-   *   row.
+   *   after it or a smiley such as ":)", the white space and dashes keep what
+   *   follows apart from the place, and the letter stays where the caret
+   *   is. Measured on bb06132, with " and Jaffa" typed after that click, "יפו
+   *   " typed after a click on the left edge of "and" went in front of the
+   *   U+2069 with the space, as "…about [U+2068]תל אביב יפו [U+2069]and
+   *   Jaffa? …", and "and" was drawn 0 px from the word to its left in the
+   *   bubble and the row, at 390x844 and at 1280x800, where fb8a229, before a
+   *   letter typed there joined the place, drew every word 4 px from the next
+   *   in the bubble and 3 px in the row.
    * - Punctuation or a symbol goes outside the marks, after the U+2069 or in
    *   front of the U+2068, with the white space the place ends with in front
    *   of it: with the caret just before the U+2069, a "!" typed after
@@ -893,8 +902,8 @@
     if (back === caret || written.charAt(back - 1) !== '\u2069') return null;
     // In front of anything else, a word, a digit, an emoji, an opening
     // bracket, a quote that opens a word or punctuation that stands as a word
-    // of its own, the white space and dashes are what keep it apart from the
-    // place, and the letter stays where the caret is.
+    // of its own, a smiley among it, the white space and dashes are what keep
+    // it apart from the place, and the letter stays where the caret is.
     if (!FOLLOWS_A_WORD.test(written.slice(caret))) return null;
     const close = back - 1;
     const partner = isolatePartners(written);
