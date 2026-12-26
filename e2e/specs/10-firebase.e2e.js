@@ -3586,12 +3586,17 @@ module.exports = {
         await hp.evaluate(function () { window.dispatchEvent(new Event('zc:leaving')); });
         holdOut.leftByItself = await leave();
         // Delete pressed with no connection: the password cannot be checked,
-        // and nothing is asked of the store. The reports panel has loaded
-        // first: its read, made as the page opens, failed when the connection
-        // went with it still out, and Settings logged that as an error. The
-        // browser logs the check's failed requests, and Firestore that it
-        // cannot reach its backend, both tolerated from here until the
-        // session closes.
+        // and nothing is asked of the store. Each deletion begun above noted
+        // the account (DELETING_KEY in settings.js), and none finished, so
+        // the page says that nothing more was deleted, and that the deletion
+        // that did not finish may already have removed some of the data;
+        // before onDeleteAccount read the note, it said "The network did not
+        // answer, so nothing was deleted. Check your connection and try
+        // again." The reports panel has loaded first: its read, made as the
+        // page opens, failed when the connection went with it still out, and
+        // Settings logged that as an error. The browser logs the check's
+        // failed requests, and Firestore that it cannot reach its backend,
+        // both tolerated from here until the session closes.
         await hp.waitForFunction(function () {
           const status = document.getElementById('reports-status');
           return !!status && status.textContent === 'You have not reported anyone.';
@@ -3623,11 +3628,12 @@ module.exports = {
         'stopped: said ' + JSON.stringify(holdOut.stoppedSaid.error.slice(0, 24)) + ', then ' + askedOf(holdOut.afterStopped) +
           '; ' + (holdOut.leaving ? 'zc:leaving' : 'no purge') + ', then ' + askedOf(holdOut.leftByItself) +
           '; kept ' + holdOut.kept.join(' '));
-      t.check('and Delete pressed with no connection deletes nothing and says the network did not answer',
+      t.check('and Delete pressed with no connection deletes nothing and says the network did not answer, and, as none of the deletions before it finished, that nothing more was deleted',
         holdOut.offline && holdOut.offlinePurges === 0 &&
-          holdOut.offlineSaid.error === 'The network did not answer, so nothing was deleted. Check your connection and try again.' &&
+          holdOut.offlineSaid.error === 'The network did not answer, so nothing more was deleted. Check your connection and try again. ' +
+            'The deletion that did not finish may already have removed some of your data.' &&
           holdOut.offlineSaid.button === 'Delete my account' && holdOut.kept.length === 2,
-        (holdOut.offline ? 'asked' : 'no prompt') + '; said ' + JSON.stringify(holdOut.offlineSaid.error.slice(0, 40)) +
+        (holdOut.offline ? 'asked' : 'no prompt') + '; said ' + JSON.stringify(holdOut.offlineSaid.error) +
           '; purge asked for ' + holdOut.offlinePurges + ' time(s); kept ' + holdOut.kept.join(' '));
       const runRefused = drain(running.errors, 'accounts:signInWithPassword', 400);
       t.check('and the two sessions log nothing else but the wrong password\'s refusal',
