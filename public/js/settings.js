@@ -142,7 +142,11 @@
   let themeClicks = 0;
   let themeFailed = false;
 
-  /** Set once the app has said it is leaving this page (`zc:leaving`). */
+  // Set once the page has begun to leave by itself: once the app has said it
+  // is leaving (`zc:leaving`), and as this page starts a reload of its own (a
+  // Firebase config saved or cleared, the demo reset) or goes to the landing
+  // page after a deletion. The page asks nothing on its way out then (see
+  // askIfUnsaved), and says nothing of a refused prompt (see onDeleteAccount).
   let leaving = false;
 
   // The discovery preferences as the form last showed them stored, field by
@@ -155,6 +159,13 @@
   // together, so a range saved here never meets half of a range saved from
   // another tab.
   let discoveryBaseline = {};
+
+  // The display name as the account card last showed it stored, as the box
+  // holds it, trimmed: painted from the document on load and after Back or
+  // Forward, and taken up again after a name save. A rename saved in another
+  // tab is not painted here (onAccountDoc), so it does not count as an edit
+  // made here (see askIfUnsaved).
+  let nameBaseline = '';
 
   /**
    * Fire a toast when the overlay layer is present.
@@ -279,6 +290,7 @@
   function fillAccount(doc) {
     dom.email.value = doc.email || '';
     dom.nameInput.value = doc.displayName || '';
+    nameBaseline = dom.nameInput.value.trim();
     fillPlanBadge(doc);
   }
 
@@ -320,6 +332,7 @@
     busy(dom.saveAccount, true, 'Saving…');
     try {
       await saveUser({ displayName: name });
+      nameBaseline = name;
       setStatus(dom.accountStatus, 'Saved.');
       toast('Display name updated.', 'success');
     } catch (err) {
@@ -911,6 +924,7 @@
 
     toast('Config saved. Reloading to connect to “' + result.config.projectId + '”…', 'success');
     busy(dom.saveFirebase, true, 'Reloading…');
+    leaving = true;
     // A page reload is the only way to re-run firebase-config.js.
     window.setTimeout(function () { window.location.reload(); }, 700);
   }
@@ -940,6 +954,7 @@
     dom.firebaseInput.value = '';
     toast('Config cleared. Reloading in demo mode…', 'success');
     busy(dom.resetFirebase, true, 'Reloading…');
+    leaving = true;
     window.setTimeout(function () { window.location.reload(); }, 700);
   }
 
@@ -1293,6 +1308,7 @@
       // re-read costs nothing here: demo mode reads this browser's storage.
       if (ZC.app && typeof ZC.app.accountChanged === 'function') ZC.app.accountChanged();
       toast('Demo data reset. Reloading…', 'success');
+      leaving = true;
       window.setTimeout(function () { window.location.reload(); }, 700);
     } catch (err) {
       console.error('[zc] Could not reset the demo data:', err);
@@ -1631,6 +1647,49 @@
   }
 
   /**
+   * Whether the account card or the discovery card holds a change its Save
+   * button has not stored: a name that differs from nameBaseline, or a
+   * discovery control that differs from discoveryBaseline. A control moved
+   * and moved back holds none. The theme and the notifications switch save
+   * themselves as they are clicked, and a deletion asks a question of its
+   * own (see holdThePage).
+   * @returns {boolean}
+   */
+  function unsavedHere() {
+    if (dom.nameInput.value.trim() !== nameBaseline) return true;
+    const now = discoveryFields(discoveryValues());
+    return Object.keys(now).some(function (field) { return now[field] !== discoveryBaseline[field]; });
+  }
+
+  /**
+   * Ask before the page is left with a change its Save button has not stored
+   * (unsavedHere), as the profile editor asks before its own edits are left
+   * behind. Browsers show their own wording; all this can do is ask for the
+   * prompt. "Show me in other people's decks" is saved by Save preferences,
+   * while the notifications switch under it, which looks the same, saves
+   * itself as it is clicked. Measured in demo mode at 390x844 and at
+   * 1280x800 before this asked: with the pause clicked off, leaving by the
+   * nav's Discover or Profile link, by Back or by a reload asked nothing,
+   * nothing on the page had said the pause was not saved, and the account
+   * stayed in every deck, its switch on again when Settings was opened
+   * again. A distance moved and left was dropped the same way. The profile
+   * editor, left by the same Discover link with its bio edited, asked once.
+   *
+   * Nothing is asked once the page has begun to leave by itself (`leaving`):
+   * after the app's `zc:leaving`, as the profile editor lets its edits go
+   * with a session that has ended; on this page's own reloads, where "Stay"
+   * would leave their button on "Reloading…"; and on its way to the landing
+   * page once the account has been deleted.
+   * @param {BeforeUnloadEvent} event the page is about to be left
+   * @returns {void}
+   */
+  function askIfUnsaved(event) {
+    if (leaving || !unsavedHere()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  }
+
+  /**
    * Hold the page while a deletion runs, from the moment the person answers
    * who they are (for a provider's popup, from the moment it is asked for)
    * until it has finished or stopped: its links and Sign out
@@ -1900,6 +1959,7 @@
       toast('Your account and its data have been deleted.', 'success');
       const home = (ZC.app && typeof ZC.app.url === 'function') ? ZC.app.url('swipe.html') : 'swipe.html';
       holdThePage(false);
+      leaving = true;
       window.location.replace(home);
     } catch (err) {
       console.error('[zc] Account deletion failed:', err);
@@ -2011,14 +2071,19 @@
     // when the account signed out or changed in another tab, and for the
     // landing page after this page's own Sign out: the deletion was being
     // made as an account that has gone, and asking would only hold the way
-    // out (see holdThePage). Nor does a refused prompt say anything on a page
-    // the app is leaving (see onDeleteAccount).
+    // out (see holdThePage). The question about a change not saved goes as
+    // well, the change being that account's too (see askIfUnsaved). Nor does
+    // a refused prompt say anything on a page the app is leaving (see
+    // onDeleteAccount).
     window.addEventListener('zc:leaving', function () {
       leaving = true;
       window.removeEventListener('beforeunload', askBeforeLeaving);
     });
+    // Leaving with a name or a discovery change not saved asks first.
+    window.addEventListener('beforeunload', askIfUnsaved);
     // A page the back-forward cache hands back is in use again, as profile.js
-    // has it: left set, `leaving` would keep a later refusal from being said.
+    // has it: left set, `leaving` would keep a later refusal from being said,
+    // and let a later change go without the question.
     window.addEventListener('pageshow', function (event) {
       if (event.persisted) leaving = false;
     });

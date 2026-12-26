@@ -1068,11 +1068,12 @@ The rest are about the matching demo:
   returns, one offer and then the other, never two dialogs at once. With the server out of
   reach and the browser saying it is online, nothing says the report is waiting, though
   leaving still asks.
-- **An unsaved profile edit goes when the session does.** The profile editor asks before it is
-  left with an edit unsaved, except when it leaves because the account signed out, here or in
-  another tab, or another account signed in in another tab. The edit belonged to the account
-  that left and could no longer be saved as it, so the page goes without asking and the edit
-  is lost.
+- **An unsaved edit goes when the session does.** The profile editor asks before it is left
+  with an edit unsaved, and Settings before it is left with a display name or a discovery
+  change its Save button has not stored, except when the page leaves because the account
+  signed out, here or in another tab, or another account signed in in another tab. The edit
+  belonged to the account that left and could no longer be saved as it, so the page goes
+  without asking and the edit is lost.
 - **Deleting an account is not all-or-nothing, and a page left while it runs stops it
   part-way.** In firebase mode Settings asks who you are first, then deletes the account's
   documents and its sign-in in a walk of round trips that no transaction can cover from a
