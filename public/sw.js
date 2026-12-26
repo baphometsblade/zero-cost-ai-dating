@@ -401,13 +401,15 @@ self.addEventListener('fetch', function (event) {
       return response;
     }).catch(function () {
       // Back and Forward, offline: when this worker has no copy, what the
-      // browser kept answers before the 404 page does, as it answered while
-      // the `force-cache` Back asks with was passed on. CORE lists no
-      // companion's own page, so one a visit began on, from a shared link and
-      // before this worker took the tab, is in the HTTP cache alone; and so is
-      // one this worker stored before a deploy that bumped CACHE, whose
-      // activate drops the old cache while its install stores CORE. Measured
-      // in Chromium, with Hosting's headers: a companion's page opened first,
+      // browser kept answers, as it answered while the `force-cache` Back asks
+      // with was passed on; a page neither holds is answered with the 404
+      // page, and a script or stylesheet neither holds fails as a network
+      // error. CORE lists no companion's own page, so one a visit began on,
+      // from a shared link and before this worker took the tab, is in the HTTP
+      // cache alone; and so is one this worker stored before a deploy that
+      // bumped CACHE, whose activate drops the old cache while its install
+      // stores CORE. Measured in Chromium, with Hosting's headers, while this
+      // worker looked in its own cache alone: a companion's page opened first,
       // then the landing page, the server shut, and Back showed the 404 page;
       // so it did when the page had been opened again under this worker and a
       // deploy had bumped CACHE. Passing `force-cache` on, Back showed the

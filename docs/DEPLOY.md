@@ -365,25 +365,25 @@ until they finish — the console's Firestore → Indexes tab shows the progress
 stylesheets are all served `no-cache`, which is not "do not cache": the browser keeps them,
 and asks the server before each reuse whether the file has changed. Hosting sends an ETag with
 every file and answers that question with a `304` and no body when nothing has, so the cost is
-one round trip per file — thirteen for the dashboard, the page with its ten scripts and two
-stylesheets, sent together — and no bytes. Back is the
-exception: a page Back loads again is rebuilt from what the browser kept, without asking, so
-with no service worker it can run the page and its own script from before a deploy beside
-shared scripts from after it. With the worker in control, `sw.js` asks the server for that
-page and for each of its scripts and stylesheets, and `e2e/specs/07-offline.e2e.js` fails if
-Back runs an older deck page, deck script, shared script or stylesheet. Data a page's scripts
-fetch is not covered: with the header Vercel gives a file `vercel.json` names none for, Back
-to the companions' list after a deploy that changed `data/companions.json` drew the list from
-the copy the browser kept, beside the new page and scripts, and asked the server nothing for
-it. Scripts and
-stylesheets used to carry `max-age=3600` against pages that did not, so for an hour after
-every deploy a returning visitor ran the previous deploy's scripts against the new pages;
-the service worker did not help, because its network-first fetch reads the same HTTP cache.
-The first deploy carrying this header still meets copies cached under the old one, which
-keep their hour — once. The file names carry no version, so a cache lifetime of any length
-on them reopens that window; `e2e/specs/07-offline.e2e.js` deploys a changed script under a returning visitor,
-with Hosting's headers, and fails if a reload runs the old one, with a service worker or
-without. Images and fonts keep their year-long `immutable` lifetime: in `public/` that is
+one round trip per file — thirteen for the dashboard, in three waves: the page, then the
+four files its head names and loader.js, then the seven scripts loader.js adds — and no
+bytes. Back is the exception: a page Back loads again is rebuilt from what the browser kept,
+without asking, so with no service worker it can run the page and its own script from before
+a deploy beside shared scripts from after it. With the worker in control, `sw.js` asks the
+server for that page and for each of its scripts and stylesheets, and
+`e2e/specs/07-offline.e2e.js` fails if Back runs an older deck page, deck script, shared
+script or stylesheet. Data a page's scripts fetch is not covered: with the header Vercel
+gives a file `vercel.json` names none for, Back to the companions' list after a deploy that
+changed `data/companions.json` drew the list from the copy the browser kept, beside the new
+page and scripts, and asked the server nothing for it. Scripts and stylesheets used to carry
+`max-age=3600` against pages that did not, so for an hour after every deploy a returning
+visitor ran the previous deploy's scripts against the new pages; the service worker did not
+help, because its network-first fetch reads the same HTTP cache. The first deploy carrying
+this header still meets copies cached under the old one, which keep their hour — once. The
+file names carry no version, so a cache lifetime of any length on them reopens that window;
+`e2e/specs/07-offline.e2e.js` deploys a changed script under a returning visitor, with
+Hosting's headers, and fails if a reload runs the old one, with a service worker or without.
+Images and fonts keep their year-long `immutable` lifetime: in `public/` that is
 `favicon.svg`, the portraits in `public/img/people/`, and the share image and install icons
 `scripts/build-og-image.js` draws into `public/img/`. No code depends on how any of them
 looks, but a changed one reaches someone who has the old one only under a new file name.

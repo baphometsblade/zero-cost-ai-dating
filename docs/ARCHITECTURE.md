@@ -969,18 +969,18 @@ new stream's. `history.replaceState` keeps the match id current without adding h
   (`.list-skeleton:not(.hidden) ~ .list-after-load`), not a `hidden` class for `matches.js`
   to lift: a page and its scripts can come from two deploys, and a card the previous script
   did not know to reveal stayed hidden with every conversation in it. Hosting serves scripts
-  `no-cache` now, which closes that window there (DEPLOY.md, section 6); GitHub Pages caches
-  every file for ten minutes and cannot be told otherwise. The plans page started today's usage empty
-  above the plan cards and their switch buttons (0.17); it arrives with placeholder rows in
-  the shape `subscription.js` draws, which `tests/static.test.js` holds to `USAGE_ROWS`, and
+  `no-cache` now, which closes that window there for every load but a Back with no service
+  worker in control (DEPLOY.md, section 6); GitHub Pages caches every file for ten minutes
+  and cannot be told otherwise. The plans page started today's usage empty above the plan
+  cards and their switch buttons (0.17); it arrives with placeholder rows in the shape
+  `subscription.js` draws, which `tests/static.test.js` holds to `USAGE_ROWS`, and
   `.usage-row` keeps a row without a meter — Premium's unlimited ones — as tall as one with,
   and a read that fails keeps the list's height under its one line of explanation;
-  `11-subscription` measures all three.
-  `e2e/specs/06-layout.e2e.js` lets every signed-in page finish loading and holds the total
-  to under 0.1, Core Web Vitals' "good". What is left is the plan summary growing from its
-  one-line "Loading" to its full sentence, and on Premium the plan cards restyling for the
-  current plan — 0.008 to 0.04 depending on plan and screen — which only knowing the plan
-  before it is read could avoid.
+  `11-subscription` measures all three. `e2e/specs/06-layout.e2e.js` lets every signed-in
+  page finish loading and holds the total to under 0.1, Core Web Vitals' "good". What is left
+  is the plan summary growing from its one-line "Loading" to its full sentence, and on
+  Premium the plan cards restyling for the current plan — 0.008 to 0.04 depending on plan and
+  screen — which only knowing the plan before it is read could avoid.
 - **The shared header has its room before it exists.** `app.js` builds the nav on
   `DOMContentLoaded`, so a page's first paint has nothing above `<main>`, and the nav's
   arrival used to push the whole page down by its own height. Until it is there, `style.css`
