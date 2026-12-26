@@ -3956,7 +3956,8 @@ module.exports = {
       // report, has landed; then the page is reloaded, as a person reloads it,
       // and the question is answered Leave (see harness.openSession). The load
       // before the deletion, with only the other account noted, must have said
-      // nothing, and the one after it must say the deletion did not finish,
+      // nothing, and Cancel on the prompt there must say that nothing was
+      // deleted; the one after it must say the deletion did not finish,
       // with only the report gone. There, Cancel on the prompt, and Continue
       // with its box empty, must delete nothing more and say so, and that the
       // deletion that did not finish may already have removed some of the
@@ -3966,7 +3967,7 @@ module.exports = {
       // sessionStorage of its own, must say the same as it loads; the deletion
       // finished from there, the password asked again, must delete the rest
       // and the sign-in, land on the home page, and take the account out of
-      // the note.
+      // the note, and only that account.
       const resumeEmail = 'e2e-resume-' + Date.now() + '@example.com';
       const resumeMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
         { email: resumeEmail, password: password, returnSecureToken: true });
@@ -4006,9 +4007,10 @@ module.exports = {
       const resumeOther = 'e2e-resume-other-' + Date.now();
       const notRead = { error: 'not read', toasts: [] };
       const resumeOut = {
-        before: [], loaded: notRead, othersNoted: null, held: false, asked: null, reloaded: notRead, left: [],
+        before: [], loaded: notRead, othersNoted: null, otherCancelled: false, otherCancelSaid: nothingSaid,
+        held: false, asked: null, reloaded: notRead, left: [],
         cancelled: false, cancelSaid: nothingSaid, emptied: false, emptySaid: nothingSaid, answered: [],
-        tab: notRead, again: false, at: '', after: [], noted: null
+        tab: notRead, again: false, at: '', after: [], noted: null, othersLeft: null
       };
       try {
         await np.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
@@ -4033,6 +4035,17 @@ module.exports = {
             return 'unreadable: ' + err.message;
           }
         }).catch(function () { return null; });
+        // Asked there, with only the other account noted, and answered
+        // Cancel; then the half second in which a press near Cancel's is
+        // taken as the rest of its run (swallowRestOfRun in settings.js).
+        await np.fill('#delete-confirm', 'DELETE');
+        await np.click('#delete-account');
+        resumeOut.otherCancelled = await promptOpen(np);
+        if (resumeOut.otherCancelled) {
+          await h.clickModalAction(np, 'Cancel');
+          resumeOut.otherCancelSaid = await deleteSaid(np);
+          await h.waitOutRun(np);
+        }
         // The purge's batches are its deletes: the reports' first, then a
         // conversation's messages (see deleteAccountData). No other write
         // Settings makes is a batch.
@@ -4107,14 +4120,25 @@ module.exports = {
             return 'unreadable: ' + err.message;
           }
         }, resumeWho.uid).catch(function () { return null; });
+        resumeOut.othersLeft = await np.evaluate(function () {
+          try {
+            return Object.keys(JSON.parse(window.localStorage.getItem('zc.deleting') || '{}'));
+          } catch (err) {
+            return 'unreadable: ' + err.message;
+          }
+        }).catch(function () { return null; });
       } finally {
         await resuming.context.close();
       }
-      t.check('Settings says nothing as it loads of a deletion this browser began for another account and did not see finish',
+      t.check('Settings says nothing as it loads of a deletion this browser began for another account and did not see finish, and Cancel on the prompt there says that nothing was deleted',
         resumeOut.before.length === resumeWhole && JSON.stringify(resumeOut.othersNoted) === JSON.stringify([resumeOther]) &&
-          resumeOut.loaded.error === '' && resumeOut.loaded.toasts.length === 0,
+          resumeOut.loaded.error === '' && resumeOut.loaded.toasts.length === 0 && resumeOut.otherCancelled &&
+          resumeOut.otherCancelSaid.error === 'Nothing was deleted.' &&
+          resumeOut.otherCancelSaid.toasts.indexOf('Nothing was deleted.') !== -1,
         'noted ' + JSON.stringify(resumeOut.othersNoted) + ' (the other account ' + resumeOther + '); loaded saying ' +
-          JSON.stringify(resumeOut.loaded.error.slice(0, 44)) + ', toasts ' + JSON.stringify(resumeOut.loaded.toasts));
+          JSON.stringify(resumeOut.loaded.error.slice(0, 44)) + ', toasts ' + JSON.stringify(resumeOut.loaded.toasts) + '; ' +
+          (resumeOut.otherCancelled ? '' : 'no prompt; ') + 'Cancel said ' + JSON.stringify(resumeOut.otherCancelSaid.error) +
+          ', toasts ' + JSON.stringify(resumeOut.otherCancelSaid.toasts));
       t.check('a deletion cut off by a reload part-way through its purge, answered Leave, is said on the next load of Settings, which said nothing before it began: it did not finish, and how to finish it',
         resumeOut.before.length === resumeWhole && resumeOut.loaded.error === '' && resumeOut.loaded.toasts.length === 0 &&
           resumeOut.held && JSON.stringify(resumeOut.asked) === '["beforeunload"]' &&
@@ -4134,12 +4158,13 @@ module.exports = {
           JSON.stringify(resumeOut.cancelSaid.toasts) + ', button ' + JSON.stringify(resumeOut.cancelSaid.button) + '; ' +
           (resumeOut.emptied ? '' : 'not asked again; ') + 'the box empty said ' + JSON.stringify(resumeOut.emptySaid.error) +
           ', button ' + JSON.stringify(resumeOut.emptySaid.button) + '; left: ' + (resumeOut.answered.join(' ') || 'nothing'));
-      t.check('and Settings opened in a new tab once that one is closed says the same as it loads, and the deletion finished from there, the password asked again, deletes the rest and the sign-in, lands on the home page and takes the account out of the note',
+      t.check('and Settings opened in a new tab once that one is closed says the same as it loads, and the deletion finished from there, the password asked again, deletes the rest and the sign-in, lands on the home page and takes the account out of the note, and only that account',
         resumeOut.tab.error === unfinished && resumeOut.tab.toasts.indexOf(unfinishedToast) !== -1 && resumeOut.again &&
           h.pageUrl('swipe').test(resumeOut.at) && resumeOut.after.length === 0 && resumeOut.noted === false &&
-          resuming.errors.length === 0,
+          JSON.stringify(resumeOut.othersLeft) === JSON.stringify([resumeOther]) && resuming.errors.length === 0,
         'new tab saying ' + JSON.stringify(resumeOut.tab.error.slice(0, 44)) + '; ' + (resumeOut.again ? 'asked again' : 'not asked') +
           '; at ' + resumeOut.at + '; left: ' + (resumeOut.after.join(' ') || 'nothing') + '; noted ' + resumeOut.noted +
+          ', the note holding ' + JSON.stringify(resumeOut.othersLeft) +
           (resuming.errors.length ? '; ' + resuming.errors[0] : ''));
 
       /* ---- a purge that outlasts Firebase's recent-login window ---- */
@@ -6962,8 +6987,8 @@ module.exports = {
       // two matches. The other device moves the top of the age range in its
       // Settings, each time so that a reload sends all three likers the
       // other way, and each draw here is compared with a reload of the page,
-      // so a draw sorted with the copy the page had cannot pass. Last in the
-      // spec, so the people seeded for it are in no deck above.
+      // so a draw sorted with the copy the page had cannot pass. After every
+      // section that loads a deck, so the people seeded for it are in none.
       const likedEmail = 'e2e-liked-' + Date.now() + '@example.com';
       const likedMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
         { email: likedEmail, password: password, returnSecureToken: true });

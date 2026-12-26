@@ -1416,14 +1416,14 @@
 
   // What the page says when the person was not confirmed before a deletion,
   // by the reason reauthenticateForDeletion gives. Nothing has been deleted
-  // then, and each one says so; on an account whose deletion did not finish,
-  // each says that nothing more was (see onDeleteAccount). An account
-  // Firebase says has gone, or been disabled, is told so on the sign-in page
-  // it is taken to instead (see ACCOUNT_GONE_ANSWERS); a disabled one
-  // Firebase could not answer for is told here. A reason with no sentence of
-  // its own is given the last one, and so is another account's, when
-  // Firebase could not be asked whether the account had gone instead (see
-  // onDeleteAccount).
+  // then, and each one says so; on an account whose deletion this browser
+  // began and did not see finish, each says that nothing more was (see
+  // onDeleteAccount). An account Firebase says has gone, or been disabled, is
+  // told so on the sign-in page it is taken to instead (see
+  // ACCOUNT_GONE_ANSWERS); a disabled one Firebase could not answer for is
+  // told here. A reason with no sentence of its own is given the last one,
+  // and so is another account's, when Firebase could not be asked whether
+  // the account had gone instead (see onDeleteAccount).
   const NOT_CONFIRMED = {
     cancelled: 'Nothing was deleted.',
     empty: 'No password was entered, so nothing was deleted. Enter it and try again.',
