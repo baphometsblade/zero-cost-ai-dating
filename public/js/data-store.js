@@ -5176,8 +5176,9 @@
    * the one that loses is answered 409 and run again by the SDK: round 31's
    * review measured one to three 409s in the console, and every like stored
    * and counted once. A write the page left had in flight can land under the
-   * next page's transaction the same way, a 400 on documents:commit in 2 of
-   * 39 leaves measured.
+   * next page's transaction the same way, a 400 on documents:commit: round
+   * 31's review logged one in 3 of the 37 leaves whose console it recorded,
+   * against an emulator run without the rules.
    *
    * The storage idiom is the match notes', a bare `setItem` with nothing to
    * tell anyone when it fails: a note that cannot be written leaves its swipe
@@ -5678,7 +5679,7 @@
       const outFor = now - out;
       if (out && outFor >= 0 && outFor < TOUCH_THROTTLE_MS) return false;
       touching[uid] = now;
-      // Kept for `finishOwedSwipes`, which waits for it; see `touchOut`.
+      // Kept for `runOwed`, which waits for it; see `touchOut`.
       const write = adapter.setLastActive(uid, new Date(now).toISOString());
       touchOut = write;
       try {

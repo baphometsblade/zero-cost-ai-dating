@@ -986,13 +986,13 @@ The rest are about the matching demo:
     after it, the deck loaded again offering one like more than the plan allows. And the deck
     notes each swipe on the device as its card leaves, since the swipes it has announced wait
     their turn behind it: the page loaded next stores whatever a page left before storing it,
-    counted on the day it was made, and until then the deck leaves those cards out. A swipe
-    stored that way is two writes, the swipe and its count, and three when it makes a match:
-    the page storing it teaches the learning map nothing, and the deck that made it teaches it
-    only if that deck is still open. Left
-    straight after a run of five likes, a deck used to store one and deal three of the four it
-    lost back on top of the next load. Device-local, like the match notes: a swipe noted on a
-    phone is stored by the next page that phone loads.
+    counted on the day it was made, and until then the deck leaves those cards out. A like or
+    super like stored that way is two writes, the swipe and its count, and three when it makes
+    a match (a pass, and a swipe noted on an earlier day, write no count): the page storing it
+    teaches the learning map nothing, and the deck that made it teaches it only if that deck
+    is still open. Left straight after a run of five likes, a deck used to store one and deal
+    three of the four it lost back on top of the next load. Device-local, like the match
+    notes: a swipe noted on a phone is stored by the next page that phone loads.
   - **And a swipe used to be eight READS of the counter.** The deck consults it twice around
     every card — once before the spend, so a swipe past the limit is refused before anything
     is written, and once after, to repaint the hint, the limit banner and the buttons. Both

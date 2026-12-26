@@ -658,30 +658,33 @@ asserted and the other remembered.
 
 ### Shared semantics
 
-- `recordSwipe(from, to, action)` writes `swipes/{from}_{to}`; if the reciprocal swipe exists
-  and both are positive (`like`/`super`), it creates `matches/{sortedPair}` and returns
-  `{ matched: true, matchId }`. Idempotent in both adapters. A pair that already has a
-  decision keeps it: no swipe is written and the one on record is not overwritten, and the
-  answer adds `existing: true` and the `action` that stands, so the deck neither counts nor
-  learns from a swipe that was never recorded (unless it is its own retry of a write that
-  came back failed yet landed). The match check still runs on the decision that stands, so a
-  mutual pair whose match document is missing gets it then. A conversation `unmatch` has
-  ended is not such a pair, since it records the ender's pass in place of their like (one
-  ended before it did so still has both likes). When that match check fails, the
-  rejection is marked `swipeStored` and carries the same `existing` and `action`, so the
-  deck treats it the same way: it says which decision stands, neither counts nor teaches the
-  swipe, and adds that the match could not be checked, without the "Saved" it says only of a
-  swipe it wrote.
-- `reconcileMatches(uid)` finishes a match check that was started and never answered. The
-  facade notes the pair in `localStorage` before calling the adapter, whatever key was
-  pressed (a pass on a pair whose like already stands runs the match check too), clears the
-  note on any settled outcome, and keeps it only for a rejection that says the swipe itself,
-  or a decision already on record, landed;
-  `app.js` drains the log once per page. It is a note rather than a sweep because `unmatch`
-  used to leave both likes behind, so a mutual like with no match document is
-  indistinguishable from a conversation ended that way — a sweep would reopen every one of
-  those. Costs three reads and one write per repair, and nothing at all when nothing is owed.
-  Device-local: it finishes what that browser began.
+- `recordSwipe(from, to, action, { count })` writes `swipes/{from}_{to}`, and with `count`
+  (`'likes'` or `'superLikes'`) that counter in the same write (one transaction in the
+  Firestore adapter); if the reciprocal swipe exists and both are positive (`like`/`super`),
+  it creates `matches/{sortedPair}` and returns `{ matched: true, matchId }`. Idempotent in
+  both adapters. A pair that already has a decision keeps it: no swipe is written and the one
+  on record is not overwritten, and the answer adds `existing: true` and the `action` that
+  stands, so the deck neither counts nor learns from a swipe that was never recorded (unless
+  it is its own retry of a write that came back failed yet landed, or a swipe another page
+  stored from this deck's note, which the answer marks `replayed`). The match check still
+  runs on the decision that stands, so a mutual pair whose match document is missing gets it
+  then. A conversation `unmatch` has ended is not such a pair, since it records the ender's
+  pass in place of their like (one ended before it did so still has both likes). When that
+  match check fails, the rejection is marked `swipeStored` and carries the same `existing`
+  and `action`, so the deck treats it the same way: it says which decision stands, neither
+  counts nor teaches the swipe, and adds that the match could not be checked, without the
+  "Saved" it says only of a swipe it wrote.
+- `reconcileMatches(uid)` finishes a match check that was started and never answered. It
+  first stores the swipes a deck noted and left before storing them (`finishOwedSwipes`),
+  counted only on the day they were made, with their match checks. The facade notes the pair
+  in `localStorage` before calling the adapter, whatever key was pressed (a pass on a pair
+  whose like already stands runs the match check too), clears the note on any settled
+  outcome, and keeps it only for a rejection that says the swipe itself, or a decision
+  already on record, landed; `app.js` drains the log once per page. It is a note rather than
+  a sweep because `unmatch` used to leave both likes behind, so a mutual like with no match
+  document is indistinguishable from a conversation ended that way — a sweep would reopen
+  every one of those. Costs three reads and one write per repair, and nothing at all when
+  nothing is owed. Device-local: it finishes what that browser began.
 - `undoSwipe` deletes the swipe, and refuses — `{ ok: false, reason: 'matched' }`, nothing
   deleted — when the pair already have a match. A match is two people's: the other side can
   have read it and written into it, so one of them pressing rewind may not take it away. The
