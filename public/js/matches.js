@@ -1382,24 +1382,24 @@
    * ZC.util.pressPastIsolates say what each read).
    *
    * It is heard before the browser edits the box (`beforeinput`). A
-   * Backspace or a Delete next to a mark takes the character past the marks
-   * instead, so the press shows (pressPastIsolates); an edit over a
-   * selection that holds one mark of a pair and not the other keeps that
-   * mark (editKeepingIsolates); and what is typed next to a pair's marks
-   * goes to the side of them that what it is calls for: a letter written in
-   * the place's direction, or one that goes on the place's last word,
-   * inside, punctuation outside, and a space where the caret is
+   * Backspace or a Delete next to a mark with a partner takes the character
+   * past the marks instead, so the press shows (pressPastIsolates); an edit
+   * over a selection that holds one mark of a pair and not the other keeps
+   * that mark (editKeepingIsolates); and what is typed next to a pair's
+   * marks goes to the side of them that what it is calls for: a letter
+   * written in the place's direction, or one that goes on the place's last
+   * word, inside, punctuation outside, and a space where the caret is
    * (typedNextToIsolates). Each is made with execCommand('insertText'),
    * which the browser keeps as one step to undo, as its own edit would have
    * been, and which sends the `input` that grows the box and turns Send on.
    * How far a word or a line reaches, for Ctrl+Backspace and its kin, only
    * the browser knows, so those are let through and mended once they are
-   * made (mendMarks), as is an edit the browser does not let be cancelled.
-   * IME composition is left alone, and so are a drag within the box and the
-   * browser's own undo and redo. What the box still sends with an isolate
-   * open in it, a paste that holds one among them, the bubble and the row
-   * close where they draw it (ZC.util.withIsolatesClosed), as they do for
-   * what another client wrote.
+   * made, in the same step to undo (mendMarks), as is an edit the browser
+   * does not let be cancelled. IME composition is left alone, and so are a
+   * drag within the box and the browser's own undo and redo. What the box
+   * still sends with an isolate open in it, a paste that holds one among
+   * them, the bubble and the row close where they draw it
+   * (ZC.util.withIsolatesClosed), as they do for what another client wrote.
    * @param {InputEvent} event beforeinput on the composer
    * @returns {void}
    */
@@ -1447,6 +1447,21 @@
    * a selection. Ctrl+Backspace with the caret just after the U+2069 that
    * closes the place in an opener took "Israel" and the mark, measured in
    * Chromium, and "Haifa" typed next went out with the place's isolate open.
+   *
+   * The delete and its mend are one step to undo: the browser's delete is
+   * taken back with execCommand('undo') and the whole edit made again from
+   * the text before it, in one replaceInBox. Made as a step of its own after
+   * the delete, the mend was all one Ctrl+Z took back, which changed nothing
+   * on screen and left the place's U+2068 with nothing to close it, measured
+   * at 390x844 and at 1280x800: after Ctrl+Backspace there, one Ctrl+Z and
+   * "Haifa", the bubble read "What’s the best thing about Haifa ? I keep
+   * meaning to visit , אביב תל ." from the left at 1280x800, and after
+   * Ctrl+Delete in front of "Israel" and one Ctrl+Z it read "What’s the best
+   * thing about I keep meaning to visit , אביב תל ." there, and the row read
+   * so at both sizes. Where the undo does not give back the text before the
+   * delete, as when the browser has kept the delete in one step with an edit
+   * before it, a redo puts the delete back and the mend is made as its own
+   * step, as before.
    * @param {string} before the box's text before the delete
    * @returns {void}
    */
@@ -1457,7 +1472,26 @@
     const gone = before.length - now.length;
     if (gone <= 0 || box.selectionEnd !== at || before.slice(0, at) + before.slice(at + gone) !== now) return;
     const next = ZC.util.editKeepingIsolates(before, at, at + gone, '');
-    if (next) replaceInBox(next);
+    if (!next) return;
+    state.mending = true;
+    try {
+      let undone = false;
+      try {
+        undone = document.execCommand('undo') && box.value === before;
+      } catch (err) {
+        undone = false;
+      }
+      if (!undone && box.value !== now) {
+        try {
+          document.execCommand('redo');
+        } catch (err) {
+          // replaceInBox below makes the box hold `next` from whatever it holds.
+        }
+      }
+    } finally {
+      state.mending = false;
+    }
+    replaceInBox(next);
   }
 
   /**

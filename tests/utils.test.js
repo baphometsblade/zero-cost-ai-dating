@@ -533,12 +533,33 @@ test('pressPastIsolates takes the character past the marks next to the caret and
   assert.deepEqual(util.pressPastIsolates(FSI + 'x' + PDI, 1, true), edited(FSI, 'x' + PDI));
   assert.deepEqual(util.pressPastIsolates(FSI + 'x' + PDI, 2, false), edited(FSI + 'x', PDI));
   // One character as the reader sees it: an emoji with its skin tone, a
-  // letter with its accent.
-  assert.deepEqual(util.pressPastIsolates('a \uD83D\uDC4D\uD83C\uDFFD' + PDI + ' b', 7, true), edited('a ' + PDI, ' b'));
+  // letter with its accent. The emoji's PDI closed nothing here before, and
+  // such a mark is the browser's to take now (below), so here it closes an
+  // isolate.
+  assert.deepEqual(util.pressPastIsolates('a ' + FSI + 'x \uD83D\uDC4D\uD83C\uDFFD' + PDI + ' b', 10, true),
+    edited('a ' + FSI + 'x ' + PDI, ' b'));
   assert.deepEqual(util.pressPastIsolates('a' + FSI + 'e\u0301x' + PDI, 1, false), edited('a', FSI + 'x' + PDI));
   // No mark next to the caret on that side: the browser's press.
   assert.equal(util.pressPastIsolates(PLACE_OPENER, 5, true), null);
   assert.equal(util.pressPastIsolates(PLACE_OPENER, PLACE_END + 1, false), null);
+});
+
+// Passed over as well, a FSI left with nothing to close it could not be
+// taken at all, and the box Backspaced to nothing else held only that mark,
+// with Send on (measured in utils.js).
+test('pressPastIsolates passes over only a mark with a partner, and leaves one with none to the browser to take', function () {
+  const about = 'What’s the best thing about ';
+  const rest = '? I keep meaning to visit.';
+  assert.equal(util.pressPastIsolates(FSI, 1, true), null, 'a FSI alone, Backspace');
+  assert.equal(util.pressPastIsolates(FSI, 0, false), null, 'Delete');
+  assert.equal(util.pressPastIsolates('Hi ' + FSI, 4, true), null);
+  // "Israel" and its PDI pasted back in front of the PDI the box kept.
+  const twice = about + FSI + 'תל אביב, Israel' + PDI + PDI + rest;
+  assert.equal(util.pressPastIsolates(twice, PLACE_END + 2, true), null, 'the second PDI, which closes nothing, is taken');
+  assert.deepEqual(util.pressPastIsolates(twice, PLACE_END + 1, true),
+    edited(about + FSI + 'תל אביב, Israe' + PDI, PDI + rest), 'the first, which closes the place, is passed over');
+  assert.deepEqual(util.pressPastIsolates('a' + PDI + FSI + 'b' + PDI, 3, true), edited('a' + FSI, 'b' + PDI),
+    'and one with no partner past a pair is the character the press takes');
 });
 
 test('typedNextToIsolates puts a letter typed against a word the marks hold inside them, and punctuation outside them', function () {

@@ -774,20 +774,28 @@
    * marks too, so a box Backspaced to nothing holds nothing, and Send stays
    * off; with nothing on the far side of the marks, at the start of the box
    * or its end, the press takes nothing.
+   *
+   * Only a mark with a partner is passed over. One with none, which a paste
+   * can bring, or an undo, is taken as the browser takes it: passed over as
+   * well, a U+2068 left with nothing to close it could not be taken at all,
+   * and Backspaced to nothing else the box held only that mark, at 390x844
+   * and at 1280x800, its counter at "1 / 1000" and Send on, and sent, it
+   * was drawn as an empty bubble 32px wide.
    * @param {string} value the box's text
    * @param {number} caret where the caret is, with nothing selected
    * @param {boolean} backward a Backspace, not a Delete
    * @returns {?{value: string, caret: number}} the box's text and caret
-   *   after the press, or null when no mark is next to the caret on the side
-   *   the press takes from
+   *   after the press, or null when no mark with a partner is next to the
+   *   caret on the side the press takes from
    */
   function pressPastIsolates(value, caret, backward) {
     const written = String(value === null || value === undefined ? '' : value);
+    const partner = isolatePartners(written);
     let far = caret;
     if (backward) {
-      while (far > 0 && isIsolateMark(written.charAt(far - 1))) far -= 1;
+      while (far > 0 && isIsolateMark(written.charAt(far - 1)) && partner[far - 1] !== -1) far -= 1;
     } else {
-      while (far < written.length && isIsolateMark(written.charAt(far))) far += 1;
+      while (far < written.length && isIsolateMark(written.charAt(far)) && partner[far] !== -1) far += 1;
     }
     if (far === caret) return null;
     const edge = characterEdge(written, far, backward);

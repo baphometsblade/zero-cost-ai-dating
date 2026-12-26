@@ -1122,7 +1122,7 @@ module.exports = {
       (lineWhy ? lineWhy + '; ' : '') + (editSession.errors.length ? editSession.errors[0] + '; ' : '') +
         'its bubble from the left ' + fromTheLeft(editRead.line));
 
-    /* ---- what is typed next to the place's marks ---- */
+    /* ---- what is typed next to the place's marks, and a word delete undone ---- */
 
     // The marks show nothing, and the caret on either side of one is drawn
     // in the same place: in the demo's box at 1280x800, the caret just before
@@ -1145,20 +1145,30 @@ module.exports = {
     // the rest of the opener, selected with Ctrl+Shift+End from the comma,
     // went in front of the U+2069 and was drawn in front of the place,
     // "What’s the best thing about ? אביב תל" in the bubble and the row at
-    // 1280x800.
+    // 1280x800. And with Ctrl+Backspace just after the U+2069, the mark the
+    // box put back was a step to undo of its own: one Ctrl+Z took back only
+    // that, and left the U+2068 with nothing to close it, and the box
+    // Backspaced from its end then came down to that mark alone, which no
+    // Backspace or Delete took, its counter at "1 / 1000" and Send on.
     //
     // The box now puts a letter typed against the place's first word inside
     // the marks only when it is written in the place's direction, leaves a
-    // space where the caret is and lets the word typed next decide, and puts
-    // punctuation outside, over a selection too (ZC.util.typedNextToIsolates
-    // and editKeepingIsolates). Five more people are liked back, in a session
-    // of their own, and given a place, "תל אביב" for one and "תל אביב,
-    // Israel" for the rest, and in each conversation an edit is made as above
-    // and sent, and its bubble read, and for three of them its row. " and the
-    // beach" typed with the caret just before the U+2069 must follow the
-    // place, as it did before this: kept inside with the space, it was drawn
-    // "What’s the best thing about Israel and the beach , אביב תל ? I keep /
-    // meaning to visit ." from the left at 1280x800.
+    // space where the caret is and lets the word typed next decide, puts
+    // punctuation outside, makes a word delete and the mark put back one step
+    // to undo, and lets a press take a mark with no partner
+    // (ZC.util.typedNextToIsolates, editKeepingIsolates and pressPastIsolates,
+    // and mendMarks in matches.js). Seven more people are liked back, in a
+    // session of their own, and given a place, "תל אביב" for one and "תל
+    // אביב, Israel" for the rest. In five conversations an edit is made as
+    // above and sent, and its bubble read, and for three of them its row.
+    // " and the beach" typed with the caret just before the U+2069 must
+    // follow the place, as it did before this: kept inside with the space,
+    // it was drawn "What’s the best thing about Israel and the beach , אביב
+    // תל ? I keep / meaning to visit ." from the left at 1280x800. In the
+    // other two the box is read and nothing is sent. A mark with no partner
+    // gets into the box there the way a paste brings one: "Israel"
+    // double-clicked, which selects the word and its U+2069, cut and pasted
+    // back puts both back in front of the U+2069 the box kept.
     const TYPED_PLACE = 'תל אביב';
     const typedEdits = {};
     const typedRead = {};
@@ -1166,7 +1176,7 @@ module.exports = {
     try {
       const p = typedSession.page;
       await h.signIn(p, ctx.base);
-      const places = [EDITED_PLACE, EDITED_PLACE, TYPED_PLACE, EDITED_PLACE, EDITED_PLACE];
+      const places = [EDITED_PLACE, EDITED_PLACE, TYPED_PLACE, EDITED_PLACE, EDITED_PLACE, EDITED_PLACE, EDITED_PLACE];
       const made = await p.evaluate(async function (labels) {
         const store = window.ZC.store;
         const me = window.ZC.auth.current.uid;
@@ -1192,6 +1202,12 @@ module.exports = {
           box.focus();
           box.setSelectionRange(where, where);
         }, at);
+      };
+      const boxNow = function () {
+        return p.evaluate(function () {
+          const box = document.getElementById('chat-input');
+          return { value: box.value, sendOff: document.getElementById('chat-send').disabled };
+        });
       };
       // The opener that quotes `place`, put in the box of `match`'s
       // conversation, `edit` made, and, for `quote`, what the box then holds
@@ -1233,6 +1249,21 @@ module.exports = {
             node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
         }, { row: rowOf(match), want: want }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
         read.row = read.listed ? await h.quotedAsWritten(p, rowOf(match), quote) : null;
+      };
+      // Backspace pressed from the end of the box five times more than it
+      // holds characters, a mark that shows nothing counted among them, and
+      // then Delete three times from its start.
+      const backspacedAway = async function (read) {
+        const length = (await p.inputValue('#chat-input')).length;
+        await caretAt(length);
+        for (let i = 0; i < length + 5; i += 1) await p.keyboard.press('Backspace');
+        read.emptied = await boxNow();
+        await p.evaluate(function () {
+          const box = document.getElementById('chat-input');
+          box.setSelectionRange(0, 0);
+        });
+        for (let i = 0; i < 3; i += 1) await p.keyboard.press('Delete');
+        read.deleted = await boxNow();
       };
       const guarded = async function (name, run) {
         try {
@@ -1289,6 +1320,58 @@ module.exports = {
         await typedRow(made[4], read, TYPED_PLACE);
         return read;
       });
+      // Ctrl+Backspace just after the U+2069, one Ctrl+Z, and the box
+      // Backspaced away; nothing sent.
+      await guarded('undone', function () {
+        return typedEdit(made[5], EDITED_PLACE, async function (opener, read) {
+          await caretAt(opener.indexOf('\u2069') + 1);
+          await p.keyboard.press('Control+Backspace');
+          read.pressed = await p.inputValue('#chat-input');
+          await p.keyboard.press('Control+z');
+          read.undone = await p.inputValue('#chat-input');
+          await backspacedAway(read);
+        });
+      });
+      // "Israel" double-clicked, cut and pasted back, and the box Backspaced
+      // away; nothing sent.
+      await guarded('pasted', function () {
+        return typedEdit(made[6], EDITED_PLACE, async function (opener, read) {
+          const from = opener.indexOf('Israel');
+          const point = await p.evaluate(function (args) {
+            const box = document.getElementById('chat-input');
+            const styles = getComputedStyle(box);
+            const rect = box.getBoundingClientRect();
+            const copy = document.createElement('div');
+            ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingRight',
+              'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+              'boxSizing', 'direction', 'unicodeBidi', 'textAlign', 'wordSpacing', 'tabSize', 'textIndent', 'textTransform',
+              'overflowWrap', 'wordBreak'].forEach(function (key) { copy.style[key] = styles[key]; });
+            copy.style.position = 'fixed';
+            copy.style.left = rect.left + 'px';
+            copy.style.top = (rect.top - box.scrollTop) + 'px';
+            copy.style.width = rect.width + 'px';
+            copy.style.whiteSpace = 'pre-wrap';
+            copy.style.borderStyle = 'solid';
+            copy.style.borderColor = 'transparent';
+            copy.style.visibility = 'hidden';
+            copy.setAttribute('dir', box.getAttribute('dir') || 'auto');
+            const text = document.createTextNode(box.value);
+            copy.appendChild(text);
+            document.body.appendChild(copy);
+            const range = document.createRange();
+            range.setStart(text, args.from);
+            range.setEnd(text, args.to);
+            const word = range.getBoundingClientRect();
+            copy.remove();
+            return { x: word.left + word.width / 2, y: word.top + word.height / 2 };
+          }, { from: from, to: from + 'Israel'.length });
+          await p.mouse.dblclick(point.x, point.y);
+          await p.keyboard.press('Control+x');
+          await p.keyboard.press('Control+v');
+          read.pressed = await p.inputValue('#chat-input');
+          await backspacedAway(read);
+        });
+      });
     } catch (err) {
       // The checks below say so, rather than the spec stopping here.
       typedRead.error = String(err && err.message || err).split('\n')[0];
@@ -1308,6 +1391,12 @@ module.exports = {
     const rowSaid = function (read) {
       return (read && read.listed === false ? 'the list showed no row with the message; ' : '') +
         'its preview from the left ' + fromTheLeft(read && read.row);
+    };
+    const boxSaid = function (read) {
+      return !read ? 'not read' : 'after the press ' + marked(read.pressed) +
+        (read.undone !== undefined ? '; after one Ctrl+Z ' + marked(read.undone) : '') +
+        (read.emptied ? '; Backspaced away ' + marked(read.emptied.value) + ', Send ' + (read.emptied.sendOff ? 'off' : 'on') : '') +
+        (read.deleted ? '; then Delete ' + marked(read.deleted.value) + ', Send ' + (read.deleted.sendOff ? 'off' : 'on') : '');
     };
     const LIVING = 'What’s the best thing about living in \u2068' + EDITED_PLACE + '\u2069? I keep meaning to visit.';
     typedCheck('living', '"living in " typed with the caret just before the mark that opens the place goes in front of it, where it was typed: the bubble draws "living in" and then the place in its own direction',
@@ -1331,6 +1420,17 @@ module.exports = {
       function (read) { return read.typed === ENDED && readsAsTyped(read.bubble); });
     typedCheck('ended', 'and the list row\'s preview of that message reads the same way',
       function (read) { return read.typed === ENDED && readsAsTyped(read.row); }, rowSaid);
+    typedCheck('undone', 'Ctrl+Backspace just after the mark that closes the place, then one Ctrl+Z, puts the opener back as it was, its marks paired',
+      function (read) {
+        return read.pressed === 'What’s the best thing about \u2068תל אביב, \u2069? I keep meaning to visit.' && read.undone === read.opener;
+      }, boxSaid);
+    typedCheck('undone', 'and the box then Backspaced from its end holds nothing, with Send off',
+      function (read) { return !!read.emptied && read.emptied.value === '' && read.emptied.sendOff; }, boxSaid);
+    typedCheck('pasted', 'a mark that closes nothing, pasted back with "Israel" after a cut, is taken by a Backspace as any character is: the box Backspaced from its end holds nothing, with Send off',
+      function (read) {
+        return read.pressed === 'What’s the best thing about \u2068' + EDITED_PLACE + '\u2069\u2069? I keep meaning to visit.' &&
+          !!read.emptied && read.emptied.value === '' && read.emptied.sendOff;
+      }, boxSaid);
 
     /* ---- a name's own direction controls stay inside its quote ---- */
 
