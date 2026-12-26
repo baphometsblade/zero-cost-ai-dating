@@ -431,6 +431,20 @@ function heldLikes(p, base, me) {
       return !!go;
     });
   };
+  run.readGoes = function () {
+    return p.evaluate(function () {
+      const held = window.__zcReads;
+      const go = held.read;
+      held.read = null;
+      if (go) go();
+      return !!go;
+    });
+  };
+  // Whether the deck asks for `count` writes within `ms`.
+  run.writesAskedWithin = function (count, ms) {
+    return p.waitForFunction(function (n) { return window.__zcWrites.asked >= n; }, count, { timeout: ms })
+      .then(function () { return true; }, function () { return false; });
+  };
   // Any check or read held let go, and the store's own put back.
   run.readsFree = function () {
     return p.evaluate(function () {
@@ -2710,11 +2724,17 @@ module.exports = {
       const onUnread = typeof likedUnread === 'number' ? await run.likeAfresh(unreadRun[0]) : 'not pressed';
       const onUnreadOut = onUnread === 'taken' && await run.writesAsked(1);
       const afterUnread = onUnreadOut ? await run.likeAfresh(unreadRun[1]) : 'not pressed';
-      if (afterUnread === 'taken') await run.failReads(2);
+      if (afterUnread === 'taken') {
+        await run.failReads(2);
+        await run.holdNextRead();
+      }
       const unreadFound = afterUnread === 'taken' && await run.writeGoes(false);
-      const afterUnreadOut = unreadFound && await run.writesAsked(2);
-      const atAfterUnreadOut = await run.deckShows();
+      const thirdHeld = unreadFound && await run.readHeld();
+      const outWhileHeld = thirdHeld && await run.writesAskedWithin(2, 1000);
       const unreadFailed = await run.readsFailed();
+      if (thirdHeld) await run.readGoes();
+      const afterUnreadOut = thirdHeld && await run.writesAsked(2);
+      const atAfterUnreadOut = await run.deckShows();
       const afterUnreadCounted = afterUnreadOut && await run.writeGoes(true) && await run.writeAnswerHeld();
       const unreadCount = afterUnreadCounted ? await run.likesStored() : null;
       const lastAfterUnread = afterUnreadCounted ? await run.likeAfresh(unreadRun[2]) : 'not pressed';
@@ -2723,14 +2743,15 @@ module.exports = {
       await run.writesFree();
       const unreadSpent = await run.allLikesSpent();
       const lastAfterUnreadStored = lastAfterUnread === 'taken' ? await storedAction(p, mine, unreadRun[2]) : null;
-      t.check('a like whose write finds on record a like made in another tab before it was checked is decided before the next write goes out, though the read its answer asks for fails: with two likes left once that like is made, and that read and the one after it rejected, the deck says one is left as the next like goes out, and the last like, pressed once that next like is stored and counted and before it is answered, is taken and stored, the day ends at 25 of 25, and the session logs nothing',
-        afterUnreadOut && unreadFailed === 2 && atAfterUnreadOut.hint.indexOf('1 of ') === 0 && !atAfterUnreadOut.banner &&
+      t.check('a like whose write finds on record a like made in another tab before it was checked is decided before the next write goes out, though the read its answer asks for fails: with two likes left once that like is made, and that read and the one after it rejected and the next held, the next like waits for that read and the deck says one is left as it goes out, and the last like, pressed once that next like is stored and counted and before it is answered, is taken and stored, the day ends at 25 of 25, and the session logs nothing',
+        afterUnreadOut && !outWhileHeld && unreadFailed === 2 && atAfterUnreadOut.hint.indexOf('1 of ') === 0 && !atAfterUnreadOut.banner &&
           lastAfterUnread === 'taken' && lastAfterUnreadStored === 'like' && unreadSpent.likes === unreadSpent.limit &&
           !run.usedUp(atLastAfterUnread) && unread.errors.length === 0,
         (unreadLeft ? '' : 'the deck never showed three likes left, three cards, and somebody who has not liked us on top; ') +
         'the like in another tab left ' + likedUnread + ' stored, the deck\'s like on its card came to ' + onUnread +
         (onUnreadOut ? ', its write held' : '') + ', the next like to ' + afterUnread +
         (unreadFound ? ', the first write let through' : ', the first write never let through') +
+        (thirdHeld ? ', the read after the rejected ones held' + (outWhileHeld ? ' and the next write asked for while it was' : '') : ', no third read held') +
         (afterUnreadOut ? ', the next out with ' + (unreadFailed === 1 ? '1 read' : unreadFailed + ' reads') + ' rejected, the deck then saying "' +
           atAfterUnreadOut.hint + '", the banner ' + (atAfterUnreadOut.banner ? 'up' : 'down') : ', the next never out') +
         (afterUnreadCounted ? ', stored and counted at ' + unreadCount + ' with its answer held' : ', never stored with its answer held') +

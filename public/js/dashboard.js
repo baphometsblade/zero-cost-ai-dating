@@ -625,7 +625,7 @@
   // like found on record for a super like, on Premium: the last super like
   // was refused at 4 of 5. So such a hold is marked (`found`), and the first
   // read asked for after its answer that is applied decides. Its count has
-  // reached the hold's `shows` only if a like made elsewhere after the check,
+  // reached the hold's `shows` only if a spend made elsewhere after the check,
   // the one on record or another, stands in the place; short of it, the
   // place is empty (`neverCounted`). A like another page stored from this
   // deck's note answers `replayed`, is taken as this deck's own, and was
@@ -730,7 +730,8 @@
    * `settled`. Only while `hold` is held. One a read's count has given back
    * already was taken for a spend made elsewhere, which stands in its place,
    * and so was a count on its day that has reached its `shows` (`countSeen`).
-   * For a like found on record, called by the first read asked for after its
+   * For a like or a super like found on record for its own counter, called
+   * by the first read asked for after its
    * answer that is applied (`giveBackIncluded`), whose count is then the one
    * that says.
    * @param {string|null} field usage counter, or null for a free action
@@ -798,7 +799,7 @@
       // answer that is applied, and that read's count says whether a like
       // made elsewhere stands in its place (`neverCounted`). The holds after
       // it have not gone out yet: persistSwipe reads again, at most twice,
-      // until a read is applied, before the next write goes out. With those
+      // while the hold is held, before the next write goes out. With those
       // three reads failing, the next write may have gone out by the time
       // one is, and its like be in this count; see `settled`.
       if (answered && hold.found && hold.day !== null && hold.day === day && isFinite(hold.shows)) {
