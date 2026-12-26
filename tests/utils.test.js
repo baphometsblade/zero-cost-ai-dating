@@ -674,6 +674,35 @@ test('typedNextToIsolates puts a letter typed past the PDI after white space or 
   assert.equal(util.typedNextToIsolates('a ' + PDI + ' b', 4, 'י'), null);
 });
 
+// With " and Jaffa" typed past the place's PDI, "יפו " typed just before
+// "and" took the space in front of "and" into the place, and "and" was drawn
+// against the place, 0 px from the word to its left (measured in utils.js).
+test('typedNextToIsolates leaves a letter typed past the PDI where it is when a word, a digit or a quote that opens a word follows the caret', function () {
+  const about = 'What’s the best thing about ';
+  const telAviv = about + FSI + 'תל אביב';
+  const rest = '? I keep meaning to visit.';
+  // The caret just after the space past the PDI, in front of what follows.
+  const at = telAviv.length + 2;
+  ['and Jaffa', '2024', '\uD83D\uDE00', '(Jaffa)', '-x', '"Jaffa"', '\'Jaffa\'', '»Jaffa«', '#Jaffa', 'יפו'].forEach(function (what) {
+    assert.equal(util.typedNextToIsolates(telAviv + PDI + ' ' + what + rest, at, 'י'), null, 'in front of ' + what);
+  });
+  // Pasted as typed: the browser's own paste, "יפו" outside the place.
+  assert.equal(util.typedNextToIsolates(telAviv + PDI + ' and Jaffa' + rest, at, 'יפו '), null);
+  // In front of white space, a line break among it, or the end of the text,
+  // with nothing but punctuation that can end a word before it, the letter
+  // joins the place, and what follows keeps the white space after the caret.
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + '  and Jaffa' + rest, at, 'י'),
+    edited(telAviv + ' י', PDI + ' and Jaffa' + rest), 'in front of a second space');
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + ' \nand Jaffa', at, 'י'),
+    edited(telAviv + ' י', PDI + '\nand Jaffa'), 'in front of a line break');
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + ' ', at, 'י'), edited(telAviv + ' י', PDI), 'at the end of the text');
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + ' ?!', at, 'י'), edited(telAviv + ' י', PDI + '?!'), 'in front of "?!" at the end');
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + ' ”, she said', at, 'י'),
+    edited(telAviv + ' י', PDI + '”, she said'), 'in front of a closing quote and a comma');
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + ' ")', at, 'י'), edited(telAviv + ' י', PDI + '")'),
+    'in front of a straight quote and a bracket that close what the place is in');
+});
+
 // Typed just after the place's PDI, where a click just left of the "?" puts
 // the caret, a dagesh was drawn apart from its letter (measured in utils.js).
 test('typedNextToIsolates puts a mark that combines, typed just after the PDI, on the place\'s last letter', function () {
