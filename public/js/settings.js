@@ -1868,8 +1868,26 @@
       // to be said here, on a page already on its way to the sign-in page, and
       // were on screen for 13 to 19 ms (see leaveIfGone). The button is given
       // back only once Firebase has answered, on a page that is staying.
+      //
+      // A disabled account whose deletion this browser began and has not seen
+      // finish (see sayUnfinishedDeletion) is not told that nothing was
+      // deleted, though: that deletion may already have removed some of its
+      // data. Its word has the sign-in page say that nothing more was deleted,
+      // and that the deletion that did not finish may already have removed
+      // some of the data, as the refusals below say on such an account.
+      // Measured against the emulators on 68e3c1e, with a deletion cut off by
+      // a reload once its first batch, the account's report, had landed, and
+      // the account disabled while the prompt that asked again was open: the
+      // sign-in page said "This account has been disabled, so nothing was
+      // deleted.", with the report gone. Only this account's place in the note
+      // counts, and the note is this browser's: a deletion begun on another
+      // device and cut off there is still told here that nothing was deleted.
+      let ended = 'deletion-gone';
+      if (refused === 'auth/user-disabled') {
+        ended = readMap(DELETING_KEY)[uid] ? 'deletion-disabled-unfinished' : 'deletion-disabled';
+      }
       const asked = ACCOUNT_GONE_ANSWERS.indexOf(refused) !== -1 && ZC.auth && typeof ZC.auth.leaveIfGone === 'function'
-        ? await ZC.auth.leaveIfGone(uid, refused === 'auth/user-disabled' ? 'deletion-disabled' : 'deletion-gone')
+        ? await ZC.auth.leaveIfGone(uid, ended)
         : '';
       if (asked === 'gone') return;
       // Nor is a refusal said on a page the app has begun to leave
