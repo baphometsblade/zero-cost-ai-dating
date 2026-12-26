@@ -1024,6 +1024,30 @@ module.exports = {
       'other ' + k.show(enderEnd) + '; unmatch ' + k.show(blocking.end) + '; block ' + k.show(blocking.saved || null) +
         '; stored ' + k.show(blockerDoc && blockerDoc.blocked) + '; match ' + (blockMatch === null ? 'gone' : 'still there'));
 
+    // And a refusal of the delete with the match still there is not an end:
+    // the read after it finds the match, and the refusal stands. The delete is
+    // refused here as the rules refuse one, before it reaches the server, so
+    // the match stays in place.
+    const refusedUid = 'conv-refused-ender';
+    const refusedOther = 'conv-refused-other';
+    const refusedPair = await seedMatched(refusedUid, refusedOther);
+    const refusing = holdOnce(signedIn(refusedUid), 'matches/' + refusedPair, 'delete', function () {
+      return Promise.reject(Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }));
+    });
+    let refusedEnd = null;
+    try {
+      k.ctx.ZC.firebase.db = refusing;
+      refusedEnd = await k.store.unmatch(refusedPair, refusedUid).catch(answer);
+    } finally {
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    const refusedMatch = await stored('matches/' + refusedPair);
+
+    t.check('and an unmatch whose delete is refused while the match is still there rejects with that refusal, rather than answering as an end',
+      !!refusedEnd && refusedEnd.rejected === 'permission-denied' && refusedMatch !== null,
+      'unmatch ' + k.show(refusedEnd) + '; match ' + (refusedMatch === null ? 'gone' : 'still there'));
+
     /* ---- 13. an unmatch never fills an open window from further back ---- */
 
     // A page with the conversation open listens to its newest
