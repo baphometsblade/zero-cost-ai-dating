@@ -669,19 +669,33 @@
       input.checked = false;
       toast('Twelve interests is the cap — take one off to add another.', 'warn');
     }
-    // Only the chip pressed moves: the rest keep the order they are stored
-    // in, and a new pick goes last, so the list is stored in the order it was
-    // picked. It used to be read off every chip in the table's order, which
-    // is not the order every account stores: the demo account's is "hiking,
-    // coffee, vinyl, …". So Camping ticked and unticked again, which changes
-    // nothing, moved Vinyl from third to sixth in the preview's chips and
-    // Reading out of the six it shows, said "Unsaved changes." with Discard
-    // on, asked "Leave site?" on the way out, and Save stored the list in the
-    // table's order. Measured in demo mode, from the keyboard and with the
-    // mouse, at 390x844 and at 1280x800.
+    // Only the chip pressed moves: an interest the stored list holds keeps its
+    // place there, and a new pick goes after them, in the order picked. It
+    // used to be read off every chip in the table's order, which is not the
+    // order every account stores: the demo account's is "hiking, coffee,
+    // vinyl, …". So Camping ticked and unticked again, which changes nothing,
+    // moved Vinyl from third to sixth in the preview's chips and Reading out
+    // of the six it shows, said "Unsaved changes." with Discard on, asked
+    // "Leave site?" on the way out, and Save stored the list in the table's
+    // order. Measured in demo mode, from the keyboard and with the mouse, at
+    // 390x844 and at 1280x800. A stored interest ticked again goes back to
+    // its place too. Put last, Hiking unticked and ticked again said
+    // "Unsaved changes." with Discard on and dropped out of the six chips the
+    // preview shows, for the demo account and for a list stored in the
+    // table's order, as this editor stored every list it saved until then,
+    // at both sizes.
     const slug = input.value;
-    const others = state.interests.filter(function (one) { return one !== slug; });
-    state.interests = input.checked ? others.concat(slug) : others;
+    const picked = state.interests.filter(function (one) { return one !== slug; });
+    if (input.checked) picked.push(slug);
+    let stored = [];
+    try {
+      stored = JSON.parse(baseline.interests || '[]');
+    } catch (err) {
+      stored = [];
+    }
+    if (!Array.isArray(stored)) stored = [];
+    state.interests = stored.filter(function (one) { return picked.indexOf(one) !== -1; })
+      .concat(picked.filter(function (one) { return stored.indexOf(one) === -1; }));
     applyInterestState();
     refreshAll();
   }

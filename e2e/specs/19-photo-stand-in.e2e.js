@@ -94,15 +94,16 @@ module.exports = {
     ctx.session.expectNetworkErrors(true);
     try {
       await h.signIn(page, ctx.base);
-      // Everybody but the visitor links that picture as their first photo,
-      // as each one's own profile editor stores a link it accepted, and the
+      // Everybody links that picture as their first photo, the visitor too,
+      // whose own picture the match burst draws beside the other one's, as
+      // each one's own profile editor stores a link it accepted, and the
       // visitor is on Premium, which shows the faces of who liked them.
       await page.evaluate(function (gone) {
         const store = window.ZC.store;
         const me = window.ZC.auth.current.uid;
         const users = JSON.parse(localStorage.getItem(store.KEYS.users));
         Object.keys(users).forEach(function (uid) {
-          if (uid !== me) users[uid].profile.photos = [gone];
+          users[uid].profile.photos = [gone];
         });
         users[me].plan = 'premium';
         localStorage.setItem(store.KEYS.users, JSON.stringify(users));

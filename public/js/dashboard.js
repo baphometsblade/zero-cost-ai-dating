@@ -1995,8 +1995,8 @@
     // changes what people read, not who you are shown to", profile.html), and
     // the engine leaves them out of the reasons for that (buildReasons in
     // matching-engine.js), but their rows here printed each to the per cent.
-    // The age term is the gap between the two ages, 5% for each year of it up
-    // to 20, so "Age 100%" told a viewer who knows their own age how old
+    // The age term falls 5% for each year between the two ages, to 0% at 20
+    // years apart, so "Age 100%" told a viewer who knows their own age how old
     // somebody is who asked not to show it; "Distance 100%", under a 500 km
     // limit, that they are within 15 km. Measured in demo mode with an account
     // that turned both switches off in the profile editor, 31 and in Portland

@@ -114,6 +114,25 @@ module.exports = {
         chipBack.discard === 'off' && chipBack.preview === chipsLoaded.preview,
       JSON.stringify({ order: chipOrder, loaded: chipsLoaded, ticked: chipTicked, back: chipBack }));
 
+    // The same the other way round: Hiking, the first interest stored,
+    // unticked and ticked again. Put last, it left "Unsaved changes.",
+    // Discard on and Hiking out of the six chips the preview shows.
+    await page.focus('#interest-groups input[value="hiking"]');
+    await page.keyboard.press('Space');
+    const storedOff = await chipState();
+    await page.keyboard.press('Space');
+    const storedBack = await chipState();
+    if (storedBack.discard === 'on') {
+      await page.click('#discard-btn');
+      await h.clickModalAction(page, 'Discard');
+      await page.waitForSelector('.modal-backdrop', { state: 'detached' });
+    }
+    t.check('and a stored interest unticked and ticked again leaves the same, its chip back in its place',
+      storedOff.status === 'Unsaved changes.' && storedOff.discard === 'on' &&
+        storedBack.status === 'Everything here is saved.' && storedBack.discard === 'off' &&
+        storedBack.preview === chipsLoaded.preview,
+      JSON.stringify({ loaded: chipsLoaded, off: storedOff, back: storedBack }));
+
     /* ---- right-to-left words in the preview ---- */
 
     // The preview is the deck's card for the person writing it, and its name

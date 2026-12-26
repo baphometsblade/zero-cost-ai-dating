@@ -71,6 +71,13 @@ module.exports = {
         /^Their age counts as well/.test(ageKept.note),
       JSON.stringify(ageKept));
 
+    // The distance alone kept off the card: its row goes, the age's stays.
+    const distanceKept = await readWith(page, { age: true, distance: false });
+    t.check('with the distance alone kept off the card, "Why this card, in full" prints no row for it, keeps the age\'s, and says the distance still counts',
+      /^\d+$/.test(distanceKept.age) && named(distanceKept.rows, 'Age') && !named(distanceKept.rows, 'Distance') &&
+        /^Their distance counts as well/.test(distanceKept.note),
+      JSON.stringify(distanceKept));
+
     // Both kept off the card: no age on it, and no row for either in the
     // panel, whose last line says both still count.
     const bothKept = await readWith(page, { age: false, distance: false });
