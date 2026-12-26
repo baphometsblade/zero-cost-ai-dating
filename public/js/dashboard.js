@@ -266,11 +266,13 @@
     if (index > 0) card.setAttribute('aria-hidden', 'true');
 
     // Photo (a demo profile's bundled portrait, or a generated avatar, when
-    // they have not linked one) and the scrim
-    // that keeps the text on top of it readable.
+    // they have not linked one, or the one they linked does not load: see
+    // photoFallback in utils.js) and the scrim that keeps the text on top of
+    // it readable.
     card.appendChild(el('img', {
       class: 'swipe-photo',
-      attrs: { src: ZC.util.photoOf(doc, 'card'), alt: '', draggable: 'false', decoding: 'async' }
+      attrs: { src: ZC.util.photoOf(doc, 'card'), alt: '', draggable: 'false', decoding: 'async' },
+      on: { error: ZC.util.photoFallback(doc, 'card') }
     }));
     card.appendChild(el('div', { class: 'swipe-gradient', attrs: { 'aria-hidden': 'true' } }));
 
@@ -2134,8 +2136,16 @@
 
     const inner = el('div', { class: 'match-burst-inner' }, [
       el('div', { class: 'match-avatars' }, [
-        el('img', { class: 'match-avatar', attrs: { src: ZC.util.photoOf(state.me), alt: '', 'aria-hidden': 'true' } }),
-        el('img', { class: 'match-avatar', attrs: { src: ZC.util.photoOf(other), alt: '', 'aria-hidden': 'true' } })
+        el('img', {
+          class: 'match-avatar',
+          attrs: { src: ZC.util.photoOf(state.me), alt: '', 'aria-hidden': 'true' },
+          on: { error: ZC.util.photoFallback(state.me) }
+        }),
+        el('img', {
+          class: 'match-avatar',
+          attrs: { src: ZC.util.photoOf(other), alt: '', 'aria-hidden': 'true' },
+          on: { error: ZC.util.photoFallback(other) }
+        })
       ]),
       el('div', { class: 'match-copy' }, [
         el('h2', { text: 'It\'s a match!', attrs: { id: titleId } }),

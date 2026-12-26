@@ -1414,10 +1414,15 @@
     return 'img/people/' + uid + (shape === 'card' || shape === 'cut' ? '-' + shape : '') + '.svg';
   }
 
+  // Photo links that have failed to load on this page (see photoFallback).
+  const unloadedPhotos = Object.create(null);
+
   /**
-   * The image to show for a profile: their first https photo, else the
-   * bundled portrait a demo profile ships with, else a generated avatar.
-   * Accepts a whole UserDoc or a bare `profile` object.
+   * The image to show for a profile: their first https photo, unless it has
+   * failed to load on this page, else the bundled portrait a demo profile
+   * ships with, else a generated avatar. Accepts a whole UserDoc or a bare
+   * `profile` object. An <img> drawn with it takes photoFallback(profile,
+   * shape) as its `error` listener.
    * @param {Object} profile UserDoc or UserDoc.profile
    * @param {string} [shape] 'card' on the swipe card, whose text covers the
    *   lower part of the picture; a linked photo is the same either way
@@ -1430,12 +1435,60 @@
     for (let i = 0; i < photos.length; i += 1) {
       const url = typeof photos[i] === 'string' ? photos[i].trim() : '';
       // https only — http images would be blocked and are a privacy leak anyway.
-      if (/^https:\/\//i.test(url)) return url;
+      if (/^https:\/\//i.test(url)) return unloadedPhotos[url] ? standInOf(profile, shape) : url;
     }
+    return standInOf(profile, shape);
+  }
+
+  /**
+   * What a profile is drawn with when it links no photo, or one that does not
+   * load: the bundled portrait a demo profile ships with, else a generated
+   * avatar.
+   * @param {Object} profile UserDoc or UserDoc.profile
+   * @param {string} [shape] as photoOf takes it
+   * @returns {string} relative path or data URI
+   */
+  function standInOf(profile, shape) {
+    if (!profile) return avatarDataUri('anonymous', '');
+    const inner = (profile.profile && typeof profile.profile === 'object') ? profile.profile : profile;
     const portrait = portraitOf(profile.uid || inner.uid, shape);
     if (portrait) return portrait;
     const seed = profile.uid || inner.uid || profile.displayName || 'zc';
     return avatarDataUri(seed, profile.displayName || inner.displayName || '');
+  }
+
+  /**
+   * The `error` listener for an <img> drawn with photoOf(profile, shape): it
+   * puts the profile's stand-in in the photo's place, and photoOf gives the
+   * stand-in for that link from then on, until the page is loaded again. The
+   * profile editor's preview, which is "what people swipe on", already fell
+   * back so (setImage and brokenPhotos in profile.js), and Add photo says "If
+   * the preview shows your avatar instead, the link did not load". Everywhere
+   * else the link was drawn as it was: measured in demo mode with a photo link
+   * the host answered 404 for, the deck's card drew Chromium's broken-image
+   * icon in its corner over an empty picture, 382x478 at 1280x800 and 356x494
+   * at 390x844, and so did the match burst, the new-matches strip, who liked
+   * you, the conversation rows and header and a match's full card, at both
+   * sizes. And remembered, because a page draws the same link again: with
+   * only the listener, every message sent in an open conversation set its
+   * header back to the dead link and asked the host for it once more, and
+   * the header had no picture loaded for a frame before the stand-in came
+   * back, at both sizes. A stand-in that does not load either is left as it
+   * is.
+   * @param {Object} profile UserDoc or UserDoc.profile
+   * @param {string} [shape] as photoOf takes it
+   * @returns {function(Event): void}
+   */
+  function photoFallback(profile, shape) {
+    return function (event) {
+      const img = event && event.currentTarget;
+      if (!img) return;
+      const src = img.getAttribute('src') || '';
+      const back = standInOf(profile, shape);
+      if (src === back) return;
+      unloadedPhotos[src] = true;
+      img.setAttribute('src', back);
+    };
   }
 
   /* ------------------------------------------------------------------------
@@ -1486,6 +1539,7 @@
     avatarDataUri: avatarDataUri,
     portraitOf: portraitOf,
     photoOf: photoOf,
+    photoFallback: photoFallback,
     qs: qs
   };
 
