@@ -543,21 +543,29 @@
    * opener drawn inside the place's isolate.
    *
    * A mark the edit would take while the mark it is paired with stays is
-   * kept, so the edit takes only what shows. Kept marks at the very start of
-   * what the edit takes stay in front of `text`, as nothing that shows is
-   * between them and where the edit starts; the others go after it. So
-   * "Haifa" typed over "Israel" and its U+2069 goes inside the place, the
-   * U+2069 after it, and so does "Haifa" typed over "Israel? I keep", where
-   * the selection started; "near " typed over "about " and the U+2068 goes
-   * in front of the place, the U+2068 after it. An isolate the edit leaves
-   * holding nothing goes with its marks. A mark whose partner the edit takes
-   * too goes with it, and so does a mark with no partner.
+   * kept, so the edit takes only what shows. What the edit takes goes first,
+   * its kept marks left where it was, the caret after those at its very
+   * start, as nothing that shows is between them and where the edit starts,
+   * and in front of the others; `text` is then typed at that caret, where
+   * typedNextToIsolates puts it. So "Haifa" typed over "Israel" and its
+   * U+2069 goes inside the place, the U+2069 after it, and so does "Haifa"
+   * typed over "Israel? I keep", where the selection started; "near " typed
+   * over "about " and the U+2068 goes in front of the place, the U+2068
+   * after it. A "?" typed over ", Israel", its U+2069 and the rest of the
+   * opener, selected with Ctrl+Shift+End from the comma, goes after the
+   * U+2069: put in front of the U+2069, which was not at the selection's
+   * start, the "?" was drawn in front of the place, "What’s the best thing
+   * about ? אביב תל" from the left at 1280x800 in the bubble and the list
+   * row, and "What’s the best thing about תל / ? אביב" in the bubble at
+   * 390x844. An isolate the edit leaves holding nothing goes with its marks.
+   * A mark whose partner the edit takes too goes with it, and so does a mark
+   * with no partner.
    * @param {string} value the box's text before the edit
    * @param {number} from where what the edit takes starts
    * @param {number} to where it ends
    * @param {string} text what the edit puts in its place
    * @returns {?{value: string, caret: number}} the box's text and caret
-   *   after the edit, or null when the edit leaves every pair as it is
+   *   after the edit, or null when the browser's own edit gives the same
    */
   function editKeepingIsolates(value, from, to, text) {
     const written = String(value === null || value === undefined ? '' : value);
@@ -575,10 +583,14 @@
         else back += ch;
       }
     }
-    if (!front && !back) return null;
-    const middle = front + typed + back;
-    return withoutEmptyIsolates(written.slice(0, from) + middle + written.slice(to),
-      from, from + middle.length, from + front.length + typed.length);
+    if (!front && !back && !typed) return null;
+    const kept = written.slice(0, from) + front + back + written.slice(to);
+    const caret = from + front.length;
+    const next = (typed && typedNextToIsolates(kept, caret, typed)) ||
+      { value: kept.slice(0, caret) + typed + kept.slice(caret), caret: caret + typed.length };
+    const done = withoutEmptyIsolates(next.value, from, Math.max(from, next.caret), next.caret);
+    if (done.value === written.slice(0, from) + typed + written.slice(to) && done.caret === from + typed.length) return null;
+    return done;
   }
 
   /**

@@ -1141,16 +1141,21 @@ module.exports = {
     // place that is "תל אביב" puts it too. A space typed with the caret just
     // before the U+2069 of a place that is "תל אביב" went after the U+2069,
     // and "יפו" typed next with it: "What’s the best thing about אביב תל יפו
-    // ? I keep meaning to visit ." in the bubble and the row at 1280x800.
+    // ? I keep meaning to visit ." in the bubble and the row at 1280x800. A "?" typed over ", Israel", its U+2069 and
+    // the rest of the opener, selected with Ctrl+Shift+End from the comma,
+    // went in front of the U+2069 and was drawn in front of the place,
+    // "What’s the best thing about ? אביב תל" in the bubble and the row at
+    // 1280x800.
     //
     // The box now puts a letter typed against the place's first word inside
-    // the marks only when it is written in the place's direction, and leaves
-    // a space where the caret is and lets the word typed next decide
-    // (ZC.util.typedNextToIsolates). Four more people are liked back, in a
-    // session of their own, and given a place, "תל אביב" for one and "תל
-    // אביב, Israel" for the rest, and in each conversation an edit is made as
-    // above and sent, and its bubble read, and for two of them its row. " and
-    // the beach" typed with the caret just before the U+2069 must follow the
+    // the marks only when it is written in the place's direction, leaves a
+    // space where the caret is and lets the word typed next decide, and puts
+    // punctuation outside, over a selection too (ZC.util.typedNextToIsolates
+    // and editKeepingIsolates). Five more people are liked back, in a session
+    // of their own, and given a place, "תל אביב" for one and "תל אביב,
+    // Israel" for the rest, and in each conversation an edit is made as above
+    // and sent, and its bubble read, and for three of them its row. " and the
+    // beach" typed with the caret just before the U+2069 must follow the
     // place, as it did before this: kept inside with the space, it was drawn
     // "What’s the best thing about Israel and the beach , אביב תל ? I keep /
     // meaning to visit ." from the left at 1280x800.
@@ -1161,7 +1166,7 @@ module.exports = {
     try {
       const p = typedSession.page;
       await h.signIn(p, ctx.base);
-      const places = [EDITED_PLACE, EDITED_PLACE, TYPED_PLACE, EDITED_PLACE];
+      const places = [EDITED_PLACE, EDITED_PLACE, TYPED_PLACE, EDITED_PLACE, EDITED_PLACE];
       const made = await p.evaluate(async function (labels) {
         const store = window.ZC.store;
         const me = window.ZC.auth.current.uid;
@@ -1270,6 +1275,20 @@ module.exports = {
           await p.keyboard.type(' and the beach');
         }, EDITED_PLACE);
       });
+      // Ctrl+Shift+End from the comma, then "?".
+      await guarded('ended', async function () {
+        const read = await typedEdit(made[4], EDITED_PLACE, async function (opener, at) {
+          await caretAt(opener.indexOf(','));
+          await p.keyboard.press('Control+Shift+End');
+          at.picked = await p.evaluate(function () {
+            const box = document.getElementById('chat-input');
+            return box.value.slice(box.selectionStart, box.selectionEnd);
+          });
+          await p.keyboard.type('?');
+        }, TYPED_PLACE);
+        await typedRow(made[4], read, TYPED_PLACE);
+        return read;
+      });
     } catch (err) {
       // The checks below say so, rather than the spec stopping here.
       typedRead.error = String(err && err.message || err).split('\n')[0];
@@ -1307,6 +1326,11 @@ module.exports = {
         return read.typed === 'What’s the best thing about \u2068' + EDITED_PLACE + '\u2069 and the beach? I keep meaning to visit.' &&
           readsAsTyped(read.bubble);
       });
+    const ENDED = 'What’s the best thing about \u2068' + TYPED_PLACE + '\u2069?';
+    typedCheck('ended', 'a "?" typed over ", Israel", the mark after it and the rest of the opener, selected with Ctrl+Shift+End from the comma, goes after the mark: the bubble draws "תל אביב" in its own direction and the "?" after it',
+      function (read) { return read.typed === ENDED && readsAsTyped(read.bubble); });
+    typedCheck('ended', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return read.typed === ENDED && readsAsTyped(read.row); }, rowSaid);
 
     /* ---- a name's own direction controls stay inside its quote ---- */
 
