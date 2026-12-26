@@ -253,7 +253,8 @@ into the other and the matching engine cannot tell the difference.
     gender: 'woman' | 'man' | 'nonbinary' | 'other',
     pronouns: string,
     bio: string,                             // <= 500 chars
-    photos: string[],                        // 0..6 https URLs; empty => bundled portrait (demo cast) or generated avatar
+    photos: string[],                        // 0..6 https URLs; with none, or a first one that does not
+                                             // load, a bundled portrait (demo cast) or a generated avatar
     interests: string[],                     // 0..12 slugs from INTEREST_TAGS
     personality: { openness, conscientiousness, extraversion, agreeableness, stability },
     location: { label, lat, lng } | null,
@@ -560,16 +561,23 @@ a like names, before any swipe goes, so that a conversation whose match has alre
 found too; each match is ended as `unmatch` ends one, its own ref looked under before and
 after its delete; and last the account's own messages are asked for wherever they are
 stored, for a conversation the other person has left nothing naming. Each of those looks
-that finds nothing bills the one read an empty answer costs. The looks under the pairs its
-likes name are a round trip each, one after another: measured on the shipped SDK, an account
-with 150 likes and no match was 304 reads in 155 queries, where it was 153 reads in 4 before
-round 31. Nor does it bill what never reached Firestore — a write the SDK refuses before
-sending it, or a read the client's own cache answers. It can count too much as well as too
-little: a `get()` of a query a live listener on the same page already holds is counted
-document by document, while the SDK can answer it from the listener's target, so such a count
-is an upper bound. The ways out it is known to leave open, among them a reference stored as a
-field's value, a converter, the database's `app` and `namedQuery`, are listed in
-`store-tests/harness.js`, and the store takes none of them.
+that finds nothing bills the one read an empty answer costs. That deletion is 10 reads since
+round 32, which asks that last look once first as well, before anything goes: it is the one
+read that needs an index of its own, and a project whose collection-group index on
+`messages.from` is not built refuses it with `failed-precondition`, which, asked only last,
+came after everything but the account's two documents had gone. The looks under the pairs
+its likes name are a round trip each: measured on the shipped SDK, an account with 150 likes
+and no match was 304 reads in 155 queries, where it was 153 reads in 4 before round 31, and
+is 305 in 156 with that first look. They went one after another, and since round 32 go eight
+at a time, for the same reads: with 20 ms added to each query's answer against the emulator,
+that purge took 4.2 s, and takes 0.95 s with that first look (medians of three runs). Nor
+does it bill what never reached Firestore — a write the SDK refuses before sending it, or a
+read the client's own cache answers. It can count too much as well as too little: a `get()`
+of a query a live listener on the same page already holds is counted document by document,
+while the SDK can answer it from the listener's target, so such a count is an upper bound.
+The ways out it is known to leave open, among them a reference stored as a field's value, a
+converter, the database's `app` and `namedQuery`, are listed in `store-tests/harness.js`,
+and the store takes none of them.
 
 A transaction's own `tx.get` is counted too, and was not until `specs/20-spend-cost` needed
 it. The helper's header had defended that omission on two grounds — that nothing measured
@@ -925,7 +933,7 @@ Page guards live in `auth.js` and run first in each controller:
 
 | Guard | Behaviour |
 | --- | --- |
-| `requireAuth()` | Redirects to `auth.html` (preserving `?next=`) and never resolves when signed out. Once it has resolved, the page also leaves for `auth.html?next=…` if another tab signs out or signs in as someone else — as soon as the new account's uid is known, not after its profile loads. The page's own sign-out (`ZC.auth.signOut`, which sets the same mark itself) and account deletion (`endingSession()`) mark the session as ending here first, so they are not mistaken for that. The mark is lifted when the back-forward cache hands the page back (a `pageshow` with `persisted` set), and the session is read again then: the stored demo session, or the SDK's `currentUser`. So a page that Back brings back after its own Sign out, or after somebody else has signed in, also leaves for `auth.html?next=…`, and stops the page scripts' own `pageshow` handlers on its way out. Every navigation `auth.js` makes goes through `leaveTo`, which first fires a `zc:leaving` event on `window`, and `app.js` fires the same before its Sign out leaves; `matches.js` drops its "a message is still sending" `beforeunload` question on it, `profile.js` stops asking its unsaved-changes question, and `settings.js` drops the question it asks from the moment a deletion's prompt is answered (for a provider's popup, from the moment the popup is asked for) until the deletion has finished or stopped, so none of them holds a page whose session has ended. A deletion prompt that Firebase refuses in a way that can mean the account has gone is asked about through `leaveIfGone(uid, word)`: it holds the guard back while Firebase is asked, and when the account has gone, or been disabled, the page leaves once, for `auth.html?ended=<word>&next=…`, whose status line says why. A sentence the page wrote itself was on screen only until the sign-in page came up, 13 to 19 ms. The word picks one of two fixed sentences, so a link can bring up nothing else, and drawing the sign-in page takes it out of the address, so a reload does not say it again. An account that is still there lets the guard go again, and a sign-out made in another tab meanwhile is followed then. The hold is kept apart from the mark the page's own sign-out sets: it used to be that mark, put back as found once Firebase answered, which wiped out the mark of a Sign out pressed meanwhile and sent the page to the sign-in page instead of the landing page. A Sign out pressed while Firebase is asked now keeps its way to the landing page whatever the answer, an account found gone included, and `settings.js` says nothing of the refusal on a page the app has said `zc:leaving` on. |
+| `requireAuth()` | Redirects to `auth.html` (preserving `?next=`) and never resolves when signed out. Once it has resolved, the page also leaves for `auth.html?next=…` if another tab signs out or signs in as someone else — as soon as the new account's uid is known, not after its profile loads. The page's own sign-out (`ZC.auth.signOut`, which sets the same mark itself) and account deletion (`endingSession()`) mark the session as ending here first, so they are not mistaken for that. The mark is lifted when the back-forward cache hands the page back (a `pageshow` with `persisted` set), and the session is read again then: the stored demo session, or the SDK's `currentUser`. So a page that Back brings back after its own Sign out, or after somebody else has signed in, also leaves for `auth.html?next=…`, and stops the page scripts' own `pageshow` handlers on its way out. Every navigation `auth.js` makes goes through `leaveTo`, which first fires a `zc:leaving` event on `window`, and `app.js` fires the same before its Sign out leaves; `matches.js` drops its "a message is still sending" `beforeunload` question on it, `profile.js` stops asking its unsaved-changes question, and `settings.js` stops asking its own, about a display name or a discovery change its Save button has not stored, and drops the question it asks from the moment a deletion's prompt is answered (for a provider's popup, from the moment the popup is asked for) until the deletion has finished or stopped, so none of them holds a page whose session has ended. A deletion prompt that Firebase refuses in a way that can mean the account has gone is asked about through `leaveIfGone(uid, word)`: it holds the guard back while Firebase is asked, and when the account has gone, or been disabled, the page leaves once, for `auth.html?ended=<word>&next=…`, whose status line says why. A sentence the page wrote itself was on screen only until the sign-in page came up, 13 to 19 ms. The word picks one of three fixed sentences, so a link can bring up nothing else; the third, for a disabled account whose deletion this browser began and did not see finish (`settings.js` keeps the note), says that nothing more was deleted and that the deletion that did not finish may already have removed some of the data, where the first says nothing was deleted; and drawing the sign-in page takes it out of the address, so a reload does not say it again. An account that is still there lets the guard go again, and a sign-out made in another tab meanwhile is followed then. The hold is kept apart from the mark the page's own sign-out sets: it used to be that mark, put back as found once Firebase answered, which wiped out the mark of a Sign out pressed meanwhile and sent the page to the sign-in page instead of the landing page. A Sign out pressed while Firebase is asked now keeps its way to the landing page whatever the answer, an account found gone included, and `settings.js` says nothing of the refusal on a page the app has said `zc:leaving` on. |
 | `requireGuest()` | The inverse, for `auth.html`. |
 | `requireProfile()` | `requireAuth` plus a redirect to `profile.html?onboarding=1&next=<this page>` when the profile is incomplete. "Start matching" then goes on to `resolveNext('dashboard.html')`: the page that was asked for, or the deck when there is none or it is unsafe. A profile that could not be read is not an incomplete one, and is never sent to onboarding. The guard waits for the read that replaces it: one already out, or, with the browser offline, the one auth.js starts on the `online` event. With the browser online and no read out, it rejects, for the page to show its own error. A second read that fails too ends the same way, unless the connection has gone again. |
 

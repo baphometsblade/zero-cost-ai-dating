@@ -41,19 +41,19 @@
  */
 const CLAIMS = {
   unit: {
-    total: 656,
+    total: 660,
     how: 'npm test',
     note: 'Node\'s built-in runner, no install'
   },
   e2e: {
-    total: 1227,
+    total: 1266,
     how: 'npm run test:e2e',
-    note: 'the sixteen browser-only specs, both viewports, Firebase spec skipped'
+    note: 'the nineteen browser-only specs, both viewports, Firebase spec skipped'
   },
   e2eFirebase: {
-    total: 1376,
+    total: 1417,
     how: 'npm run test:e2e, with the Firestore and Auth emulators up',
-    note: 'the same sixteen specs plus the seventeenth, which drives the real SDK'
+    note: 'the same nineteen specs plus the twentieth, which drives the real SDK'
   },
   rules: {
     total: 282,
@@ -61,7 +61,7 @@ const CLAIMS = {
     note: 'firestore.rules executed against the emulator'
   },
   store: {
-    total: 405,
+    total: 409,
     how: 'npm run test:store',
     note: 'the shipped data-store.js driven against the emulator'
   }

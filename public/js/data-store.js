@@ -2344,6 +2344,48 @@
     }
   }
 
+  /**
+   * How many conversations account deletion looks under at once, from the
+   * pairs its likes name (see deleteAccountData). Each look is its own round
+   * trip, one read when there is nothing under the pair, and likes accumulate
+   * for as long as an account is used, so one at a time made the wait grow
+   * with the account. Eight at a time reads exactly what one at a time did,
+   * with few requests in flight from the page.
+   */
+  const PAIR_LOOKS_AT_ONCE = 8;
+
+  /**
+   * Run `work` for each item, at most `width` at a time, in the items' order,
+   * and settle only once every one started has settled. The first failure
+   * stops it starting any more; those already started run to their end, and
+   * then that failure is thrown. So nothing this started is still reading or
+   * writing when its caller hears how it went, and a caller that stops at a
+   * failure can say what it has and has not done.
+   * @param {Array} items what to work through
+   * @param {number} width how many at a time, at least one
+   * @param {Function} work called with an item; returns a promise
+   * @returns {Promise<void>}
+   */
+  async function fewAtATime(items, width, work) {
+    let next = 0;
+    let failed = null;
+    const lane = async function () {
+      while (!failed && next < items.length) {
+        const item = items[next];
+        next += 1;
+        try {
+          await work(item);
+        } catch (err) {
+          if (!failed) failed = { err: err };
+        }
+      }
+    };
+    const lanes = [];
+    for (let i = 0; i < Math.min(Math.max(1, width), items.length); i += 1) lanes.push(lane());
+    await Promise.all(lanes);
+    if (failed) throw failed.err;
+  }
+
   /** Round a coordinate to ~1 km precision for the public projection. */
   function roundCoord(value) {
     const n = Number(value);
@@ -4540,14 +4582,31 @@
     },
 
     async deleteAccountData(uid) {
+      // The look for this account's own messages wherever they are stored,
+      // asked once before anything goes. It is the one read here that needs
+      // an index of its own, the collection-group index on `messages.from`
+      // that firestore.indexes.json declares, and until that index is built,
+      // or on a project it was never deployed to, Firestore refuses it with
+      // failed-precondition. Asked only at the end (see there), that refusal
+      // came after everything but the account's two documents had gone:
+      // measured against the emulator in round 32, with the refusal put in
+      // that query's place, the purge rejected failed-precondition having
+      // deleted the account's report, its swipe, the like aimed at it, the
+      // match and both messages. Asked here first, the refusal comes before
+      // anything irreversible, for one read: one of the account's messages,
+      // or the one an empty answer costs. The look at the end is still made,
+      // for what the sweeps before it leave.
+      fromServer(await db().collectionGroup('messages').where('from', '==', uid).limit(1).get(), 'Your messages');
+
       // Reports this account filed — readable and deletable only by their
       // author, which is exactly what makes this purge possible. Reports about
       // the account are someone else's documents and stay in the queue.
       //
-      // FIRST, and not wrapped in a warn-and-carry-on. It used to be both: last,
-      // and swallowed — so a rejected query left this account's reports in the
-      // abuse queue, carrying `from:` an account that no longer existed, while
-      // the deletes below still ran and this still returned true.
+      // First of the deletes, and not wrapped in a warn-and-carry-on. It used
+      // to be both: last, and swallowed — so a rejected query left this
+      // account's reports in the abuse queue, carrying `from:` an account that
+      // no longer existed, while the deletes below still ran and this still
+      // returned true.
       //
       // Letting it throw was half the fix. Done in its old position it threw
       // only after the swipes and matches had gone, so the failure it reported
@@ -4652,6 +4711,19 @@
       // purge with it. No sign-in this app offers makes such a uid, so a like
       // aimed at one is a tampered client's own, and no match was ever
       // written for it.
+      //
+      // Several at a time (fewAtATime), each look still the one it was. One
+      // at a time, the wait grew with every like the account had made: with
+      // 150 likes and no match, measured against the emulator in round 32
+      // under the real rules, the purge made 155 queries one after another,
+      // where it was 4 before round 31, and with 20 ms added to each query's
+      // answer it took 4.2 s, the median of three runs; eight at a time, with
+      // the same reads and writes, it took 0.9 s that way, and 0.95 s once the
+      // look asked first (above) made it 305 reads in 156 queries. A look that
+      // fails stops any more starting, and the purge throws only once the
+      // looks already started have settled, their deletes with them, so
+      // nothing of it is still deleting when Settings hears, and the swipes a
+      // retry starts from are all still there.
       const pairs = {};
       found[0].docs.forEach(function (doc) {
         const data = doc.data() || {};
@@ -4662,9 +4734,9 @@
         if (data.from) pairs[pairId(uid, data.from)] = true;
       });
       const named = Object.keys(pairs).filter(function (id) { return id.split('_').length === 2; });
-      for (let i = 0; i < named.length; i += 1) {
-        await deleteMatchMessages(db().collection('matches').doc(named[i]));
-      }
+      await fewAtATime(named, PAIR_LOOKS_AT_ONCE, function (id) {
+        return deleteMatchMessages(db().collection('matches').doc(id));
+      });
 
       for (let q = 0; q < queries.length; q += 1) {
         try {
@@ -4686,11 +4758,40 @@
       // person sent while this ran, and 7 in 42 messages from the account's
       // own other device, with this answering true each time. The look after
       // the delete takes them, and nothing can arrive after it.
+      //
+      // A match the other person ends while this runs is an end this asked
+      // for, too. Their unmatch, their own account deletion, or their delete
+      // of the match landing between this list and the delete below leaves
+      // that delete aimed at a match that has gone, and firestore.rules
+      // refuses it, to its own two people too. Measured against the emulator
+      // in round 32 under the real rules: with the other person's shipped
+      // unmatch, their deletion or their direct delete run to its end just
+      // before this one's delete, the purge rejected permission-denied in each
+      // case, part-way, with this account's documents still there, which
+      // Settings answers by asking for it to be run again; with the purge and
+      // the other person's unmatch started from two copies of the shipped
+      // store 0 to 140 ms apart, it rejected in 2 of 87, and 10 to 50 ms
+      // apart in 6 of 63; for an account with three matches, the partner of
+      // the last unmatching 0 to 150 ms into the purge, in 11 of 62; with
+      // the read below, in none of 63 and none of 62. So a refusal is
+      // followed by a read of the match, as unmatch does, and a match the
+      // server says is gone goes on to the look after the delete, as one this
+      // deleted does: a delete of their own takes nothing under the match,
+      // and what they wrote before it is there for that look to take. An
+      // answer from the cache, or none, says nothing either way, and the
+      // refusal stands. The read is spent only when the delete is refused.
       const matches = fromServer(await db().collection('matches').where('users', 'array-contains', uid).get(), 'Your matches');
       for (let i = 0; i < matches.docs.length; i += 1) {
-        await deleteMatchMessages(matches.docs[i].ref);
-        await matches.docs[i].ref.delete();
-        await deleteMatchMessages(matches.docs[i].ref);
+        const ref = matches.docs[i].ref;
+        await deleteMatchMessages(ref);
+        try {
+          await ref.delete();
+        } catch (err) {
+          if (!isPermissionDenied(err)) throw err;
+          const now = await ref.get().catch(function () { return null; });
+          if (!now || now.exists || (now.metadata && now.metadata.fromCache)) throw err;
+        }
+        await deleteMatchMessages(ref);
       }
 
       // This account's own words, wherever they are still stored, found by
@@ -4717,7 +4818,10 @@
       // the likes' look gives. A message found again in a conversation this
       // has already swept ends the look rather than going round on it: it was
       // stored since, under a match made since, and a match made during the
-      // purge is past what it can promise.
+      // purge is past what it can promise. The same query was asked once at
+      // the start, so that a project without its index refuses it there,
+      // before anything has gone; its answer then is no use here, where only
+      // what the sweeps left is wanted.
       const swept = {};
       for (;;) {
         const mine = fromServer(await db().collectionGroup('messages').where('from', '==', uid).limit(1).get(), 'Your messages');
@@ -5171,6 +5275,27 @@
    * tell the person they had decided already. A page never stores its own
    * notes this way: those swipes are its own to write.
    *
+   * Two decks of this device deciding on the same card each note it, and the
+   * later note takes the pair's place, holding the earlier one under it
+   * (`under`) until it is stored or forgotten itself, when the earlier one
+   * takes its place again. So another deck's note on the card no longer
+   * takes an earlier note out of storage, and the earlier deck's write,
+   * finding the later deck's decision on record with its own note still
+   * there, is told it as any decision on record is: the later deck counted
+   * it and taught it. When the later note took the earlier one's place
+   * outright, nothing was left once its deck forgot it, and the earlier
+   * deck's write was answered `replayed`: round 32 measured it in demo mode,
+   * deck A's write held while deck B liked the same card, the learning map's
+   * like count 0, then 1 after B and 2 after A, each of the card's six
+   * interests 0.15 after B and 0.2775 after A, and deck A saying nothing
+   * where it used to say the like stood; and in firebase mode against the
+   * emulators, with nothing held and 150 ms added to every request, two
+   * decks liking the same three cards one after the other taught 5 likes for
+   * the 3 stored, in each of two runs. An earlier note whose deck has gone
+   * comes back the same way, and the next page load stores it as it stores
+   * any note left behind, finding the later decision on record and counting
+   * nothing again.
+   *
    * Two pages storing the same notes at once, a second tab or a deck given
    * back by the back/forward cache, commit against the same documents, and
    * the one that loses is answered 409 and run again by the SDK: round 31's
@@ -5203,10 +5328,17 @@
     }
   }
 
-  /** A pair's note, or null. */
+  /** A pair's note, or null: the latest, with any it holds under it. */
   function owedNote(fromUid, toUid) {
     const mine = readOwed()[fromUid];
     return isPlainObject(mine) && isPlainObject(mine[toUid]) ? mine[toUid] : null;
+  }
+
+  /** The note noted at `at`, the pair's or one held under it, or null once it has gone. */
+  function owedNoteAt(fromUid, toUid, at) {
+    let note = owedNote(fromUid, toUid);
+    while (isPlainObject(note) && note.at !== at) note = note.under;
+    return isPlainObject(note) ? note : null;
   }
 
   /** The uids an account has swipes noted for. */
@@ -5216,14 +5348,25 @@
   }
 
   /**
-   * Forget a pair's note, if it is still the one noted at `at`: a note another
-   * page put in its place is that page's.
+   * Forget the note noted at `at`, wherever it is: a note another page put in
+   * its place is that page's, and stays, and one it held under it takes its
+   * place.
    */
   function clearOwed(fromUid, toUid, at) {
     const map = readOwed();
     const mine = map[fromUid];
-    if (!isPlainObject(mine) || !isPlainObject(mine[toUid]) || mine[toUid].at !== at) return;
-    delete mine[toUid];
+    let over = null;
+    let note = isPlainObject(mine) ? mine[toUid] : null;
+    while (isPlainObject(note) && note.at !== at) {
+      over = note;
+      note = note.under;
+    }
+    if (!isPlainObject(note)) return;
+    const under = isPlainObject(note.under) ? note.under : null;
+    if (over && under) over.under = under;
+    else if (over) delete over.under;
+    else if (under) mine[toUid] = under;
+    else delete mine[toUid];
     if (!Object.keys(mine).length) delete map[fromUid];
     saveOwed(map);
   }
@@ -5809,10 +5952,13 @@
         // storing it. The stamp, read after the answer, is there whenever that
         // page's write is what this one found on record, since it stamps the
         // note before it writes. A note another page put in this one's place
-        // is not this page's swipe, and is told as any decision on record is.
+        // holds this one under it until it goes itself (`noteSwipe`), so this
+        // one is looked for there too: found there unstamped, what this write
+        // found on record is another page's decision, told as any decision on
+        // record is.
         const at = owedHere[swipeId(fromUid, toUid)];
-        const note = at ? owedNote(fromUid, toUid) : null;
-        if (!at || (note && (note.at !== at || !note.last))) return answer;
+        const note = at ? owedNoteAt(fromUid, toUid, at) : null;
+        if (!at || (note && !note.last)) return answer;
         if (!answer || answer.existing !== true || answer.action !== normalizeAction(action)) return answer;
         try {
           answer.replayed = true;
@@ -5844,7 +5990,13 @@
       const at = nowIso();
       const map = readOwed();
       if (!isPlainObject(map[fromUid])) map[fromUid] = {};
-      map[fromUid][toUid] = { action: normalizeAction(action), count: swipeCount(options), day: todayKey(), at: at, last: null };
+      const was = map[fromUid][toUid];
+      const note = { action: normalizeAction(action), count: swipeCount(options), day: todayKey(), at: at, last: null };
+      // Another page's note on the pair stays, under this one, until this one
+      // is stored or forgotten: its deck may still be writing it, and asks
+      // after it (`recordSwipe`); see "The swipes a deck announced".
+      if (isPlainObject(was) && was.at !== owedHere[swipeId(fromUid, toUid)]) note.under = was;
+      map[fromUid][toUid] = note;
       // Bounded, oldest first, as the match notes are.
       while (countPending(map) > OWED_SWIPES_MAX) {
         let oldest = null;

@@ -4463,7 +4463,12 @@ module.exports = {
       // open. The sentence is read on the sign-in page once it has settled,
       // as above: Settings used to write it 2 ms after the page began to
       // leave, and it was on screen for 13 ms, one frame, at 390x844. The
-      // sign-in page says it once: loaded again, it says nothing.
+      // sign-in page says it once: loaded again, it says nothing. Another
+      // account is in this browser's note of deletions begun and not seen
+      // finish (DELETING_KEY in settings.js), which must change none of it:
+      // only this account's own place in the note may (see the check after
+      // this one).
+      const disabledOther = 'e2e-disabled-other-' + Date.now();
       const disabledEmail = 'e2e-disabled-' + Date.now() + '@example.com';
       const disabledMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
         { email: disabledEmail, password: password, returnSecureToken: true });
@@ -4475,11 +4480,16 @@ module.exports = {
       const dp = disabling.page;
       const disabledOut = {
         opened: false, disabled: 0, at: '', said: [], leaving: 0, as: { signedIn: null, firebase: null }, kept: [],
-        signIn: { text: '', drawn: false, at: '' }, reloaded: { text: '', drawn: false, at: '' }
+        signIn: { text: '', drawn: false, at: '' }, reloaded: { text: '', drawn: false, at: '' }, noted: null
       };
       try {
         await dp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
         await h.formReady(dp, '#auth-form');
+        await dp.evaluate(function (other) {
+          const noted = {};
+          noted[other] = true;
+          window.localStorage.setItem('zc.deleting', JSON.stringify(noted));
+        }, disabledOther);
         await dp.fill('#input-email', disabledEmail);
         await dp.fill('#input-password', password);
         await dp.click('#submit-btn');
@@ -4527,6 +4537,15 @@ module.exports = {
             return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
           });
         }).catch(function () { return { signedIn: null, firebase: null }; });
+        // The note as the sign-in page finds it: the other account still, and
+        // nothing of this one.
+        disabledOut.noted = await dp.evaluate(function () {
+          try {
+            return Object.keys(JSON.parse(window.localStorage.getItem('zc.deleting') || '{}'));
+          } catch (err) {
+            return 'unreadable: ' + err.message;
+          }
+        }).catch(function () { return null; });
         if (h.pageUrl('auth').test(dp.url())) {
           await dp.reload({ waitUntil: 'domcontentloaded' });
           disabledOut.reloaded = await signInPageSays(dp);
@@ -4539,7 +4558,7 @@ module.exports = {
       // lookup that asks after it, as for the deleted one above.
       const disabledRefused = drain(disabling.errors, 'accounts:signInWithPassword', 400)
         .concat(drain(disabling.errors, 'accounts:lookup', 400));
-      t.check('and one given for an account disabled while the prompt was open deletes nothing of it and sends the page to the sign-in page, signed out, which says, once it has settled, that the account has been disabled, and says nothing loaded again',
+      t.check('and one given for an account disabled while the prompt was open deletes nothing of it and sends the page to the sign-in page, signed out, which says, once it has settled, that the account has been disabled, so nothing was deleted, though this browser has another account\'s deletion noted as unfinished, and says nothing loaded again',
         disabledOut.opened && disabledOut.disabled === 200 &&
           disabledOut.signIn.text === 'This account has been disabled, so nothing was deleted.' && disabledOut.signIn.drawn &&
           disabledOut.reloaded.text === '' && !disabledOut.reloaded.drawn && h.pageUrl('auth').test(disabledOut.reloaded.at) &&
@@ -4547,12 +4566,159 @@ module.exports = {
           h.pageUrl('auth').test(disabledOut.at) && h.pageUrl('settings').test(new URL(disabledOut.at).searchParams.get('next') || '') &&
           !new URL(disabledOut.at).searchParams.has('ended') &&
           disabledOut.as.signedIn === false && disabledOut.as.firebase === false &&
+          JSON.stringify(disabledOut.noted) === JSON.stringify([disabledOther]) &&
           disabledRefused.length === 2 && disabling.errors.length === 0,
         'sign-in page says ' + JSON.stringify(disabledOut.signIn.text.slice(0, 30)) + (disabledOut.signIn.drawn ? '' : ' (not drawn)') +
           ', reloaded ' + JSON.stringify(disabledOut.reloaded.text.slice(0, 20)) + '; Settings said ' + disabledOut.said.length +
           ', left ' + disabledOut.leaving + 'x; kept ' + (disabledOut.kept.join(' ') || 'nothing') + '; at ' +
-          disabledOut.at.replace(base, '') + '; ' + JSON.stringify(disabledOut.as) + '; ' + disabledRefused.length + ' refusal(s), ' +
-          disabling.errors.length + ' other');
+          disabledOut.at.replace(base, '') + '; ' + JSON.stringify(disabledOut.as) + '; noted ' + JSON.stringify(disabledOut.noted) +
+          ' (the other account ' + disabledOther + '); ' + disabledRefused.length + ' refusal(s), ' + disabling.errors.length + ' other');
+
+      // An account whose deletion this browser began and did not see finish
+      // may already have lost some of its data to that deletion, and
+      // Settings' own refusals say on it that nothing more was deleted
+      // (onDeleteAccount). Disabled, it was told on the sign-in page that
+      // nothing was deleted. Measured against the emulators on 68e3c1e, with
+      // a deletion cut off by a reload once its first batch, the account's
+      // report, had landed, as the check above that reloads part-way through
+      // cuts one off, and the account disabled while the prompt that asked
+      // again was open: the sign-in page said "This account has been
+      // disabled, so nothing was deleted.", with the report gone. A session
+      // of its own, with an account of its own holding its account document,
+      // put in the note before it signs in, as a deletion of it cut off in
+      // this browser leaves it.
+      const halfEmail = 'e2e-disabled-half-' + Date.now() + '@example.com';
+      const halfMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: halfEmail, password: password, returnSecureToken: true });
+      const halfWho = { uid: halfMade.body && halfMade.body.localId, name: 'Hal Halfway', age: 38, gender: 'man' };
+      const halfFootprint = { users: ['users/' + halfWho.uid, Object.assign(userDoc(halfWho), { email: halfEmail })] };
+      await seedFootprint(halfFootprint);
+      const halving = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const halfPage = halving.page;
+      const halfOut = {
+        opened: false, disabled: 0, at: '', leaving: 0, as: { signedIn: null, firebase: null }, kept: [],
+        signIn: { text: '', drawn: false, at: '' }
+      };
+      try {
+        await halfPage.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(halfPage, '#auth-form');
+        await halfPage.evaluate(function (uid) {
+          const noted = {};
+          noted[uid] = true;
+          window.localStorage.setItem('zc.deleting', JSON.stringify(noted));
+        }, halfWho.uid);
+        await halfPage.fill('#input-email', halfEmail);
+        await halfPage.fill('#input-password', password);
+        await halfPage.click('#submit-btn');
+        await halfPage.waitForURL(h.pageUrl('settings'));
+        await settingsReady(halfPage);
+        await halfPage.evaluate(function () {
+          sessionStorage.setItem('e2e-leaving', '0');
+          window.addEventListener('zc:leaving', function () {
+            sessionStorage.setItem('e2e-leaving', String(Number(sessionStorage.getItem('e2e-leaving')) + 1));
+          });
+        });
+        await halfPage.fill('#delete-confirm', 'DELETE');
+        await halfPage.click('#delete-account');
+        halfOut.opened = await promptOpen(halfPage);
+        halfOut.disabled = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:update',
+          { localId: halfWho.uid, disableUser: true })).status;
+        if (halfOut.opened) {
+          await halfPage.fill('.modal-backdrop input[type="password"]', password);
+          await h.clickModalAction(halfPage, 'Continue');
+        }
+        // Bounded: a page that stays signed in never goes.
+        await halfPage.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        halfOut.signIn = await signInPageSays(halfPage);
+        halfOut.at = halfPage.url();
+        halfOut.leaving = await halfPage.evaluate(function () {
+          return Number(sessionStorage.getItem('e2e-leaving'));
+        }).catch(function () { return 0; });
+        halfOut.as = await halfPage.evaluate(function () {
+          return window.ZC.auth.ready.then(function () {
+            const fb = window.ZC.firebase && window.ZC.firebase.auth;
+            return { signedIn: !!window.ZC.auth.current, firebase: !!(fb && fb.currentUser) };
+          });
+        }).catch(function () { return { signedIn: null, firebase: null }; });
+      } finally {
+        await halving.context.close();
+      }
+      halfOut.kept = await storedOf(halfFootprint, halfWho.uid);
+      // Firebase refuses the password for the disabled account, and then the
+      // lookup that asks after it, as above.
+      const halfRefused = drain(halving.errors, 'accounts:signInWithPassword', 400)
+        .concat(drain(halving.errors, 'accounts:lookup', 400));
+      const halfSentence = 'This account has been disabled, so nothing more was deleted. ' +
+        'The deletion that did not finish may already have removed some of your data.';
+      t.check('and for one disabled the same way whose deletion this browser began and did not see finish, the sign-in page says that nothing more was deleted, and that the deletion that did not finish may already have removed some of the data, never that nothing was deleted',
+        halfOut.opened && halfOut.disabled === 200 && halfOut.signIn.text === halfSentence && halfOut.signIn.drawn &&
+          halfOut.leaving === 1 && halfOut.kept.length === 2 &&
+          h.pageUrl('auth').test(halfOut.at) && h.pageUrl('settings').test(new URL(halfOut.at).searchParams.get('next') || '') &&
+          !new URL(halfOut.at).searchParams.has('ended') &&
+          halfOut.as.signedIn === false && halfOut.as.firebase === false &&
+          halfRefused.length === 2 && halving.errors.length === 0,
+        'sign-in page says ' + JSON.stringify(halfOut.signIn.text) + (halfOut.signIn.drawn ? '' : ' (not drawn)') +
+          '; left ' + halfOut.leaving + 'x; kept ' + (halfOut.kept.join(' ') || 'nothing') + '; at ' + halfOut.at.replace(base, '') +
+          '; ' + JSON.stringify(halfOut.as) + '; ' + halfRefused.length + ' refusal(s), ' + halving.errors.length + ' other');
+
+      // The note can also be written after Settings has loaded: a deletion
+      // that stops part-way on this page ("Deletion did not finish", which
+      // the check with no connection further down reaches) leaves it, and the page
+      // stays for the person to press Delete again. Only a note read when
+      // Firebase refuses sees it, not one read as the page loads
+      // (sayUnfinishedDeletion), so a session of its own writes it once
+      // Settings is up, and the sign-in page must still say that nothing
+      // more was deleted.
+      const hereEmail = 'e2e-disabled-here-' + Date.now() + '@example.com';
+      const hereMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: hereEmail, password: password, returnSecureToken: true });
+      const hereWho = { uid: hereMade.body && hereMade.body.localId, name: 'Hera Here', age: 36, gender: 'woman' };
+      const hereFootprint = { users: ['users/' + hereWho.uid, Object.assign(userDoc(hereWho), { email: hereEmail })] };
+      await seedFootprint(hereFootprint);
+      const hereing = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const herePage = hereing.page;
+      const hereOut = { opened: false, disabled: 0, at: '', kept: [], signIn: { text: '', drawn: false, at: '' } };
+      try {
+        await herePage.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(herePage, '#auth-form');
+        await herePage.fill('#input-email', hereEmail);
+        await herePage.fill('#input-password', password);
+        await herePage.click('#submit-btn');
+        await herePage.waitForURL(h.pageUrl('settings'));
+        await settingsReady(herePage);
+        await herePage.evaluate(function (uid) {
+          const noted = {};
+          noted[uid] = true;
+          window.localStorage.setItem('zc.deleting', JSON.stringify(noted));
+        }, hereWho.uid);
+        await herePage.fill('#delete-confirm', 'DELETE');
+        await herePage.click('#delete-account');
+        hereOut.opened = await promptOpen(herePage);
+        hereOut.disabled = (await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/projects/' + PROJECT + '/accounts:update',
+          { localId: hereWho.uid, disableUser: true })).status;
+        if (hereOut.opened) {
+          await herePage.fill('.modal-backdrop input[type="password"]', password);
+          await h.clickModalAction(herePage, 'Continue');
+        }
+        // Bounded: a page that stays signed in never goes.
+        await herePage.waitForURL(h.pageUrl('auth'), { timeout: 10000 }).catch(function () { /* reported below */ });
+        hereOut.signIn = await signInPageSays(herePage);
+        hereOut.at = herePage.url();
+      } finally {
+        await hereing.context.close();
+      }
+      hereOut.kept = await storedOf(hereFootprint, hereWho.uid);
+      const hereRefused = drain(hereing.errors, 'accounts:signInWithPassword', 400)
+        .concat(drain(hereing.errors, 'accounts:lookup', 400));
+      t.check('and so it does for one whose note was written after Settings had loaded, as a deletion that stopped part-way on that page leaves it',
+        hereOut.opened && hereOut.disabled === 200 && hereOut.signIn.text === halfSentence && hereOut.signIn.drawn &&
+          hereOut.kept.length === 2 && h.pageUrl('auth').test(hereOut.at) &&
+          hereRefused.length === 2 && hereing.errors.length === 0,
+        'sign-in page says ' + JSON.stringify(hereOut.signIn.text) + (hereOut.signIn.drawn ? '' : ' (not drawn)') +
+          '; kept ' + (hereOut.kept.join(' ') || 'nothing') + '; at ' + hereOut.at.replace(base, '') + '; ' +
+          hereRefused.length + ' refusal(s), ' + hereing.errors.length + ' other');
 
       /* ---- the page left while Firebase is asked about a refused prompt ---- */
 

@@ -1485,6 +1485,8 @@ module.exports = {
     // right after the "b".
     const LONG_LATIN = 'Lorem ipsum dolor sit amet, '.repeat(8000).slice(0, 200000);
     const LONG_HEBREW = 'שלום עולם '.repeat(2000);
+    // Each shows nothing (ZC.util.visibleText).
+    const SHOWS_NOTHING = ['\u2068\u2069', '\u2068', '\u2069', '\u200B', '\u200B \u200B'];
     const pasteEdits = {};
     const pasteRead = {};
     const pasteSession = await h.openSession(page.context().browser(), ctx.viewport);
@@ -1612,6 +1614,37 @@ module.exports = {
         // Its own checks say so.
         pasteEdits.long = { error: String(err && err.message || err).split('\n')[0] };
       }
+      // What shows nothing, pasted alone into the first one's empty box: see
+      // the check below.
+      try {
+        const read = pasteEdits.invisible = { pastes: [] };
+        read.offered = await opened(made[0], EDITED_PLACE);
+        if (read.offered) {
+          const stored = function () {
+            return p.evaluate(async function (id) {
+              return (await window.ZC.store.getMessages(id, { limit: 500 })).length;
+            }, made[0].id);
+          };
+          for (const text of SHOWS_NOTHING) {
+            await p.focus('#chat-input');
+            await p.keyboard.press('Control+a');
+            await p.keyboard.press('Backspace');
+            const before = await stored();
+            await p.evaluate(function (pasted) { return navigator.clipboard.writeText(pasted); }, text);
+            await p.keyboard.press('Control+v');
+            const box = await p.evaluate(function () {
+              return { value: document.getElementById('chat-input').value, sendOff: document.getElementById('chat-send').disabled };
+            });
+            // Enter comes to the page's send whatever Send says.
+            await p.keyboard.press('Enter');
+            await p.waitForTimeout(300);
+            read.pastes.push({ text: text, value: box.value, sendOff: box.sendOff, sent: (await stored()) - before });
+          }
+        }
+      } catch (err) {
+        // Its own check says so.
+        pasteEdits.invisible = { error: String(err && err.message || err).split('\n')[0] };
+      }
     } catch (err) {
       // The checks below say so, rather than the spec stopping here.
       pasteRead.error = String(err && err.message || err).split('\n')[0];
@@ -1653,6 +1686,31 @@ module.exports = {
         return read.crlf.typed === read.opener.slice(0, pdi) + 'a\u2069\nbX' + read.opener.slice(pdi + 1);
       },
       function (read) { return 'the box held ' + marked(read && read.crlf && read.crlf.typed); });
+    // Send was gated on the box's text with its white space trimmed, which
+    // leaves a mark or a character drawn as nothing standing. Measured on
+    // 68e3c1e in the demo, at 390x844 and at 1280x800: a lone U+2068 or
+    // U+2069, the pair, a zero-width space, U+200E, a soft hyphen, U+3164 or
+    // U+FE0F, each pasted alone into an empty box, turned Send on, and a
+    // click on it or an Enter sent it, drawn as a bubble with nothing to read
+    // in it. A box that shows nothing (ZC.util.visibleText) now keeps Send
+    // off, and Enter sends nothing from it. In the first one's conversation,
+    // where nothing has been sent, the box is emptied and each of five pasted
+    // alone through the clipboard, then Enter pressed: the pair, a lone
+    // U+2068, a lone U+2069, a zero-width space, and two zero-width spaces
+    // with a space between. Each must go into the box as pasted, with Send
+    // off, and nothing be stored.
+    pasteCheck('invisible', 'the two marks that set a place apart, together or alone, a zero-width space, and two zero-width spaces with a space between, each pasted alone into an empty box, go in as pasted with Send off, and an Enter after each sends nothing',
+      function (read) {
+        return read.pastes.length === SHOWS_NOTHING.length && read.pastes.every(function (one) {
+          return one.value === one.text && one.sendOff && one.sent === 0;
+        });
+      },
+      function (read) {
+        const named = function (text) { return marked(typeof text === 'string' ? text.replace(/\u200B/g, '[U+200B]') : text); };
+        return (read && read.pastes || []).map(function (one) {
+          return named(one.text) + ': the box held ' + named(one.value) + ', Send ' + (one.sendOff ? 'off' : 'on') + ', ' + one.sent + ' stored';
+        }).join('; ');
+      });
 
     /* ---- what is typed just past the place's marks ---- */
 
@@ -2981,6 +3039,93 @@ module.exports = {
       'first said ' + JSON.stringify(between.first) + '; ' + between.gap + ' ms between the two stamps; stamped between them ' +
         between.stamped + '; then said ' + JSON.stringify(between.said) + '; drawn ' + JSON.stringify(between.log));
 
+    /* ---- a message from below that carries the stamp of the one it replaces ---- */
+
+    // What a window filled again from below takes in is told by the newest
+    // stamp of what the delivery leaves out: nothing stamped at or before it
+    // is new (renderMessages). Two messages can carry one stamp, to the
+    // millisecond: two devices writing at once can stamp them so, and so can
+    // two sends a script makes on one page, one after the other, though a
+    // person sending by hand from one page cannot. The message that comes in
+    // from below in place of one deleted can then carry the deleted one's
+    // stamp, and with "before" in that comparison in place of "at or before"
+    // it was announced as new: measured on 68e3c1e with `<` there, the page
+    // said "New message from" the other person for it, at 390x844 and at
+    // 1280x800, and every other check held. Here two messages of the other
+    // person's are stored with one stamp and two of the reader's after them,
+    // a millisecond apart; a window of three opens on the second of the two
+    // and the reader's, that second one is deleted, and the first comes in
+    // from below: nothing may be said about new messages and no counter
+    // cleared.
+    const SAME_STAMP = ['theirs, first at one stamp ' + Date.now(), 'theirs, second at the same stamp ' + Date.now()];
+    const AFTER_SAME = ['mine, after the two ' + Date.now(), 'mine, newest ' + Date.now()];
+    const sameStamped = await page.evaluate(async function (send) {
+      const store = window.ZC.store;
+      const me = window.ZC.auth.current.uid;
+      const at = Date.now();
+      const plan = [
+        { from: send.otherUid, text: send.same[0], stamp: new Date(at).toISOString() },
+        { from: send.otherUid, text: send.same[1], stamp: new Date(at).toISOString() },
+        { from: me, text: send.after[0], stamp: new Date(at + 1).toISOString() },
+        { from: me, text: send.after[1], stamp: new Date(at + 2).toISOString() }
+      ];
+      // Only the stamp sendMessage takes from nowIso, as above.
+      let stamp = null;
+      const realIso = Date.prototype.toISOString;
+      Date.prototype.toISOString = function () {
+        const stack = String(new Error().stack || '');
+        return stamp && /\bnowIso\b/.test(stack) && /\bsendMessage\b/.test(stack) ? stamp : realIso.call(this);
+      };
+      try {
+        for (const one of plan) {
+          stamp = one.stamp;
+          await store.sendMessage(send.matchId, one.from, one.text);
+        }
+      } finally {
+        Date.prototype.toISOString = realIso;
+      }
+      const stored = JSON.parse(localStorage.getItem(store.KEYS.messages))[send.matchId];
+      return plan.map(function (one) {
+        const kept = stored.filter(function (message) { return message.text === one.text; })[0];
+        return kept ? kept.createdAt : null;
+      });
+    }, { matchId: long.matchId, otherUid: long.otherUid, same: SAME_STAMP, after: AFTER_SAME });
+    await page.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(long.matchId) + '&zcwindow=3',
+      { waitUntil: 'domcontentloaded' });
+    const sameOpened = await page.waitForFunction(function (want) {
+      const drawn = Array.prototype.map.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) { return node.textContent; });
+      return JSON.stringify(drawn) === JSON.stringify(want);
+    }, [SAME_STAMP[1], AFTER_SAME[0], AFTER_SAME[1]], { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const sameRefilled = !sameOpened ? { said: [], marks: 0, log: [] } : await page.evaluate(async function (deleted) {
+      const probe = { said: [], marks: 0 };
+      const status = document.getElementById('chat-status');
+      new MutationObserver(function () {
+        if (status.textContent) probe.said.push(status.textContent);
+      }).observe(status, { childList: true, characterData: true, subtree: true });
+      const realMark = window.ZC.store.markRead;
+      window.ZC.store.markRead = function () {
+        probe.marks += 1;
+        return realMark.apply(window.ZC.store, arguments);
+      };
+      const drawn = function () {
+        return Array.prototype.map.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) { return node.textContent; });
+      };
+      const node = Array.prototype.filter.call(document.querySelectorAll('#chat-log .msg'), function (one) {
+        return one.querySelector('.msg-text').textContent === deleted;
+      })[0];
+      window.__zcDelete([node.dataset.id]);
+      await new Promise(function (resolve) { setTimeout(resolve, 300); });
+      return { said: probe.said.slice(), marks: probe.marks, log: drawn() };
+    }, SAME_STAMP[1]);
+    t.check('a window filled again from below with a message that carries, to the millisecond, the stamp of the one deleted says nothing about new messages and clears no counter',
+      sameStamped[0] !== null && sameStamped[0] === sameStamped[1] && sameStamped[1] < sameStamped[2] && sameOpened &&
+        JSON.stringify(sameRefilled.log) === JSON.stringify([SAME_STAMP[0], AFTER_SAME[0], AFTER_SAME[1]]) &&
+        !sameRefilled.said.some(function (line) { return /new message/i.test(line); }) && sameRefilled.marks === 0,
+      'stamped ' + JSON.stringify(sameStamped) + '; ' +
+        (sameOpened ? '' : 'the window of three never opened on the second of the two and the reader\'s; ') +
+        'drawn after the delete ' + JSON.stringify(sameRefilled.log) + '; said ' + JSON.stringify(sameRefilled.said) +
+        '; markRead ' + sameRefilled.marks);
+
     /* ---- the two ways a list can fail, which are not the same thing ---- */
 
     // Both are injected through the URL rather than by patching the live page: each
@@ -3606,21 +3751,64 @@ module.exports = {
       if (await mt.locator('#chat-back').isVisible()) await mt.click('#chat-back');
       await mt.locator('#match-list .match-row', { hasText: 'Sam' }).first().click();
       await mt.waitForSelector('#chat:not(.hidden)');
+      // The conversation's menu, the one dialog here with five buttons, is
+      // held at its first frame while it is pressed, as a loaded machine held
+      // it (see the half second below): its slide-in is paused before it
+      // starts, so Playwright finds it still and presses its Unmatch where it
+      // is drawn first, 16px below where it settles at 390x844 and 15px at
+      // 1280x800. The confirmation slides in as ever. The check after the
+      // unmatch says so if nothing was held.
+      await mt.evaluate(function () {
+        window.__e2eMenuHeld = 0;
+        new MutationObserver(function (records, observer) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes, function (node) {
+              const dialog = node.querySelector ? node.querySelector('.modal') : null;
+              if (!dialog || dialog.querySelectorAll('.modal-foot button').length !== 5) return;
+              dialog.getAnimations().forEach(function (animation) {
+                animation.pause();
+                window.__e2eMenuHeld += 1;
+              });
+              observer.disconnect();
+            });
+          });
+        }).observe(document.body, { childList: true });
+      });
       await mt.click('#chat-menu');
       await h.clickModalAction(mt, 'Unmatch');
       await mt.waitForFunction(function () {
         const body = document.querySelector('.modal-backdrop .modal-body');
         return !!body && /^Unmatching/.test(body.textContent.trim());
       });
+      // After the half second (h.waitOutRun), as a person presses once they
+      // have read what opened. At 390x844 the menu's Unmatch, pressed where
+      // it is drawn first, is 40px from the confirmation's, inside the 48px of
+      // a run (leftOverPresses in utils.js); pressed at rest it is 56px from
+      // it. On a loaded machine the menu held still at its first frame for
+      // two frames, its slide-in not yet started, and Playwright pressed it
+      // there: measured on 68e3c1e with eight busy loops on four CPUs, in 3
+      // of 8 runs of this spec at 390x844 with a log added to the page that
+      // read each press's dialog, its box and its animations, at 291,749
+      // where it settles at 293,733, and in none of 5 with a log that read
+      // only the events, nor of 3 with no log. The confirmation's
+      // Unmatch was pressed 311 to 345 ms later at 293,789, inside the half
+      // second too, so the confirmation let the press go as the rest of the
+      // run and stayed up, and the wait below for it to go timed out at 20 s.
+      // Without the half second, with the menu held at its first frame
+      // (above), the confirmation stayed up in every run at 390x844, idle as
+      // well. At 1280x800 the two presses are 150px apart.
+      await h.waitOutRun(mt);
       await h.clickModalAction(mt, 'Unmatch');
       await mt.waitForSelector('.modal-backdrop', { state: 'detached' });
       const drawnForUnmatch = (await drawnAgain()) && await panelNow();
       const heldForUnmatch = await readsHeld();
+      const menuHeld = await mt.evaluate(function () { return window.__e2eMenuHeld || 0; });
       const afterUnmatch = await reloaded();
       t.check('and so does its draw after an unmatch here once a birthdate is saved in another tab, which tells this one nothing',
-        aged && !!drawnForUnmatch && heldForUnmatch > 0 && afterUnmatch.discover.length === 0 && afterUnmatch.settings.length === 0 &&
+        aged && !!drawnForUnmatch && heldForUnmatch > 0 && menuHeld > 0 && afterUnmatch.discover.length === 0 && afterUnmatch.settings.length === 0 &&
           afterUnmatch.unlinked.length > 0 && sameAs(drawnForUnmatch, afterUnmatch),
         (aged ? '' : 'the birthdate did not save; ') + (heldForUnmatch > 0 ? '' : 'no read of the account was held; ') +
+          (menuHeld > 0 ? '' : 'the menu was not held at its first frame; ') +
           (afterUnmatch.unlinked.length > 0 && afterUnmatch.settings.length === 0 ? '' : 'a reload did not list them all apart, so this tested nothing — ') +
           'drawn: ' + (drawnForUnmatch ? said(drawnForUnmatch) : 'not drawn again') + '; reload: ' + said(afterUnmatch) + errorsSaid());
 

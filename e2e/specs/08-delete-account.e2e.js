@@ -105,6 +105,24 @@ module.exports = {
       !!exact && exact.messages.length === EXPORT_CAP && exact.complete === true,
       exact ? exact.messages.length + ' of ' + EXPORT_CAP + ' messages, complete=' + exact.complete : 'not in the file');
 
+    // The account in the file is the one stored when the button is pressed.
+    // It was the copy this page loaded with, so a profile saved in another tab
+    // since went out as it had been: measured on 68e3c1e, the file held the
+    // bio this page loaded with. A profile save tells no other tab of this
+    // browser, so the tab stands for another device as well.
+    const other = ctx.session.watch(await page.context().newPage());
+    await other.goto(ctx.base + '/profile.html', { waitUntil: 'domcontentloaded' });
+    await other.waitForSelector('#profile-main:not(.hidden)');
+    const newBio = 'Written in another tab after Settings had loaded.';
+    await other.fill('#input-bio', newBio);
+    await other.click('#save-btn');
+    await other.waitForFunction(function () { return /Saved just now/.test(document.getElementById('save-status').textContent); });
+    await other.close();
+    const fresh = await exportFile(page);
+    const filedBio = fresh.payload.account && fresh.payload.account.profile ? fresh.payload.account.profile.bio : null;
+    t.check('the export carries the profile as stored when it is made: a bio saved in another tab after Settings loaded, not the one Settings loaded with',
+      filedBio === newBio, JSON.stringify(filedBio));
+
     // A conversation that cannot be read was caught and written out as an empty
     // list, which in a file reads as "no messages". It is failed at the facade,
     // the seam both adapters share, for one conversation only.

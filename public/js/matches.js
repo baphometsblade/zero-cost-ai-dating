@@ -369,7 +369,8 @@
     }, [
       el('img', {
         class: 'new-match-avatar',
-        attrs: { src: ZC.util.photoOf(match.other), alt: '', width: '64', height: '64', decoding: 'async' }
+        attrs: { src: ZC.util.photoOf(match.other), alt: '', width: '64', height: '64', decoding: 'async' },
+        on: { error: ZC.util.photoFallback(match.other) }
       }),
       el('span', { text: shortNameOf(match.other), attrs: { dir: 'auto' } })
     ]), match.matchId);
@@ -429,7 +430,8 @@
     }, [
       el('img', {
         class: 'match-row-avatar',
-        attrs: { src: ZC.util.photoOf(match.other), alt: '', width: '52', height: '52', decoding: 'async' }
+        attrs: { src: ZC.util.photoOf(match.other), alt: '', width: '52', height: '52', decoding: 'async' },
+        on: { error: ZC.util.photoFallback(match.other) }
       }),
       el('span', { class: 'match-row-body' }, [
         el('span', { class: 'match-row-name', text: name, attrs: { dir: 'auto' } }),
@@ -598,7 +600,8 @@
       const face = [
         el('img', {
           class: 'new-match-avatar',
-          attrs: { src: ZC.util.photoOf(doc), alt: '', width: '64', height: '64', decoding: 'async' }
+          attrs: { src: ZC.util.photoOf(doc), alt: '', width: '64', height: '64', decoding: 'async' },
+          on: { error: ZC.util.photoFallback(doc) }
         }),
         el('span', { text: shortNameOf(doc), attrs: { dir: 'auto' } })
       ];
@@ -1382,12 +1385,21 @@
    * Never in a conversation that has ended: a refused send puts its words back
    * in that box after `endActiveConversation` has disabled it, and its
    * `finally` comes here, which used to turn Send back on from the text alone.
+   * Nor for a box that shows nothing (ZC.util.visibleText), which sendMessage
+   * sends nothing from: white space, the marks that set a quote apart or a
+   * direction, and the characters drawn as nothing, alone or together. Gated
+   * on the text with its white space trimmed, which leaves the others
+   * standing, Send was turned on by a lone U+2068 or U+2069, the pair, or a
+   * zero-width space pasted alone into an empty box, and a click on it or an
+   * Enter sent it, drawn as a bubble with nothing to read in it: measured on
+   * 68e3c1e in the demo, at 390x844 and at 1280x800, and so it went with
+   * U+200E, a soft hyphen, U+3164 or U+FE0F pasted alone.
    * @returns {void}
    */
   function syncComposer() {
     const value = dom.input ? dom.input.value : '';
     const length = value.length;
-    if (dom.send) dom.send.disabled = state.sending || state.ended || !value.trim();
+    if (dom.send) dom.send.disabled = state.sending || state.ended || !ZC.util.visibleText(value);
     if (dom.count) {
       dom.count.textContent = length + ' / ' + MESSAGE_MAX;
       show(dom.count, length >= COUNTER_FROM);
@@ -1724,15 +1736,18 @@
   }
 
   /**
-   * Send whatever is in the composer. Empty and whitespace-only messages are
-   * ignored; anything longer than the cap is trimmed to fit.
+   * Send whatever is in the composer. A message that shows nothing
+   * (ZC.util.visibleText: white space, the marks and the characters drawn as
+   * nothing) is ignored, here as well as by syncComposer, which keeps Send
+   * off for it, since Enter comes here whatever Send says; anything longer
+   * than the cap is trimmed to fit.
    * @returns {Promise<void>}
    */
   async function sendMessage() {
     if (state.sending || !state.active) return;
     const match = state.active;
     const text = (dom.input ? dom.input.value : '').trim().slice(0, MESSAGE_MAX);
-    if (!text) return;
+    if (!ZC.util.visibleText(text)) return;
 
     state.sending = true;
     startAsking();
@@ -1860,6 +1875,12 @@
     const name = nameOf(other);
     const age = ageOf(other);
     if (dom.peerPhoto) {
+      // The header's <img> stays from one conversation to the next, so its
+      // error listener is set rather than added: the stand-in it puts there
+      // is the one of whoever it shows now. And photoFallback acts only while
+      // the picture is broken, so an error still to be fired for the last
+      // link is not taken for this one's.
+      dom.peerPhoto.onerror = ZC.util.photoFallback(other);
       dom.peerPhoto.setAttribute('src', ZC.util.photoOf(other));
       dom.peerPhoto.setAttribute('alt', '');
     }
@@ -2164,7 +2185,8 @@
     const card = el('article', { class: 'swipe-card' }, [
       el('img', {
         class: 'swipe-photo',
-        attrs: { src: ZC.util.photoOf(other, 'card'), alt: '', draggable: 'false', decoding: 'async' }
+        attrs: { src: ZC.util.photoOf(other, 'card'), alt: '', draggable: 'false', decoding: 'async' },
+        on: { error: ZC.util.photoFallback(other, 'card') }
       }),
       el('div', { class: 'swipe-gradient', attrs: { 'aria-hidden': 'true' } })
     ]);

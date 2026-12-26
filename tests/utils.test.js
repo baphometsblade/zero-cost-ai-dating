@@ -1550,6 +1550,36 @@ test('photoOf: a linked photo still wins, then the portrait, then the monogram',
   });
 });
 
+// The conversation header keeps one <img> and gives it each conversation's
+// link in turn, so an error still to be fired for the last link can arrive
+// once the next is set (round 32's review of the photo stand-in).
+test('photoFallback puts the stand-in up only on an img broken as it runs', function () {
+  const img = function (src, complete, naturalWidth) {
+    const attrs = { src: src };
+    return {
+      complete: complete,
+      naturalWidth: naturalWidth,
+      getAttribute: function (name) { return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null; },
+      setAttribute: function (name, value) { attrs[name] = String(value); }
+    };
+  };
+  const ada = { uid: 'local-ada', displayName: 'Ada', profile: { photos: ['https://cdn.example/stand-in-ada.png'] } };
+  const bea = { uid: 'local-bea', displayName: 'Bea', profile: { photos: ['https://cdn.example/stand-in-bea.png'] } };
+  const header = img('https://cdn.example/stand-in-bea.png', false, 0);
+  util.photoFallback(bea)({ currentTarget: header });
+  assert.equal(header.getAttribute('src'), 'https://cdn.example/stand-in-bea.png', 'an error while the next link loads leaves it');
+  assert.equal(util.photoOf(bea), 'https://cdn.example/stand-in-bea.png', 'and does not mark it failed');
+  header.complete = true;
+  header.naturalWidth = 120;
+  util.photoFallback(bea)({ currentTarget: header });
+  assert.equal(header.getAttribute('src'), 'https://cdn.example/stand-in-bea.png', 'nor once it is drawn');
+  assert.equal(util.photoOf(bea), 'https://cdn.example/stand-in-bea.png');
+  const row = img('https://cdn.example/stand-in-ada.png', true, 0);
+  util.photoFallback(ada)({ currentTarget: row });
+  assert.equal(row.getAttribute('src'), util.avatarDataUri('local-ada', 'Ada'), 'a broken img takes the stand-in');
+  assert.equal(util.photoOf(ada), util.avatarDataUri('local-ada', 'Ada'), 'and the link is the stand-in from then on');
+});
+
 /* ------------------------------------------------------------------------
    15. qs
    ------------------------------------------------------------------------ */

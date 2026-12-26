@@ -2121,8 +2121,9 @@ test('and so it is while the page storing it has yet to forget the note, which i
 
 test('a page forgets only the note it made: one another page put in its place is that page\'s', async function () {
   // Two decks of this device deciding on the same card: the second one's note
-  // takes the first one's place, and the first, its own swipe answered, must
-  // not forget the note it no longer has (clearOwed reads the stamp).
+  // takes the first one's place, holding it under it, and the first, its own
+  // swipe answered, must forget its own note and leave the second's (clearOwed
+  // reads the stamp).
   await resetWorld();
   const me = 'demo-you';
   const them = 'ava-nakamura';
@@ -2137,6 +2138,112 @@ test('a page forgets only the note it made: one another page put in its place is
   assert.equal(left.at, theirs, 'as that page noted it');
   other.forgetSwipe(me, them);
   assert.equal((raw(KEYS.owedSwipes) || {})[me], undefined, 'and that page forgets it once its own swipe is answered');
+});
+
+test('a deck whose note another deck\'s took the place of is told that deck\'s like as a decision made elsewhere', async function () {
+  // Two decks of this device liking the same card: the second deck's note
+  // takes the place of the first's, its write stores the like with its count
+  // and it forgets its note, and then the first deck's write, still waiting
+  // its turn, finds the like on record. That like is the second deck's,
+  // counted and taught there. With nothing noted left once the second deck
+  // forgot its note, round 32 measured the first deck told `replayed`: it
+  // said nothing where it used to say the like stood, and taught the like a
+  // second time.
+  await resetWorld();
+  const me = 'demo-you';
+  const them = 'ava-nakamura';
+  const other = anotherPage();
+  store.noteSwipe(me, them, 'like', { count: 'likes' });
+  const mine = raw(KEYS.owedSwipes)[me][them].at;
+  await tick();
+  other.noteSwipe(me, them, 'like', { count: 'likes' });
+  const before = await storedLikes(me);
+  const theirs = await other.recordSwipe(me, them, 'like', { count: 'likes' });
+  other.forgetSwipe(me, them);
+  const left = ((raw(KEYS.owedSwipes) || {})[me] || {})[them] || null;
+  const answer = await store.recordSwipe(me, them, 'like', { count: 'likes' });
+  store.forgetSwipe(me, them);
+  assert.notEqual(theirs.existing, true, 'the other deck stored the like');
+  assert.equal(answer.existing, true, 'this deck\'s write finds it on record');
+  assert.equal(answer.action, 'like', 'as a like');
+  assert.equal(answer.replayed, undefined, 'and is told it as a decision made elsewhere');
+  assert.equal(raw(KEYS.users)[me].usage.likes, before + 1, 'counted once, by the deck that stored it');
+  assert.ok(left && left.at === mine && !left.last,
+    'once the other deck forgot its note, this deck\'s was back in its place, untaken: ' + JSON.stringify(left));
+  assert.equal((raw(KEYS.owedSwipes) || {})[me], undefined, 'and each deck forgets its own note');
+});
+
+test('and so is one whose write is answered while the other deck\'s note still holds its own', async function () {
+  // The same two decks, the first deck's write answered once the second
+  // deck's has stored the like and before the second deck forgets its note:
+  // the first deck's note is still under the second's, untaken, so the like
+  // on record is the second deck's. Round 32's review of the fix tried one
+  // that looked at the latest note alone: it took the first deck's note for
+  // gone here and answered `replayed`, and passed every other check in this
+  // file and in 01-deck.
+  await resetWorld();
+  const me = 'demo-you';
+  const them = 'ava-nakamura';
+  const other = anotherPage();
+  store.noteSwipe(me, them, 'like', { count: 'likes' });
+  const mine = raw(KEYS.owedSwipes)[me][them].at;
+  await tick();
+  other.noteSwipe(me, them, 'like', { count: 'likes' });
+  const before = await storedLikes(me);
+  const theirs = await other.recordSwipe(me, them, 'like', { count: 'likes' });
+  const held = ((raw(KEYS.owedSwipes) || {})[me] || {})[them] || null;
+  const answer = await store.recordSwipe(me, them, 'like', { count: 'likes' });
+  other.forgetSwipe(me, them);
+  store.forgetSwipe(me, them);
+  assert.notEqual(theirs.existing, true, 'the other deck stored the like');
+  assert.ok(held && held.under && held.under.at === mine && !held.under.last,
+    'as this deck\'s write went out, the other deck\'s note held this one\'s under it, untaken: ' + JSON.stringify(held));
+  assert.equal(answer.existing, true, 'this deck\'s write finds it on record');
+  assert.equal(answer.replayed, undefined, 'and is told it as a decision made elsewhere');
+  assert.equal(raw(KEYS.users)[me].usage.likes, before + 1, 'counted once, by the deck that stored it');
+  assert.equal((raw(KEYS.owedSwipes) || {})[me], undefined, 'and each deck forgets its own note');
+});
+
+test('and a note another page took before a second deck\'s note took its place is still told as its own', async function () {
+  // The page storing a note stamps it before it writes, and a second deck
+  // noting the same card meanwhile puts its note in that one's place. The
+  // first deck's write, answered before the storing page forgets the note,
+  // finds its own like on record: told as a decision made elsewhere, it said
+  // the like stood and taught it nowhere, as the page storing a note teaches
+  // nothing. The window is made as the stamp's own test makes it, by
+  // dropping the storing page's writes to the notes once its swipe is stored.
+  await resetWorld();
+  const me = 'demo-you';
+  const them = 'ava-nakamura';
+  const storing = anotherPage();
+  const second = anotherPage();
+  store.noteSwipe(me, them, 'like', { count: 'likes' });
+  const before = await storedLikes(me);
+  const setItem = localStorageShim.setItem;
+  let stored = false;
+  localStorageShim.setItem = function (key, value) {
+    if (stored && key === KEYS.owedSwipes) return;
+    setItem.call(this, key, value);
+    if (key === KEYS.swipes && JSON.parse(value)[me + '_' + them]) stored = true;
+  };
+  try {
+    await storing.finishOwedSwipes(me);
+  } finally {
+    localStorageShim.setItem = setItem;
+  }
+  await tick();
+  second.noteSwipe(me, them, 'like', { count: 'likes' });
+  const answer = await store.recordSwipe(me, them, 'like', { count: 'likes' });
+  const theirs = await second.recordSwipe(me, them, 'like', { count: 'likes' });
+  store.forgetSwipe(me, them);
+  second.forgetSwipe(me, them);
+  assert.equal(raw(KEYS.swipes)[me + '_' + them].action, 'like', 'the storing page stored the like');
+  assert.equal(answer.existing, true, 'the first deck\'s write finds it on record');
+  assert.equal(answer.replayed, true, 'and is told it is its own, stored from its note');
+  assert.equal(theirs.existing, true, 'the second deck\'s write finds it too');
+  assert.equal(theirs.replayed, undefined, 'and is told it as a decision made elsewhere');
+  assert.equal(raw(KEYS.users)[me].usage.likes, before + 1, 'counted once, by the page that stored it');
+  assert.equal((raw(KEYS.owedSwipes) || {})[me], undefined, 'and the decks forget the notes');
 });
 
 test('a swipe left owed that cannot be stored yet keeps its note, and every note behind it, for the next page', async function () {

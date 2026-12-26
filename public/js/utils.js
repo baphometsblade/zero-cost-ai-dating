@@ -1032,7 +1032,9 @@
    * your report about ?". Two separators, U+001C and U+0085, which the store
    * reads as two spaces, left the list's row as blank. Each is now taken for
    * a name that shows nothing (see nameOf in js/matches.js), and the forms
-   * count a name's length on what this leaves.
+   * count a name's length on what this leaves. It tells the same of a
+   * message: a box that shows nothing keeps Send off, and an Enter sends
+   * nothing from it (syncComposer and sendMessage in js/matches.js).
    * @param {*} text what was written
    * @returns {string}
    */
@@ -1414,10 +1416,15 @@
     return 'img/people/' + uid + (shape === 'card' || shape === 'cut' ? '-' + shape : '') + '.svg';
   }
 
+  // Photo links that have failed to load on this page (see photoFallback).
+  const unloadedPhotos = Object.create(null);
+
   /**
-   * The image to show for a profile: their first https photo, else the
-   * bundled portrait a demo profile ships with, else a generated avatar.
-   * Accepts a whole UserDoc or a bare `profile` object.
+   * The image to show for a profile: their first https photo, unless it has
+   * failed to load on this page, else the bundled portrait a demo profile
+   * ships with, else a generated avatar. Accepts a whole UserDoc or a bare
+   * `profile` object. An <img> drawn with it takes photoFallback(profile,
+   * shape) as its `error` listener.
    * @param {Object} profile UserDoc or UserDoc.profile
    * @param {string} [shape] 'card' on the swipe card, whose text covers the
    *   lower part of the picture; a linked photo is the same either way
@@ -1430,12 +1437,66 @@
     for (let i = 0; i < photos.length; i += 1) {
       const url = typeof photos[i] === 'string' ? photos[i].trim() : '';
       // https only — http images would be blocked and are a privacy leak anyway.
-      if (/^https:\/\//i.test(url)) return url;
+      if (/^https:\/\//i.test(url)) return unloadedPhotos[url] ? standInOf(profile, shape) : url;
     }
+    return standInOf(profile, shape);
+  }
+
+  /**
+   * What a profile is drawn with when it links no photo, or one that does not
+   * load: the bundled portrait a demo profile ships with, else a generated
+   * avatar.
+   * @param {Object} profile UserDoc or UserDoc.profile
+   * @param {string} [shape] as photoOf takes it
+   * @returns {string} relative path or data URI
+   */
+  function standInOf(profile, shape) {
+    if (!profile) return avatarDataUri('anonymous', '');
+    const inner = (profile.profile && typeof profile.profile === 'object') ? profile.profile : profile;
     const portrait = portraitOf(profile.uid || inner.uid, shape);
     if (portrait) return portrait;
     const seed = profile.uid || inner.uid || profile.displayName || 'zc';
     return avatarDataUri(seed, profile.displayName || inner.displayName || '');
+  }
+
+  /**
+   * The `error` listener for an <img> drawn with photoOf(profile, shape): it
+   * puts the profile's stand-in in the photo's place, and photoOf gives the
+   * stand-in for that link from then on, until the page is loaded again. The
+   * profile editor's preview, which is "what people swipe on", already fell
+   * back so (setImage and brokenPhotos in profile.js), and Add photo says "If
+   * the preview shows your avatar instead, the link did not load". It acts
+   * only on an <img> broken as it runs (complete, with no natural width): the
+   * conversation header keeps one <img> from one conversation to the next,
+   * and an error for the last link that had not yet been fired when the next
+   * link was set would otherwise mark that link failed, still loading or
+   * already drawn, and put its stand-in up until the page is loaded again.
+   * Everywhere
+   * else the link was drawn as it was: measured in demo mode with a photo link
+   * the host answered 404 for, the deck's card drew Chromium's broken-image
+   * icon in its corner over an empty picture, 382x478 at 1280x800 and 356x494
+   * at 390x844, and so did the match burst, the new-matches strip, who liked
+   * you, the conversation rows and header and a match's full card, at both
+   * sizes. And remembered, because a page draws the same link again: with
+   * only the listener, every message sent in an open conversation set its
+   * header back to the dead link and asked the host for it once more, and
+   * the header had no picture loaded for a frame before the stand-in came
+   * back, at both sizes. A stand-in that does not load either is left as it
+   * is.
+   * @param {Object} profile UserDoc or UserDoc.profile
+   * @param {string} [shape] as photoOf takes it
+   * @returns {function(Event): void}
+   */
+  function photoFallback(profile, shape) {
+    return function (event) {
+      const img = event && event.currentTarget;
+      if (!img || img.complete === false || img.naturalWidth > 0) return;
+      const src = img.getAttribute('src') || '';
+      const back = standInOf(profile, shape);
+      if (src === back) return;
+      unloadedPhotos[src] = true;
+      img.setAttribute('src', back);
+    };
   }
 
   /* ------------------------------------------------------------------------
@@ -1486,6 +1547,7 @@
     avatarDataUri: avatarDataUri,
     portraitOf: portraitOf,
     photoOf: photoOf,
+    photoFallback: photoFallback,
     qs: qs
   };
 
@@ -1665,9 +1727,14 @@
    * 49px along it still blocked. The suite's quick presses that landed 21 to
    * 39px from the press before, on a full card's Close, an offer's "Block and
    * unmatch" and a confirmation's Cancel or "Block and unmatch", now wait out
-   * the half second first (h.waitOutRun in e2e/harness.js); the nearest of
-   * the others landed 56px away. Half a second is longer than Chromium ran
-   * taps on for.
+   * the half second first (h.waitOutRun in e2e/harness.js). The nearest of
+   * the others landed 56px away, a confirmation's Unmatch from the Unmatch
+   * of the conversation's menu that opened it, at 390x844, and it waits now
+   * too: on a loaded machine Playwright pressed the menu while it was still
+   * drawn on its first frame, 16px below where it settles, 40px from the
+   * confirmation's Unmatch, and the confirmation let that press go and
+   * stayed up (03-matches.e2e.js). Half a second is longer than Chromium
+   * ran taps on for.
    *
    * Where a press lands is read on the screen (screenX and screenY), not in
    * the page (clientX and clientY), which can move under the finger between

@@ -2992,6 +2992,146 @@ module.exports = {
       await twin.context.close();
     }
 
+    // Two decks open at once liking the same card, the first deck's write
+    // still waiting its turn as the second deck's goes through. The second
+    // deck's note took the first one's place and was forgotten as its write
+    // was answered, so the first deck's write found nothing noted and was told
+    // the like on record was its own (`replayed`): it said nothing, where it
+    // used to say the like stood, and taught the like a second time. Round 32
+    // measured it here: the learning map's like count 0, 1 after the second
+    // deck and 2 after the first, each of the card's six interests 0.15 and
+    // then 0.2775, one like stored and counted. The first deck's writes are
+    // held until the second deck has taught its like. In a session of its own,
+    // since it spends a like, and with nobody's like waiting on the account.
+    const paired = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const first = paired.page;
+      await h.signIn(first, ctx.base);
+      const mine = await first.evaluate(function () {
+        const uid = window.ZC.auth.current.uid;
+        const key = window.ZC.store.KEYS.swipes;
+        const swipes = JSON.parse(localStorage.getItem(key) || '{}');
+        Object.keys(swipes).forEach(function (id) {
+          if (swipes[id] && swipes[id].to === uid) delete swipes[id];
+        });
+        localStorage.setItem(key, JSON.stringify(swipes));
+        return window.ZC.store.updateUser(uid, {
+          usage: { date: window.ZC.util.todayKey(), likes: 20, superLikes: 0, rewinds: 0 }
+        }).then(function () { return uid; });
+      });
+      await first.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+      await first.waitForSelector('#deck-stack .swipe-card');
+      const second = paired.watch(await paired.context.newPage());
+      await second.goto(ctx.base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+      await second.waitForSelector('#deck-stack .swipe-card');
+      const fiveLeft = function () {
+        return /^5 of 25 likes left today/.test((document.getElementById('usage-hint').textContent || '').trim());
+      };
+      const ready = (await becomes(first, fiveLeft)) && (await becomes(second, fiveLeft));
+      // The like stored on the card, the count, and the likes the learning
+      // map has been taught, read straight out of a tab's storage. Another
+      // tab's writes reach it a moment after they are made.
+      const storedOn = function (tab, uid) {
+        return tab.evaluate(function (args) {
+          const store = window.ZC.store;
+          const swipe = JSON.parse(localStorage.getItem(store.KEYS.swipes) || '{}')[args.me + '_' + args.uid];
+          const account = JSON.parse(localStorage.getItem(store.KEYS.users) || '{}')[args.me] || {};
+          return {
+            stored: swipe ? swipe.action : null,
+            counted: (account.usage || {}).likes,
+            taught: (account.learning || {}).likeCount || 0
+          };
+        }, { me: mine, uid: uid });
+      };
+      const card = await topCard(first);
+      const same = (await topCard(second)).uid === card.uid;
+      // The first deck's writes wait for the gate, its toasts are recorded as
+      // they are raised, and its saves of the learning map are counted.
+      await first.evaluate(function () {
+        const store = window.ZC.store;
+        const real = store.recordSwipe;
+        const gate = new Promise(function (resolve) { window.__zcLetThrough = resolve; });
+        window.__zcAnswered = 0;
+        store.recordSwipe = function () {
+          const args = arguments;
+          return gate.then(function () { return real.apply(store, args); }).then(function (answer) {
+            window.__zcAnswered += 1;
+            return answer;
+          }, function (err) {
+            window.__zcAnswered += 1;
+            throw err;
+          });
+        };
+        const save = store.saveLearning;
+        window.__zcLearned = 0;
+        store.saveLearning = function () {
+          window.__zcLearned += 1;
+          return save.apply(store, arguments);
+        };
+        window.__zcToasts = [];
+        new window.MutationObserver(function (records) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes, function (node) {
+              if (node.classList && node.classList.contains('toast')) window.__zcToasts.push((node.textContent || '').trim());
+            });
+          });
+        }).observe(document.body, { childList: true, subtree: true });
+      });
+      const before = await storedOn(first, card.uid);
+      await first.bringToFront();
+      await first.keyboard.press('ArrowRight');
+      const firstMoved = await movedOff(first, card.uid);
+      const firstSaid = ((await first.textContent('#deck-status')) || '').split('.')[0];
+      await second.bringToFront();
+      await second.keyboard.press('ArrowRight');
+      const secondMoved = await movedOff(second, card.uid);
+      const secondSaid = ((await second.textContent('#deck-status')) || '').split('.')[0];
+      const taughtThere = await becomes(second, function (args) {
+        const account = JSON.parse(localStorage.getItem(window.ZC.store.KEYS.users) || '{}')[args.me] || {};
+        return ((account.learning || {}).likeCount || 0) >= args.taught;
+      }, { me: mine, taught: before.taught + 1 });
+      const afterSecond = await storedOn(second, card.uid);
+      // And the first deck's storage has them before its write goes on.
+      await first.bringToFront();
+      const seen = await becomes(first, function (args) {
+        const store = window.ZC.store;
+        const swipe = JSON.parse(localStorage.getItem(store.KEYS.swipes) || '{}')[args.me + '_' + args.uid];
+        const account = JSON.parse(localStorage.getItem(store.KEYS.users) || '{}')[args.me] || {};
+        return !!swipe && ((account.learning || {}).likeCount || 0) >= args.taught;
+      }, { me: mine, uid: card.uid, taught: before.taught + 1 });
+      await first.evaluate(function () { window.__zcLetThrough(); });
+      // Done once the first deck has said what stands or taught the like, and
+      // a second after, for a save that would follow.
+      const answered = await becomes(first, function () {
+        return window.__zcAnswered === 1 && (window.__zcToasts.length > 0 || window.__zcLearned > 0);
+      });
+      await first.waitForTimeout(1000);
+      const after = await storedOn(first, card.uid);
+      const deck = await first.evaluate(function () {
+        return {
+          toasts: window.__zcToasts.slice(),
+          learned: window.__zcLearned,
+          hint: (document.getElementById('usage-hint').textContent || '').split(' · ')[0]
+        };
+      });
+      const stood = deck.toasts.length === 1 &&
+        /^You had already liked .+ — that decision stands, and this one was not counted\.$/.test(deck.toasts[0]);
+      t.check('two decks liking the same card at once store, count and teach the like once, and the deck whose write came second says it stood',
+        ready && same && firstMoved && secondMoved && /^Liked /.test(firstSaid) && /^Liked /.test(secondSaid) && taughtThere && seen &&
+          afterSecond.stored === 'like' && afterSecond.counted === 21 && afterSecond.taught === before.taught + 1 && answered &&
+          stood && deck.learned === 0 && after.stored === 'like' && after.counted === 21 && after.taught === before.taught + 1 &&
+          /^4 of 25 likes left today/.test(deck.hint) && paired.errors.length === 0,
+        (ready ? '' : 'the decks never both showed 5 of 25 left; ') + (same ? '' : 'the decks dealt different cards; ') +
+          'said ' + JSON.stringify([firstSaid, secondSaid]) + '; after the second deck ' + afterSecond.stored + ', counted ' +
+          afterSecond.counted + ', taught ' + (afterSecond.taught - before.taught) + (seen ? '' : ', not yet in the first deck\'s storage') +
+          '; after the first, ' + after.stored +
+          ', counted ' + after.counted + ', taught ' + (after.taught - before.taught) + ', the first deck saved the map ' +
+          deck.learned + ' time(s), toasted ' + JSON.stringify(deck.toasts) + ', "' + deck.hint + '"' +
+          (paired.errors.length ? '; logged ' + paired.errors.slice(0, 2).join(' | ') : ''));
+    } finally {
+      await paired.context.close();
+    }
+
     /* ---- "Check again" after the filters are widened in another tab ---- */
 
     // The deck ranks with the preferences in its own copy of the account, and

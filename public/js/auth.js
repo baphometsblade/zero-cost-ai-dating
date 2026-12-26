@@ -176,12 +176,17 @@
      that sent the person there found the account gone, by the word that page
      put in ?ended= (leaveIfGone). A page whose session has ended is on its
      way to the sign-in page, and a sentence it writes as it goes is on screen
-     only until that page comes up: 13 to 19 ms, measured, for the two below
-     when Settings wrote them itself (see leaveIfGone). Words travel in the
-     address, not sentences, so a link can bring up only one of these. */
+     only until that page comes up: 13 to 19 ms, measured, for the first two
+     below when Settings wrote them itself (see leaveIfGone). Words travel in
+     the address, not sentences, so a link can bring up only one of these.
+     Settings gives the third in place of the first for an account whose
+     deletion this browser began and has not seen finish, which may already
+     have removed some of its data (onDeleteAccount in settings.js). */
   const ENDED_TEXT = {
     'deletion-disabled': 'This account has been disabled, so nothing was deleted.',
-    'deletion-gone': 'This account no longer exists.'
+    'deletion-gone': 'This account no longer exists.',
+    'deletion-disabled-unfinished': 'This account has been disabled, so nothing more was deleted. ' +
+      'The deletion that did not finish may already have removed some of your data.'
   };
 
   /**
@@ -2387,8 +2392,9 @@
     // with one in demo mode. Said after the first paint, it moves the form
     // down. Measured against the emulators, whose sessions also show the
     // saved-config notice above after the first paint: the page's one layout
-    // shift, 0.189 without a sentence, was 0.227 and 0.241 with the two at
-    // 390x844, and 0.044 against 0.054 and 0.057 at 1280x800.
+    // shift, 0.189 without a sentence, was 0.241 and 0.227 with the first two
+    // of ENDED_TEXT, in its order, at 390x844, and 0.044 against 0.057 and
+    // 0.054 at 1280x800; with the third, the longest, it was 0.269 and 0.061.
     const ended = MODE === 'firebase' ? endedText(readQuery('ended')) : '';
     const requested = String(readQuery('mode') || '').toLowerCase();
     setView(requested === 'signup' || requested === 'register' ? 'signup' : 'signin', false);

@@ -183,7 +183,7 @@ has, so it is worth the five minutes.
 Everything below is also *executed* — `npm run test:rules` runs the real rules file against
 the Firestore emulator, **282 checks** including the attacks each rule exists to stop. If you
 change the data model, run it. See [`rules-tests/README.md`](../rules-tests/README.md).
-`npm run test:emulator` adds the store suite to the same emulator boot: **405 more checks** that
+`npm run test:emulator` adds the store suite to the same emulator boot: **409 more checks** that
 drive the shipped `public/js/data-store.js` against a real Firestore, which is where the
 daily counter's transaction is proven — see [`store-tests/README.md`](../store-tests/README.md).
 
@@ -306,7 +306,8 @@ anywhere else was free to rot. It now reads every document.
   match goes and again after; create only as yourself, with 1–1000 characters of text, into a
   match that is still there. Never editable. `data-store.js` relies on this and goes out with
   it, as `npm run deploy` sends both: under the rules before it, unmatch is refused its look
-  after the match's delete, and account deletion its first look under a pair with no match.
+  after the match's delete, and account deletion is refused its first read, the look the next
+  item allows, which those rules lacked as well, and stops before it has deleted anything.
 - `{path=**}/messages/{msgId}`, a list across every conversation — of the caller's own
   messages and nothing more: the query must ask for `from == you`, and one message is still
   read through the rule above, never through this. Account deletion asks it last, for its
@@ -314,8 +315,9 @@ anywhere else was free to rot. It now reads every document.
   likes, or pass on their own, and every other way deletion finds a conversation goes through
   one of those. It needs the collection-group index on `messages.from` that
   `firestore.indexes.json` declares. Until that index is built, account deletion stops with
-  `failed-precondition` rather than answer that it took everything, and pressed again once it
-  is built, it finishes; under the rules before this one, it is refused that look and stops.
+  `failed-precondition` before it has deleted anything, since it asks that look once first,
+  and pressed again once the index is built, it finishes; under the rules before this one, it
+  is refused that look and stops the same way.
 - `reports/{reportId}` — the abuse queue, id fixed to `from_about` so each account can file
   at most one report per existing user (bounding queue floods and quota burn), and the
   subject must exist: in `discovery`, or as the reporter's match, so a match who deletes
@@ -351,7 +353,7 @@ firebase use --add          # pick your project, alias it "default"
 Then:
 
 ```bash
-npm test                    # 21 suites, 656 checks, no install required
+npm test                    # 21 suites, 660 checks, no install required
 npm run deploy              # firebase deploy --only hosting,firestore
 ```
 
@@ -569,7 +571,7 @@ can contact*, in the same file, holds every source in that directive to a list o
 sources the shipped code actually connects to, each with its reason, and names both
 loopback origins as sources nothing in this app connects to. Be clear about what that does
 **not** catch — add them to that list as well, copy the relaxed header into `vercel.json`
-(which the same file holds to `firebase.json`), and the suite goes quiet again, all 656
+(which the same file holds to `firebase.json`), and the suite goes quiet again, all 660
 checks passing, and the weakened policy deploys to everyone: on Vercel, at the next push to
 `main`. Change the meta copy only, and change it back.
 
