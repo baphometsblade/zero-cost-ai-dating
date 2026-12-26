@@ -4198,9 +4198,14 @@ module.exports = {
         return gate;
       };
       // The landing page's load, 1,500 ms slower, as on a slow phone connection.
-      const slowLanding = function (tab) {
+      // `asked`, when given, runs as the page asks for it, before the wait: the
+      // moment the page is on its way out and still there for 1,500 ms more.
+      const slowLanding = function (tab, asked) {
         return tab.route(function (url) { return /^\/swipe(\.html)?$/.test(url.pathname); }, async function (route) {
-          if (route.request().isNavigationRequest()) await new Promise(function (resolve) { setTimeout(resolve, 1500); });
+          if (route.request().isNavigationRequest()) {
+            if (asked) asked();
+            await new Promise(function (resolve) { setTimeout(resolve, 1500); });
+          }
           return route.continue();
         });
       };
@@ -4297,7 +4302,10 @@ module.exports = {
         await elsewhere.close();
         // Signed in again, and Sign out pressed while the question is held.
         midOut.signedInAgain = await midSignIn();
-        await slowLanding(mp);
+        // The question is let through as the page asks for the landing page,
+        // so its answer lands on a page already on its way out (see the
+        // deleted account's Sign out below).
+        await slowLanding(mp, function () { gate.letThrough(); });
         await watchLeaving(mp);
         await mp.fill('#delete-confirm', 'DELETE');
         gate.holding = true;
@@ -4307,7 +4315,6 @@ module.exports = {
         const outBefore = midNavs.length;
         await mp.click('button.btn-secondary[data-signout]');
         midOut.outLeft = await saidLeaving(mp);
-        gate.letThrough();
         midOut.outAt = await settledAway(mp);
         midOut.outPages = midNavs.slice(outBefore);
         midOut.outSaid = await leavingOf(mp);
@@ -4361,7 +4368,18 @@ module.exports = {
         await qp.waitForURL(h.pageUrl('settings'));
         await settingsReady(qp);
         const gate = await lookupGate(qp);
-        await slowLanding(qp);
+        // The lookup is let through as the page asks for the landing page: the
+        // page has said it is leaving by then, and is still there for the
+        // 1,500 ms the landing page takes, so Firebase's answer that the account
+        // has gone reaches the page that Sign out is taking away. It was let
+        // through once the test had seen the page say it was leaving, read on
+        // each animation frame, and on a loaded machine that read came only
+        // after the page had gone: measured with six busy loops on four CPUs,
+        // Sign out pressed at 4,110 ms, the landing page there at 5,713, and
+        // the leaving seen at 5,907. The lookup was then let through to
+        // nothing, never answered, and the check counted one refusal of the
+        // two, while the answer it is about never reached the page at all.
+        await slowLanding(qp, function () { gate.letThrough(); });
         await watchLeaving(qp);
         await qp.fill('#delete-confirm', 'DELETE');
         await qp.click('#delete-account');
@@ -4378,7 +4396,6 @@ module.exports = {
         const pagesBefore = quitNavs.length;
         await qp.click('button.btn-secondary[data-signout]');
         quitOut.outLeft = await saidLeaving(qp);
-        gate.letThrough();
         quitOut.at = await settledAway(qp);
         quitOut.pages = quitNavs.slice(pagesBefore);
         quitOut.left = await leavingOf(qp);
@@ -4522,28 +4539,38 @@ module.exports = {
           { emailPrivacyConfig: { enableImprovedEmailPrivacy: on } });
       };
       // Each Auth request a tab makes from now on, as its method, its status
-      // and, for a refusal, the message Firebase gave, once that is read.
-      const authAnswers = function (tab) {
+      // and, for a refusal, the message Firebase gave. The answer is fetched
+      // here and handed to the page as it came, so its message is read before
+      // the page has it. It was read off the page's own response, after the
+      // page had it, and a page that leaves on hearing it can be gone by then:
+      // measured with six busy loops on four CPUs, the check after the deleted
+      // account's password below failed in 2 runs of 3, the lookup that told
+      // the page the account had gone counted without its USER_NOT_FOUND. A
+      // request a later route takes for itself (the cut lookup below) is not
+      // counted, as a request that never had an answer was not.
+      const authAnswers = async function (tab) {
         const prefix = '/identitytoolkit.googleapis.com/v1/';
         const answers = [];
-        tab.on('response', function (response) {
-          const at = response.url().indexOf(prefix);
-          if (at === -1) return;
-          const entry = { said: response.url().slice(at + prefix.length).split('?')[0] + ' ' + response.status(), read: null };
-          answers.push(entry);
-          if (response.status() === 200) return;
-          entry.read = response.text().then(function (body) {
-            const message = /"message"\s*:\s*"([^"]+)"/.exec(body);
-            if (message) entry.said += ' ' + message[1];
-          }).catch(function () { /* its page had gone */ });
+        await tab.route('**' + prefix + '**', async function (route) {
+          const url = route.request().url();
+          let answer;
+          try {
+            answer = await route.fetch();
+          } catch (err) {
+            // Not reached: the page asking is told so, as it would have been.
+            return route.abort('internetdisconnected').catch(function () { /* its page had gone */ });
+          }
+          let said = url.slice(url.indexOf(prefix) + prefix.length).split('?')[0] + ' ' + answer.status();
+          if (answer.status() !== 200) {
+            const message = /"message"\s*:\s*"([^"]+)"/.exec(await answer.text().catch(function () { return ''; }));
+            if (message) said += ' ' + message[1];
+          }
+          answers.push(said);
+          return route.fulfill({ response: answer }).catch(function () { /* its page had gone */ });
         });
         return {
           from: function () { return answers.length; },
-          since: async function (from) {
-            const these = answers.slice(from);
-            await Promise.all(these.map(function (entry) { return entry.read; }));
-            return these.map(function (entry) { return entry.said; });
-          }
+          since: async function (from) { return answers.slice(from); }
         };
       };
       const shutEmail = 'e2e-shut-' + Date.now() + '@example.com';
@@ -4572,7 +4599,7 @@ module.exports = {
         const shutting = await h.openSession(ctx.session.context.browser(), ctx.viewport,
           { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
         const sp = shutting.page;
-        const shutAsked = authAnswers(sp);
+        const shutAsked = await authAnswers(sp);
         try {
           await sp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
           await h.formReady(sp, '#auth-form');
@@ -4618,7 +4645,7 @@ module.exports = {
         const keeping = await h.openSession(ctx.session.context.browser(), ctx.viewport,
           { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
         const kp = keeping.page;
-        const keptAsked = authAnswers(kp);
+        const keptAsked = await authAnswers(kp);
         // The lookup, failed as a dropped connection fails it, and counted.
         const cutKeptLookup = function (route) {
           keptOut.cut += 1;
@@ -4686,7 +4713,7 @@ module.exports = {
           h.pageUrl('auth').test(shutOut.at) && h.pageUrl('settings').test(new URL(shutOut.at).searchParams.get('next') || '') &&
           shutOut.as.signedIn === false && shutOut.as.firebase === false &&
           shutOut.refused === 2 && shutOut.errors.length === 0,
-        (shutOut.on ? '' : 'protection not switched on; ') + 'answered ' + JSON.stringify(shutOut.answers).slice(0, 70) +
+        (shutOut.on ? '' : 'protection not switched on; ') + 'answered ' + JSON.stringify(shutOut.answers) + ', ' + shutOut.refused + ' refused' +
           '; sign-in page says ' + JSON.stringify(shutOut.signIn.text.slice(0, 30)) + (shutOut.signIn.drawn ? '' : ' (not drawn)') +
           '; Settings said ' + JSON.stringify(shutOut.said).slice(0, 60) + ', left ' + shutOut.leaving + 'x; at ' +
           shutOut.at.replace(base, '') + '; ' + JSON.stringify(shutOut.as) + '; ' + (shutOut.errors.slice(0, 2).join(' | ') || 'nothing else'));
