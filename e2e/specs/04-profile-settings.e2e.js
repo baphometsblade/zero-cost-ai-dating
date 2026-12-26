@@ -67,6 +67,53 @@ module.exports = {
     t.check('the profile loads its existing bio', loaded.bio.length > 0, 'bio chars=' + loaded.bio.length);
     t.check('the profile loads its existing interests', loaded.interests > 0, 'interests=' + loaded.interests);
 
+    /* ---- an interest ticked and unticked again ---- */
+
+    // The demo account stores its interests in an order of its own, not the
+    // table's, and a chip pressed used to read the whole list off the chips
+    // in the table's order. So Camping ticked and unticked again, which
+    // changes nothing, left "Unsaved changes.", Discard on and the preview's
+    // chips reordered. From the keyboard, as a chip is ticked: the box inside
+    // it, and Space. If the round trip leaves anything to discard, it is
+    // discarded, so what follows starts from the stored document either way.
+    await page.waitForLoadState('load');
+    const chipState = function () {
+      return page.evaluate(function () {
+        return {
+          status: document.getElementById('save-status').textContent.trim(),
+          discard: document.getElementById('discard-btn').disabled ? 'off' : 'on',
+          preview: Array.prototype.map.call(document.querySelectorAll('#preview-tags .swipe-tag'), function (tag) {
+            return tag.textContent.trim();
+          }).join(' | ')
+        };
+      });
+    };
+    const chipsLoaded = await chipState();
+    const chipOrder = await page.evaluate(function () {
+      return {
+        stored: JSON.parse(localStorage.getItem(window.ZC.store.KEYS.users))[window.ZC.auth.current.uid].profile.interests.join(','),
+        table: Array.prototype.map.call(document.querySelectorAll('#interest-groups input:checked'), function (box) {
+          return box.value;
+        }).join(',')
+      };
+    });
+    await page.focus('#interest-groups input[value="camping"]');
+    await page.keyboard.press('Space');
+    const chipTicked = await chipState();
+    await page.keyboard.press('Space');
+    const chipBack = await chipState();
+    if (chipBack.discard === 'on') {
+      await page.click('#discard-btn');
+      await h.clickModalAction(page, 'Discard');
+      await page.waitForSelector('.modal-backdrop', { state: 'detached' });
+    }
+    t.check('an interest ticked and unticked again leaves "Everything here is saved.", Discard off and the preview\'s chips in their order',
+      chipOrder.stored !== chipOrder.table &&
+        chipTicked.status === 'Unsaved changes.' && chipTicked.discard === 'on' &&
+        chipBack.status === chipsLoaded.status && chipBack.status === 'Everything here is saved.' &&
+        chipBack.discard === 'off' && chipBack.preview === chipsLoaded.preview,
+      JSON.stringify({ order: chipOrder, loaded: chipsLoaded, ticked: chipTicked, back: chipBack }));
+
     /* ---- right-to-left words in the preview ---- */
 
     // The preview is the deck's card for the person writing it, and its name

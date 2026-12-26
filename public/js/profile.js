@@ -655,7 +655,8 @@
   }
 
   /**
-   * Enforce the 12-tag cap the moment a chip is ticked, then re-read them all.
+   * Enforce the 12-tag cap the moment a chip is ticked, then take that chip's
+   * interest out of the list or put it at the end.
    * @param {Event} event change event from a chip checkbox
    * @returns {void}
    */
@@ -668,9 +669,19 @@
       input.checked = false;
       toast('Twelve interests is the cap — take one off to add another.', 'warn');
     }
-    state.interests = tagOrder.filter(function (slug) {
-      return chipInputs[slug] && chipInputs[slug].checked;
-    });
+    // Only the chip pressed moves: the rest keep the order they are stored
+    // in, and a new pick goes last, so the list is stored in the order it was
+    // picked. It used to be read off every chip in the table's order, which
+    // is not the order every account stores: the demo account's is "hiking,
+    // coffee, vinyl, …". So Camping ticked and unticked again, which changes
+    // nothing, moved Vinyl from third to sixth in the preview's chips and
+    // Reading out of the six it shows, said "Unsaved changes." with Discard
+    // on, asked "Leave site?" on the way out, and Save stored the list in the
+    // table's order. Measured in demo mode, from the keyboard and with the
+    // mouse, at 390x844 and at 1280x800.
+    const slug = input.value;
+    const others = state.interests.filter(function (one) { return one !== slug; });
+    state.interests = input.checked ? others.concat(slug) : others;
     applyInterestState();
     refreshAll();
   }
