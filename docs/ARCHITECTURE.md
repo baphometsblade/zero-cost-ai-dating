@@ -449,7 +449,7 @@ cache rather than the server, because offline `get()` answers from the cache ins
 failing. So do `deleteAccountData`'s reads, and the read of a conversation's messages that
 `unmatch` and `deleteAccountData` make before they delete its match (`deleteMatchMessages`):
 an empty answer from the cache had the match deleted over messages that nothing in the app
-looks for once their match has gone, but account deletion.
+looks for once their match has gone, but account deletion and an unmatch asked for again.
 
 `writeJson` returns false when the write did not land, and whether a caller must check it
 follows from whether the write can FAIL rather than from taste. A write that GROWS the
@@ -705,12 +705,20 @@ asserted and the other remembered.
   delete was left under the deleted match, 14 replies in 42 sent 13 to 27 ms into an unmatch.
   The second look takes it, which `firestore.rules` allows because a message's read and delete
   rules prove membership from the match id, which names the pair, rather than from the match
-  document; a message's create still needs the match, so nothing arrives after that look. A
-  reply whose match goes after it is stored and before its sender reads the match back is
-  taken back by `sendMessage`, which then rejects, so the page gives the words back rather
-  than say "Message sent." With a pass on record the pair is no longer
-  mutual, so none of these brings the conversation back: either person's stale deck tab, a
-  pending-match note on another device, or the other person writing the match document
+  document; a message's create still needs the match, so nothing arrives after that look. That
+  look cannot fail the unmatch, since the match has already gone: one the server does not
+  answer is warned about and the unmatch resolves as removed, and an unmatch asked for again
+  once the match has gone looks under the pair once more, two reads when nothing is left (the
+  match, and that look). A delete of the match refused because the other person's end deleted
+  it first is followed by a read of the match: gone on the server, the unmatch answers as one
+  asked for once the match has gone (`{ ok: true, removed: false }`), so the slower of two
+  people ending a conversation at once still ends it and saves its block
+  (`store-tests/specs/08-conversation.store.js`, sections 11 and 12); an answer from the cache
+  leaves the refusal standing. A reply whose match goes after it is stored and before its
+  sender reads the match back is taken back by `sendMessage`, which then rejects, so the page
+  gives the words back rather than say "Message sent." With a pass on record the pair is no
+  longer mutual, so none of these brings the conversation back: either person's stale deck
+  tab, a pending-match note on another device, or the other person writing the match document
   directly (`store-tests/specs/08-conversation.store.js` runs each under the real rules).
   Only the ender can bring it back: by taking the pass back (`undoSwipe`) and liking again,
   or by writing the match document directly, which the create rule still allows them because

@@ -2285,8 +2285,8 @@
       // The server's answer, never the cache's (see fromServer). An empty
       // answer from the cache had the caller delete the match over messages
       // this page had never read, and nothing in the app looks under a match
-      // that has gone but account deletion. unmatch and account deletion both
-      // read the conversation here.
+      // that has gone but account deletion and an unmatch asked for again.
+      // unmatch and account deletion both read the conversation here.
       //
       // Oldest first. A page with the conversation open listens to its newest
       // LIVE_MESSAGE_WINDOW messages (listenMessages), and a message deleted

@@ -2322,8 +2322,9 @@
     // gone either way. It used to reject. Measured in round 31 with both
     // people choosing "Block and unmatch" at once, against the emulators at
     // 1280x800: the slower page said "That did not go through. Please try
-    // again." and saved no block, in 4 of 4 tries (e2e/specs/10-firebase
-    // runs it).
+    // again." and saved no block, in 4 of 4 tries. e2e/specs/10-firebase runs
+    // one such end: this page's unmatch held after its pass while the other
+    // person's end is landed as the emulator's owner.
     //
     // The conversation stops listening first, if it is the one open. The
     // unmatch deletes its messages under it, and the deletes reached this

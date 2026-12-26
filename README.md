@@ -1096,28 +1096,29 @@ The rest are about the matching demo:
   again, which asks who you are again, finishes it, as the second run looks up what is left
   and deletes it. Another browser, or one whose site data was cleared since, has no note and
   says nothing.
-- **Once its match has gone, a conversation is found again only by account deletion.**
-  In firebase mode the rules let the two people a match id names read and delete what is
-  stored under it whether or not the match is still there, and refuse anything new there, so
-  unmatch and account deletion look at the conversation, delete the match, and look again.
-  Either person may still delete a match directly, whatever is under it, and a page closed
-  between an unmatch's delete and its second look can leave a reply stored in between, as can
-  a second look the server does not answer: the unmatch stands then, and one asked for again
-  from a page that still shows the conversation looks under the pair once more. So can an
-  account deletion whose look after a match's delete is not answered: it stops there, and its
-  retry, the likes and the match already gone, finds that pair again only through the
-  account's own words under it, so a reply from the other person stored in between stays,
-  theirs. What is left stays readable and deletable by both, but the app lists a conversation
-  only through its match, so only account deletion finds it again: from a like of either
-  person's that names the pair, and last from the account's own messages, which it lists
-  wherever they are stored, by a collection-group query the rules answer for `from == you` and
-  for nothing wider. Run under the real rules, it took a message under a match the other
-  person had deleted and a reply an unmatch had left, for each account, and a message under a
-  pair the other person had left nothing naming, their match and both likes deleted or their
-  own like passed. Passes are not looked under, which would cost a read each for what is all
-  but always nothing, so under a pair whose likes have both since become passes, deletion
-  finds a conversation only through the account's own words in it: one where only the other
-  person wrote stays, theirs to read and delete.
+- **Once its match has gone, a conversation is found again only by account deletion, or by an
+  unmatch asked for again from a page that still shows it.** In firebase mode the rules let
+  the two people a match id names read and delete what is stored under it whether or not the
+  match is still there, and refuse anything new there, so unmatch and account deletion look at
+  the conversation, delete the match, and look again. Either person may still delete a match
+  directly, whatever is under it, and a page closed between an unmatch's delete and its second
+  look can leave a reply stored in between, as can a second look the server does not answer:
+  the unmatch stands then, and one asked for again from a page that still shows the
+  conversation looks under the pair once more. So can an account deletion whose look after a
+  match's delete is not answered: it stops there, and its retry, the likes and the match
+  already gone, finds that pair again only through the account's own words under it, so a
+  reply from the other person stored in between stays, theirs. What is left stays readable and
+  deletable by both, but the app lists a conversation only through its match, so beyond an
+  unmatch asked for again from a page still showing it, only account deletion finds it again:
+  from a like of either person's that names the pair, and last from the account's own
+  messages, which it lists wherever they are stored, by a collection-group query the rules
+  answer for `from == you` and for nothing wider. Run under the real rules, it took a message
+  under a match the other person had deleted and a reply an unmatch had left, for each
+  account, and a message under a pair the other person had left nothing naming, their match
+  and both likes deleted or their own like passed. Passes are not looked under, which would
+  cost a read each for what is all but always nothing, so under a pair whose likes have both
+  since become passes, deletion finds a conversation only through the account's own words in
+  it: one where only the other person wrote stays, theirs to read and delete.
 - **Discovery scans candidate pages and ranks them in the browser.** `listCandidates` walks
   the public `discovery` collection with a cursor (newest-active first, with cheap mutual
   gender/age pre-filters and the engine's own distance filter) until the deck is full or a
