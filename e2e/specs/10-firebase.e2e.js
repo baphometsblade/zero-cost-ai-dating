@@ -5617,29 +5617,31 @@ module.exports = {
 
       /* ---- a like an earlier page left, stored behind this page's touch ---- */
 
-      // A swipe a page announced and went before storing is stored by the
-      // next page that loads, from the note the deck left (runOwed in
+      // A swipe a page announced and went before storing is stored by the next
+      // page that loads, from the note the deck left (runOwed in
       // data-store.js): a like in one transaction with its count, which reads
       // users/{uid}. A page also touches the account once its stamp has run
       // out, users/{uid} and then discovery/{uid} (touchActive), and the
-      // transaction waits for that touch: one that read the account before
-      // the touch's write landed and committed after it would be refused and
+      // transaction waits for that touch: one that read the account before the
+      // touch's write landed and committed after it would be refused and
       // replayed by the SDK, a 400 on documents:commit in the console. The
-      // leave checks above store their notes on a page inside the five
-      // minutes of the account's last touch, which makes none. Measured
-      // against the emulators on a copy without that wait, at 390x844 and at
-      // 1280x800: with nothing held, the transaction's first read went 26 and
-      // 51 ms before the touch's users/{uid} write, and its commit was
-      // answered 400 and logged, and replayed 1.2 and 0.5 s later; with that
-      // write held 2.5 s, the whole transaction was answered before the write
-      // was let go. A session of its own, with an account of its own at 20 of
-      // its 25 likes and two people of its own. Each time, the page before
-      // takes the account's stamp away and notes one like as the deck notes
-      // it, and the conversation list is loaded, once with nothing held and
-      // once with the touch's users/{uid} write held 2.5 s at the network: the
-      // transaction must go after both of the touch's writes, no commit may be
-      // answered 400, and the like must be stored and counted, 21 of 25, with
-      // its note gone and nothing logged.
+      // leave checks above store their notes on a page inside the five minutes
+      // of the account's last touch, which makes none. Measured against the
+      // emulators on copies without that wait, twice at 390x844 and twice at
+      // 1280x800: with nothing held, the transaction's first read went 22 to
+      // 106 ms before the touch's users/{uid} write, and its commit was
+      // answered 400, logged, and replayed 0.5 to 1.4 s later three times, and
+      // answered 200 as that write went once; with that write held 2.5 s, the
+      // whole transaction was answered before the write was let go, all four
+      // times. So the check holds the order, which a 400 alone does not show. A
+      // session of its own, with an account of its own at 20 of its 25 likes
+      // and two people of its own. Each time, the page before takes the
+      // account's stamp away and notes one like as the deck notes it, and the
+      // conversation list is loaded, once with nothing held and once with the
+      // touch's users/{uid} write held 2.5 s at the network: the transaction
+      // must go after both of the touch's writes, no commit may be answered
+      // 400, and the like must be stored and counted, 21 of 25, with its note
+      // gone and nothing logged.
       const owedEmail = 'e2e-owed-' + Date.now() + '@example.com';
       const owedMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
         { email: owedEmail, password: password, returnSecureToken: true });
