@@ -792,7 +792,7 @@ asserted and the other remembered.
   the form to pin the first, with the sign-in page's writes held, and with only its
   `discovery/{uid}` write held, which a stamp saved on the first answer fails;
   `specs/21-navigation-cost.store.js` counts the second, and with the connection gone asks
-  again six minutes after a touch still out, a second after that, and with the clock set
+  again six minutes after a touch still out, 4 min 59 s after that, and with the clock set
   back behind it.
   The price is a touch on the next page after every page that leaves before its touch is
   answered: a sign-in is three writes against the emulators (`users/{uid}` from the sign-in
