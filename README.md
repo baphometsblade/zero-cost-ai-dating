@@ -968,7 +968,8 @@ The rest are about the matching demo:
     projection, in one transaction) — and every check names the documents, because three
     writes to the wrong places is also three writes.
     Reading one costs a write as well. A message read in a conversation open in front is
-    **1** more, its reader's clear of their own unread count, and
+    **1** more, its reader's clear of their own unread count, on each page that has it open in
+    front (two devices of the reader's, both in front, wrote one each), and
     `e2e/specs/10-firebase.e2e.js` counts it on the Write channel the reader's page sends
     it on. It was **2**: the page also forced a clear as the message landed, before the
     sender had raised the count it was meant to clear, so that write changed nothing and was

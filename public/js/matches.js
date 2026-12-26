@@ -1306,7 +1306,9 @@
         // again (see markRead). The clear itself is the live list's to make:
         // the sender stores the message and only then raises the count
         // (sendMessage), so the list delivers the count after this, and
-        // `onViews` clears it. Forced here as well, the write came before the
+        // `onViews` clears it; or before it, as it did for a reader whose
+        // browser came back online with a message waiting, and `onViews` has
+        // cleared it already. Forced here as well, the write came before the
         // count it was meant to clear and changed nothing, and each message
         // read here cost its reader two writes: round 31 measured 59 to the
         // match for 30 messages against the emulators, 29 of them
@@ -2784,9 +2786,10 @@
 
   /**
    * Whether the list is live: subscribed, its first delivery in, and no
-   * failure said since. While it is, every unread count the other side raises
-   * reaches `onViews`, which clears the open conversation's while the tab is
-   * in front (and `onVisible` once it is in front again).
+   * failure said since. While it is, the list brings `onViews` each count the
+   * other side raises, or a later one, and `onViews` clears the open
+   * conversation's while the tab is in front (and `onVisible` once it is in
+   * front again).
    * @returns {boolean}
    */
   function listLive() {

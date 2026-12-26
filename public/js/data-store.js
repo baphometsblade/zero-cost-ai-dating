@@ -6159,7 +6159,8 @@
     /**
      * Clear this user's unread counter on a match. In firebase mode that is a
      * write Firestore bills whatever the counter held, 0 included, which is
-     * why matches.js markRead says when the page asks.
+     * why matches.js markRead writes only when the page holds a count to
+     * clear, or when the list is not live to bring one.
      * @param {string} matchId match id
      * @param {string} uid the reader
      * @returns {Promise<boolean>}
