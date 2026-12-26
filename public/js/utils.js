@@ -279,12 +279,13 @@
    * if it were still open: the end of a line closes every isolate open in
    * it. The box now keeps the pair as it is edited (keepMarksPaired in
    * matches.js), so a message comes with an isolate open from a client that
-   * did not, or from what the box leaves alone: a paste that holds one, and
-   * IME composition. Words after the place stay inside its isolate, as
-   * nothing in the message says where the place ended: with " and the
-   * beach?" there, the bubble reads "What’s the best thing about Israel and
-   * the beach , אביב תל ?" from the left at 1280x800, its "?" at the end,
-   * where it read "? Israel and the beach , אביב תל" after "about".
+   * did not, or from what the box leaves alone: a paste that holds one, a
+   * drag within the box, and IME composition. Words after the place stay
+   * inside its isolate, as nothing in the message says where the place
+   * ended: with " and the beach?" there, the bubble reads "What’s the best
+   * thing about Israel and the beach , אביב תל ?" from the left at
+   * 1280x800, its "?" at the end, where it read "? Israel and the beach ,
+   * אביב תל" after "about".
    *
    * A letter is one of Unicode's letters, or one of the marks Hebrew and
    * Arabic write with their letters, in their direction (LETTER). Counted

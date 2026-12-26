@@ -795,13 +795,13 @@ module.exports = {
     // Somebody who liked this account is liked back and given that place and
     // no interests and no bio, and so are six more, in a session of its own:
     // a conversation for each edit, and one for a message written past the
-    // composer (below). The opener is put in the box, the edit
-    // is made with key presses (the caret placed with setSelectionRange
-    // first, as a click or the arrow keys would put it) or a real
-    // double-click, and the message is sent. Its bubble is read with the
-    // place as the edit left it in its place, and the rest of the line after
-    // it (harness.quotedAsWritten). The first conversation's row is read too,
-    // from the list, which at 390x844 is hidden while a conversation is open.
+    // composer (below). The opener is put in the box, the edit is made with
+    // key presses (the caret placed with setSelectionRange first, as a click
+    // or the arrow keys would put it) or a real double-click, and the message
+    // is sent. Its bubble is read with the place as the edit left it in its
+    // place, and the rest of the line after it (harness.quotedAsWritten). The
+    // first conversation's row is read too, from the list, which at 390x844
+    // is hidden while a conversation is open.
     //
     // A line break typed inside the place, Shift+Enter after "תל אביב,", is
     // left where it was typed, inside the place's marks, and the last of
