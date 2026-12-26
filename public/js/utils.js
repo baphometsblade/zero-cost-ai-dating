@@ -430,6 +430,19 @@
   // where a message is drawn (withIsolatesClosed, withoutDirectionControls),
   // and is not one.
   const JOINS_WORDS = /^[\p{Zs}\p{Pd}]$/u;
+  // What can follow the word typed there with nothing between them, which
+  // typedPastIsolate asks of what follows the caret: white space, a line
+  // break among it, or the end of the text, with nothing in front of it but
+  // the punctuation Unicode calls other (Po: a "?", a "!", a comma or a
+  // period), closing (Pe: a closing bracket) or final (Pf: a closing quote).
+  // Punctuation with a letter after it starts a word, as a straight quote or
+  // a "»" in front of "Jaffa" does, and is not. Asked only for that
+  // punctuation after the caret, a copy of bb06132 sent "יפו " typed just
+  // before the quote of ' "Jaffa"' past a place's U+2069 as '…[U+2068]תל אביב
+  // יפו [U+2069]"Jaffa"? …', and the quote was drawn 0 px from the word to
+  // its left in the bubble and the row, at 390x844 and at 1280x800; a "»" the
+  // same.
+  const FOLLOWS_A_WORD = /^[\p{Po}\p{Pe}\p{Pf}]*(?:\s|$)/u;
   // The blocks Unicode gives the letters written right to left, Hebrew's,
   // Arabic's, Syriac's and Thaana's among them: U+0590 to U+08FF, U+FB1D to
   // U+FDFF and U+FE70 to U+FEFF, and U+10800 to U+10FFF and U+1E800 to
@@ -641,20 +654,31 @@
    *   the place "תל אביב יפו", and " and the beach" typed at the end of "תל
    *   אביב, Israel" follows the place.
    * - So does a letter typed past the U+2069, where only white space and
-   *   dashes lie between the caret and it, when the place ends with a
-   *   letter: written in the place's direction, it goes in front of the
-   *   U+2069 with them (typedPastIsolate). A click just left of the "?" put
-   *   the caret just after the U+2069, at 390x844 and at 1280x800, as did
-   *   one ArrowLeft from after the "?", and " יפו" typed there went out of a
+   *   dashes lie between the caret and it, when the place ends with a letter
+   *   and nothing but punctuation that can end a word lies between the caret
+   *   and white space or the end of the text, as the "?" after the place
+   *   does: written in the place's direction, it goes in front of the U+2069
+   *   with them (typedPastIsolate). A click just left of the "?" put the
+   *   caret just after the U+2069, at 390x844 and at 1280x800, as did one
+   *   ArrowLeft from after the "?", and " יפו" typed there went out of a
    *   place that is "תל אביב": "What’s the best thing about אביב תל יפו ? I
    *   keep meaning to visit ." from the left in the bubble and the row at
    *   1280x800, and "…about תל / אביב יפו ? …" in the bubble at 390x844. A
    *   hyphen typed on either side of the U+2069 went after it, being
    *   punctuation, and "יפו" typed next with it: "…about אביב תל - יפו ? …"
-   *   at both sizes. Before the box kept the marks paired (5375689), "-יפו"
-   *   typed just before the U+2069 went inside and read "…about יפו - אביב
-   *   תל ? …", the place as written read from the right, and so do these
-   *   now.
+   *   in the bubble and the row at 1280x800, and "…about תל / אביב - יפו ? …"
+   *   in the bubble at 390x844. Before the box kept the marks paired
+   *   (5375689), "-יפו" typed just before the U+2069 went inside and read
+   *   "…about יפו - אביב תל ? …", the place as written read from the right,
+   *   and so do these now. In front of anything else, a word, a digit, an
+   *   emoji, an opening bracket or a quote that opens a word, the white space
+   *   and dashes keep what follows apart from the place, and the letter stays
+   *   where the caret is. With " and Jaffa" typed after that click, "יפו "
+   *   typed after a click on the left edge of "and" went in front of the
+   *   U+2069 with the space, as "…about [U+2068]תל אביב יפו [U+2069]and
+   *   Jaffa? …", and "and" was drawn 0 px from the word to its left in the
+   *   bubble and the row, at 390x844 and at 1280x800, where every word was 3
+   *   or 4 px from the next before this rule came in (fb8a229).
    * - Punctuation or a symbol goes outside the marks, after the U+2069 or in
    *   front of the U+2068, with the white space the place ends with in front
    *   of it: with the caret just before the U+2069, a "!" typed after
@@ -666,7 +690,8 @@
    *   the U+2069, where a click just left of the "?" puts the caret, a
    *   dagesh was drawn apart from its letter: "What’s the best thing about
    *   אביב תל ּ ? I keep meaning to visit ." from the left in the bubble and
-   *   the row, at 390x844 and at 1280x800.
+   *   the row at 1280x800, and "…about תל / אביב ּ ? …" in the bubble at
+   *   390x844.
    * - White space, a digit or anything else goes in front of the U+2068
    *   when it is typed against the place's first word, and stays where the
    *   caret is at the place's end. A space typed with the caret just before
@@ -758,9 +783,9 @@
    * a textarea with a maxlength of 10: nine letters and an emoji pasted into
    * it left the nine letters, eight letters, an emoji and a letter left the
    * eight and the emoji, and a letter and eleven marks that combine with it
-   * were cut after the tenth unit all the same. A line feed and a carriage
-   * return together count as one there, which the box holds as a line feed
-   * alone (see keepMarksPaired in matches.js).
+   * were cut after the tenth unit all the same. A carriage return and the
+   * line feed after it count as one there, which the box holds as a line
+   * feed alone (see keepMarksPaired in matches.js).
    * @param {string} text what goes in
    * @param {number} room how many units the box has room for; anything but
    *   a number smaller than the text's length leaves it whole
@@ -838,8 +863,10 @@
    * typedCharacterNextToIsolates with no mark next to the caret: a letter
    * typed where only white space and dashes lie between the caret and a
    * U+2069 behind it goes in front of that U+2069, with them, when the
-   * isolate it closes ends with a letter and the letter typed is written in
-   * its direction (typedNextToIsolates).
+   * isolate it closes ends with a letter, the letter typed is written in its
+   * direction, and the caret is at the end of the text or in front of what
+   * can follow a word with nothing between them (FOLLOWS_A_WORD), as the "?"
+   * after the place can (typedNextToIsolates).
    * @param {string} written the box's text
    * @param {number} caret where the caret is, no mark next to it
    * @param {string} typed one character, as a code point
@@ -850,6 +877,11 @@
     if (!letter) return null;
     const back = joinedBack(written, caret);
     if (back === caret || written.charAt(back - 1) !== '\u2069') return null;
+    // In front of anything else, a word, a digit, an emoji, an opening
+    // bracket or a quote that opens a word, the white space and dashes are
+    // what keep it apart from the place, and the letter stays where the
+    // caret is.
+    if (!FOLLOWS_A_WORD.test(written.slice(caret))) return null;
     const close = back - 1;
     const partner = isolatePartners(written);
     const opener = partner[close];

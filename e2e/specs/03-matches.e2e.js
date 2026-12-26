@@ -1658,31 +1658,56 @@ module.exports = {
 
     // A click just left of the "?" puts the caret just after the U+2069 of
     // the place, at 390x844 and at 1280x800, as does one ArrowLeft from after
-    // the "?". Measured on the commit before this, in the demo, " יפו" typed
-    // there went out of a place that is "תל אביב", its space after the
-    // U+2069 and the word with it: the bubble and the row read "What’s the
-    // best thing about אביב תל יפו ? I keep meaning to visit ." from the left
-    // at 1280x800, and the bubble "…about תל / אביב יפו ? …" at 390x844. And
-    // "-יפו" typed with the caret just before the U+2069 went after it, the
-    // hyphen being punctuation and "יפו" going with it: "…about אביב תל - יפו
-    // ? …" in the bubble and the row at both sizes, where it read "…about יפו
-    // - אביב תל ? …" before the box kept the marks paired. A letter typed
-    // past the U+2069, where only white space and dashes lie between the
-    // caret and it, now goes in front of the U+2069 with them when it is
-    // written in the place's direction (ZC.util.typedNextToIsolates). And a
-    // dagesh typed with the caret just after the U+2069 was drawn apart from
-    // its letter, "…about אביב תל ּ ? …" from the left in the bubble and the
-    // row at both sizes; a mark that combines goes on the place's last
-    // letter now.
+    // the "?". Measured on fb8a229, in the demo, " יפו" typed there went out
+    // of a place that is "תל אביב", its space after the U+2069 and the word
+    // with it: the bubble and the row read "What’s the best thing about אביב
+    // תל יפו ? I keep meaning to visit ." from the left at 1280x800, and the
+    // bubble "…about תל / אביב יפו ? …" at 390x844. And "-יפו" typed with the
+    // caret just before the U+2069 went after it, the hyphen being
+    // punctuation and "יפו" going with it: "…about אביב תל - יפו ? …" in the
+    // bubble and the row at 1280x800, the bubble "…about תל / אביב - יפו ? …"
+    // at 390x844, where it read "…about יפו - אביב תל ? …" before the box
+    // kept the marks paired. A letter typed past the U+2069, where only white
+    // space and dashes lie between the caret and it, now goes in front of the
+    // U+2069 with them when it is written in the place's direction
+    // (ZC.util.typedNextToIsolates). And a dagesh typed with the caret just
+    // after the U+2069 was drawn apart from its letter, "…about אביב תל ּ ?
+    // …" from the left in the bubble and the row at 1280x800, the bubble
+    // "…about תל / אביב ּ ? …" at 390x844; a mark that combines goes on the
+    // place's last letter now.
     //
-    // Three more people are liked back, in a session of their own, and given
+    // That letter took the white space in front of whatever followed the
+    // caret into the place with it. Measured on bb06132, with " and Jaffa"
+    // typed after the click just left of the "?", "יפו " typed after a click
+    // on the left edge of "and" was sent as "…[U+2068]תל אביב יפו [U+2069]and
+    // Jaffa? …", and "and" was drawn 0 px from the word to its left in the
+    // bubble and the row, at 390x844 and at 1280x800, where fb8a229 drew
+    // every word 4px from the next in the bubble and 3px in the row. So the
+    // letter goes in front of the U+2069 now only when white space or the end
+    // of the text follows the caret, with nothing between them but
+    // punctuation that can end a word. A straight quote counts as such
+    // punctuation in Unicode, but in front of "Jaffa" it opens a word.
+    // Measured on a copy of bb06132 that asked only for punctuation after the
+    // caret, "יפו " typed just before the quote of ' "Jaffa"' past the U+2069
+    // was sent as '…[U+2068]תל אביב יפו [U+2069]"Jaffa"? …', and the quote
+    // was drawn 0 px from the word to its left in the bubble and the row, at
+    // both sizes.
+    //
+    // Five more people are liked back, in a session of their own, and given
     // the place "תל אביב". In the first conversation the box is clicked just
     // left of the "?" of the opener, where a copy of the box with its style
     // draws it, and the caret must then be just after the U+2069; in the
     // second the caret is put just before the U+2069. The word is typed, the
     // message sent, and its bubble and its row read. In the third the caret
     // is put just after the U+2069, a dagesh typed and the message sent, and
-    // its bubble read.
+    // its bubble read. In the fourth " and Jaffa" is typed after the same
+    // click and must stay after the U+2069, being written the other way from
+    // the place; the left edge of "and" is then clicked, which must leave the
+    // caret just before it, and "יפו " typed. In the fifth ' "Jaffa"' is
+    // typed with the caret just after the U+2069, the caret put just before
+    // the quote and "יפו " typed. Each of those two is sent, and "and", or
+    // the quote, must be drawn more than 1 px from the word to its left in
+    // its bubble and its row.
     const pastEdits = {};
     const pastRead = {};
     const pastSession = await h.openSession(page.context().browser(), ctx.viewport);
@@ -1704,15 +1729,86 @@ module.exports = {
           out.push({ id: id, liker: liker });
         }
         return out;
-      }, [TYPED_PLACE, TYPED_PLACE, TYPED_PLACE]);
+      }, [TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE, TYPED_PLACE]);
       const rowOf = function (match) {
         return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
+      };
+      // Where to click, 1px inside the left edge of the box's character at
+      // `at`, as a copy of the box with its style draws it.
+      const leftEdgeOf = function (at) {
+        return p.evaluate(function (args) {
+          const box = document.getElementById('chat-input');
+          const styles = getComputedStyle(box);
+          const rect = box.getBoundingClientRect();
+          const copy = document.createElement('div');
+          ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingRight',
+            'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+            'boxSizing', 'direction', 'unicodeBidi', 'textAlign', 'wordSpacing', 'tabSize', 'textIndent', 'textTransform',
+            'overflowWrap', 'wordBreak'].forEach(function (key) { copy.style[key] = styles[key]; });
+          copy.style.position = 'fixed';
+          copy.style.left = rect.left + 'px';
+          copy.style.top = (rect.top - box.scrollTop) + 'px';
+          copy.style.width = rect.width + 'px';
+          copy.style.whiteSpace = 'pre-wrap';
+          copy.style.borderStyle = 'solid';
+          copy.style.borderColor = 'transparent';
+          copy.style.visibility = 'hidden';
+          copy.setAttribute('dir', box.getAttribute('dir') || 'auto');
+          const text = document.createTextNode(box.value);
+          copy.appendChild(text);
+          document.body.appendChild(copy);
+          const range = document.createRange();
+          range.setStart(text, args.at);
+          range.setEnd(text, args.at + 1);
+          const mark = range.getBoundingClientRect();
+          copy.remove();
+          return { x: mark.left + 1, y: mark.top + mark.height / 2 };
+        }, { at: at });
+      };
+      // How far the first `word` under `selector` is drawn from the word just
+      // left of it on its line, in px, and that line from the left with the
+      // px in front of each word between bars. A word is a run of letters or
+      // one punctuation mark, a straight quote among them, each measured with
+      // a DOM Range as harness.quotedAsWritten measures them. Measured in the
+      // demo, the space between two words was 4px in the bubble and 3px in
+      // the row at 1280x800.
+      const gapLeftOf = function (selector, word) {
+        return p.$$eval(selector, function (nodes, want) {
+          const WORD = /[^\s!?.,"\u2066-\u2069\u200E\u200F\u061C]+|[!?.,"]/g;
+          const words = [];
+          if (!nodes.length) return null;
+          const walker = document.createTreeWalker(nodes[0], NodeFilter.SHOW_TEXT);
+          let text;
+          while ((text = walker.nextNode())) {
+            if (text.parentNode && text.parentNode.closest && text.parentNode.closest('.sr-only')) continue;
+            let match;
+            WORD.lastIndex = 0;
+            while ((match = WORD.exec(text.data))) {
+              const range = document.createRange();
+              range.setStart(text, match.index);
+              range.setEnd(text, match.index + match[0].length);
+              const box = range.getBoundingClientRect();
+              words.push({ word: match[0], middle: (box.top + box.bottom) / 2, left: box.left, right: box.right });
+            }
+          }
+          const found = words.filter(function (one) { return one.word === want; })[0];
+          if (!found) return { gap: null, line: '' };
+          const line = words.filter(function (one) { return Math.abs(one.middle - found.middle) < 5; })
+            .sort(function (a, b) { return a.left - b.left; });
+          const at = line.indexOf(found);
+          return {
+            gap: at > 0 ? Math.round((found.left - line[at - 1].right) * 10) / 10 : null,
+            line: line.map(function (one, i) { return (i ? '|' + Math.round(one.left - line[i - 1].right) + '|' : '') + one.word; }).join('')
+          };
+        }, word);
       };
       // The opener that quotes "תל אביב" put in the box of `match`'s
       // conversation, `edit` made, and what the box then holds sent, its
       // bubble read with `quote` as the place and then its row, from the
-      // list, which at 390x844 is hidden while a conversation is open.
-      const typedPast = async function (match, quote, edit) {
+      // list, which at 390x844 is hidden while a conversation is open; and
+      // with `apart`, how far that word is drawn from the word left of it in
+      // each (gapLeftOf).
+      const typedPast = async function (match, quote, edit, apart) {
         const read = {};
         await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(match.id), { waitUntil: 'domcontentloaded' });
         read.offered = await p.waitForFunction(function (want) {
@@ -1735,6 +1831,7 @@ module.exports = {
         }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
         if (!read.sent) return read;
         read.bubble = await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-past="1"]', quote);
+        if (apart) read.bubbleGap = await gapLeftOf('#chat-log .msg-text[data-zc-past="1"]', apart);
         if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
         read.listed = await p.waitForFunction(function (args) {
           const node = document.querySelector(args.row);
@@ -1743,39 +1840,12 @@ module.exports = {
         }, { row: rowOf(match), want: read.typed.replace(/[\u2066-\u2069]/g, '') }, { timeout: 5000 })
           .then(function () { return true; }, function () { return false; });
         read.row = read.listed ? await h.quotedAsWritten(p, rowOf(match), quote) : null;
+        if (apart && read.listed) read.rowGap = await gapLeftOf(rowOf(match), apart);
         return read;
       };
       try {
         pastEdits.clicked = await typedPast(made[0], 'תל אביב יפו', async function (opener, read) {
-          const at = opener.indexOf('?');
-          const point = await p.evaluate(function (args) {
-            const box = document.getElementById('chat-input');
-            const styles = getComputedStyle(box);
-            const rect = box.getBoundingClientRect();
-            const copy = document.createElement('div');
-            ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingRight',
-              'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
-              'boxSizing', 'direction', 'unicodeBidi', 'textAlign', 'wordSpacing', 'tabSize', 'textIndent', 'textTransform',
-              'overflowWrap', 'wordBreak'].forEach(function (key) { copy.style[key] = styles[key]; });
-            copy.style.position = 'fixed';
-            copy.style.left = rect.left + 'px';
-            copy.style.top = (rect.top - box.scrollTop) + 'px';
-            copy.style.width = rect.width + 'px';
-            copy.style.whiteSpace = 'pre-wrap';
-            copy.style.borderStyle = 'solid';
-            copy.style.borderColor = 'transparent';
-            copy.style.visibility = 'hidden';
-            copy.setAttribute('dir', box.getAttribute('dir') || 'auto');
-            const text = document.createTextNode(box.value);
-            copy.appendChild(text);
-            document.body.appendChild(copy);
-            const range = document.createRange();
-            range.setStart(text, args.at);
-            range.setEnd(text, args.at + 1);
-            const mark = range.getBoundingClientRect();
-            copy.remove();
-            return { x: mark.left + 1, y: mark.top + mark.height / 2 };
-          }, { at: at });
+          const point = await leftEdgeOf(opener.indexOf('?'));
           await p.mouse.click(point.x, point.y);
           read.caret = await p.evaluate(function () { return document.getElementById('chat-input').selectionStart; });
           await p.keyboard.type(' יפו');
@@ -1810,6 +1880,41 @@ module.exports = {
         // Its own check says so.
         pastEdits.pointed = { error: String(err && err.message || err).split('\n')[0] };
       }
+      try {
+        pastEdits.apart = await typedPast(made[3], TYPED_PLACE, async function (opener, read) {
+          const point = await leftEdgeOf(opener.indexOf('?'));
+          await p.mouse.click(point.x, point.y);
+          read.caret = await p.evaluate(function () { return document.getElementById('chat-input').selectionStart; });
+          await p.keyboard.type(' and Jaffa');
+          read.followed = await p.inputValue('#chat-input');
+          const word = await leftEdgeOf(read.followed.indexOf(' and Jaffa') + 1);
+          await p.mouse.click(word.x, word.y);
+          read.wordCaret = await p.evaluate(function () { return document.getElementById('chat-input').selectionStart; });
+          await p.keyboard.type('יפו ');
+        }, 'and');
+      } catch (err) {
+        // Its own checks say so.
+        pastEdits.apart = { error: String(err && err.message || err).split('\n')[0] };
+      }
+      try {
+        pastEdits.quoted = await typedPast(made[4], TYPED_PLACE, async function (opener, read) {
+          const put = function (where) {
+            return p.evaluate(function (at) {
+              const box = document.getElementById('chat-input');
+              box.focus();
+              box.setSelectionRange(at, at);
+            }, where);
+          };
+          await put(opener.indexOf('\u2069') + 1);
+          await p.keyboard.type(' "Jaffa"');
+          read.followed = await p.inputValue('#chat-input');
+          await put(read.followed.indexOf('"Jaffa"'));
+          await p.keyboard.type('יפו ');
+        }, '"');
+      } catch (err) {
+        // Its own checks say so.
+        pastEdits.quoted = { error: String(err && err.message || err).split('\n')[0] };
+      }
     } catch (err) {
       // The checks below say so, rather than the spec stopping here.
       pastRead.error = String(err && err.message || err).split('\n')[0];
@@ -1842,6 +1947,37 @@ module.exports = {
       function (read) {
         return read.typed === 'What’s the best thing about \u2068תל אביב\u05BC\u2069? I keep meaning to visit.' && readsAsTyped(read.bubble);
       });
+    // Each passes whether "יפו" joins the place or not, as "…[U+2068]תל אביב
+    // יפו[U+2069] and Jaffa? …" would; what it pins is the white space that
+    // keeps what follows apart from the place.
+    const apartRight = function (read) {
+      const pdi = read.opener.indexOf('\u2069');
+      return read.caret === pdi + 1 &&
+        read.followed === read.opener.slice(0, pdi + 1) + ' and Jaffa' + read.opener.slice(pdi + 1) &&
+        read.wordCaret === read.followed.indexOf(' and Jaffa') + 1 &&
+        read.typed.indexOf(' and Jaffa?') !== -1 && read.typed.indexOf('יפו') !== -1;
+    };
+    const quotedRight = function (read) {
+      const pdi = read.opener.indexOf('\u2069');
+      return read.followed === read.opener.slice(0, pdi + 1) + ' "Jaffa"' + read.opener.slice(pdi + 1) &&
+        read.typed.indexOf(' "Jaffa"?') !== -1 && read.typed.indexOf('יפו') !== -1;
+    };
+    const apartSaid = function (where, word) {
+      return function (read) {
+        const gap = read && read[where + 'Gap'];
+        return 'the ' + where + ' from the left ' + (gap ? gap.line + ', ' + word + ' ' + gap.gap + ' px from the word left of it' : 'not read') +
+          (read && read.followed !== undefined ? '; before "יפו " the box held ' + marked(read.followed) : '') +
+          (read && read.wordCaret !== undefined ? '; the click on "and" left the caret at ' + read.wordCaret : '');
+      };
+    };
+    pastCheck('apart', '" and Jaffa" typed after a click just left of the "?", written the other way from "תל אביב", stays after the mark that closes it, and "יפו " typed after a real click on the left edge of "and" keeps "and" apart from the place: sent, the bubble draws "and" more than 1 px from the word to its left',
+      function (read) { return apartRight(read) && !!read.bubbleGap && read.bubbleGap.gap > 1; }, apartSaid('bubble', '"and"'));
+    pastCheck('apart', 'and the list row\'s preview of that message draws "and" apart from the place too',
+      function (read) { return apartRight(read) && !!read.rowGap && read.rowGap.gap > 1; }, apartSaid('row', '"and"'));
+    pastCheck('quoted', '"יפו " typed with the caret just before a straight quote that opens "Jaffa" past that mark keeps the quote apart from the place: sent, the bubble draws the quote more than 1 px from the word to its left',
+      function (read) { return quotedRight(read) && !!read.bubbleGap && read.bubbleGap.gap > 1; }, apartSaid('bubble', 'the quote'));
+    pastCheck('quoted', 'and the list row\'s preview of that message draws the quote apart from the place too',
+      function (read) { return quotedRight(read) && !!read.rowGap && read.rowGap.gap > 1; }, apartSaid('row', 'the quote'));
 
     /* ---- a name's own direction controls stay inside its quote ---- */
 
