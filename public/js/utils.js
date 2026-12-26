@@ -1032,7 +1032,9 @@
    * your report about ?". Two separators, U+001C and U+0085, which the store
    * reads as two spaces, left the list's row as blank. Each is now taken for
    * a name that shows nothing (see nameOf in js/matches.js), and the forms
-   * count a name's length on what this leaves.
+   * count a name's length on what this leaves. It tells the same of a
+   * message: a box that shows nothing keeps Send off, and an Enter sends
+   * nothing from it (syncComposer and sendMessage in js/matches.js).
    * @param {*} text what was written
    * @returns {string}
    */

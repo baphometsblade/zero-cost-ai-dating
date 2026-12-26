@@ -1485,6 +1485,8 @@ module.exports = {
     // right after the "b".
     const LONG_LATIN = 'Lorem ipsum dolor sit amet, '.repeat(8000).slice(0, 200000);
     const LONG_HEBREW = 'שלום עולם '.repeat(2000);
+    // Each shows nothing (ZC.util.visibleText).
+    const SHOWS_NOTHING = ['\u2068\u2069', '\u2068', '\u2069', '\u200B', '\u200B \u200B'];
     const pasteEdits = {};
     const pasteRead = {};
     const pasteSession = await h.openSession(page.context().browser(), ctx.viewport);
@@ -1612,6 +1614,37 @@ module.exports = {
         // Its own checks say so.
         pasteEdits.long = { error: String(err && err.message || err).split('\n')[0] };
       }
+      // What shows nothing, pasted alone into the first one's empty box: see
+      // the check below.
+      try {
+        const read = pasteEdits.invisible = { pastes: [] };
+        read.offered = await opened(made[0], EDITED_PLACE);
+        if (read.offered) {
+          const stored = function () {
+            return p.evaluate(async function (id) {
+              return (await window.ZC.store.getMessages(id, { limit: 500 })).length;
+            }, made[0].id);
+          };
+          for (const text of SHOWS_NOTHING) {
+            await p.focus('#chat-input');
+            await p.keyboard.press('Control+a');
+            await p.keyboard.press('Backspace');
+            const before = await stored();
+            await p.evaluate(function (pasted) { return navigator.clipboard.writeText(pasted); }, text);
+            await p.keyboard.press('Control+v');
+            const box = await p.evaluate(function () {
+              return { value: document.getElementById('chat-input').value, sendOff: document.getElementById('chat-send').disabled };
+            });
+            // Enter comes to the page's send whatever Send says.
+            await p.keyboard.press('Enter');
+            await p.waitForTimeout(300);
+            read.pastes.push({ text: text, value: box.value, sendOff: box.sendOff, sent: (await stored()) - before });
+          }
+        }
+      } catch (err) {
+        // Its own check says so.
+        pasteEdits.invisible = { error: String(err && err.message || err).split('\n')[0] };
+      }
     } catch (err) {
       // The checks below say so, rather than the spec stopping here.
       pasteRead.error = String(err && err.message || err).split('\n')[0];
@@ -1653,6 +1686,31 @@ module.exports = {
         return read.crlf.typed === read.opener.slice(0, pdi) + 'a\u2069\nbX' + read.opener.slice(pdi + 1);
       },
       function (read) { return 'the box held ' + marked(read && read.crlf && read.crlf.typed); });
+    // Send was gated on the box's text with its white space trimmed, which
+    // leaves a mark or a character drawn as nothing standing. Measured on
+    // 68e3c1e in the demo, at 390x844 and at 1280x800: a lone U+2068 or
+    // U+2069, the pair, a zero-width space, U+200E, a soft hyphen, U+3164 or
+    // U+FE0F, each pasted alone into an empty box, turned Send on, and a
+    // click on it or an Enter sent it, drawn as a bubble with nothing to read
+    // in it. A box that shows nothing (ZC.util.visibleText) now keeps Send
+    // off, and Enter sends nothing from it. In the first one's conversation,
+    // where nothing has been sent, the box is emptied and each of five pasted
+    // alone through the clipboard, then Enter pressed: the pair, a lone
+    // U+2068, a lone U+2069, a zero-width space, and two zero-width spaces
+    // with a space between. Each must go into the box as pasted, with Send
+    // off, and nothing be stored.
+    pasteCheck('invisible', 'the two marks that set a place apart, together or alone, a zero-width space, and two zero-width spaces with a space between, each pasted alone into an empty box, go in as pasted with Send off, and an Enter after each sends nothing',
+      function (read) {
+        return read.pastes.length === SHOWS_NOTHING.length && read.pastes.every(function (one) {
+          return one.value === one.text && one.sendOff && one.sent === 0;
+        });
+      },
+      function (read) {
+        const named = function (text) { return marked(typeof text === 'string' ? text.replace(/\u200B/g, '[U+200B]') : text); };
+        return (read && read.pastes || []).map(function (one) {
+          return named(one.text) + ': the box held ' + named(one.value) + ', Send ' + (one.sendOff ? 'off' : 'on') + ', ' + one.sent + ' stored';
+        }).join('; ');
+      });
 
     /* ---- what is typed just past the place's marks ---- */
 
