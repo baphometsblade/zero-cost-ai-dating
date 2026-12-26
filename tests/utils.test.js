@@ -674,6 +674,19 @@ test('typedNextToIsolates puts a letter typed past the PDI after white space or 
   assert.equal(util.typedNextToIsolates('a ' + PDI + ' b', 4, 'י'), null);
 });
 
+// Typed just after the place's PDI, where a click just left of the "?" puts
+// the caret, a dagesh was drawn apart from its letter (measured in utils.js).
+test('typedNextToIsolates puts a mark that combines, typed just after the PDI, on the place\'s last letter', function () {
+  const about = 'What’s the best thing about ';
+  const telAviv = about + FSI + 'תל אביב';
+  const rest = '? I keep meaning to visit.';
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + rest, telAviv.length + 1, '\u05BC'), edited(telAviv + '\u05BC', PDI + rest));
+  assert.deepEqual(util.typedNextToIsolates(telAviv + '\u05BC' + PDI + rest, telAviv.length + 2, '\u05B8'),
+    edited(telAviv + '\u05BC\u05B8', PDI + rest), 'after the marks the letter has');
+  assert.equal(util.typedNextToIsolates(telAviv + PDI + rest, telAviv.length, '\u05BC'), null, 'just before the PDI it is on the letter already');
+  assert.equal(util.typedNextToIsolates(telAviv + ',' + PDI + rest, telAviv.length + 2, '\u05BC'), null, 'a place that ends with no letter');
+});
+
 test('typedNextToIsolates takes more than one character in, as a paste brings, as if typed one at a time', function () {
   const about = 'What’s the best thing about ';
   const typed = about + FSI + 'תל אביב, Israel';

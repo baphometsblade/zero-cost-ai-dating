@@ -416,6 +416,9 @@
   // Typed text that starts with punctuation or a symbol, an emoji among the
   // symbols, which typedNextToIsolates puts outside the marks.
   const STARTS_WITH_PUNCTUATION = /^[\p{P}\p{S}]/u;
+  // A mark that combines with the letter before it, a Hebrew point or an
+  // accent, which typedNextToIsolates puts on the isolate's last letter.
+  const COMBINES = /^\p{M}/u;
   // The white space an isolate's text ends with, and that white space after a
   // letter: what a space typed after the isolate's last word left there.
   const ENDS_WITH_SPACE = /[\p{Zs}\t\n\r]+$/u;
@@ -656,6 +659,13 @@
    *   of it: with the caret just before the U+2069, a "!" typed after
    *   "Israel" went inside the place and was drawn in front of it, "What’s
    *   the best thing about ! Israel , אביב תל ? I keep meaning to visit .".
+   * - A mark that combines with the letter before it, a Hebrew point among
+   *   them, typed on either side of the U+2069 goes in front of it, on the
+   *   place's last letter. Typed just after the U+2069, where a click just
+   *   left of the "?" puts the caret, a dagesh was drawn apart from its
+   *   letter: "What’s the best thing about אביב תל ּ ? I keep meaning to
+   *   visit ." from the left in the bubble and the row, at 390x844 and at
+   *   1280x800.
    * - White space, a digit or anything else goes in front of the U+2068
    *   when it is typed against the place's first word, and stays where the
    *   caret is at the place's end. A space typed with the caret just before
@@ -809,6 +819,8 @@
       at = outside;
       const trailing = ending !== -1 && at >= out ? ENDS_WITH_SPACE.exec(held) : null;
       if (trailing && trailing[0].length < held.length) space = trailing[0];
+    } else if (!letter && ending !== -1 && COMBINES.test(typed) && ENDS_WITH_LETTER.test(held)) {
+      at = from;
     } else if (!letter && starting !== -1 && caret > upTo) {
       at = upTo;
     }

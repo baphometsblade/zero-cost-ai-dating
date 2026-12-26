@@ -1662,14 +1662,20 @@ module.exports = {
     // - אביב תל ? …" before the box kept the marks paired. A letter typed
     // past the U+2069, where only white space and dashes lie between the
     // caret and it, now goes in front of the U+2069 with them when it is
-    // written in the place's direction (ZC.util.typedNextToIsolates).
+    // written in the place's direction (ZC.util.typedNextToIsolates). And a
+    // dagesh typed with the caret just after the U+2069 was drawn apart from
+    // its letter, "…about אביב תל ּ ? …" from the left in the bubble and the
+    // row at both sizes; a mark that combines goes on the place's last
+    // letter now.
     //
-    // Two more people are liked back, in a session of their own, and given
+    // Three more people are liked back, in a session of their own, and given
     // the place "תל אביב". In the first conversation the box is clicked just
     // left of the "?" of the opener, where a copy of the box with its style
     // draws it, and the caret must then be just after the U+2069; in the
     // second the caret is put just before the U+2069. The word is typed, the
-    // message sent, and its bubble and its row read.
+    // message sent, and its bubble and its row read. In the third the caret
+    // is put just after the U+2069, a dagesh typed and the message sent, and
+    // its bubble read.
     const pastEdits = {};
     const pastRead = {};
     const pastSession = await h.openSession(page.context().browser(), ctx.viewport);
@@ -1691,7 +1697,7 @@ module.exports = {
           out.push({ id: id, liker: liker });
         }
         return out;
-      }, [TYPED_PLACE, TYPED_PLACE]);
+      }, [TYPED_PLACE, TYPED_PLACE, TYPED_PLACE]);
       const rowOf = function (match) {
         return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
       };
@@ -1784,6 +1790,19 @@ module.exports = {
         // Its own checks say so.
         pastEdits.hyphen = { error: String(err && err.message || err).split('\n')[0] };
       }
+      try {
+        pastEdits.pointed = await typedPast(made[2], 'תל אביב\u05BC', async function (opener) {
+          await p.evaluate(function (where) {
+            const box = document.getElementById('chat-input');
+            box.focus();
+            box.setSelectionRange(where, where);
+          }, opener.indexOf('\u2069') + 1);
+          await p.keyboard.type('\u05BC');
+        });
+      } catch (err) {
+        // Its own check says so.
+        pastEdits.pointed = { error: String(err && err.message || err).split('\n')[0] };
+      }
     } catch (err) {
       // The checks below say so, rather than the spec stopping here.
       pastRead.error = String(err && err.message || err).split('\n')[0];
@@ -1812,6 +1831,10 @@ module.exports = {
       function (read) { return read.typed === HYPHENED && readsAsTyped(read.bubble); });
     pastCheck('hyphen', 'and the list row\'s preview of that message reads the same way',
       function (read) { return read.typed === HYPHENED && readsAsTyped(read.row); }, rowSaid);
+    pastCheck('pointed', 'a dagesh typed with the caret just after the mark that closes "תל אביב" goes on the place\'s last letter, in front of the mark: the bubble draws "תל אביבּ" in its own direction, read from the right',
+      function (read) {
+        return read.typed === 'What’s the best thing about \u2068תל אביב\u05BC\u2069? I keep meaning to visit.' && readsAsTyped(read.bubble);
+      });
 
     /* ---- a name's own direction controls stay inside its quote ---- */
 
