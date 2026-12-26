@@ -48,12 +48,12 @@ const CLAIMS = {
   e2e: {
     total: 1227,
     how: 'npm run test:e2e',
-    note: 'the sixteen browser-only specs, both viewports, Firebase spec skipped'
+    note: 'the nineteen browser-only specs, both viewports, Firebase spec skipped'
   },
   e2eFirebase: {
     total: 1376,
     how: 'npm run test:e2e, with the Firestore and Auth emulators up',
-    note: 'the same sixteen specs plus the seventeenth, which drives the real SDK'
+    note: 'the same nineteen specs plus the twentieth, which drives the real SDK'
   },
   rules: {
     total: 282,
