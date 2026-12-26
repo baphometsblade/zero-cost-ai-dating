@@ -268,12 +268,22 @@
      ------------------------------------------------------------------------ */
 
   /**
-   * How long until the daily counters reset, in words.
+   * How long until the daily counters reset, in words: until the next local
+   * midnight, or, when the counters are filed under a later day than this
+   * device's own, until the local midnight that ends that day. A record up
+   * to a day ahead is another device's later day on the account, spent
+   * against until this device's own day passes its date (data-store.js
+   * USAGE_DAYS_AHEAD). Counted to the next midnight instead, this page on a
+   * device put back to 22:31, with the next day's likes spent, said the
+   * counters reset in about 1 hour, and at 00:03 they were still spent.
+   * @param {string} [day] the YYYY-MM-DD day the counters are filed under
    * @returns {string} e.g. 'in about 5 hours'
    */
-  function timeToMidnight() {
+  function timeToMidnight(day) {
     const now = new Date();
-    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+    const later = typeof day === 'string' && day > util.todayKey(now) ? util.toDate(day) : null;
+    const from = later || now;
+    const midnight = new Date(from.getFullYear(), from.getMonth(), from.getDate() + 1, 0, 0, 0, 0);
     const minutes = Math.max(1, Math.round((midnight.getTime() - now.getTime()) / 60000));
     if (minutes < 60) return 'in ' + minutes + (minutes === 1 ? ' minute' : ' minutes');
     const hours = Math.round(minutes / 60);
@@ -364,7 +374,8 @@
         dom.usageList.appendChild(usageRow(row, usage, limits));
       });
     }
-    dom.usageReset.textContent = 'Counters reset at midnight, ' + timeToMidnight() + '. Passing on someone never costs anything.';
+    dom.usageReset.textContent = 'Counters reset at midnight, ' + timeToMidnight(usage && usage.date) +
+      '. Passing on someone never costs anything.';
   }
 
   /**
@@ -446,10 +457,12 @@
   }
 
   /**
-   * Whether a usage record already in hand is today's. The store makes the
-   * same comparison before it trusts a stored record (`usageFromUser` in
-   * data-store.js), and a record from another day goes back to it, because
-   * rolling the day over is its job.
+   * Whether a usage record already in hand is today's. The store trusts a
+   * stored record dated today, and one dated up to a day after it as well,
+   * which another device of the account is spending on its own later day
+   * (`usageCurrent` in data-store.js). Only today's is painted from here; a
+   * record from any other day goes back to the store, for one read, because
+   * deciding what it means today is the store's job.
    * @param {Object} usage a usage record from a user document
    * @returns {boolean}
    */

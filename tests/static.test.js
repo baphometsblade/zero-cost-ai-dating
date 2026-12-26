@@ -512,6 +512,13 @@ test('CI drives the store suite through the compat SDK the pages load', function
   assert.ok(handed, 'ci.yml never hands the store suite ZC_STORE_SDK');
   assert.equal(handed[1], '${{ runner.temp }}/' + install[1] + '/node_modules',
     'ZC_STORE_SDK does not point at the prefix firebase@$FIREBASE_SDK_VERSION is installed into');
+  // And the store suite has to find that version where the pages load it, to
+  // hold the pinned install to it. It read the deck's script tag, and once no
+  // page named the SDK it found none: every pinned run refused to start, with
+  // "the pages load null", while the unpinned runs went on and said nothing.
+  const context = require(path.join(ROOT, 'store-tests', 'context.js'));
+  assert.equal(context.shippedSdkVersion(), shipped[1],
+    'store-tests/context.js reads the pages\' SDK version as ' + context.shippedSdkVersion() + '; they load ' + shipped[1]);
 });
 
 test('the Playwright the docs tell you to install is the one CI runs the browser suite on', function () {

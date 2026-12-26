@@ -155,9 +155,9 @@ module.exports = {
 
     /* ---- 1. a pass ----------------------------------------------------- */
 
-    // The deck's real sequence, from `dashboard.js`: record the swipe, bump the
+    // The deck's real sequence, from `dashboard.js`: record the swipe, with its
     // counter when the action has one, then save the learning map. A pass has
-    // no counter — `entry.field` is null — so it never reaches the bump.
+    // no counter — `entry.field` is null — so it records the swipe alone.
     const pass = await measure(function () {
       return k.store.recordSwipe(me, passed, 'pass')
         .then(function () { return k.store.saveLearning(me, learning); });
@@ -170,16 +170,20 @@ module.exports = {
 
     /* ---- 2. an ordinary like -------------------------------------------- */
 
+    // The swipe and its counter in one transaction, as the deck now writes
+    // them. It used to record the swipe and then bump the counter in a
+    // transaction of its own, ['swipes:set', 'tx:users:update', ...], and a
+    // deck left between the two kept the like and lost its count; the shape
+    // below pins them to one commit.
     const like = await measure(function () {
-      return k.store.recordSwipe(me, liked, 'like')
-        .then(function () { return k.store.bumpUsage(me, 'likes', 1); })
+      return k.store.recordSwipe(me, liked, 'like', { count: 'likes' })
         .then(function () { return k.store.saveLearning(me, learning); });
     });
     k.ctx.drainWarnings();
 
     t.check('an ordinary like is three: the swipe, the counter, the affinity map',
       like.writes === 3 &&
-        k.same(shape(like.wrote), ['swipes:set', 'tx:users:update', 'users:update']),
+        k.same(shape(like.wrote), ['tx:swipes:set', 'tx:users:update', 'users:update']),
       like.writes + ' write(s): ' + k.show(like.wrote) +
       ' — at three a swipe, a Spark project\'s 20,000 daily writes is about 6,600 of them');
 
@@ -195,12 +199,12 @@ module.exports = {
     // Two tabs on one deck: the other one passed, and this one likes the card
     // it is still showing. Swipes are create-or-delete under the rules, so the
     // decision on record stands, and on a passed pair `recordSwipe` writes
-    // nothing at all (3b is the pair where it still has a write to make) —
-    // and says so, because the deck counts the like and saves the learning
-    // map only for a swipe that was recorded. Without that word those were two
-    // more writes, for a like that never happened.
+    // nothing at all, not the counter it was handed either (3b is the pair
+    // where it still has a write to make) — and says so, because the deck
+    // saves the learning map only for a swipe that was recorded. Without that
+    // word those were two more writes, for a like that never happened.
     const decided = await measure(function () {
-      return k.store.recordSwipe(me, passed, 'like');
+      return k.store.recordSwipe(me, passed, 'like', { count: 'likes' });
     });
     k.ctx.drainWarnings();
 
@@ -217,11 +221,9 @@ module.exports = {
     });
 
     const both = await measure(function () {
-      return k.store.recordSwipe(me, mutual, 'like')
+      return k.store.recordSwipe(me, mutual, 'like', { count: 'likes' })
         .then(function (outcome) {
-          return k.store.bumpUsage(me, 'likes', 1)
-            .then(function () { return k.store.saveLearning(me, learning); })
-            .then(function () { return outcome; });
+          return k.store.saveLearning(me, learning).then(function () { return outcome; });
         });
     });
     k.ctx.drainWarnings();
@@ -229,7 +231,7 @@ module.exports = {
     t.check('a like that turns out mutual is four — the match document is the fourth',
       both.writes === 4 && both.value && both.value.matched === true &&
         k.same(shape(both.wrote),
-          ['swipes:set', 'matches:set', 'tx:users:update', 'users:update']),
+          ['tx:swipes:set', 'tx:users:update', 'matches:set', 'users:update']),
       both.writes + ' write(s): ' + k.show(both.wrote));
 
     /* ---- 3b. a decided mutual pair that has lost its match ---------------- */
@@ -287,6 +289,16 @@ module.exports = {
         k.same(shape(ended.wrote),
           ['swipes:set', 'batch:matches/messages:delete', 'matches:delete']),
       ended.writes + ' write(s): ' + k.show(ended.wrote));
+
+    // And three reads: the match, the conversation's one message, and the
+    // conversation once more after the match has gone, which finds nothing
+    // and bills the one read an empty answer costs. That last look is round
+    // 31's: a reply stored after the first look and before the match's
+    // delete was left under the deleted match, readable and deletable by
+    // nobody (08-conversation lands one there). It was two reads before it.
+    t.check('and three reads: the match, its message, and one more look once the match has gone',
+      ended.reads === 3 && ended.calls === 3,
+      ended.reads + ' read(s) in ' + ended.calls + ' call(s)');
 
     /* ---- 5. a profile save ----------------------------------------------- */
 
@@ -399,22 +411,74 @@ module.exports = {
     const gone = await measure(function () { return k.store.deleteAccountData(leaver); });
     k.ctx.drainWarnings();
 
-    // A swipe each way, every message, the match, then the projection and the
-    // account, in one batch: one write per document deleted.
-    const purged = ['batch:swipes:delete', 'batch:swipes:delete']
-      .concat(messages.map(function () { return 'batch:matches/messages:delete'; }))
+    // Every message, a swipe each way, the match, then the projection and the
+    // account, in one batch: one write per document deleted. The messages
+    // used to go after the swipes, from the match's ref. Since round 31 the
+    // purge looks under every pair a like names before any swipe goes, so
+    // that it finds a conversation whose match has already gone, and a retry
+    // finds it from the same likes; the count is the same.
+    const purged = messages.map(function () { return 'batch:matches/messages:delete'; })
+      .concat(['batch:swipes:delete', 'batch:swipes:delete'])
       .concat(['matches:delete', 'batch:discovery:delete', 'batch:users:delete']);
     t.check('deleting an account bills the match it deletes, though it reaches it through a snapshot',
       gone.value === true && gone.writes === purged.length && k.same(shape(gone.wrote), purged),
       gone.writes + ' write(s): ' + k.show(gone.wrote));
 
     // Four queries the store makes from the database itself — filed reports
-    // (none, so the one read an empty result costs), swipes each way, matches —
-    // and one it makes from the match's own ref, which bills every message.
+    // (none, so the one read an empty result costs), swipes each way, matches
+    // — a fifth from the pair the likes name, which bills every message, and
+    // two from the match's own ref, before and after its delete, which find
+    // nothing and bill the one read an empty answer costs each. The fifth is
+    // new in round 31, so that a conversation whose match has already gone is
+    // found, and so is the look after the delete: a message stored between
+    // the purge's look and the match's delete was left under the deleted
+    // match (07-deletion lands one there). It was 4 + MESSAGES in five
+    // queries, with the message scan made from the snapshot's ref, and it is
+    // two reads and two queries more; the two from the ref are what keep this
+    // check on a query made from a snapshot. And an eighth, last, also round
+    // 31's: the account's own messages wherever they are stored, one at a
+    // time, which finds nothing once the match's conversation has gone and
+    // bills the one read an empty answer costs. The other person can delete
+    // the match and both likes, which left this account's message where none
+    // of the looks above could find it (07-deletion does that too). It was
+    // 6 + MESSAGES in seven queries before that look.
     t.check('and the messages it looks for under that match are reads, not free',
-      gone.calls === 5 && gone.reads === 4 + MESSAGES,
-      gone.reads + ' read(s) in ' + gone.calls + ' quer(ies), against ' + (4 + MESSAGES) +
-      ' in 5 billed — one query and ' + MESSAGES + ' reads of it are the per-match message scan');
+      gone.calls === 8 && gone.reads === 7 + MESSAGES,
+      gone.reads + ' read(s) in ' + gone.calls + ' quer(ies), against ' + (7 + MESSAGES) +
+      ' in 8 billed — one query and ' + MESSAGES + ' reads of it are the message scan, one read each the looks under the match\'s ref before and after its delete, and one the look for the account\'s own messages');
+
+    // And that look asks for one of the account's messages at a time, so a
+    // conversation nothing names any longer, with many of them in it, is read
+    // once, by its sweep, and not once more by the look. Here 30 of the
+    // account's messages and 2 of the other person's under a pair with no
+    // match and no likes left (07-deletion takes them away through the rules):
+    // four empty queries (reports, swipes each way, matches), the look's one
+    // message, the sweep's 32, and the look again, empty. Asked for all of
+    // them at once, the look bills the account's 30 before the sweep reads
+    // them again.
+    const owner = 'wc-owner';
+    const ownerOther = 'wc-owner-other';
+    const ownerPair = k.h.pairId(owner, ownerOther);
+    await k.admin.setMany('users', [owner, ownerOther].map(function (uid) {
+      return { id: uid, data: k.h.userDoc(uid) };
+    }));
+    await k.admin.setMany('discovery', [owner, ownerOther].map(function (uid) {
+      return { id: uid, data: k.h.discoveryDoc(uid) };
+    }));
+    const OWN = 30;
+    const THEIRS = 2;
+    const unnamed = [];
+    for (let i = 0; i < OWN + THEIRS; i += 1) {
+      unnamed.push({ id: 'u' + i, data: k.h.messageDoc(i < OWN ? owner : ownerOther) });
+    }
+    await k.admin.setMany('matches/' + ownerPair + '/messages', unnamed);
+    const ownerGone = await measure(function () { return k.store.deleteAccountData(owner); });
+    k.ctx.drainWarnings();
+    const ownerLeft = (await k.admin.list('matches/' + ownerPair + '/messages')) || [];
+
+    t.check('and that look reads one of the account\'s messages at a time: a conversation nothing names, with 30 of them in it, is read once, by its sweep',
+      ownerGone.value === true && ownerGone.calls === 7 && ownerGone.reads === 6 + OWN + THEIRS && ownerLeft.length === 0,
+      ownerGone.reads + ' read(s) in ' + ownerGone.calls + ' quer(ies), against ' + (6 + OWN + THEIRS) + ' in 7; left ' + ownerLeft.length);
 
     /* ---- 10. the instrument: more ways a reference reaches the app ------- */
 

@@ -310,9 +310,11 @@ function fakeResponse(body, opts) {
 
 /**
  * Evaluate the shipped sw.js against stand-ins, and hand back what it did.
- * @param {Object} opts `fetch(path)` to answer requests; `putFails` to make
- *   every cache write reject; `existing` cache names already on the origin;
- *   `scope` the directory the worker is served from, '/' unless given
+ * @param {Object} opts `fetch(path, init, request)` to answer requests, given
+ *   the init the worker passed (null for none) and the request as it was
+ *   handed over; `putFails` to make every cache write reject; `existing`
+ *   cache names already on the origin; `scope` the directory the worker is
+ *   served from, '/' unless given
  * @returns {Object} the caches it left, the names it deleted, and `fire(type, event)`
  */
 function runWorker(opts) {
@@ -361,7 +363,7 @@ function runWorker(opts) {
     fetch: function (req, init) {
       const url = typeof req === 'string' ? req : req.url;
       fetched.push({ url: url, init: init || null });
-      return Promise.resolve(o.fetch(url));
+      return Promise.resolve(o.fetch(url, init || null, req));
     }
   });
   vm.runInContext(fs.readFileSync(SW_PATH, 'utf8'), context, { filename: SW_PATH });
@@ -672,4 +674,150 @@ test('a visit stores what it fetched the way the install does: no redirect, no h
     if (said.length) problems.push(visit.why + ' (' + visit.key + ') was stored ' + said.join(', '));
   }
   assert.equal(problems.length, 0, report('A visit stored a copy the install would not have:', problems));
+});
+
+test('Back and Forward ask the server for a page, a script or a stylesheet, not the HTTP cache', async function () {
+  // Chrome asks for a page loaded by Back or Forward with `cache: 'force-cache'`,
+  // and for each script and stylesheet that page loads the same way: take what
+  // the HTTP cache kept and ask the server nothing. Passed on as they came,
+  // Back after a deploy ran the deck's page and its script from before the
+  // deploy with a shared script from after it, the server up and this worker
+  // in control (measured in Chromium; the fetch handler has the run). Those
+  // three are asked `no-cache` now, as Hosting's and Vercel's `no-cache` header
+  // has any other load ask for them. An image keeps the year its headers give
+  // it, and every load that is not Back or Forward is passed on as it came.
+  const loads = [
+    { why: 'a page loaded by Back', url: 'dashboard', mode: 'navigate', destination: 'document', cache: 'force-cache', want: 'no-cache' },
+    { why: 'a script it loads', url: 'js/dashboard.js', mode: 'no-cors', destination: 'script', cache: 'force-cache', want: 'no-cache' },
+    { why: 'a stylesheet it loads', url: 'css/style.css', mode: 'no-cors', destination: 'style', cache: 'force-cache', want: 'no-cache' },
+    { why: 'an image it loads', url: 'img/people/maya-okonkwo-card.svg', mode: 'no-cors', destination: 'image', cache: 'force-cache', want: null },
+    { why: 'a page loaded by a link', url: 'dashboard', mode: 'navigate', destination: 'document', cache: 'default', want: null },
+    { why: 'a script that page loads', url: 'js/dashboard.js', mode: 'no-cors', destination: 'script', cache: 'default', want: null },
+    { why: 'a page loaded by Reload', url: 'dashboard', mode: 'navigate', destination: 'document', cache: 'no-cache', want: null }
+  ];
+  const problems = [];
+  for (const load of loads) {
+    const worker = runWorker({ fetch: function (url) { return fakeResponse('live ' + url); } });
+    const request = { method: 'GET', url: 'https://example.test/' + load.url, mode: load.mode, destination: load.destination, cache: load.cache };
+    await worker.fire('fetch', { request: request });
+    const sent = worker.fetched.map(function (call) { return call.init && call.init.cache ? call.init.cache : null; });
+    if (sent.length !== 1 || sent[0] !== load.want) {
+      problems.push(load.why + ' (' + load.cache + ', ' + load.url + ') was fetched ' +
+        (sent.length === 1 ? (sent[0] ? 'as ' + sent[0] : 'as it came') : sent.length + ' times') +
+        ', not ' + (load.want ? 'as ' + load.want : 'as it came'));
+    }
+  }
+  assert.equal(problems.length, 0, report('Back and Forward are not asked of the server as other loads are:', problems));
+});
+
+test('a script or stylesheet is handed to the page `no-store`, online and offline, and a page is not', async function () {
+  // The browser keeps the scripts and stylesheets a page ran in memory, and a
+  // page loaded by Back takes each one from there, `no-cache` or not, without
+  // a request this worker sees: with the page alone asked of the server, Back
+  // after a deploy ran the new deck page with the deck's script from before
+  // it. A copy marked `no-store` is not reused that way. The mark is on the
+  // page's copy alone, since the worker's own copy is what it serves offline
+  // and keeps the server's header; and never on a page, which is asked of the
+  // worker on every Back already, and which Chrome may keep out of the
+  // back-forward cache.
+  let online = true;
+  const worker = runWorker({
+    fetch: function (url) {
+      if (!online) return Promise.reject(new TypeError('Failed to fetch'));
+      return fakeResponse('deploy 2 ' + url, { headers: { 'content-type': 'text/plain', 'cache-control': 'no-cache' } });
+    }
+  });
+  await worker.fire('install');
+  const problems = [];
+  const expect = async function (why, url, destination, mark) {
+    const answered = await worker.fire('fetch', {
+      request: {
+        method: 'GET', url: 'https://example.test/' + url, cache: 'default',
+        mode: destination === 'document' ? 'navigate' : 'no-cors', destination: destination
+      }
+    });
+    if (!answered) {
+      problems.push(why + ': nothing was answered');
+      return;
+    }
+    const said = answered.headers.get('cache-control');
+    if (said !== mark) problems.push(why + ' was handed over `cache-control: ' + said + '`, not `' + mark + '`');
+    const body = await answered.text();
+    if (body !== 'deploy 2 https://example.test/' + url) problems.push(why + ' lost its body: ' + JSON.stringify(body));
+  };
+  await expect('a script, online', 'js/utils.js', 'script', 'no-store');
+  await expect('a stylesheet, online', 'css/style.css', 'style', 'no-store');
+  await expect('a page, online', 'dashboard', 'document', 'no-cache');
+  await expect('an image, online', 'favicon.svg', 'image', 'no-cache');
+  // The writes land after the answers; every step of them is a settled
+  // promise here, so they have landed once the microtasks drain.
+  await new Promise(function (resolve) { setImmediate(resolve); });
+  const shell = worker.stores.get(worker.cacheName);
+  ['js/utils.js', 'css/style.css', 'dashboard.html'].forEach(function (key) {
+    const stored = shell.get('https://example.test/' + key);
+    const said = stored ? stored.headers.get('cache-control') : 'nothing stored';
+    if (said !== 'no-cache') problems.push('the worker\'s own copy of ' + key + ' said `' + said + '`, not the server\'s `no-cache`');
+  });
+  // Offline the answer is the copy the online visit stored, and it is marked as well.
+  online = false;
+  await expect('a script, offline', 'js/utils.js', 'script', 'no-store');
+  await expect('a stylesheet, offline', 'css/style.css', 'style', 'no-store');
+  assert.equal(problems.length, 0, report('A page\'s copy is not marked as it should be:', problems));
+});
+
+test('offline, Back and Forward take what the browser kept when this worker has no copy, before the 404 page', async function () {
+  // Asked of the server `no-cache`, a page loaded by Back offline no longer
+  // reached the HTTP cache that the `force-cache` it came with had asked while
+  // it was passed on. So Back offline to a page this worker was never handed,
+  // such as a companion's own page opened first from a shared link, showed the
+  // 404 page while the browser still held the page (measured in Chromium; the
+  // fetch handler has the run). The browser's copy is asked for after this
+  // worker's own, which still answers first, and before the 404 page.
+  const kept = new Map([
+    ['https://example.test/companions/maya-okonkwo', 'kept page'],
+    ['https://example.test/js/shell.js', 'kept script'],
+    ['https://example.test/dashboard', 'kept dashboard']
+  ]);
+  let online = true;
+  const worker = runWorker({
+    fetch: function (url, init, request) {
+      if (online) return fakeResponse('deploy 1 ' + url, { headers: { 'content-type': 'text/plain', 'cache-control': 'no-cache' } });
+      // The HTTP cache: a `force-cache` fetch takes what it holds without the
+      // network, and every other fetch needs the network, which is gone.
+      const mode = init && init.cache ? init.cache : (request && request.cache) || 'default';
+      if (mode === 'force-cache' && kept.has(url)) {
+        return fakeResponse(kept.get(url), { headers: { 'content-type': 'text/plain', 'cache-control': 'no-cache' } });
+      }
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  await worker.fire('install');
+  // A script this worker has no copy of. CORE lists every script today, so
+  // this stands for one it may not list: a script or a stylesheet falls back
+  // the way a page does.
+  worker.stores.get(worker.cacheName).delete('https://example.test/js/shell.js');
+  online = false;
+  const problems = [];
+  const back = async function (why, url, destination, want, mark) {
+    const answered = await worker.fire('fetch', {
+      request: {
+        method: 'GET', url: 'https://example.test/' + url, cache: 'force-cache',
+        mode: destination === 'document' ? 'navigate' : 'no-cors', destination: destination
+      }
+    });
+    if (!answered) {
+      problems.push(why + ': nothing was answered, a network error');
+      return;
+    }
+    // A clone, because the stand-in cache hands back the response it holds.
+    const body = await answered.clone().text();
+    if (body !== want) problems.push(why + ' was answered "' + body + '", not "' + want + '"');
+    const said = answered.headers.get('cache-control');
+    if (said !== mark) problems.push(why + ' was handed over `cache-control: ' + said + '`, not `' + mark + '`');
+  };
+  await back('Back to a page this worker was never handed', 'companions/maya-okonkwo', 'document', 'kept page', 'no-cache');
+  await back('a script that page loads, which this worker has no copy of', 'js/shell.js', 'script', 'kept script', 'no-store');
+  await back('Back to a page this worker has', 'dashboard', 'document', 'deploy 1 dashboard.html', 'no-cache');
+  await back('Back to a page neither holds', 'companions/noor-rahimi', 'document', 'deploy 1 404.html', 'no-cache');
+  assert.equal(problems.length, 0, report('Offline, Back does not take what the browser kept:', problems));
 });

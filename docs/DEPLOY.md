@@ -181,9 +181,9 @@ Open [`firestore.rules`](../firestore.rules). It is the only server-side securit
 has, so it is worth the five minutes.
 
 Everything below is also *executed* — `npm run test:rules` runs the real rules file against
-the Firestore emulator, **279 checks** including the attacks each rule exists to stop. If you
+the Firestore emulator, **282 checks** including the attacks each rule exists to stop. If you
 change the data model, run it. See [`rules-tests/README.md`](../rules-tests/README.md).
-`npm run test:emulator` adds the store suite to the same emulator boot: **375 more checks** that
+`npm run test:emulator` adds the store suite to the same emulator boot: **405 more checks** that
 drive the shipped `public/js/data-store.js` against a real Firestore, which is where the
 daily counter's transaction is proven — see [`store-tests/README.md`](../store-tests/README.md).
 
@@ -300,9 +300,22 @@ anywhere else was free to rot. It now reads every document.
   document to check — which a rule may do and no client can. Absent documents are held to
   the id as swipes are, though either of the pair may probe one rather than an author alone,
   for a fact worth hiding rather more: whether two named people have matched.
-- `matches/{matchId}/messages/{msgId}` — read if you participate in the parent match; create
-  only as yourself with 1–1000 characters of text. Never editable; deletable by participants
-  so unmatch and account deletion can purge the conversation before the match goes.
+- `matches/{matchId}/messages/{msgId}` — read and delete by the two people the match id names,
+  whether or not the match document is still there, so a match deleted with messages under it
+  leaves them to both, and unmatch and account deletion can purge the conversation before the
+  match goes and again after; create only as yourself, with 1–1000 characters of text, into a
+  match that is still there. Never editable. `data-store.js` relies on this and goes out with
+  it, as `npm run deploy` sends both: under the rules before it, unmatch is refused its look
+  after the match's delete, and account deletion its first look under a pair with no match.
+- `{path=**}/messages/{msgId}`, a list across every conversation — of the caller's own
+  messages and nothing more: the query must ask for `from == you`, and one message is still
+  read through the rule above, never through this. Account deletion asks it last, for its
+  words under a pair nothing names any longer: the other person may delete the match and both
+  likes, or pass on their own, and every other way deletion finds a conversation goes through
+  one of those. It needs the collection-group index on `messages.from` that
+  `firestore.indexes.json` declares. Until that index is built, account deletion stops with
+  `failed-precondition` rather than answer that it took everything, and pressed again once it
+  is built, it finishes; under the rules before this one, it is refused that look and stops.
 - `reports/{reportId}` — the abuse queue, id fixed to `from_about` so each account can file
   at most one report per existing user (bounding queue floods and quota burn), and the
   subject must exist: in `discovery`, or as the reporter's match, so a match who deletes
@@ -338,28 +351,39 @@ firebase use --add          # pick your project, alias it "default"
 Then:
 
 ```bash
-npm test                    # 21 suites, 612 checks, no install required
+npm test                    # 21 suites, 656 checks, no install required
 npm run deploy              # firebase deploy --only hosting,firestore
 ```
 
-That single command uploads `public/`, publishes `firestore.rules`, and creates the composite
-indexes from `firestore.indexes.json`. **Index builds take a few minutes** and the app will
-throw `failed-precondition` errors on Discover until they finish — the console's Firestore →
-Indexes tab shows the progress.
+That single command uploads `public/`, publishes `firestore.rules`, and creates the indexes
+from `firestore.indexes.json`: the composite ones, and the collection-group index on
+`messages.from` that account deletion asks for. **Index builds take a few minutes** and the
+app will throw `failed-precondition` errors on Discover, and stop account deletion with one,
+until they finish — the console's Firestore → Indexes tab shows the progress.
 
 **A deploy reaches returning visitors whole, on the next page they load.** Pages, scripts and
 stylesheets are all served `no-cache`, which is not "do not cache": the browser keeps them,
 and asks the server before each reuse whether the file has changed. Hosting sends an ETag with
 every file and answers that question with a `304` and no body when nothing has, so the cost is
-one round trip per file — nine or ten on a page, sent together — and no bytes. Scripts and
-stylesheets used to carry `max-age=3600` against pages that did not, so for an hour after
-every deploy a returning visitor ran the previous deploy's scripts against the new pages;
-the service worker did not help, because its network-first fetch reads the same HTTP cache.
-The first deploy carrying this header still meets copies cached under the old one, which
-keep their hour — once. The file names carry no version, so a cache lifetime of any length
-on them reopens that window; `e2e/specs/07-offline.e2e.js` deploys a changed script under a returning visitor,
-with Hosting's headers, and fails if a reload runs the old one, with a service worker or
-without. Images and fonts keep their year-long `immutable` lifetime: in `public/` that is
+one round trip per file — thirteen for the dashboard, in three waves: the page, then the two
+scripts and two stylesheets its head names and loader.js, then the seven scripts loader.js
+adds — and no bytes. Back is the exception: a page Back loads again is rebuilt from what the
+browser kept, without asking, so with no service worker it can run the page and its own
+script from before a deploy beside shared scripts from after it. With the worker in control,
+`sw.js` asks the server for that page and for each of its scripts and stylesheets, and
+`e2e/specs/07-offline.e2e.js` fails if Back runs an older deck page, deck script, shared
+script or stylesheet. Data a page's scripts fetch is not covered: with the header Vercel
+gives a file `vercel.json` names none for, Back to the companions' list after a deploy that
+changed `data/companions.json` drew the list from the copy the browser kept, beside the new
+page and scripts, and asked the server nothing for it. Scripts and stylesheets used to carry
+`max-age=3600` against pages that did not, so for an hour after every deploy a returning
+visitor ran the previous deploy's scripts against the new pages; the service worker did not
+help, because its network-first fetch reads the same HTTP cache. The first deploy carrying
+this header still meets copies cached under the old one, which keep their hour — once. The
+file names carry no version, so a cache lifetime of any length on them reopens that window;
+`e2e/specs/07-offline.e2e.js` deploys a changed script under a returning visitor, with
+Hosting's headers, and fails if a reload runs the old one, with a service worker or without.
+Images and fonts keep their year-long `immutable` lifetime: in `public/` that is
 `favicon.svg`, the portraits in `public/img/people/`, and the share image and install icons
 `scripts/build-og-image.js` draws into `public/img/`. No code depends on how any of them
 looks, but a changed one reaches someone who has the old one only under a new file name.
@@ -372,6 +396,12 @@ firebase deploy --only firestore:rules    # rules only, near-instant
 firebase deploy --only firestore:indexes  # indexes only
 firebase hosting:channel:deploy preview   # a temporary preview URL, free
 ```
+
+Hosting alone is enough only while `public/js/data-store.js` is unchanged. When it changes,
+send the rules and indexes with it (`npm run deploy`): since round 31, account deletion
+needs the message rules and the collection-group index on `messages.from` that go with it,
+and stops with `permission-denied` under the rules before them, or `failed-precondition`
+until the index is built.
 
 ---
 
@@ -539,7 +569,7 @@ can contact*, in the same file, holds every source in that directive to a list o
 sources the shipped code actually connects to, each with its reason, and names both
 loopback origins as sources nothing in this app connects to. Be clear about what that does
 **not** catch — add them to that list as well, copy the relaxed header into `vercel.json`
-(which the same file holds to `firebase.json`), and the suite goes quiet again, all 612
+(which the same file holds to `firebase.json`), and the suite goes quiet again, all 656
 checks passing, and the weakened policy deploys to everyone: on Vercel, at the next push to
 `main`. Change the meta copy only, and change it back.
 
@@ -564,7 +594,7 @@ two-line change to your own workflow. It is, though, the route that never touche
 | `Refused to connect … Content Security Policy` pointing at `127.0.0.1` | You are aiming a browser at a local emulator. A different port is a different origin, so `connect-src 'self'` does not cover it. Section 12 has both ways round it. |
 | `auth/unauthorized-domain` on Google sign-in | Add the domain under Authentication → Settings → Authorized domains. |
 | `auth/operation-not-allowed` | The provider is not enabled in the console (step 3). |
-| Discover errors with `failed-precondition` and a console link | A composite index is still building, or was never deployed. Run `firebase deploy --only firestore:indexes` and wait. |
+| Discover errors with `failed-precondition` and a console link, or account deletion stops with one | An index is still building, or was never deployed: a composite one for Discover, the collection-group one on `messages.from` for account deletion. Run `firebase deploy --only firestore:indexes` and wait, then press *Delete my account* again; a deletion that stopped finishes what it left. |
 | `permission-denied` on a write | The rules rejected it. Check the field limits in step 5 — an over-long bio or a 13th interest is the usual culprit. A device clock more than a day fast is another: messages and the activity refresh carry stamps the rules hold to no more than a day past the server's clock, and are refused. A clock more than a day slow has its messages refused too, as does a message that waited more than a day in an open page for a connection; the words go back in the conversation's box. A profile save is tried once more without republishing the activity stamp, and a match the clock cannot date is dated by the like it answers, or by the other person's last visit when that is later, so those two still go through. |
 | Everything works locally but not deployed | `npm run serve` bypasses `firebase.json` entirely, so headers and `cleanUrls` only exist in production. Use `firebase hosting:channel:deploy preview` to test the real configuration for free. |
 | Rules changes seem to have no effect | Rules deploy separately from hosting: `firebase deploy --only firestore:rules`. |

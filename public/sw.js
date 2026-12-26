@@ -208,6 +208,49 @@ function rebuilt(response) {
 }
 
 /**
+ * A script or stylesheet as a page is handed it: rebuilt as above, and marked
+ * `no-store`, so that the copy the page keeps in memory is never reused by a
+ * page loaded later without this worker being asked (the fetch handler below
+ * says what that reuse did after a deploy). The mark is on the page's copy
+ * alone: the browser's HTTP cache and this worker's cache keep the headers the
+ * server sent.
+ *
+ * What the mark costs. A response this worker builds is one Chrome keeps no
+ * compiled copy of (V8's code cache), where a script fetched and passed on as
+ * it came can have one. Measured in Chromium 158, demo mode at 390x844 with
+ * the page's CPU slowed 4x, twelve loads each of the dashboard and the matches
+ * page, each in a fresh tab, paired round by round with this worker as it was
+ * before the mark. With Hosting's and Vercel's headers, `no-cache` and a 304
+ * for every file, no load under a worker used a compiled copy, marked or not
+ * (0 of the 10 scripts in each traced load, where with no worker all 10 were),
+ * and the mark changed nothing twelve loads could tell: script time -10 ms on
+ * the dashboard and +5 ms on matches, the load event -1 ms and +46 ms, every
+ * 95% interval spanning zero; navigating in one tab, +1 and +4 ms, -15 and
+ * +26 ms; and with the whole browser on one core, so that reading the bytes
+ * here competed with the page, -9 and -6 ms, with 95% intervals of about ±72
+ * and ±37 ms.
+ *
+ * With a lifetime on scripts, an hour in these runs (GitHub Pages sends ten
+ * minutes, `max-age=600`, and cannot be told otherwise), every load used
+ * compiled copies unmarked and none marked: script time 14 ms more on each
+ * page (+45%), and the load event 27 ms later on the dashboard and 49 ms on
+ * matches. Neither way round it kept them. A stream of the fetched body is
+ * still a response built here, and with that lifetime it cost the same, +13
+ * and +11 ms of script. Answering every script and stylesheet from Cache
+ * Storage, beside which Chrome can keep a compiled copy, used none with
+ * Hosting's headers: 0 of 60 compiles in six loads it answered whole. Only an
+ * unmarked copy keeps them, and that is the copy Back reused.
+ * @param {Response} response what the network or the cache answered
+ * @returns {Promise<Response>} the same status, headers and bytes, `no-store`
+ */
+function unshared(response) {
+  return rebuilt(response).then(function (clean) {
+    clean.headers.set('cache-control', 'no-store');
+    return clean;
+  });
+}
+
+/**
  * The name a page is cached under, from the URL a navigation asked for.
  *
  * The address bar need not say `matches.html`: on Firebase Hosting cleanUrls
@@ -294,11 +337,33 @@ self.addEventListener('fetch', function (event) {
   // The server's answers are one person's, for this moment. A cached one could
   // show somebody else's photo, or a plan that has ended.
   if (url.pathname.indexOf(BASE + 'api/') === 0) return;
+  const scriptOrStyle = request.destination === 'script' || request.destination === 'style';
+
+  // Back and Forward ask for the page with `cache: 'force-cache'`, and so do
+  // the scripts and stylesheets it loads: take whatever the HTTP cache kept,
+  // and ask the server nothing. Passed on as it came, that is what the page
+  // got. Measured in Chromium, with Hosting's headers, after a deploy that
+  // changed the dashboard, its script and the shared ones but not sw.js
+  // (dashboard, deploy, matches, Back): the worker was handed the page as
+  // `navigate force-cache`, the server was asked for no page, script or
+  // stylesheet, and Back ran the dashboard and dashboard.js from before the
+  // deploy with the utils.js the matches page had fetched after it. A page,
+  // script or stylesheet is asked of the server here `no-cache`, as Hosting's
+  // and Vercel's `no-cache` header makes any other load ask for it, and Hosting
+  // answers with a 304 and no body when nothing has changed. Images keep the
+  // year their headers give them. Back then waits on the network as a link
+  // does: with a connection that took requests and answered none, Back from
+  // the matches page to the deck had not loaded after 20 s, where passing
+  // `force-cache` on had loaded it in 29 and 36 ms in two runs, and a link to
+  // the settings page had not loaded after 8 s with either worker.
+  const init = request.cache === 'force-cache' && (request.mode === 'navigate' || scriptOrStyle)
+    ? { cache: 'no-cache' }
+    : undefined;
 
   // Network first: a live response is always preferred and refreshes the
   // cache; the cache only answers when the network fails.
   event.respondWith(
-    fetch(request).then(function (response) {
+    fetch(request, init).then(function (response) {
       if (response && response.ok) {
         // A page is stored under its file name, the one an offline navigation
         // looks it up by, not under the URL the visit asked for. On Firebase
@@ -335,14 +400,50 @@ self.addEventListener('fetch', function (event) {
       }
       return response;
     }).catch(function () {
+      // Back and Forward, offline: when this worker has no copy, what the
+      // browser kept answers, as it answered while the `force-cache` Back asks
+      // with was passed on; a page neither holds is answered with the 404
+      // page, and a script or stylesheet neither holds fails as a network
+      // error. CORE lists no companion's own page, so one a visit began on,
+      // from a shared link and before this worker took the tab, is in the HTTP
+      // cache alone; and so is one this worker stored before a deploy that
+      // bumped CACHE, whose activate drops the old cache while its install
+      // stores CORE. Measured in Chromium, with Hosting's headers, while this
+      // worker looked in its own cache alone: a companion's page opened first,
+      // then the landing page, the server shut, and Back showed the 404 page;
+      // so it did when the page had been opened again under this worker and a
+      // deploy had bumped CACHE. Passing `force-cache` on, Back showed the
+      // page both times.
+      const kept = function () {
+        return init ? fetch(request).catch(function () { return undefined; }) : undefined;
+      };
       // A navigation is answered with its page, or with the 404 page when that
       // page is not cached — never with a network error for a page that is.
       if (request.mode === 'navigate') {
         return caches.match(pageKey(url)).then(function (hit) {
+          return hit || kept();
+        }).then(function (hit) {
           return hit || caches.match('404.html');
         });
       }
-      return caches.match(request);
+      return caches.match(request).then(function (hit) { return hit || kept(); });
+    }).then(function (answer) {
+      // Asking the server on Back was only half of it. The browser keeps the
+      // scripts and stylesheets a page ran in memory, and a page loaded by
+      // Back takes each one from there, `no-cache` or not, without a request
+      // this worker sees. With only the page asked of the server, Back ran
+      // the new dashboard with the dashboard.js still in memory from before
+      // the deploy, and none of its twelve scripts and stylesheets reached
+      // this worker. A copy marked `no-store` is not reused that way: with
+      // every one handed over marked, all twelve came here on Back, as
+      // `force-cache`, and the dashboard, its script and every shared one
+      // were the new deploy. Offline answers are marked too, or a page opened
+      // offline would leave copies behind that a page loaded by Back, online
+      // again, would reuse. A page is not marked: it is asked of this worker
+      // on every Back already, and Chrome may keep a page whose own answer
+      // says `no-store` out of its back-forward cache, which is the Back that
+      // reloads nothing at all. What the mark costs a load is under unshared.
+      return answer && scriptOrStyle ? unshared(answer) : answer;
     })
   );
 });

@@ -37,6 +37,19 @@ service cloud.firestore {
         && request.auth.uid in matchUsers(matchId);
     }
 
+    // The caller is one of the two people a match id names, whether or not the
+    // match document is still there. The id is the two uids sorted and joined
+    // with '_', and matchOk pins it to the document's `users` when the match is
+    // written, so it names the only two people who were ever in the
+    // conversation stored under it. Two halves exactly, each compared whole: a
+    // uid that is one fragment of a longer id is not one of its pair. It reads
+    // no document, so it costs the caller nothing.
+    function inPair(matchId) {
+      return isSignedIn()
+        && matchId.split('_').size() == 2
+        && request.auth.uid in matchId.split('_');
+    }
+
     // An ISO-8601 timestamp, the way the store writes one: `new Date().toISOString()` is
     // twenty-four characters and nothing here is longer.
     //
@@ -294,6 +307,32 @@ service cloud.firestore {
           && (!('passCount' in l) || l.passCount >= 0);
       }
 
+      // usage.date is held to its shape and nothing else, and that is a decision, not an
+      // oversight. The counter is one per account, filed under the local day of the device
+      // that last rolled it over, and the store spends against a record dated up to a day after
+      // its own device's day (USAGE_DAYS_AHEAD in public/js/data-store.js): a laptop on UTC
+      // is on that later day while a phone in New York is still on the evening before. Two
+      // rules on the date a write moves were measured against `08-budget`'s floor of five
+      // clauses, on the bump every like sends, which is the routine update with usage moved.
+      //
+      // No later than a day past request.time, as currentStampOk holds the projection's
+      // stamps. Reading the date as a day costs about five plain clauses however it is
+      // written (three slices into `timestamp.date` measured 5.2 alone; `split`, or one
+      // `replace` into `int` against the server's tomorrow, left the same headroom), and
+      // with the diff question that keeps it off the writes that leave usage alone, the
+      // bump had three or four clauses left. That is under the floor.
+      //
+      // Never earlier than the stored record's date. A string comparison, and it fits: nine
+      // to spare on the bump, eleven on the routine update, nine on the repair. But a record
+      // dated more than a day past a device's own day was written by a clock running days
+      // fast, and the store rolls it back to the device's day rather than hold every device
+      // of the account to it. This rule would refuse that, and the store fails open on a
+      // refused bump, as it does offline: a clock set a year ahead for one deck load, then
+      // put right, would leave the account with no daily limit on any device for that year.
+      //
+      // So the order of the days is client-trusted, as the counts are: a client can skip
+      // the bump, write any count of zero or more, or date the record yesterday for a fresh
+      // day. The README's client-side gating says as much.
       function usageOk(u) {
         return u.keys().hasOnly(['date', 'likes', 'superLikes', 'rewinds'])
           && (!('date' in u) || (u.date is string && u.date.size() == 10))
@@ -930,7 +969,45 @@ service cloud.firestore {
         && request.resource.data.users == resource.data.users
         && matchOk(request.resource.data, resource.data.get('unread', {}));
 
-      // Delete: unmatching, by either participant.
+      // Delete: unmatching, by either participant, whatever is under it.
+      //
+      // Either of them may still delete it directly, and that was weighed again
+      // when the message rules stopped depending on it. It is the write unmatch
+      // and account deletion make, and nothing here can tell one that came after
+      // a purge from one that did not: a rule cannot ask whether a subcollection
+      // is empty. What a direct delete used to take was the conversation itself,
+      // from both people. Every message rule proved membership through this
+      // document, so whatever was under it could no longer be read or deleted by
+      // anybody, and account deletion, which found a conversation only through
+      // its match, answered true over it. The read and delete rules below prove
+      // it from the id now (inPair), so a match deleted with messages under it
+      // leaves them to both people it named, and what the delete takes away is
+      // the writing of anything more and the conversation's place in both
+      // people's lists, which is what ending a conversation is.
+      //
+      // Account deletion finds such a conversation from a like that names the
+      // pair, and the swipes rules leave the other person able to take both
+      // away: they may delete a like aimed at them, and delete their own or
+      // turn it into a pass. Measured against the emulator in round 31: the
+      // other person deleted the match, the like aimed at them and their own
+      // like from their own client, and the first person's account deletion
+      // answered true with that person's message still under the pair, where
+      // the other person could go on reading it. So it also looks for the
+      // account's own messages by what they are, wherever they are stored,
+      // which nobody can take out of its reach but by deleting them: see the
+      // collection-group rule after this block.
+      //
+      // A match that is already gone is refused, to its own two people as to
+      // anybody: `resource` is null for it, and this reads `resource.data`.
+      // Two people ending the same conversation at once meet that, the slower
+      // delete landing after the faster: measured against the emulator in
+      // round 31, each of 22 unmatches started 0 to 30 ms after the other
+      // person's was refused here. unmatch takes the refusal, with a read
+      // that finds the match gone, as the end it asked for having happened,
+      // and answers as for a match already ended (data-store.js). Allowed to
+      // the pair, as the swipe rule allows a missing swipe to its author, that
+      // delete would succeed, and unmatch could not tell the end it made from
+      // the other person's without a read more on every unmatch.
       allow delete: if isSignedIn() && request.auth.uid in resource.data.users;
 
       // -------------------------------------------------------------------------
@@ -938,10 +1015,27 @@ service cloud.firestore {
       // -------------------------------------------------------------------------
       match /messages/{msgId} {
 
-        // Read: participants of the parent match.
-        allow read: if isParticipant(matchId);
+        // Read: the two people the match id names, with the match document there
+        // or gone (inPair), or a participant of the match as before.
+        //
+        // It was the participants of the parent alone, proved through the parent,
+        // and either of them may delete the parent at any time (see the match's
+        // delete rule above). Whatever was under it then could be read by nobody.
+        // Measured against the emulator with the shipped store in round 31: the
+        // other person deleting the match from their own client left the first
+        // person's message where neither of them could read or delete it, and
+        // that person's account deletion answered true over it; and a reply sent
+        // while the other person's unmatch ran, landing after the unmatch had
+        // read the thread and before it deleted the match, was left the same way
+        // in 14 of 42 tries. The id says what the parent said, for as long as
+        // anything is stored under it.
+        allow read: if inPair(matchId) || isParticipant(matchId);
 
-        // Create: a participant, writing as themselves, with 1..1000 chars of text.
+        // Create: a participant of a match that is still there, writing as
+        // themselves, with 1..1000 chars of text. Still proved through the parent,
+        // unlike a read or a delete: a conversation that has ended takes nothing
+        // new, which is what lets unmatch and account deletion look at it once
+        // more after the match has gone and know that nothing can arrive after.
         // The 1000-character cap bounds `text` and, with `hasAll`, bounded nothing else:
         // the document could carry any other field at any size, so a capped message could
         // still be a megabyte. Closing the key list is what makes the cap mean what it
@@ -959,14 +1053,42 @@ service cloud.firestore {
           && recentStampOk(request.resource.data.createdAt);
 
         // Messages are never edited, so neither side can rewrite what was said.
-        // Deletes are allowed to participants because unmatch and account
-        // deletion must purge the conversation before removing the parent match
-        // (a deleted match would strand its messages forever, unreadable but
-        // undeletable). The trade-off is deliberate: participants can remove
-        // messages, nobody can alter them.
+        // Deletes are allowed to the same people as reads, with the match there
+        // or gone, because unmatch and account deletion purge the conversation,
+        // and a message that arrives between their first look at it and the
+        // match's delete is purged after that delete. Proved through the parent
+        // alone, it was stranded there for good, unreadable and undeletable. The
+        // trade-off is deliberate: participants can remove messages, nobody can
+        // alter them.
         allow update: if false;
-        allow delete: if isParticipant(matchId);
+        allow delete: if inPair(matchId) || isParticipant(matchId);
       }
+    }
+
+    // ---------------------------------------------------------------------------
+    // {path}/messages/{msgId} — the messages an account wrote, wherever they are
+    // ---------------------------------------------------------------------------
+    //
+    // A list of the caller's own messages, across every conversation, and
+    // nothing more: the query must ask for `from == you`, so it can return
+    // nothing anybody else wrote, and one message is still read through the
+    // conversation's own rules above, never through this. It is the look
+    // account deletion makes last, for its own words left under a match that
+    // is gone when no like names the pair any longer (see the match's delete
+    // rule above). Every other way a conversation is found goes through a
+    // document the other person can delete; this goes through the messages
+    // themselves, and the only way to take one out of it is to delete it.
+    //
+    // A collection-group query is matched by a rule of this shape alone, so it
+    // cannot be written under matches/{matchId}, and it cannot be held to that
+    // path either: measured against the emulator, adding `path[0] ==
+    // 'matches'` refused the query whole, because a rule asked about a query
+    // can only prove what the query's own filters fix. What it opens is a list
+    // of what the caller wrote, which no collection here would keep from its
+    // author. It needs a collection-group index on `from`, which
+    // firestore.indexes.json declares and `npm run deploy` creates.
+    match /{path=**}/messages/{msgId} {
+      allow list: if isSignedIn() && resource.data.from == request.auth.uid;
     }
 
     // ---------------------------------------------------------------------------

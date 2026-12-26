@@ -1912,6 +1912,354 @@ test('two page loads at once finish each check once', async function () {
   assert.equal(both[0].checked, 1, 'one check, not two');
 });
 
+/**
+ * Leave a swipe in the log by hand, as a deck on another page would have
+ * noted it and gone before storing it. Through `noteSwipe` it would be this
+ * page's own, which this page's own run leaves to its deck.
+ */
+function seedOwedSwipe(fromUid, toUid, action, count, day) {
+  const map = JSON.parse(backing.get(KEYS.owedSwipes) || '{}');
+  if (!map[fromUid]) map[fromUid] = {};
+  map[fromUid][toUid] = {
+    action: action, count: count || null, day: day || util.todayKey(),
+    at: new Date(Date.now() - 1000).toISOString(), last: null
+  };
+  backing.set(KEYS.owedSwipes, JSON.stringify(map));
+}
+
+/** The day's likes as stored, once a read has rolled the record onto today. */
+async function storedLikes(uid) {
+  await store.getUsage(uid);
+  return raw(KEYS.users)[uid].usage.likes;
+}
+
+test('a like stored with its count moves the counter in the same write, and one found on record is not counted again', async function () {
+  // The deck used to store the swipe and bump the counter after it, and a page
+  // left between the two kept the swipe and lost the count: round 31 measured
+  // a like at 24 of 25 stored and never counted, and a deck that then offered
+  // one like more than the plan allows.
+  await resetWorld();
+  const me = 'demo-you';
+  const them = 'ava-nakamura';
+  const before = await storedLikes(me);
+  await store.recordSwipe(me, them, 'like', { count: 'likes' });
+  const counted = raw(KEYS.users)[me].usage.likes;
+  const again = await store.recordSwipe(me, them, 'like', { count: 'likes' });
+  assert.equal(raw(KEYS.swipes)[me + '_' + them].action, 'like', 'the like is stored');
+  assert.equal(counted, before + 1, 'and counted by the same call');
+  assert.equal(again.existing, true, 'the second call finds it on record');
+  assert.equal(raw(KEYS.users)[me].usage.likes, counted, 'and counts nothing more');
+});
+
+test('a swipe a deck noted and did not live to store is stored and counted by the next page load', async function () {
+  // Five likes at 20 of 25 and the nav's Matches link followed straight after
+  // the fifth: the deck had said "Liked" for all five and stored one.
+  await resetWorld();
+  const me = 'demo-you';
+  const them = 'ava-nakamura';
+  const before = await storedLikes(me);
+  seedOwedSwipe(me, them, 'like', 'likes');
+  await store.reconcileMatches(me);
+  const swipe = raw(KEYS.swipes)[me + '_' + them];
+  assert.equal(swipe && swipe.action, 'like', 'the page that loaded next stored it, through the run app.js makes on every page');
+  assert.equal(raw(KEYS.users)[me].usage.likes, before + 1, 'and counted it, as the deck would have');
+  assert.equal((raw(KEYS.owedSwipes) || {})[me], undefined, 'and the note is spent');
+});
+
+test('and one noted on an earlier day is stored without spending today\'s budget', async function () {
+  // A like spends the day it was made on, and that budget is over by the next.
+  await resetWorld();
+  const me = 'demo-you';
+  const them = 'ava-nakamura';
+  const before = await storedLikes(me);
+  seedOwedSwipe(me, them, 'like', 'likes', util.todayKey(new Date(Date.now() - 86400000)));
+  await store.reconcileMatches(me);
+  const swipe = raw(KEYS.swipes)[me + '_' + them];
+  assert.equal(swipe && swipe.action, 'like', 'the like is stored');
+  assert.equal(raw(KEYS.users)[me].usage.likes, before, 'and today\'s count is left as it was');
+});
+
+test('the deck is not dealt anybody a swipe is still owed for', async function () {
+  // Before the next page could store them, the deck loaded again dealt three
+  // of the four lost likes back on top.
+  await resetWorld();
+  const me = 'demo-you';
+  const first = await store.listCandidates(me);
+  assert.ok(first.length > 1, 'the deck has candidates to begin with');
+  const them = first[0].uid;
+  seedOwedSwipe(me, them, 'like', 'likes');
+  const after = await store.listCandidates(me);
+  assert.equal(after.some(function (doc) { return doc.uid === them; }), false, them + ' is left out while the like is owed');
+  assert.equal(after.length, first.length - 1, 'and nobody else is');
+});
+
+test('a page leaves its own deck\'s swipes to that deck', async function () {
+  // A run on the page that noted them would race the deck's own writes.
+  await resetWorld();
+  const me = 'demo-you';
+  const them = 'ava-nakamura';
+  store.noteSwipe(me, them, 'like', { count: 'likes' });
+  const run = await store.finishOwedSwipes(me);
+  assert.equal(raw(KEYS.swipes)[me + '_' + them], undefined, 'this page\'s run stores nothing of its own: ' + JSON.stringify(run));
+  // Nor counts it as owed: the note is the deck's, so to this page nothing is
+  // owed, and its run ends where a run with nothing owed ends.
+  assert.deepEqual(run, { settled: 0, pending: 0 }, 'and owes nothing');
+  assert.ok(raw(KEYS.owedSwipes)[me][them], 'and leaves the note');
+  await store.recordSwipe(me, them, 'like', { count: 'likes' });
+  store.forgetSwipe(me, them);
+  assert.equal((raw(KEYS.owedSwipes) || {})[me], undefined, 'which the deck forgets once its swipe is answered');
+});
+
+test('a swipe another page stored from this page\'s note is told as this page\'s own', async function () {
+  // A conversation opened in a new tab stores what the deck behind it still
+  // had waiting, and the deck's own write then finds it on record: without the
+  // word, it told the person they had already liked somebody they had just liked.
+  await resetWorld();
+  const me = 'demo-you';
+  const taken = 'ava-nakamura';
+  const twin = 'kofi-mensah';
+  const writeSwipe = function (to) {
+    const swipes = raw(KEYS.swipes);
+    swipes[me + '_' + to] = { id: me + '_' + to, from: me, to: to, action: 'like', createdAt: new Date().toISOString() };
+    writeRaw(KEYS.swipes, swipes);
+  };
+  store.noteSwipe(me, taken, 'like', { count: 'likes' });
+  store.noteSwipe(me, twin, 'like', { count: 'likes' });
+  // The other page stamps the note it takes before it writes; the twin like is
+  // another tab's own, made without this page's note.
+  const notes = raw(KEYS.owedSwipes);
+  notes[me][taken].last = new Date().toISOString();
+  writeRaw(KEYS.owedSwipes, notes);
+  writeSwipe(taken);
+  writeSwipe(twin);
+  const answer = await store.recordSwipe(me, taken, 'like', { count: 'likes' });
+  const other = await store.recordSwipe(me, twin, 'like', { count: 'likes' });
+  store.forgetSwipe(me, taken);
+  store.forgetSwipe(me, twin);
+  assert.equal(answer.existing, true, 'the like is found on record');
+  assert.equal(answer.replayed, true, 'and said to be this page\'s, stored from its note');
+  assert.equal(other.existing, true, 'an identical like made in another tab is found on record too');
+  assert.equal(other.replayed, undefined, 'and told as a decision made elsewhere');
+});
+
+/**
+ * Another page of this device: a second copy of the store, loaded as a page
+ * loads it, over the same storage, with none of this page's notes as its own.
+ * The copy under test stays `window.ZC.store`.
+ * @returns {Object} the other page's ZC.store
+ */
+function anotherPage() {
+  const here = window.ZC.store;
+  delete window.ZC.store;
+  delete require.cache[require.resolve('../public/js/data-store.js')];
+  require('../public/js/data-store.js');
+  const there = window.ZC.store;
+  window.ZC.store = here;
+  return there;
+}
+
+test('and so it is once the page that stored it has forgotten the note, as it does when its write is answered', async function () {
+  // The page that stores a note forgets it as soon as its own write is
+  // answered, so the deck's write, still waiting its turn, finds no note at
+  // all. Round 31's review measured that case: ten likes from 15 of 25 with
+  // each of the deck's writes 400 ms late and matches.html open in a second
+  // tab, and with the word said only while a note was still there, every like
+  // was stored and counted once, and the deck told the person they had
+  // already liked nine of the ten they had just liked.
+  await resetWorld();
+  const me = 'demo-you';
+  const taken = 'ava-nakamura';
+  const other = anotherPage();
+  store.noteSwipe(me, taken, 'like', { count: 'likes' });
+  const before = await storedLikes(me);
+  const run = await other.finishOwedSwipes(me);
+  assert.equal(run.settled, 1, 'the other page stored it: ' + JSON.stringify(run));
+  assert.equal((raw(KEYS.owedSwipes) || {})[me], undefined, 'and forgot the note');
+  const answer = await store.recordSwipe(me, taken, 'like', { count: 'likes' });
+  store.forgetSwipe(me, taken);
+  assert.equal(answer.existing, true, 'the deck\'s own write finds the like on record');
+  assert.equal(answer.replayed, true, 'and is told it is its own, stored from its note');
+  assert.equal(raw(KEYS.users)[me].usage.likes, before + 1, 'counted once, by the page that stored it');
+});
+
+test('and so it is while the page storing it has yet to forget the note, which it stamps before it writes', async function () {
+  // In firebase mode the page storing a note forgets it only once its write
+  // and the match check after it are answered, a round trip or more after the
+  // swipe is on record, and never when that page goes first. The deck's own
+  // write can be answered in between, and the stamp is what tells it the
+  // swipe on record is its own. The demo adapter answers in the same task, so
+  // the window is made here by dropping the other page's writes to the notes
+  // once its swipe is stored, as a page gone at that moment leaves them.
+  await resetWorld();
+  const me = 'demo-you';
+  const taken = 'ava-nakamura';
+  const other = anotherPage();
+  store.noteSwipe(me, taken, 'like', { count: 'likes' });
+  const before = await storedLikes(me);
+  const setItem = localStorageShim.setItem;
+  let stored = false;
+  localStorageShim.setItem = function (key, value) {
+    if (stored && key === KEYS.owedSwipes) return;
+    setItem.call(this, key, value);
+    if (key === KEYS.swipes && JSON.parse(value)[me + '_' + taken]) stored = true;
+  };
+  try {
+    await other.finishOwedSwipes(me);
+  } finally {
+    localStorageShim.setItem = setItem;
+  }
+  const left = ((raw(KEYS.owedSwipes) || {})[me] || {})[taken] || null;
+  const answer = await store.recordSwipe(me, taken, 'like', { count: 'likes' });
+  store.forgetSwipe(me, taken);
+  assert.equal(raw(KEYS.swipes)[me + '_' + taken].action, 'like', 'the other page stored the like');
+  assert.ok(left && left.last, 'and stamped the note before it wrote, which it left: ' + JSON.stringify(left));
+  assert.equal(answer.existing, true, 'the deck\'s own write finds the like on record');
+  assert.equal(answer.replayed, true, 'and is told it is its own, stored from its note');
+  assert.equal(raw(KEYS.users)[me].usage.likes, before + 1, 'counted once, by the page that stored it');
+  assert.equal((raw(KEYS.owedSwipes) || {})[me], undefined, 'and the deck forgets the note the other page left');
+});
+
+test('a page forgets only the note it made: one another page put in its place is that page\'s', async function () {
+  // Two decks of this device deciding on the same card: the second one's note
+  // takes the first one's place, and the first, its own swipe answered, must
+  // not forget the note it no longer has (clearOwed reads the stamp).
+  await resetWorld();
+  const me = 'demo-you';
+  const them = 'ava-nakamura';
+  const other = anotherPage();
+  store.noteSwipe(me, them, 'like', { count: 'likes' });
+  await tick();
+  other.noteSwipe(me, them, 'like', { count: 'likes' });
+  const theirs = raw(KEYS.owedSwipes)[me][them].at;
+  store.forgetSwipe(me, them);
+  const left = ((raw(KEYS.owedSwipes) || {})[me] || {})[them] || null;
+  assert.ok(left, 'the other page\'s note is still there');
+  assert.equal(left.at, theirs, 'as that page noted it');
+  other.forgetSwipe(me, them);
+  assert.equal((raw(KEYS.owedSwipes) || {})[me], undefined, 'and that page forgets it once its own swipe is answered');
+});
+
+test('a swipe left owed that cannot be stored yet keeps its note, and every note behind it, for the next page', async function () {
+  // A failure that is neither a refusal nor the swipe found stored, here
+  // browser storage refusing the write, as offline or a dropped connection
+  // does in firebase mode: the run stops there, and the next page takes the
+  // notes up again in the order they were made.
+  await resetWorld();
+  const me = 'demo-you';
+  const first = 'ava-nakamura';
+  const second = 'kofi-mensah';
+  seedOwedSwipe(me, first, 'like', 'likes');
+  await tick();
+  seedOwedSwipe(me, second, 'like', 'likes');
+  const setItem = localStorageShim.setItem;
+  localStorageShim.setItem = function (key, value) {
+    if (key === KEYS.swipes && JSON.parse(value)[me + '_' + first]) {
+      const err = new Error('The quota has been exceeded.');
+      err.name = 'QuotaExceededError';
+      throw err;
+    }
+    return setItem.call(this, key, value);
+  };
+  let run;
+  try {
+    run = await store.finishOwedSwipes(me);
+  } finally {
+    localStorageShim.setItem = setItem;
+  }
+  assert.deepEqual(run, { settled: 0, pending: 2 }, 'nothing settled, both still owed');
+  assert.equal(raw(KEYS.swipes)[me + '_' + first], undefined, 'the first swipe is not stored');
+  assert.equal(raw(KEYS.swipes)[me + '_' + second], undefined, 'nor the one behind it, which waits its turn');
+  assert.deepEqual(Object.keys(raw(KEYS.owedSwipes)[me]).sort(), [first, second].sort(), 'and both notes are kept');
+  const later = await store.finishOwedSwipes(me);
+  assert.deepEqual(later, { settled: 2, pending: 0 }, 'the next page stores both');
+  assert.equal(raw(KEYS.swipes)[me + '_' + second].action, 'like', 'the second among them');
+});
+
+/**
+ * Run `fn` with the store refusing for good, before anything of it is stored,
+ * the swipe from `fromUid` to `toUid`, as firestore.rules refuse a write
+ * (`permission-denied`). The demo adapter refuses nothing that way: what it
+ * cannot store it reports with no code (see withStorageRefusing). So the
+ * refusal is made where its swipe write begins, by the map of stored swipes
+ * it has just read, which refuses that one swipe being put in it.
+ */
+async function withSwipeRefused(fromUid, toUid, fn) {
+  const id = fromUid + '_' + toUid;
+  const parse = JSON.parse;
+  JSON.parse = function (text) {
+    const value = parse.apply(JSON, arguments);
+    if (text !== backing.get(KEYS.swipes) || !value || typeof value !== 'object') return value;
+    return new Proxy(value, {
+      set: function (target, key, next) {
+        if (key === id) {
+          const err = new Error('Missing or insufficient permissions.');
+          err.code = 'permission-denied';
+          throw err;
+        }
+        target[key] = next;
+        return true;
+      }
+    });
+  };
+  try {
+    return await fn();
+  } finally {
+    JSON.parse = parse;
+  }
+}
+
+test('and one the store refuses for good is dropped, and the notes behind it are stored', async function () {
+  // A refusal will be a refusal on the next page too, and a note kept for it
+  // would hold every note behind it back on every page load after.
+  await resetWorld();
+  const me = 'demo-you';
+  const refused = 'ava-nakamura';
+  const next = 'kofi-mensah';
+  seedOwedSwipe(me, refused, 'like', 'likes');
+  await tick();
+  seedOwedSwipe(me, next, 'like', 'likes');
+  const run = await withSwipeRefused(me, refused, function () { return store.finishOwedSwipes(me); });
+  assert.deepEqual(run, { settled: 2, pending: 0 }, 'both settled, nothing still owed');
+  assert.equal(raw(KEYS.swipes)[me + '_' + refused], undefined, 'the refused swipe is not stored');
+  assert.equal((raw(KEYS.owedSwipes) || {})[me], undefined, 'and its note is dropped with the other');
+  assert.equal(raw(KEYS.swipes)[me + '_' + next].action, 'like', 'which was stored');
+});
+
+test('deleting an account forgets the swipes it left owed on this device, and only its own', async function () {
+  // As it forgets the match checks the account still owed: a swipe from a
+  // person who no longer exists is one nobody should store.
+  await resetWorld();
+  await store.createUser('gone', {});
+  seedOwedSwipe('gone', 'ava-nakamura', 'like', 'likes');
+  seedOwedSwipe('demo-you', 'kofi-mensah', 'like', 'likes');
+  await store.deleteAccountData('gone');
+  const owed = raw(KEYS.owedSwipes) || {};
+  assert.equal(owed.gone, undefined, 'the deleted account\'s note is gone');
+  assert.ok(owed['demo-you'] && owed['demo-you']['kofi-mensah'], 'and another account\'s note on this device stays');
+});
+
+test('the notes are bounded, oldest first, as the match notes are', async function () {
+  // 120, two whole decks (OWED_SWIPES_MAX): a device that never gets to store
+  // them does not keep a growing entry nobody reads.
+  await resetWorld();
+  const me = 'demo-you';
+  const map = {};
+  map[me] = {};
+  const start = Date.now() - 200000;
+  for (let i = 0; i < 120; i += 1) {
+    map[me]['owed-' + String(i).padStart(3, '0')] = {
+      action: 'pass', count: null, day: util.todayKey(), at: new Date(start + i * 1000).toISOString(), last: null
+    };
+  }
+  writeRaw(KEYS.owedSwipes, map);
+  store.noteSwipe(me, 'ava-nakamura', 'like', { count: 'likes' });
+  const kept = raw(KEYS.owedSwipes)[me];
+  store.forgetSwipe(me, 'ava-nakamura');
+  assert.equal(Object.keys(kept).length, 120, 'no more than 120 are kept');
+  assert.equal(kept['owed-000'], undefined, 'the oldest is the one let go');
+  assert.ok(kept['owed-001'] && kept['owed-119'] && kept['ava-nakamura'], 'and the rest stay, the newest among them');
+});
+
 /** Resolve on a listener's first delivery, then unsubscribe. */
 function firstDelivery(subscribe) {
   return new Promise(function (resolve, reject) {

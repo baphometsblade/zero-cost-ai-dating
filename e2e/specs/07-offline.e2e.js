@@ -3,13 +3,44 @@
    runs its own server precisely so it can take it away.
 
    And the other side of caching: after a deploy, a returning visitor runs that
-   deploy's scripts, not the ones their browser kept — and offline, the page
-   they last opened comes back with the scripts it ran, from one deploy. */
+   deploy's page and scripts, not the ones their browser kept, on a reload, and on
+   Back with the service worker in control — and offline, the page they last
+   opened comes back with the scripts it ran, from one deploy, and Back to a page
+   the worker never stored comes back as the browser kept it. */
 'use strict';
 
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+
+/**
+ * Wait up to 15 s, as the precache check below waits, for a service worker to
+ * take the page. It installs while the first pages load and takes the tab once
+ * it has stored the shell, 119 files since the companions' pages arrived, so a
+ * page loaded before that ran nothing it handed over. The checks after a
+ * deploy read `controlled` once, after the visitor has signed in and opened
+ * two more pages, and that used to be all the time the worker had: it was
+ * false in four of eleven review runs of this spec, and in four of four runs
+ * while this wait was written, every one with the install and activate as
+ * shipped.
+ * @param {Object} page a Playwright page
+ * @returns {Promise<boolean>} whether a service worker controls the page
+ */
+async function waitForControl(page) {
+  return page.evaluate(function () {
+    return Promise.race([
+      new Promise(function (resolve) {
+        if (navigator.serviceWorker.controller) {
+          resolve(true);
+          return;
+        }
+        navigator.serviceWorker.addEventListener('controllerchange', function () { resolve(true); });
+      }),
+      new Promise(function (resolve) { setTimeout(function () { resolve(false); }, 15000); })
+    ]);
+  });
+}
 
 /**
  * Load the app as a returning visitor, deploy a changed script under it, and
@@ -47,8 +78,9 @@ async function deployedScriptRuns(h, workers) {
     const context = await browser.newContext({ serviceWorkers: workers });
     const page = await context.newPage();
     await h.signIn(page, server.origin);
-    // Two more pages, so the worker (when allowed) has installed and claimed
-    // the tab, and every script the next load asks for is in the HTTP cache.
+    if (workers === 'allow') await waitForControl(page);
+    // Two more pages, so the worker (when allowed) has the tab on both, and
+    // every script the next load asks for is in the HTTP cache.
     await page.goto(server.origin + '/matches.html', { waitUntil: 'load' });
     await page.goto(server.origin + '/settings.html', { waitUntil: 'load' });
     const controlled = await page.evaluate(function () {
@@ -61,6 +93,280 @@ async function deployedScriptRuns(h, workers) {
     return { controlled: controlled, ran: ran };
   } finally {
     if (browser) await browser.close();
+    if (server) await server.stop();
+    fs.rmSync(site, { recursive: true, force: true });
+  }
+}
+
+/**
+ * A front door for a server: one origin throughout, which can be shut and
+ * opened again. Shut, every connection is dropped unanswered, as when the
+ * network is down, so the service worker's fetch fails and its own copies
+ * answer; open, each request is passed to the server behind it as it came.
+ * Stopping h.startServer's server is for good, and another one listens on
+ * another port: another origin, with another worker.
+ * @param {{origin:string}} behind the server to pass requests to
+ * @returns {Promise<{origin:string, shut:function(), open:function(), stop:function():Promise<void>}>}
+ */
+async function frontDoor(behind) {
+  const target = new URL(behind.origin);
+  const sockets = new Set();
+  let shut = false;
+  const server = http.createServer(function (req, res) {
+    if (shut) {
+      req.socket.destroy();
+      return;
+    }
+    const upstream = http.request({
+      hostname: target.hostname, port: target.port, method: req.method, path: req.url,
+      headers: req.headers, agent: false
+    }, function (answer) {
+      res.writeHead(answer.statusCode, answer.headers);
+      answer.pipe(res);
+    });
+    upstream.on('error', function () { req.socket.destroy(); });
+    req.pipe(upstream);
+  });
+  server.on('connection', function (socket) {
+    if (shut) {
+      socket.destroy();
+      return;
+    }
+    sockets.add(socket);
+    socket.on('close', function () { sockets.delete(socket); });
+  });
+  await new Promise(function (resolve, reject) {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', function () {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  let closing = null;
+  return {
+    origin: 'http://127.0.0.1:' + server.address().port,
+    shut: function () {
+      shut = true;
+      sockets.forEach(function (socket) { socket.destroy(); });
+    },
+    open: function () { shut = false; },
+    stop: function () {
+      if (closing) return closing;
+      sockets.forEach(function (socket) { socket.destroy(); });
+      closing = new Promise(function (resolve) { server.close(function () { resolve(); }); });
+      return closing;
+    }
+  };
+}
+
+/**
+ * Load the deck as a returning visitor, deploy a changed deck page, its script,
+ * a script every page runs and the stylesheet under it — and not sw.js, which
+ * is the usual deploy — open the matches page, which runs the new shared
+ * script, and go Back to the deck. Report which deploy each of those came from.
+ *
+ * Production's caching as deployedScriptRuns has it, Hosting's headers to a
+ * browser of this spec's own with its HTTP cache on; and Back as Chrome makes
+ * it once a page has left the back-forward cache, ten minutes after it was
+ * left or sooner under memory pressure. Playwright's Chromium keeps no page
+ * there, so every Back here loads the page again.
+ *
+ * With the server up and the service worker in control, Back ran the deck
+ * page and its script from before the deploy with the shared script from
+ * after it, and asked the server for nothing. Chrome asks for a page loaded by
+ * Back, and for its scripts and stylesheets, with `force-cache`, which the
+ * worker passed on to the HTTP cache; and it keeps the scripts and stylesheets
+ * a page ran in memory, where a page loaded by Back takes them from without
+ * asking the worker at all. With no worker Back still mixes the two, as a
+ * browser's history may (RFC 9111, section 6). Pages served `no-store` did not
+ * stop it: measured with no worker, Back loaded the new page and ran the deck
+ * script it had kept in memory. Pages, scripts and stylesheets all served
+ * `no-store` did, at the price of the HTTP cache for every script. So this runs
+ * with a worker.
+ *
+ * Two more shapes, each of which the default one cannot reach:
+ *   - `away`: the deploy lands while the visitor is on the matches page, which
+ *     is opened before it and not after, so nothing is loaded after the deploy
+ *     until Back. The matches page draws with the deck's two stylesheets, so
+ *     here the copies of them in memory are from before the deploy; in the
+ *     default shape the matches page has just fetched them again, and a worker
+ *     that marked scripts and left stylesheets unmarked still passed.
+ *   - `offline`: the deck is opened again while the server cannot be reached,
+ *     so the worker answers it and every script it runs from its own copies;
+ *     then the server is back, the deploy lands, the matches page is opened,
+ *     and Back. The deck's own script is one the matches page does not run, so
+ *     the copy in memory is the one the worker answered offline.
+ * @param {Object} h the harness
+ * @param {{away:boolean, offline:boolean}} [opts] which shape, the default
+ *   one when neither is set
+ * @returns {Promise<Object>} the deploy each part of the deck ran after Back,
+ *   whether that load was the one this is about, and any page errors
+ */
+async function deployedPageOnBack(h, opts) {
+  const away = !!(opts && opts.away);
+  const offline = !!(opts && opts.offline);
+  const site = fs.mkdtempSync(path.join(os.tmpdir(), 'zc-back-deploy-'));
+  let server = null;
+  let door = null;
+  let browser = null;
+  try {
+    fs.cpSync(h.PUBLIC_DIR, site, { recursive: true });
+    server = await h.startServer(site, { cacheHeaders: true });
+    // Through a front door only when it has to be shut, so the default shape
+    // is the server as every other check here meets it.
+    if (offline) door = await frontDoor(server);
+    const origin = door ? door.origin : server.origin;
+    browser = await h.loadPlaywright().chromium.launch({
+      args: ['--host-resolver-rules=MAP www.gstatic.com ~NOTFOUND, MAP apis.google.com ~NOTFOUND']
+    });
+    const context = await browser.newContext({ serviceWorkers: 'allow' });
+    // A page the back-forward cache handed back would be the old page with
+    // its old scripts, and would test none of this.
+    await context.addInitScript(function () {
+      window.addEventListener('pageshow', function (event) { window.__zcPersisted = event.persisted; });
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', function (err) { errors.push(page.url() + ' :: ' + (err && err.message)); });
+    await h.signIn(page, origin);
+    await waitForControl(page);
+    // The matches page and the deck again, both under the worker, so the deck
+    // the visitor goes Back to ran under it.
+    await page.goto(origin + '/matches.html', { waitUntil: 'load' });
+    await page.goto(origin + '/dashboard.html', { waitUntil: 'load' });
+    await page.waitForSelector('#deck-stack .swipe-card');
+    const controlled = await page.evaluate(function () {
+      return !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+    });
+
+    // Offline, the settings page and then the deck, a load of its own: the
+    // worker answers both from its copies, and Back returns to this one.
+    let openedOffline = null;
+    if (offline) {
+      door.shut();
+      await page.goto(origin + '/settings.html', { waitUntil: 'load' });
+      await page.goto(origin + '/dashboard.html', { waitUntil: 'load' });
+      await page.waitForSelector('#deck-stack .swipe-card', { timeout: 10000 }).catch(function () {});
+      openedOffline = await page.evaluate(function () {
+        return { cards: document.querySelectorAll('#deck-stack .swipe-card').length };
+      });
+    }
+    if (away) await page.goto(origin + '/matches.html', { waitUntil: 'load' });
+
+    // The deploy.
+    const html = path.join(site, 'dashboard.html');
+    fs.writeFileSync(html, fs.readFileSync(html, 'utf8').replace('<title>', '<title>Deploy 2 · '));
+    fs.appendFileSync(path.join(site, 'js', 'dashboard.js'), '\n;window.__zcPageScript = 2;\n');
+    fs.appendFileSync(path.join(site, 'js', 'utils.js'), '\n;window.__zcShared = 2;\n');
+    fs.appendFileSync(path.join(site, 'css', 'style.css'), '\n:root { --zc-deploy: 2; }\n');
+
+    if (offline) door.open();
+    if (!away) await page.goto(origin + '/matches.html', { waitUntil: 'load' });
+    const matches = await page.evaluate(function () { return { shared: window.__zcShared || 1 }; });
+    await page.goBack({ waitUntil: 'load' });
+    // Bounded, so a deck that never comes back is in the report, not thrown.
+    await page.waitForSelector('#deck-stack .swipe-card', { timeout: 10000 }).catch(function () {});
+    const back = await page.evaluate(function () {
+      const nav = performance.getEntriesByType('navigation')[0];
+      const css = getComputedStyle(document.documentElement).getPropertyValue('--zc-deploy').trim();
+      return {
+        path: location.pathname,
+        type: nav ? nav.type : null,
+        persisted: window.__zcPersisted,
+        controlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller),
+        page: /^Deploy 2 · /.test(document.title) ? 2 : 1,
+        script: window.__zcPageScript || 1,
+        shared: window.__zcShared || 1,
+        css: css === '2' ? 2 : 1,
+        cards: document.querySelectorAll('#deck-stack .swipe-card').length
+      };
+    });
+    const seen = { controlled: controlled, matches: matches, back: back, errors: errors };
+    if (offline) seen.openedOffline = openedOffline;
+    return seen;
+  } finally {
+    if (browser) await browser.close();
+    if (door) await door.stop();
+    if (server) await server.stop();
+    fs.rmSync(site, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Whether deployedPageOnBack's Back was the load it is about: the page loaded
+ * again by Back, not handed back by the back-forward cache, with the worker
+ * in control before and after.
+ * @param {Object} seen what deployedPageOnBack returned
+ * @returns {boolean}
+ */
+function loadedByBack(seen) {
+  return seen.controlled && seen.back.controlled && seen.back.type === 'back_forward' && seen.back.persisted === false;
+}
+
+/**
+ * Open a companion's own page first, as a shared link opens it, wait for the
+ * service worker to take the tab, open the landing page, shut the front door,
+ * and go Back. The companion's page was loaded before the worker had the tab,
+ * and CORE lists no companion's page, so the worker has no copy of it: the
+ * browser's HTTP cache has the only one. Hosting's headers, and a browser of
+ * this spec's own with that cache on, as deployedScriptRuns has them.
+ *
+ * Back asks for a page with `force-cache`, and while the worker passed that on,
+ * offline Back took the browser's copy. Once the worker asked the server
+ * `no-cache` instead, and looked in its own cache alone when that failed, Back
+ * offline to this page showed the 404 page.
+ * @param {Object} h the harness
+ * @returns {Promise<Object>} whether the worker took the tab and had no copy
+ *   of the page, and what Back showed
+ */
+async function firstPageOfflineBack(h) {
+  const site = fs.mkdtempSync(path.join(os.tmpdir(), 'zc-first-back-'));
+  let server = null;
+  let door = null;
+  let browser = null;
+  try {
+    fs.cpSync(h.PUBLIC_DIR, site, { recursive: true });
+    server = await h.startServer(site, { cacheHeaders: true });
+    door = await frontDoor(server);
+    browser = await h.loadPlaywright().chromium.launch({
+      args: ['--host-resolver-rules=MAP www.gstatic.com ~NOTFOUND, MAP apis.google.com ~NOTFOUND']
+    });
+    const context = await browser.newContext({ serviceWorkers: 'allow' });
+    // As in deployedPageOnBack: a page the back-forward cache handed back
+    // would come from neither cache, and would test none of this.
+    await context.addInitScript(function () {
+      window.addEventListener('pageshow', function (event) { window.__zcPersisted = event.persisted; });
+    });
+    const page = await context.newPage();
+    await page.goto(door.origin + '/companions/maya-okonkwo', { waitUntil: 'load' });
+    const claimed = await waitForControl(page);
+    await page.goto(door.origin + '/', { waitUntil: 'load' });
+    // Read from the landing page, by the name the worker would store it under.
+    const stored = await page.evaluate(function () {
+      return caches.match(location.origin + '/companions/maya-okonkwo.html').then(function (hit) { return !!hit; });
+    });
+    door.shut();
+    let back = null;
+    try {
+      await page.goBack({ waitUntil: 'load', timeout: 15000 });
+      back = await page.evaluate(function () {
+        const nav = performance.getEntriesByType('navigation')[0];
+        const h1 = document.querySelector('h1');
+        return {
+          path: location.pathname,
+          title: document.title,
+          h1: h1 ? h1.textContent.trim() : null,
+          type: nav ? nav.type : null,
+          persisted: window.__zcPersisted
+        };
+      });
+    } catch (err) {
+      back = { failed: err && err.message ? err.message.split('\n')[0] : String(err) };
+    }
+    return { claimed: claimed, stored: stored, back: back };
+  } finally {
+    if (browser) await browser.close();
+    if (door) await door.stop();
     if (server) await server.stop();
     fs.rmSync(site, { recursive: true, force: true });
   }
@@ -344,6 +650,59 @@ module.exports = {
       withWorker.controlled && withWorker.ran === 2, JSON.stringify(withWorker));
     const withoutWorker = await deployedScriptRuns(h, 'block');
     t.check('and with no service worker at all', withoutWorker.ran === 2, JSON.stringify(withoutWorker));
+
+    /* ---- after a deploy, Back: the page and its scripts from the new deploy ---- */
+
+    // The worker asks the server for a page loaded by Back and for each of its
+    // scripts and stylesheets, and hands the page every script and stylesheet
+    // `no-store`, so the copies it ran are not taken from memory on Back. Each
+    // taken out of a copy in turn: without the page asked for, the deck was
+    // the page from before the deploy, running the new script; without its
+    // scripts asked for, its script was the one the HTTP cache kept, and
+    // without the mark, the one the browser kept in memory, from before the
+    // deploy both times.
+    const onBack = await deployedPageOnBack(h);
+    t.check('after a deploy, Back to a page loads the page the server has now, with the service worker in control',
+      loadedByBack(onBack) && onBack.back.page === 2, JSON.stringify(onBack));
+    t.check('and runs that deploy\'s scripts and stylesheet with it, its own script and the shared ones',
+      loadedByBack(onBack) && onBack.back.script === 2 && onBack.back.shared === 2 && onBack.back.css === 2 &&
+        onBack.back.cards > 0 && onBack.errors.length === 0,
+      JSON.stringify(onBack));
+
+    // The deploy lands while the visitor is on the matches page, which draws
+    // with the deck's stylesheets: the copies in memory are from before it.
+    // With the stylesheets left unmarked, Back ran the new page and every new
+    // script with the stylesheets from before the deploy, and both checks
+    // above still passed, since there the matches page fetches them again.
+    const awayBack = await deployedPageOnBack(h, { away: true });
+    t.check('and after a deploy that lands while the visitor is on another page, Back runs the new page, its scripts and its stylesheet together',
+      loadedByBack(awayBack) && awayBack.back.page === 2 && awayBack.back.script === 2 &&
+        awayBack.back.shared === 2 && awayBack.back.css === 2 && awayBack.back.cards > 0 && awayBack.errors.length === 0,
+      JSON.stringify(awayBack));
+
+    // The deck opened offline is run from the worker's own copies, and those
+    // are handed over marked too. Left unmarked, the deck's script stayed in
+    // memory, and Back, online again after a deploy, ran it under the new page.
+    const offlineBack = await deployedPageOnBack(h, { offline: true });
+    t.check('and Back to a page opened offline, once the server is back and a deploy has landed, runs that deploy\'s page and scripts',
+      loadedByBack(offlineBack) && !!offlineBack.openedOffline && offlineBack.openedOffline.cards > 0 &&
+        offlineBack.back.page === 2 && offlineBack.back.script === 2 && offlineBack.back.shared === 2 &&
+        offlineBack.back.css === 2 && offlineBack.back.cards > 0 && offlineBack.errors.length === 0,
+      JSON.stringify(offlineBack));
+
+    /* ---- offline, Back to a page the worker has no copy of ---- */
+
+    // Asking the server `no-cache` on Back must not cost Back offline what the
+    // browser kept. With the worker looking in its own cache alone once the
+    // server could not be reached, Back to the page a visit began on, which it
+    // never stored, showed '404 — that page slipped away', where passing
+    // `force-cache` on had shown the page.
+    const firstBack = await firstPageOfflineBack(h);
+    t.check('and offline, Back to the page a visit began on, opened before the worker took the tab and never stored by it, shows that page and not the 404 page',
+      firstBack.claimed && firstBack.stored === false && !!firstBack.back && !firstBack.back.failed &&
+        firstBack.back.type === 'back_forward' && firstBack.back.persisted === false &&
+        /Maya/.test(firstBack.back.title) && !/not found/i.test(firstBack.back.title),
+      JSON.stringify(firstBack));
 
     /* ---- after a deploy, offline: the page and its scripts from one deploy ---- */
 

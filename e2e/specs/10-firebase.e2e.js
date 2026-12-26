@@ -22,9 +22,11 @@
    checks at all; it never passes quietly. */
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const { StringDecoder } = require('node:string_decoder');
 
 /* --------------------------------------------------------------------------
    1. Where the emulators are
@@ -187,6 +189,160 @@ function drain(errors, resource, status) {
     }
   }
   return removed;
+}
+
+/**
+ * Count the reads Firestore bills a page's listeners, from the traffic a
+ * server of this spec forwards to the emulator (harness.startServer's
+ * `watch`). The listeners share one Listen channel: what the page posts on it
+ * adds and removes targets, one for each query, and its answer streams the
+ * documents each target is sent. Firestore bills a read for each document a
+ * target is sent, so a new target with nothing to resume from pays for every
+ * document in its result, and one that goes on pays for what changes. The
+ * emulator answers a change by sending a target's whole result again, where
+ * production sends what changed, so a document sent again unchanged (the same
+ * name and update time) to the same target is not counted. A target added
+ * with a resume token, as the SDK adds one again when its channel reconnects,
+ * is held to what the last target on the same query was sent.
+ * @returns {{watch:Function, mark:function():number, since:function(number):string[]}}
+ *   `since(mark())` is the path of each document read after the mark, in order
+ */
+function listenReads() {
+  const reads = [];
+  const channels = Object.create(null);  // a channel's SID -> its targets
+  const lastSent = Object.create(null);  // a query -> { path: update time } it was sent
+  const pathOf = function (name) {
+    return String(name || '').replace(/^projects\/[^/]+\/databases\/[^/]+\/documents\//, '');
+  };
+  // The answer is frames, each its length, a newline and a JSON array. The
+  // decoder holds back a character split between two pieces of it.
+  const frames = function (onFrame) {
+    const decoder = new StringDecoder('utf8');
+    let buffer = '';
+    return function (chunk) {
+      buffer += decoder.write(chunk);
+      for (;;) {
+        const newline = buffer.indexOf('\n');
+        if (newline === -1) return;
+        const length = Number(buffer.slice(0, newline));
+        if (!isFinite(length)) {
+          buffer = '';
+          return;
+        }
+        if (buffer.length < newline + 1 + length) return;
+        const json = buffer.slice(newline + 1, newline + 1 + length);
+        buffer = buffer.slice(newline + 1 + length);
+        try { onFrame(JSON.parse(json)); } catch (err) { /* not a frame this counts */ }
+      }
+    };
+  };
+  const heard = function (channel, frame) {
+    (Array.isArray(frame) ? frame : []).forEach(function (entry) {
+      const payload = entry && entry[1];
+      if (!Array.isArray(payload)) return;
+      // The first answer on a channel names it, and the targets added before
+      // that are its own.
+      if (payload[0] === 'c' && payload[1]) {
+        channels[payload[1]] = channel;
+        return;
+      }
+      const change = payload[0] && payload[0].documentChange;
+      if (!change || !change.document) return;
+      const path = pathOf(change.document.name);
+      const version = change.document.updateTime || '';
+      (change.targetIds || []).forEach(function (id) {
+        const target = channel.targets[id] || (channel.targets[id] = { query: '?', sent: Object.create(null) });
+        if (target.sent[path] === version) return;
+        target.sent[path] = version;
+        (lastSent[target.query] = lastSent[target.query] || Object.create(null))[path] = version;
+        reads.push(path);
+      });
+    });
+  };
+  return {
+    watch: function (url, body) {
+      if (url.indexOf('/google.firestore.v1.Firestore/Listen/channel') !== 0) return null;
+      const sid = (/[?&]SID=([^&]+)/.exec(url) || [])[1];
+      const channel = (sid && channels[sid]) || { targets: Object.create(null) };
+      if (sid) channels[sid] = channel;
+      // A post is a form: each `reqN___data__` field one request, as JSON.
+      String(body).split('&').forEach(function (pair) {
+        const at = pair.indexOf('=');
+        if (at === -1 || !/^req\d+___data__$/.test(pair.slice(0, at))) return;
+        let request = null;
+        try {
+          request = JSON.parse(decodeURIComponent(pair.slice(at + 1).replace(/\+/g, ' ')));
+        } catch (err) {
+          return;
+        }
+        const add = request && request.addTarget;
+        if (!add) return;
+        const query = JSON.stringify(add.query || add.documents || null);
+        channel.targets[add.targetId] = {
+          query: query,
+          sent: Object.assign(Object.create(null), add.resumeToken || add.readTime ? lastSent[query] : null)
+        };
+      });
+      return frames(function (frame) { heard(channel, frame); });
+    },
+    mark: function () { return reads.length; },
+    since: function (mark) { return reads.slice(mark); }
+  };
+}
+
+/**
+ * Count the writes Firestore bills a page, from the traffic a server of this
+ * spec forwards to the emulator (harness.startServer's `watch`). The SDK sends
+ * them on its Write channel, whose posts are forms as the Listen channel's
+ * are: each `reqN___data__` field one request, as JSON, and each entry in a
+ * request's `writes` one document written, which is one write billed. A
+ * transaction commits on a request of its own (`…:commit`), with the same
+ * `writes` in its body. A write is counted as it is sent, whatever the server
+ * answers, so a check that uses this reads the stored document as well.
+ * @returns {{watch:Function, mark:function():number, since:function(number):Object[]}}
+ *   `since(mark())` is each write sent after the mark, in order, as the path
+ *   of its document and the field paths its mask names, backquotes taken off
+ */
+function writesMade() {
+  const writes = [];
+  const pathOf = function (name) {
+    return String(name || '').replace(/^projects\/[^/]+\/databases\/[^/]+\/documents\//, '');
+  };
+  const heard = function (request) {
+    ((request && request.writes) || []).forEach(function (write) {
+      const name = (write.update && write.update.name) || write.delete || (write.transform && write.transform.document);
+      writes.push({
+        path: pathOf(name),
+        mask: ((write.updateMask && write.updateMask.fieldPaths) || []).map(function (field) {
+          return String(field).replace(/`/g, '');
+        })
+      });
+    });
+  };
+  return {
+    watch: function (url, body) {
+      if (url.indexOf('/google.firestore.v1.Firestore/Write/channel') === 0) {
+        String(body).split('&').forEach(function (pair) {
+          const at = pair.indexOf('=');
+          if (at === -1 || !/^req\d+___data__$/.test(pair.slice(0, at))) return;
+          try {
+            heard(JSON.parse(decodeURIComponent(pair.slice(at + 1).replace(/\+/g, ' '))));
+          } catch (err) {
+            // Not a request this counts.
+          }
+        });
+      } else if (/:commit$/.test(url.split('?')[0])) {
+        try {
+          heard(JSON.parse(String(body)));
+        } catch (err) {
+          // Not a commit this counts.
+        }
+      }
+      return null;
+    },
+    mark: function () { return writes.length; },
+    since: function (mark) { return writes.slice(mark); }
+  };
 }
 
 /**
@@ -1005,6 +1161,197 @@ module.exports = {
       });
       t.check('neither swiped candidate comes back after signing in again',
         !!again && returned.length === 0, 'top card: ' + again);
+
+      /* ---- signing in says the account is around, on its projection too ---- */
+
+      // The touch that says an account is around is two writes, users/{uid}
+      // and then discovery/{uid}, the projection every other deck walks newest
+      // first and ranks by, and it is held to one every five minutes by a
+      // stamp each page reads from localStorage (touchActive in data-store.js).
+      // The stamp was saved as the touch went out, and the sign-in page leaves
+      // as soon as the sign-in resolves, without waiting for the touch it
+      // started: the projection write, which goes out only once the first is
+      // acknowledged, never did, and the deck the page went to was inside the
+      // five minutes, as was every page for five minutes after it. Measured
+      // against the emulators, a sign-in on a browser with no stamp left
+      // discovery/{uid}.lastActiveAt as it was three runs out of three,
+      // through the deck and two more page loads. Sessions of their own, with
+      // no stamp, sign in to an account of its own whose documents say it was
+      // last active on 1 August, as a session long over left them.
+      const visitEmail = 'e2e-visit-' + Date.now() + '@example.com';
+      const visitMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: visitEmail, password: password, returnSecureToken: true });
+      const visitWho = { uid: visitMade.body && visitMade.body.localId, name: 'Vida Visiting', age: 33, gender: 'woman' };
+      const visitSeed = async function () {
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + visitWho.uid, { fields: encodeFields(discoveryDoc(visitWho)) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + visitWho.uid,
+          { fields: encodeFields(Object.assign(userDoc(visitWho), { email: visitEmail })) });
+      };
+      // Signed in through the form, which goes on to the deck. What it gives
+      // back is the page's clock as Sign in is pressed and the moment the
+      // deck's page began. `arrived` runs as the deck's page comes, before it
+      // has loaded.
+      const visitDeck = async function (device, arrived) {
+        await device.page.goto(base + '/auth.html', { waitUntil: 'domcontentloaded' });
+        await h.formReady(device.page, '#auth-form');
+        await device.page.fill('#input-email', visitEmail);
+        await device.page.fill('#input-password', password);
+        const pressed = await device.page.evaluate(function () { return Date.now(); });
+        await device.page.click('#submit-btn');
+        await device.page.waitForURL(h.pageUrl('dashboard'), { waitUntil: 'commit' });
+        if (arrived) await arrived();
+        const began = await device.page.evaluate(function () { return performance.timeOrigin; });
+        await device.page.waitForSelector('#deck-stack .swipe-card');
+        return { pressed: pressed, began: began };
+      };
+      // Each document's lastActiveAt once it is dated `since` or later, or as
+      // it last read after ten seconds of asking.
+      const visitStamps = async function (since) {
+        const dated = function (doc) { return Date.parse(doc.lastActiveAt) >= since; };
+        const own = await awaitDoc('users/' + visitWho.uid, dated, 10000);
+        const shown = await awaitDoc('discovery/' + visitWho.uid, dated, 10000);
+        return { users: own && own.lastActiveAt, discovery: shown && shown.lastActiveAt };
+      };
+      const visitFresh = function (stamps, since) {
+        return [stamps.users, stamps.discovery].every(function (stamp) { return Date.parse(stamp) >= since; });
+      };
+      const visitSaid = function (device) {
+        return device.errors.length ? '; ' + device.errors.slice(0, 2).join(' | ') : '';
+      };
+
+      await visitSeed();
+      const visiting = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      let visited = null;
+      let visitedStamps = null;
+      try {
+        visited = await visitDeck(visiting);
+        visitedStamps = await visitStamps(visited.pressed);
+      } finally {
+        await visiting.context.close();
+      }
+      t.check('signing in through the sign-in page refreshes lastActiveAt on discovery/{uid}, the projection other decks rank by, as well as on users/{uid}',
+        visitFresh(visitedStamps, visited.pressed) && visiting.errors.length === 0,
+        JSON.stringify({ stored: visitedStamps, pressed: new Date(visited.pressed).toISOString(),
+          seeded: discoveryDoc(visitWho).lastActiveAt }) + visitSaid(visiting));
+
+      // And when the sign-in page's touch does not land at all. Every write it
+      // sends is held at the network until the deck's page has come, and the
+      // page leaving cuts each one off, so none reaches Firestore; the deck,
+      // inside the five minutes, has to write both documents itself. A touch
+      // is dated as it starts, and the sign-in page starts its own before it
+      // asks to leave, so stamps dated after the deck's page began are the
+      // deck's. A held request is let go with fallback(), as above, and one
+      // whose page has gone has nothing left to let go.
+      await visitSeed();
+      const unlanded = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const WRITE_CALL = function (url) { return url.pathname.indexOf('/google.firestore.v1.Firestore/Write/') === 0; };
+      let releaseWrites = null;
+      const writesHeld = new Promise(function (resolve) { releaseWrites = resolve; });
+      const heldFrom = [];
+      let cut = null;
+      let cutStamps = null;
+      try {
+        await unlanded.page.route(WRITE_CALL, async function (route) {
+          let from = '';
+          try { from = new URL(route.request().frame().url()).pathname; } catch (err) { from = '(gone)'; }
+          heldFrom.push(from);
+          await writesHeld;
+          await route.fallback().catch(function () { /* its page has gone */ });
+        });
+        cut = await visitDeck(unlanded, async function () {
+          releaseWrites();
+          await unlanded.page.unroute(WRITE_CALL);
+        });
+        cutStamps = await visitStamps(cut.began);
+      } finally {
+        releaseWrites();
+        await unlanded.context.close();
+      }
+      t.check('and with every write the sign-in page sends held until it has gone, so that its touch never lands, the deck it goes to, inside the five minutes, refreshes both itself',
+        visitFresh(cutStamps, cut.began) && unlanded.errors.length === 0,
+        JSON.stringify({ held: heldFrom, stored: cutStamps, deckBegan: new Date(cut.began).toISOString(),
+          seeded: discoveryDoc(visitWho).lastActiveAt }) + visitSaid(unlanded));
+
+      // And when half of it lands: the users/{uid} write answered, and the
+      // discovery/{uid} write, which goes out only after that answer, sent and
+      // cut off with the page. A stamp saved on the first answer stands for a
+      // touch whose projection half went with the page, and the two checks
+      // above do not reliably see it: against the emulators the sign-in page
+      // mostly leaves before the first answer comes back, and above, nothing
+      // it sends is answered at all. With the stamp saved as the users/{uid}
+      // update was acknowledged, the second passed six runs out of six and the
+      // first five out of six, failing the one run in which that answer came
+      // back before the page had gone. It is the order a sign-in takes
+      // whenever the host answers the navigation about one Firestore round
+      // trip later than this server does, so it is made here: the navigation
+      // to the deck is held until the sign-in page has sent its discovery/{uid}
+      // write, which took 12 to 53 ms, and that write is held until the page
+      // has gone, then dropped. The write being seen is part of the check,
+      // since setLastActive sends it only once the first has been answered.
+      // With the stamp saved on the first answer, and with it saved as the
+      // touch went out, as before, discovery/{uid} kept its seeded date six
+      // runs out of six and four out of four, and users/{uid} the sign-in
+      // page's time, 36 to 56 ms before the deck's page began: the deck was
+      // inside the five minutes and wrote nothing.
+      await visitSeed();
+      const halfLanded = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const DECK_PAGE = h.pageUrl('dashboard');
+      // The page a Write-channel request came from when it is the sign-in
+      // page's discovery/{uid} write, told by that page and by the document its
+      // decoded body names, and '' for any other.
+      const projectionFromSignIn = function (request) {
+        let from = '';
+        try { from = new URL(request.frame().url()).pathname; } catch (err) { return ''; }
+        let body = request.postData() || '';
+        try { body = decodeURIComponent(body.replace(/\+/g, ' ')); } catch (err) { /* read as sent */ }
+        return h.pageUrl('auth').test(from) && body.indexOf('documents/discovery/' + visitWho.uid) !== -1 ? from : '';
+      };
+      let projectionSent = null;
+      const projectionSeen = new Promise(function (resolve) { projectionSent = resolve; });
+      let releaseProjection = null;
+      const projectionHeld = new Promise(function (resolve) { releaseProjection = resolve; });
+      const heldProjection = [];
+      let deckHeld = null;
+      let half = null;
+      let halfStamps = null;
+      try {
+        await halfLanded.page.route(WRITE_CALL, async function (route) {
+          const from = projectionFromSignIn(route.request());
+          if (!from) {
+            await route.fallback().catch(function () { /* its page has gone */ });
+            return;
+          }
+          heldProjection.push(from);
+          projectionSent();
+          await projectionHeld;
+          await route.abort().catch(function () { /* its page has gone */ });
+        });
+        await halfLanded.page.route(DECK_PAGE, async function (route) {
+          const asked = Date.now();
+          const sent = await Promise.race([
+            projectionSeen.then(function () { return true; }),
+            new Promise(function (resolve) { setTimeout(resolve, 10000, false); })
+          ]);
+          deckHeld = { ms: Date.now() - asked, untilProjectionSent: sent };
+          await route.fallback().catch(function () { /* the session has closed */ });
+        });
+        half = await visitDeck(halfLanded, async function () {
+          releaseProjection();
+          await halfLanded.page.unroute(WRITE_CALL);
+          await halfLanded.page.unroute(DECK_PAGE);
+        });
+        halfStamps = await visitStamps(half.began);
+      } finally {
+        releaseProjection();
+        await halfLanded.context.close();
+      }
+      t.check('and with the sign-in page\'s users/{uid} write answered and its discovery/{uid} write held until it has gone, the deck it goes to, inside the five minutes, refreshes both itself',
+        heldProjection.length > 0 && visitFresh(halfStamps, half.began) && halfLanded.errors.length === 0,
+        JSON.stringify({ held: heldProjection, deckHeld: deckHeld, stored: halfStamps,
+          deckBegan: new Date(half.began).toISOString(), seeded: discoveryDoc(visitWho).lastActiveAt }) + visitSaid(halfLanded));
 
       /* ---- a connection that drops and comes back, in an empty conversation ---- */
 
@@ -1837,6 +2184,696 @@ module.exports = {
         (heldRtl.error ? heldRtl.error + '; ' : '') + (rtlHeld.errors.length ? rtlHeld.errors[0] + '; ' : '') +
           'read from the right: ' + heldTold.join(', '));
 
+      /* ---- a reply that lands as the other person ends the conversation ---- */
+
+      // An unmatch reads the conversation, deletes what it found, and then
+      // deletes the match, and the rules take a message for as long as the
+      // match is there. A reply stored in between was left under the deleted
+      // match, where nobody could read or delete it, and the store resolved,
+      // so this page said "Message sent." and kept the box empty. Here the
+      // reply goes from the composer, its write reaches the server, and its
+      // answer is held while the other person's unmatch deletes the
+      // conversation's one message and then the match, as the emulator's
+      // owner, until the page has said the conversation ended; then it is let
+      // go. Run on the code before round 31's fix, the page said "Message
+      // sent.", the box was empty and the reply was stored under the deleted
+      // match. A session of its own, with an account of its own.
+      const landEmail = 'e2e-landing-' + Date.now() + '@example.com';
+      const landMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: landEmail, password: password, returnSecureToken: true });
+      const lander = { uid: landMade.body && landMade.body.localId, name: 'Lou Landing', age: 31, gender: 'man' };
+      const landOther = CANDIDATES[1];
+      const landPair = [lander.uid, landOther.uid].sort().join('_');
+      const LANDING = 'Wait, one more thing';
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + lander.uid, { fields: encodeFields(discoveryDoc(lander)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + lander.uid,
+        { fields: encodeFields(Object.assign(userDoc(lander), { email: landEmail })) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + landPair, { fields: encodeFields({
+        id: landPair, users: [lander.uid, landOther.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+        lastMessage: 'Coffee on Sunday?', lastMessageAt: '2026-08-02T00:00:01.000Z', unread: { [lander.uid]: 0, [landOther.uid]: 0 }
+      }) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + landPair + '/messages/m1', { fields: encodeFields({
+        id: 'm1', from: landOther.uid, text: 'Coffee on Sunday?', createdAt: '2026-08-02T00:00:01.000Z'
+      }) });
+      const landing = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const landPage = landing.page;
+      const landSeen = { said: [], box: null, ended: false, stored: [] };
+      try {
+        await landPage.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + landPair), { waitUntil: 'domcontentloaded' });
+        await landPage.waitForSelector('#auth-form');
+        await landPage.fill('#input-email', landEmail);
+        await landPage.fill('#input-password', password);
+        await landPage.click('#submit-btn');
+        await landPage.waitForURL(h.pageUrl('matches'));
+        await landPage.waitForFunction(function () {
+          return /Coffee on Sunday\?/.test((document.getElementById('chat-log') || {}).textContent || '');
+        }, null, { timeout: 15000 });
+        // Every sentence the status line says, and the reply's write: let
+        // through to the server, its answer held until `release`.
+        await landPage.evaluate(function (pair) {
+          const status = document.getElementById('chat-status');
+          const said = [];
+          const observer = new MutationObserver(function () { said.push(status.textContent); });
+          observer.observe(status, { childList: true, characterData: true, subtree: true });
+          const proto = Object.getPrototypeOf(window.ZC.firebase.db.collection('matches').doc(pair));
+          const realSet = proto.set;
+          let release = null;
+          const gate = new Promise(function (resolve) { release = resolve; });
+          const probe = { said: said, stored: false, release: release };
+          proto.set = function () {
+            const out = realSet.apply(this, arguments);
+            if (this.path.indexOf('matches/' + pair + '/messages/') !== 0) return out;
+            return out.then(function (value) {
+              probe.stored = true;
+              return gate.then(function () { return value; });
+            });
+          };
+          probe.restore = function () {
+            proto.set = realSet;
+            observer.disconnect();
+          };
+          window.__zcLanding = probe;
+        }, landPair);
+        await landPage.fill('#chat-input', LANDING);
+        await landPage.press('#chat-input', 'Enter');
+        await landPage.waitForFunction(function () { return window.__zcLanding.stored; }, null, { timeout: 10000 });
+        await emulator(FIRESTORE, 'DELETE', DOCS + '/matches/' + landPair + '/messages/m1');
+        await emulator(FIRESTORE, 'DELETE', DOCS + '/matches/' + landPair);
+        landSeen.ended = await landPage.waitForSelector('#chat-ended', { timeout: 10000 })
+          .then(function () { return true; }, function () { return false; });
+        await landPage.evaluate(function () { window.__zcLanding.release(); });
+        await landPage.waitForFunction(function () {
+          const send = document.getElementById('chat-send');
+          return !!send && !send.hasAttribute('aria-busy');
+        }, null, { timeout: 10000 }).catch(function () { /* reported by the check */ });
+        Object.assign(landSeen, await landPage.evaluate(function () {
+          const probe = window.__zcLanding;
+          probe.restore();
+          return { said: probe.said.slice(), box: document.getElementById('chat-input').value };
+        }));
+        const answer = await emulator(FIRESTORE, 'GET', DOCS + '/matches/' + landPair + '/messages');
+        landSeen.stored = ((answer.body && answer.body.documents) || []).map(function (d) { return decodeFields(d.fields).text; });
+      } catch (err) {
+        landSeen.error = String(err && err.message || err).split('\n')[0];
+      } finally {
+        // Off this spec's server before it stops: see the end of the spec.
+        await landPage.goto('about:blank').catch(function () {});
+        await landing.context.close();
+      }
+      t.check('a reply that lands as the other person ends the conversation is not said to be sent: its words are back in the box and nothing of it is stored',
+        !landSeen.error && landSeen.ended && landSeen.said.indexOf('Message sent.') === -1 && landSeen.box === LANDING &&
+          landSeen.stored.length === 0 && landing.errors.length === 0,
+        (landSeen.error ? landSeen.error + '; ' : '') + (landing.errors.length ? landing.errors[0] + '; ' : '') +
+          'ended ' + landSeen.ended + '; said ' + JSON.stringify(landSeen.said) + '; box ' + JSON.stringify(landSeen.box) +
+          '; stored ' + JSON.stringify(landSeen.stored));
+
+      /* ---- "Block and unmatch" as the other person ends the conversation ---- */
+
+      // Two people ending one conversation at once each read the match, record
+      // their pass and look at the conversation before deleting the match, so
+      // the slower delete lands on a match already gone, which the rules
+      // refuse. The store rejected with that refusal, and this page said "That
+      // did not go through. Please try again." and returned before saving the
+      // block "Block and unmatch" had asked for. Measured in round 31 with both
+      // people choosing it at once: the slower page saved no block in 4 of 4
+      // tries at 1280x800, and at 390x844 in each of the 3 tries with the
+      // clicks 0 to 40 ms apart (the 3 at 80 to 300 ms apart saved both
+      // blocks). Here the page's unmatch is held at that point: its pass
+      // reaches the server and its answer is held while the other person's end
+      // lands, as the emulator's owner (their pass, the conversation's one
+      // message, then the match), and is then let go. Run on the code before
+      // round 31's fix, the page said "That did not go through. Please try
+      // again." and users/{uid}.blocked stayed empty. A session of its own,
+      // with an account of its own.
+      const blockEmail = 'e2e-block-race-' + Date.now() + '@example.com';
+      const blockMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: blockEmail, password: password, returnSecureToken: true });
+      const blocker = { uid: blockMade.body && blockMade.body.localId, name: 'Bea Blocking', age: 29, gender: 'woman' };
+      const blockOther = CANDIDATES[2];
+      const blockPair = [blocker.uid, blockOther.uid].sort().join('_');
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + blocker.uid, { fields: encodeFields(discoveryDoc(blocker)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + blocker.uid,
+        { fields: encodeFields(Object.assign(userDoc(blocker), { email: blockEmail })) });
+      const likeDoc = function (from, to) {
+        return { fields: encodeFields({ id: from + '_' + to, from: from, to: to, action: 'like', createdAt: '2026-08-02T00:00:00.000Z' }) };
+      };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/swipes/' + blocker.uid + '_' + blockOther.uid, likeDoc(blocker.uid, blockOther.uid));
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/swipes/' + blockOther.uid + '_' + blocker.uid, likeDoc(blockOther.uid, blocker.uid));
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + blockPair, { fields: encodeFields({
+        id: blockPair, users: [blocker.uid, blockOther.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+        lastMessage: 'Coffee on Sunday?', lastMessageAt: '2026-08-02T00:00:01.000Z', unread: { [blocker.uid]: 0, [blockOther.uid]: 0 }
+      }) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + blockPair + '/messages/m1', { fields: encodeFields({
+        id: 'm1', from: blockOther.uid, text: 'Coffee on Sunday?', createdAt: '2026-08-02T00:00:01.000Z'
+      }) });
+      const blocking = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const blockPage = blocking.page;
+      const blockSeen = { toasts: [], blocked: null, match: null };
+      try {
+        await blockPage.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + blockPair), { waitUntil: 'domcontentloaded' });
+        await blockPage.waitForSelector('#auth-form');
+        await blockPage.fill('#input-email', blockEmail);
+        await blockPage.fill('#input-password', password);
+        await blockPage.click('#submit-btn');
+        await blockPage.waitForURL(h.pageUrl('matches'));
+        await blockPage.waitForFunction(function () {
+          return /Coffee on Sunday\?/.test((document.getElementById('chat-log') || {}).textContent || '');
+        }, null, { timeout: 15000 });
+        // Every toast as it is shown, and the unmatch's pass: let through to
+        // the server, its answer held until `release`.
+        await blockPage.evaluate(function (passId) {
+          const proto = Object.getPrototypeOf(window.ZC.firebase.db.collection('swipes').doc(passId));
+          const realSet = proto.set;
+          let release = null;
+          const gate = new Promise(function (resolve) { release = resolve; });
+          const probe = { toasts: [], stored: false, release: release };
+          proto.set = function () {
+            const out = realSet.apply(this, arguments);
+            if (this.path !== 'swipes/' + passId) return out;
+            return out.then(function (value) {
+              probe.stored = true;
+              return gate.then(function () { return value; });
+            });
+          };
+          const observer = new MutationObserver(function () {
+            document.querySelectorAll('.toast-host .toast').forEach(function (node) {
+              if (node.__zcSeen) return;
+              node.__zcSeen = true;
+              probe.toasts.push((node.textContent || '').replace(/[\u2066-\u2069]/g, '').trim());
+            });
+          });
+          observer.observe(document.body, { childList: true, subtree: true });
+          probe.restore = function () {
+            proto.set = realSet;
+            observer.disconnect();
+          };
+          window.__zcBlockRace = probe;
+        }, blocker.uid + '_' + blockOther.uid);
+        await blockPage.click('#chat-menu');
+        await h.clickModalAction(blockPage, 'Block and unmatch');
+        await blockPage.waitForFunction(function () {
+          const title = document.querySelector('.modal-backdrop .modal-title');
+          return !!title && title.textContent.indexOf('Block ') === 0;
+        }, null, { timeout: 5000 });
+        await h.waitOutRun(blockPage);
+        await h.clickModalAction(blockPage, 'Block and unmatch');
+        await blockPage.waitForFunction(function () { return window.__zcBlockRace.stored; }, null, { timeout: 10000 });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/swipes/' + blockOther.uid + '_' + blocker.uid, { fields: encodeFields({
+          id: blockOther.uid + '_' + blocker.uid, from: blockOther.uid, to: blocker.uid, action: 'pass', createdAt: new Date().toISOString()
+        }) });
+        await emulator(FIRESTORE, 'DELETE', DOCS + '/matches/' + blockPair + '/messages/m1');
+        await emulator(FIRESTORE, 'DELETE', DOCS + '/matches/' + blockPair);
+        await blockPage.evaluate(function () { window.__zcBlockRace.release(); });
+        await blockPage.waitForFunction(function () {
+          return window.__zcBlockRace.toasts.some(function (line) {
+            return / is blocked and the match is gone\.$|did not go through|block did not save/.test(line);
+          });
+        }, null, { timeout: 10000 }).catch(function () { /* reported by the check */ });
+        blockSeen.toasts = await blockPage.evaluate(function () {
+          const probe = window.__zcBlockRace;
+          probe.restore();
+          return probe.toasts.slice();
+        });
+        const mine = await emulator(FIRESTORE, 'GET', DOCS + '/users/' + blocker.uid);
+        blockSeen.blocked = mine.body && mine.body.fields ? decodeFields(mine.body.fields).blocked : null;
+        blockSeen.match = (await emulator(FIRESTORE, 'GET', DOCS + '/matches/' + blockPair)).status;
+      } catch (err) {
+        blockSeen.error = String(err && err.message || err).split('\n')[0];
+      } finally {
+        // Off this spec's server before it stops: see the end of the spec.
+        await blockPage.goto('about:blank').catch(function () {});
+        await blocking.context.close();
+      }
+      t.check('"Block and unmatch" as the other person ends the conversation still ends it and saves the block: the page says they are blocked, not that it did not go through',
+        !blockSeen.error && blockSeen.toasts.indexOf(blockOther.name + ' is blocked and the match is gone.') !== -1 &&
+          !blockSeen.toasts.some(function (line) { return /did not go through/.test(line); }) &&
+          Array.isArray(blockSeen.blocked) && blockSeen.blocked.indexOf(blockOther.uid) !== -1 &&
+          blockSeen.match === 404 && blocking.errors.length === 0,
+        (blockSeen.error ? blockSeen.error + '; ' : '') + (blocking.errors.length ? blocking.errors[0] + '; ' : '') +
+          'toasts ' + JSON.stringify(blockSeen.toasts) + '; blocked ' + JSON.stringify(blockSeen.blocked) +
+          '; match ' + blockSeen.match);
+
+      /* ---- a long conversation ended while both people have it open ---- */
+
+      // A page with a conversation open listens to its newest 200 messages.
+      // Ending a longer one deleted its messages in id order, 200 at a time,
+      // and the ids the SDK makes are random, so each batch took messages out
+      // of the middle of both people's windows and the server filled them
+      // again from further back: the page drew each such delivery as history
+      // that had changed, and announced what it had not drawn before as new.
+      // Measured in round 31 with 450 messages, open on both people's pages,
+      // the one ending it choosing Unmatch: their page said "44 new messages
+      // from" the other person and then "3 new messages from" them, and the
+      // other person's said "New message from" them for 44 old messages, one
+      // at a time, and wrote markRead for each, which the rules refuse once
+      // the match has gone. Now the page ending it stops listening first, the
+      // unmatch deletes oldest first, and a delivery announces nothing
+      // stamped at or before a message the page had drawn and the delivery
+      // leaves out, which is all a window filled from below brings.
+      // Here two accounts of their own, Ana and Ben, each in a session of
+      // their own, have 450 messages under ids made the way the SDK makes
+      // them, and Ana ends it from the menu. The store's listener and
+      // markRead are wrapped before the conversation is opened, to count
+      // what reaches each page. Run with the purge in id order again, Ben's
+      // page drew 87 messages it had not drawn; with the stop taken out,
+      // Ana's took 2 deliveries once she had confirmed.
+      const purgeAt = Date.now();
+      const purgeAna = { email: 'e2e-purge-ana-' + purgeAt + '@example.com', name: 'Ana Ending', age: 31, gender: 'woman' };
+      const purgeBen = { email: 'e2e-purge-ben-' + purgeAt + '@example.com', name: 'Ben Watching', age: 33, gender: 'man' };
+      const purgeCal = { uid: 'e2e-purge-cal', name: 'Cal of an Old Page', age: 35, gender: 'man' };
+      for (const who of [purgeAna, purgeBen]) {
+        const made = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+          { email: who.email, password: password, returnSecureToken: true });
+        who.uid = made.body && made.body.localId;
+      }
+      for (const who of [purgeAna, purgeBen, purgeCal]) {
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + who.uid, { fields: encodeFields(discoveryDoc(who)) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + who.uid,
+          { fields: encodeFields(Object.assign(userDoc(who), who.email ? { email: who.email } : {})) });
+      }
+      // A match, both likes and 450 messages a second apart, ids of twenty
+      // characters from the SDK's alphabet, at random, as its `doc()` makes.
+      // Message i is `a`'s where `isA(i)` says so, and without it every other
+      // one is.
+      const AUTO_ID = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+      const STORED = DOCS.slice('/v1/'.length);
+      const seedLong = async function (a, b, isA) {
+        const pair = [a.uid, b.uid].sort().join('_');
+        const first = Date.now() - 2 * 3600 * 1000;
+        const ids = [];
+        const writes = [];
+        const put = function (where, data) {
+          writes.push({ update: { name: STORED + '/' + where, fields: encodeFields(data) } });
+        };
+        [[a, b], [b, a]].forEach(function (two) {
+          const id = two[0].uid + '_' + two[1].uid;
+          put('swipes/' + id, { id: id, from: two[0].uid, to: two[1].uid, action: 'like', createdAt: '2026-08-02T00:00:00.000Z' });
+        });
+        for (let i = 0; i < 450; i += 1) {
+          let id = '';
+          for (let j = 0; j < 20; j += 1) id += AUTO_ID.charAt(crypto.randomInt(AUTO_ID.length));
+          ids.push(id);
+          put('matches/' + pair + '/messages/' + id,
+            { id: id, from: (isA ? isA(i) : i % 2) ? a.uid : b.uid, text: 'old message ' + i, createdAt: new Date(first + i * 1000).toISOString() });
+        }
+        put('matches/' + pair, {
+          id: pair, users: [a.uid, b.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+          lastMessage: 'old message 449', lastMessageAt: new Date(first + 449 * 1000).toISOString(),
+          unread: { [a.uid]: 0, [b.uid]: 0 }
+        });
+        for (let i = 0; i < writes.length; i += 400) {
+          await emulator(FIRESTORE, 'POST', DOCS + ':commit', { writes: writes.slice(i, i + 400) });
+        }
+        return { pair: pair, ids: ids };
+      };
+      const anaBen = await seedLong(purgeAna, purgeBen);
+      // The newest 200 all Ana's, so that none of Cal's messages is on screen
+      // when the old page's purge below begins.
+      const anaCal = await seedLong(purgeAna, purgeCal, function (i) { return i >= 250 || i % 2 === 1; });
+      // What reaches the page, as an evaluate script: each delivery of the
+      // store's listener, each markRead, each sentence of the status line and
+      // each bubble drawn, with the phase it came in.
+      const watchPurge = function () {
+        const probe = { phase: 'open', deliveries: [], marks: [], said: [], drawn: [] };
+        const store = window.ZC.store;
+        const listen = store.listenMessages;
+        store.listenMessages = function (matchId, cb) {
+          return listen.call(store, matchId, function (list) {
+            probe.deliveries.push({ phase: probe.phase, n: Array.isArray(list) ? list.length : -1 });
+            return cb(list);
+          });
+        };
+        const markRead = store.markRead;
+        store.markRead = function () {
+          probe.marks.push(probe.phase);
+          return markRead.apply(store, arguments);
+        };
+        const status = document.getElementById('chat-status');
+        new MutationObserver(function () {
+          if (status.textContent) probe.said.push({ phase: probe.phase, text: status.textContent });
+        }).observe(status, { childList: true, characterData: true, subtree: true });
+        new MutationObserver(function (records) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes, function (node) {
+              const text = node.nodeType === 1 && node.classList.contains('msg') ? node.querySelector('.msg-text') : null;
+              if (text) probe.drawn.push({ phase: probe.phase, text: text.textContent });
+            });
+          });
+        }).observe(document.getElementById('chat-log'), { childList: true });
+        window.__zcPurge = probe;
+      };
+      const purgeSignIn = async function (session, who) {
+        await session.page.goto(base + '/auth.html?next=' + encodeURIComponent('/matches.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(session.page, '#auth-form');
+        await session.page.fill('#input-email', who.email);
+        await session.page.fill('#input-password', password);
+        await session.page.click('#submit-btn');
+        await session.page.waitForURL(h.pageUrl('matches'));
+      };
+      // Open a conversation from its row, once its window is drawn and the
+      // page has said so, and hand back the texts it drew.
+      const openLong = async function (page, pair, other) {
+        await page.waitForFunction(function (id) {
+          return Array.prototype.some.call(document.querySelectorAll('.match-row'), function (row) { return row.dataset.matchId === id; });
+        }, pair, { timeout: 15000 });
+        await page.evaluate(function (id) {
+          Array.prototype.filter.call(document.querySelectorAll('.match-row'), function (row) { return row.dataset.matchId === id; })[0].click();
+        }, pair);
+        await page.waitForFunction(function (opened) {
+          return document.querySelectorAll('#chat-log .msg').length === 200 &&
+            window.__zcPurge.said.some(function (line) { return line.text === opened; });
+        }, 'Conversation with ' + other.name + ' opened.', { timeout: 15000 });
+        await page.waitForTimeout(500);
+        return page.evaluate(function () {
+          return Array.prototype.map.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) { return node.textContent; });
+        });
+      };
+      const phase = function (page, name) {
+        return page.evaluate(function (to) { window.__zcPurge.phase = to; }, name);
+      };
+      const goneFrom = async function (pair) {
+        const deadline = Date.now() + 30000;
+        for (;;) {
+          const match = await emulator(FIRESTORE, 'GET', DOCS + '/matches/' + pair);
+          const left = await emulator(FIRESTORE, 'GET', DOCS + '/matches/' + pair + '/messages?pageSize=1');
+          const none = !((left.body && left.body.documents) || []).length;
+          if ((match.status === 404 && none) || Date.now() > deadline) return match.status === 404 && none;
+          await new Promise(function (resolve) { setTimeout(resolve, 200); });
+        }
+      };
+      const ofPhase = function (list, name) { return list.filter(function (one) { return (one.phase || one) === name; }); };
+      const saidNew = function (probe, name) {
+        return ofPhase(probe.said, name).map(function (line) { return line.text; }).filter(function (text) { return /new message/i.test(text); });
+      };
+      const drawnAnew = function (probe, name, before) {
+        return ofPhase(probe.drawn, name).map(function (one) { return one.text; })
+          .filter(function (text, i, all) { return before.indexOf(text) === -1 && all.indexOf(text) === i; });
+      };
+      const anaSession = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const benSession = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const anaPage = anaSession.page;
+      const benPage = benSession.page;
+      const purged = {};
+      try {
+        await purgeSignIn(anaSession, purgeAna);
+        await purgeSignIn(benSession, purgeBen);
+        await anaPage.evaluate(watchPurge);
+        await benPage.evaluate(watchPurge);
+        await openLong(anaPage, anaBen.pair, purgeBen);
+        const benBefore = await openLong(benPage, anaBen.pair, purgeAna);
+        await anaPage.click('#chat-menu');
+        await h.clickModalAction(anaPage, 'Unmatch');
+        await anaPage.waitForFunction(function () {
+          const title = document.querySelector('.modal-backdrop .modal-title');
+          return !!title && title.textContent.indexOf('Unmatch ') === 0;
+        }, null, { timeout: 5000 });
+        await h.waitOutRun(anaPage);
+        await phase(anaPage, 'end');
+        await phase(benPage, 'end');
+        await h.clickModalAction(anaPage, 'Unmatch');
+        purged.gone = await goneFrom(anaBen.pair);
+        await anaPage.waitForFunction(function () {
+          return window.__zcPurge.said.some(function (line) { return / unmatched\.$/.test(line.text); });
+        }, null, { timeout: 15000 }).catch(function () { /* reported by the check */ });
+        purged.benEnded = await benPage.waitForSelector('#chat-ended', { timeout: 15000 })
+          .then(function () { return true; }, function () { return false; });
+        await anaPage.waitForTimeout(1500);
+        const ana = await anaPage.evaluate(function () { return window.__zcPurge; });
+        const ben = await benPage.evaluate(function () { return window.__zcPurge; });
+        purged.ana = {
+          deliveries: ofPhase(ana.deliveries, 'end').length, saidNew: saidNew(ana, 'end'), marks: ofPhase(ana.marks, 'end').length,
+          said: ofPhase(ana.said, 'end').map(function (line) { return line.text; })
+        };
+        purged.ben = {
+          deliveries: ofPhase(ben.deliveries, 'end').length, saidNew: saidNew(ben, 'end'), marks: ofPhase(ben.marks, 'end').length,
+          anew: drawnAnew(ben, 'end', benBefore)
+        };
+        purged.anaErrors = anaSession.errors.slice();
+
+        // A page that has not loaded this round's code still deletes in id
+        // order. Here Ana has her conversation with Cal open, and another tab
+        // of hers, as such a page, ends it: through the SDK, 200 messages at
+        // a time read in id order and deleted, as unmatch read them, then the
+        // match. Her window is filled again from further back, which is what
+        // makes this check mean anything, and she must hear nothing about new
+        // messages, and clear no counter. Run without the rule in
+        // renderMessages that keeps those quiet, with every other message
+        // Cal's, her page said "New message from" Cal for old messages and
+        // wrote markRead 39 times. The newest 200 are hers now, so that none of
+        // Cal's messages is on screen when the purge begins: the rule as
+        // round 31 first wrote it, nothing stamped at or before the oldest
+        // message its author had on screen, had nothing of Cal's to go by, and
+        // her page said "New message from Cal of an Old Page: old message 246"
+        // and wrote markRead once, with 92 messages drawn from below; with no
+        // rule at all, it said "New message from" Cal for 50 old messages and
+        // wrote markRead 50 times, with 100 drawn from below. The emulator's
+        // owner deleting the 450 over REST instead, three commits sent at
+        // once, left nothing to fill her window with in a run of this check.
+        await phase(anaPage, 'open again');
+        const calBefore = await openLong(anaPage, anaCal.pair, purgeCal);
+        const oldTab = anaSession.watch(await anaSession.context.newPage());
+        try {
+          await oldTab.goto(base + '/matches.html', { waitUntil: 'load' });
+          await oldTab.waitForFunction(function () { return !!(window.ZC && window.ZC.auth && window.ZC.auth.current); },
+            null, { timeout: 15000 });
+          await phase(anaPage, 'old end');
+          purged.oldDeleted = await oldTab.evaluate(async function (pair) {
+            const match = window.ZC.firebase.db.collection('matches').doc(pair);
+            let deleted = 0;
+            for (;;) {
+              const snap = await match.collection('messages').limit(200).get();
+              if (snap.empty) break;
+              const batch = window.ZC.firebase.db.batch();
+              snap.docs.forEach(function (doc) { batch.delete(doc.ref); });
+              await batch.commit();
+              deleted += snap.size;
+              if (snap.size < 200) break;
+            }
+            await match.delete();
+            return deleted;
+          }, anaCal.pair);
+        } finally {
+          await oldTab.goto('about:blank').catch(function () {});
+          await oldTab.close();
+        }
+        purged.calEnded = await anaPage.waitForSelector('#chat-ended', { timeout: 15000 })
+          .then(function () { return true; }, function () { return false; });
+        await anaPage.waitForTimeout(1500);
+        const again = await anaPage.evaluate(function () { return window.__zcPurge; });
+        purged.cal = {
+          deliveries: ofPhase(again.deliveries, 'old end').length, saidNew: saidNew(again, 'old end'),
+          marks: ofPhase(again.marks, 'old end').length, anew: drawnAnew(again, 'old end', calBefore)
+        };
+      } catch (err) {
+        purged.error = String(err && err.message || err).split('\n')[0];
+      } finally {
+        // Off this spec's server before they stop: see the end of the spec.
+        await anaPage.goto('about:blank').catch(function () {});
+        await benPage.goto('about:blank').catch(function () {});
+        await anaSession.context.close();
+        await benSession.context.close();
+      }
+      const purgeSaid = function (one) {
+        return one ? one.deliveries + ' deliveries, ' + one.marks + ' markRead, said ' + one.saidNew.length + ' about new messages' +
+          (one.saidNew.length ? ' (' + JSON.stringify(one.saidNew.slice(0, 2)) + ')' : '') +
+          (one.anew ? ', drew ' + one.anew.length + ' it had not drawn' + (one.anew.length ? ' (' + one.anew.slice(0, 3).join(', ') + ')' : '') : '') : 'nothing';
+      };
+      const calErrors = purged.anaErrors ? anaSession.errors.slice(purged.anaErrors.length) : anaSession.errors;
+      t.check('a conversation longer than the live window, ended from its menu: the page ending it takes nothing from its listener once the end is confirmed, says nothing about new messages and clears no counter',
+        !purged.error && purged.gone === true && !!purged.ana && purged.ana.deliveries === 0 && purged.ana.saidNew.length === 0 &&
+          purged.ana.marks === 0 && purged.ana.said.indexOf(purgeBen.name + ' unmatched.') !== -1 &&
+          !!purged.anaErrors && purged.anaErrors.length === 0,
+        (purged.error ? purged.error + '; ' : '') + (purged.anaErrors && purged.anaErrors.length ? purged.anaErrors[0] + '; ' : '') +
+          'gone ' + purged.gone + '; ' + purgeSaid(purged.ana) + (purged.ana ? ' of ' + JSON.stringify(purged.ana.said) : ''));
+      t.check('and the other person\'s page, the conversation open, draws no message it had not drawn, says nothing about new messages and clears no counter',
+        !purged.error && purged.benEnded === true && !!purged.ben && purged.ben.anew.length === 0 && purged.ben.saidNew.length === 0 &&
+          purged.ben.marks === 0 && benSession.errors.length === 0,
+        (benSession.errors.length ? benSession.errors[0] + '; ' : '') + 'ended ' + purged.benEnded + '; ' + purgeSaid(purged.ben));
+      t.check('a conversation deleted in id order, as a page without this round\'s code deletes it, fills the open window from further back, and the page says nothing about new messages and clears no counter',
+        !purged.error && purged.oldDeleted === 450 && purged.calEnded === true && !!purged.cal && purged.cal.anew.length > 0 &&
+          purged.cal.saidNew.length === 0 && purged.cal.marks === 0 && calErrors.length === 0,
+        (calErrors.length ? calErrors[0] + '; ' : '') + 'the other tab deleted ' + purged.oldDeleted + '; ended ' + purged.calEnded +
+          '; ' + purgeSaid(purged.cal));
+
+      /* ---- messages that reach an open conversation stamped before what came after them ---- */
+
+      // A message is stamped when it is written, and a conversation is
+      // ordered by stamp, so one that reaches the server late lands above
+      // what was written after it, and the other person's open page draws its
+      // log again: a send a phone held with no connection while its owner
+      // wrote from a laptop, or one from a phone whose clock is slow. The
+      // rule that keeps a window filled from below quiet (renderMessages in
+      // matches.js) was first written in round 31 on each author's own
+      // stamps, nothing stamped at or before the oldest message its author
+      // had on screen, and it counted both as old. Measured with the review's
+      // probe at 1280x800: the reader's page said "New message from" the
+      // author for the laptop's message and nothing for the held one, in 4
+      // runs of 4, and nothing for the slow phone's, in 5 of 5, where the
+      // code before that rule said each. Now what a delivery leaves out
+      // decides, and these leave out nothing. Here a new match: Tess's phone,
+      // the first tab of her session, turns its connection off with the SDK's
+      // own switch, as the check of a message sent with no connection above
+      // does, and sends the opener from its composer; a second later her
+      // laptop, a second tab of the same session, asks whether it arrived;
+      // then the phone's connection comes back. And then the phone sends
+      // again with its clock a minute slow, which stamps it above everything
+      // she had written. Rory has the conversation open throughout, in a
+      // session of his own, and his page must say "New message from" Tess for
+      // each, as one, in the order they reached him, and draw them in the
+      // order of their stamps. Run with the rule keyed on each author's
+      // stamps, his page said it for the question alone, and nothing for the
+      // slow phone's message.
+      const heldAt = Date.now();
+      const heldTess = { email: 'e2e-held-tess-' + heldAt + '@example.com', name: 'Tess in a Tunnel', age: 29, gender: 'woman' };
+      const heldRory = { email: 'e2e-held-rory-' + heldAt + '@example.com', name: 'Rory Reading', age: 32, gender: 'man' };
+      for (const who of [heldTess, heldRory]) {
+        const made = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+          { email: who.email, password: password, returnSecureToken: true });
+        who.uid = made.body && made.body.localId;
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + who.uid, { fields: encodeFields(discoveryDoc(who)) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + who.uid,
+          { fields: encodeFields(Object.assign(userDoc(who), { email: who.email })) });
+      }
+      const heldPair = [heldTess.uid, heldRory.uid].sort().join('_');
+      for (const two of [[heldTess, heldRory], [heldRory, heldTess]]) {
+        const id = two[0].uid + '_' + two[1].uid;
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/swipes/' + id, { fields: encodeFields({
+          id: id, from: two[0].uid, to: two[1].uid, action: 'like', createdAt: new Date(heldAt - 600000).toISOString()
+        }) });
+      }
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + heldPair, { fields: encodeFields({
+        id: heldPair, users: [heldTess.uid, heldRory.uid].sort(), createdAt: new Date(heldAt - 600000).toISOString(),
+        lastMessage: null, lastMessageAt: null, unread: { [heldTess.uid]: 0, [heldRory.uid]: 0 }
+      }) });
+      const HELD_OPENER = 'Written on my phone in a tunnel';
+      const HELD_ASKED = 'Did my first message reach you?';
+      const SLOW_SENT = 'Sent from my phone, its clock a minute slow';
+      // The texts in the reader's log, and the messages the server holds in
+      // the order of their stamps.
+      const heldLog = function (page) {
+        return page.evaluate(function () {
+          return Array.prototype.map.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) { return node.textContent; });
+        });
+      };
+      const heldStored = async function () {
+        const answer = await emulator(FIRESTORE, 'GET', DOCS + '/matches/' + heldPair + '/messages');
+        return ((answer.body && answer.body.documents) || []).map(function (d) { return decodeFields(d.fields); })
+          .sort(function (x, y) { return Date.parse(x.createdAt) - Date.parse(y.createdAt); })
+          .map(function (message) { return message.text; });
+      };
+      const heldOpen = async function (page) {
+        await page.goto(base + '/matches.html?m=' + encodeURIComponent(heldPair), { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(function () {
+          const input = document.getElementById('chat-input');
+          return !!input && !input.disabled && !!document.querySelector('#chat-log .icebreaker, #chat-log .msg');
+        }, null, { timeout: 15000 });
+      };
+      const drawnThere = function (page, text) {
+        return page.waitForFunction(function (needle) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) {
+            return node.textContent === needle;
+          });
+        }, text, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+      };
+      const roryS = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const tessS = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const tessPhone = tessS.page;
+      let tessLaptop = null;
+      const stampedLate = {};
+      try {
+        await purgeSignIn(roryS, heldRory);
+        await purgeSignIn(tessS, heldTess);
+        await roryS.page.evaluate(watchPurge);
+        await roryS.page.waitForFunction(function (id) {
+          return Array.prototype.some.call(document.querySelectorAll('.match-row'), function (row) { return row.dataset.matchId === id; });
+        }, heldPair, { timeout: 15000 });
+        await roryS.page.evaluate(function (id) {
+          Array.prototype.filter.call(document.querySelectorAll('.match-row'), function (row) { return row.dataset.matchId === id; })[0].click();
+        }, heldPair);
+        await roryS.page.waitForFunction(function () {
+          const input = document.getElementById('chat-input');
+          return !!input && !input.disabled && !!document.querySelector('#chat-log .icebreaker');
+        }, null, { timeout: 15000 });
+        await heldOpen(tessPhone);
+        tessLaptop = tessS.watch(await tessS.context.newPage());
+        await heldOpen(tessLaptop);
+        await phase(roryS.page, 'held');
+
+        await tessPhone.evaluate(function () { return window.ZC.firebase.db.disableNetwork(); });
+        await tessPhone.fill('#chat-input', HELD_OPENER);
+        await tessPhone.press('#chat-input', 'Enter');
+        stampedLate.pending = await tessPhone.waitForFunction(function (text) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .msg'), function (node) {
+            const body = node.querySelector('.msg-text');
+            return !!body && body.textContent === text && /Sending/.test(node.querySelector('.msg-time').textContent);
+          });
+        }, HELD_OPENER, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        await tessLaptop.waitForTimeout(1000);
+        await tessLaptop.fill('#chat-input', HELD_ASKED);
+        await tessLaptop.press('#chat-input', 'Enter');
+        stampedLate.askedDrawn = await drawnThere(roryS.page, HELD_ASKED);
+        await roryS.page.waitForTimeout(500);
+        await tessPhone.evaluate(function () { return window.ZC.firebase.db.enableNetwork(); });
+        stampedLate.openerDrawn = await drawnThere(roryS.page, HELD_OPENER);
+        await roryS.page.waitForTimeout(500);
+        stampedLate.afterHeld = await heldLog(roryS.page);
+        stampedLate.storedHeld = await heldStored();
+
+        // The phone again, now with only the stamp sendMessage takes from
+        // nowIso put a minute back, as the check of a message refused for a
+        // stamp over a day old above moves it.
+        await phase(roryS.page, 'slow');
+        await tessPhone.evaluate(function () {
+          const realIso = Date.prototype.toISOString;
+          Date.prototype.toISOString = function () {
+            const stack = String(new Error().stack || '');
+            const slow = /\bnowIso\b/.test(stack) && /\bsendMessage\b/.test(stack);
+            return realIso.call(slow ? new Date(this.getTime() - 60000) : this);
+          };
+        });
+        await tessPhone.fill('#chat-input', SLOW_SENT);
+        await tessPhone.press('#chat-input', 'Enter');
+        stampedLate.slowDrawn = await drawnThere(roryS.page, SLOW_SENT);
+        await roryS.page.waitForTimeout(500);
+        stampedLate.afterSlow = await heldLog(roryS.page);
+        stampedLate.storedSlow = await heldStored();
+        const seen = await roryS.page.evaluate(function () { return window.__zcPurge; });
+        stampedLate.saidHeld = saidNew(seen, 'held');
+        stampedLate.saidSlow = saidNew(seen, 'slow');
+      } catch (err) {
+        stampedLate.error = String(err && err.message || err).split('\n')[0];
+      } finally {
+        // Off this spec's server before they stop: see the end of the spec.
+        await roryS.page.goto('about:blank').catch(function () {});
+        if (tessLaptop) await tessLaptop.goto('about:blank').catch(function () {});
+        await tessPhone.goto('about:blank').catch(function () {});
+        await roryS.context.close();
+        await tessS.context.close();
+      }
+      const fromTess = function (text) { return 'New message from ' + heldTess.name + ': ' + text; };
+      t.check('a send held on one device and committed after its owner wrote from another lands above that message on the other person\'s open page, and is announced there, as one',
+        !stampedLate.error && stampedLate.pending === true && stampedLate.askedDrawn === true && stampedLate.openerDrawn === true &&
+          JSON.stringify(stampedLate.saidHeld) === JSON.stringify([fromTess(HELD_ASKED), fromTess(HELD_OPENER)]) &&
+          JSON.stringify(stampedLate.afterHeld) === JSON.stringify([HELD_OPENER, HELD_ASKED]) &&
+          JSON.stringify(stampedLate.storedHeld) === JSON.stringify([HELD_OPENER, HELD_ASKED]),
+        (stampedLate.error ? stampedLate.error + '; ' : '') + 'held ' + stampedLate.pending + '; said ' + JSON.stringify(stampedLate.saidHeld) +
+          '; drawn ' + JSON.stringify(stampedLate.afterHeld) + '; stored in stamp order ' + JSON.stringify(stampedLate.storedHeld));
+      t.check('and so is one sent from a phone whose clock is a minute slow, which lands above everything its owner had written',
+        !stampedLate.error && stampedLate.slowDrawn === true &&
+          JSON.stringify(stampedLate.saidSlow) === JSON.stringify([fromTess(SLOW_SENT)]) &&
+          JSON.stringify(stampedLate.afterSlow) === JSON.stringify([SLOW_SENT, HELD_OPENER, HELD_ASKED]) &&
+          JSON.stringify(stampedLate.storedSlow) === JSON.stringify([SLOW_SENT, HELD_OPENER, HELD_ASKED]) &&
+          roryS.errors.length === 0 && tessS.errors.length === 0,
+        (stampedLate.error ? stampedLate.error + '; ' : '') + (roryS.errors.concat(tessS.errors).slice(0, 1).join('') + ' ') +
+          'said ' + JSON.stringify(stampedLate.saidSlow) + '; drawn ' + JSON.stringify(stampedLate.afterSlow) +
+          '; stored in stamp order ' + JSON.stringify(stampedLate.storedSlow));
+
       /* ---- the finding ---- */
 
       // Run after everything that reads this account's document, because it
@@ -2549,12 +3586,17 @@ module.exports = {
         await hp.evaluate(function () { window.dispatchEvent(new Event('zc:leaving')); });
         holdOut.leftByItself = await leave();
         // Delete pressed with no connection: the password cannot be checked,
-        // and nothing is asked of the store. The reports panel has loaded
-        // first: its read, made as the page opens, failed when the connection
-        // went with it still out, and Settings logged that as an error. The
-        // browser logs the check's failed requests, and Firestore that it
-        // cannot reach its backend, both tolerated from here until the
-        // session closes.
+        // and nothing is asked of the store. Each deletion begun above noted
+        // the account (DELETING_KEY in settings.js), and none finished, so
+        // the page says that nothing more was deleted, and that the deletion
+        // that did not finish may already have removed some of the data;
+        // before onDeleteAccount read the note, it said "The network did not
+        // answer, so nothing was deleted. Check your connection and try
+        // again." The reports panel has loaded first: its read, made as the
+        // page opens, failed when the connection went with it still out, and
+        // Settings logged that as an error. The browser logs the check's
+        // failed requests, and Firestore that it cannot reach its backend,
+        // both tolerated from here until the session closes.
         await hp.waitForFunction(function () {
           const status = document.getElementById('reports-status');
           return !!status && status.textContent === 'You have not reported anyone.';
@@ -2586,11 +3628,12 @@ module.exports = {
         'stopped: said ' + JSON.stringify(holdOut.stoppedSaid.error.slice(0, 24)) + ', then ' + askedOf(holdOut.afterStopped) +
           '; ' + (holdOut.leaving ? 'zc:leaving' : 'no purge') + ', then ' + askedOf(holdOut.leftByItself) +
           '; kept ' + holdOut.kept.join(' '));
-      t.check('and Delete pressed with no connection deletes nothing and says the network did not answer',
+      t.check('and Delete pressed with no connection deletes nothing and says the network did not answer, and, as none of the deletions before it finished, that nothing more was deleted',
         holdOut.offline && holdOut.offlinePurges === 0 &&
-          holdOut.offlineSaid.error === 'The network did not answer, so nothing was deleted. Check your connection and try again.' &&
+          holdOut.offlineSaid.error === 'The network did not answer, so nothing more was deleted. Check your connection and try again. ' +
+            'The deletion that did not finish may already have removed some of your data.' &&
           holdOut.offlineSaid.button === 'Delete my account' && holdOut.kept.length === 2,
-        (holdOut.offline ? 'asked' : 'no prompt') + '; said ' + JSON.stringify(holdOut.offlineSaid.error.slice(0, 40)) +
+        (holdOut.offline ? 'asked' : 'no prompt') + '; said ' + JSON.stringify(holdOut.offlineSaid.error) +
           '; purge asked for ' + holdOut.offlinePurges + ' time(s); kept ' + holdOut.kept.join(' '));
       const runRefused = drain(running.errors, 'accounts:signInWithPassword', 400);
       t.check('and the two sessions log nothing else but the wrong password\'s refusal',
@@ -2889,6 +3932,240 @@ module.exports = {
           '; clicked, at ' + deskOut.clickedAt + '; Sign out, at ' + deskOut.signOutAt + ', signed in ' + deskOut.signedIn +
           '; at ' + deskOut.at + ' via ' + (deskOut.pages.join(' ') || 'no page') + '; asked ' + askedOf(deskOut.asked) +
           '; left: ' + (deskOut.after.join(' ') || 'nothing') + (desking.errors.length ? '; ' + desking.errors[0] : ''));
+
+      /* ---- a deletion cut off by a reload, said on the next load and finished from there ---- */
+
+      // A page left part-way through a deletion all the same, its question
+      // answered Leave, is cut off there, and the page it came back to said
+      // nothing of it. Measured against the emulators at 390x844, four runs, a
+      // reload 150 ms after Continue: Settings came back 192 and 211 ms after
+      // Continue at the emulators' own speed, and 1,485 and 1,496 ms after it
+      // with each Auth request 400 ms slower, each Firestore post 150 ms
+      // slower and the load of Settings 1,300 ms slower, each time with the
+      // account's report deleted, its six other documents and its sign-in
+      // kept, and nothing in the delete section or in a toast. iOS Safari asks
+      // nothing before a reload, Back or a closed tab. Settings now notes in
+      // localStorage that the deletion has begun, as the purge begins, and
+      // takes the note away once the sign-in has gone, and says on a load
+      // meanwhile that the deletion did not finish. A session of its own,
+      // with an account of its own that has something in every collection the
+      // purge reaches; another account is in the note before it signs in, as a
+      // deletion of that account begun in this browser and cut off leaves it.
+      // Every batch the page commits is counted, and the purge's second is
+      // held, as a slow connection holds it, once its first, the account's
+      // report, has landed; then the page is reloaded, as a person reloads it,
+      // and the question is answered Leave (see harness.openSession). The load
+      // before the deletion, with only the other account noted, must have said
+      // nothing, and Cancel on the prompt there must say that nothing was
+      // deleted; the one after it must say the deletion did not finish,
+      // with only the report gone. There, Cancel on the prompt, and Continue
+      // with its box empty, must delete nothing more and say so, and that the
+      // deletion that did not finish may already have removed some of the
+      // data, never that nothing was deleted: before onDeleteAccount read the
+      // note, Cancel there said "Nothing was deleted." in place of the notice.
+      // Then the tab is closed, and Settings opened in a new one, which has a
+      // sessionStorage of its own, must say the same as it loads; the deletion
+      // finished from there, the password asked again, must delete the rest
+      // and the sign-in, land on the home page, and take the account out of
+      // the note, and only that account.
+      const resumeEmail = 'e2e-resume-' + Date.now() + '@example.com';
+      const resumeMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: resumeEmail, password: password, returnSecureToken: true });
+      const resumeWho = { uid: resumeMade.body && resumeMade.body.localId, name: 'Ren Resumed', age: 37, gender: 'man' };
+      const resumeFootprint = footprintOf(resumeWho, resumeEmail, CANDIDATES[0]);
+      await seedFootprint(resumeFootprint);
+      const resumeWhole = Object.keys(resumeFootprint).length + 1;
+      const resuming = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      let np = resuming.page;
+      const resumeAsked = [];
+      np.on('dialog', function (dialog) { resumeAsked.push(dialog.type()); });
+      // What Settings says once it has loaded, read a second on, by when
+      // whatever it says as it loads is on screen: the delete section's
+      // message, and the toasts.
+      const loadSaid = async function (tab) {
+        await tab.waitForTimeout(1000);
+        return tab.evaluate(function () {
+          const error = document.getElementById('error-delete');
+          return {
+            error: error ? error.textContent.trim() : '',
+            toasts: Array.prototype.map.call(document.querySelectorAll('.toast-host .toast'), function (node) {
+              return node.textContent.trim();
+            })
+          };
+        }).catch(function () { return { error: 'not read', toasts: [] }; });
+      };
+      const unfinished = 'Your account’s deletion did not finish, and it is not all-or-nothing — some of your data may already be gone. ' +
+        'Your sign-in still works, so type DELETE and press “Delete my account” to remove the rest.';
+      const unfinishedToast = 'Your account’s deletion did not finish. Run it again to remove the rest.';
+      // What Cancel, and Continue with the box empty, say on an account whose
+      // deletion did not finish.
+      const nothingMore = ' The deletion that did not finish may already have removed some of your data.';
+      const cancelledMore = 'Nothing more was deleted.' + nothingMore;
+      const emptyMore = 'No password was entered, so nothing more was deleted. Enter it and try again.' + nothingMore;
+      // The other account in the note, by its uid.
+      const resumeOther = 'e2e-resume-other-' + Date.now();
+      const notRead = { error: 'not read', toasts: [] };
+      const resumeOut = {
+        before: [], loaded: notRead, othersNoted: null, otherCancelled: false, otherCancelSaid: nothingSaid,
+        held: false, asked: null, reloaded: notRead, left: [],
+        cancelled: false, cancelSaid: nothingSaid, emptied: false, emptySaid: nothingSaid, answered: [],
+        tab: notRead, again: false, at: '', after: [], noted: null, othersLeft: null
+      };
+      try {
+        await np.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(np, '#auth-form');
+        await np.evaluate(function (other) {
+          const noted = {};
+          noted[other] = true;
+          window.localStorage.setItem('zc.deleting', JSON.stringify(noted));
+        }, resumeOther);
+        await np.fill('#input-email', resumeEmail);
+        await np.fill('#input-password', password);
+        await np.click('#submit-btn');
+        await np.waitForURL(h.pageUrl('settings'));
+        await settingsReady(np);
+        resumeOut.before = await storedOf(resumeFootprint, resumeWho.uid);
+        resumeOut.loaded = await loadSaid(np);
+        // Which accounts the note held as the page loaded.
+        resumeOut.othersNoted = await np.evaluate(function () {
+          try {
+            return Object.keys(JSON.parse(window.localStorage.getItem('zc.deleting') || '{}'));
+          } catch (err) {
+            return 'unreadable: ' + err.message;
+          }
+        }).catch(function () { return null; });
+        // Asked there, with only the other account noted, and answered
+        // Cancel; then the half second in which a press near Cancel's is
+        // taken as the rest of its run (swallowRestOfRun in settings.js).
+        await np.fill('#delete-confirm', 'DELETE');
+        await np.click('#delete-account');
+        resumeOut.otherCancelled = await promptOpen(np);
+        if (resumeOut.otherCancelled) {
+          await h.clickModalAction(np, 'Cancel');
+          resumeOut.otherCancelSaid = await deleteSaid(np);
+          await h.waitOutRun(np);
+        }
+        // The purge's batches are its deletes: the reports' first, then a
+        // conversation's messages (see deleteAccountData). No other write
+        // Settings makes is a batch.
+        await np.evaluate(function () {
+          const batch = Object.getPrototypeOf(window.ZC.firebase.db.batch());
+          const commit = batch.commit;
+          window.__commits = 0;
+          batch.commit = function () {
+            window.__commits += 1;
+            if (window.__commits === 1) return commit.apply(this, arguments);
+            return new Promise(function () { /* held until the page goes */ });
+          };
+        });
+        await np.fill('#delete-confirm', 'DELETE');
+        await np.click('#delete-account');
+        resumeOut.held = await confirmItsMe(np, password) &&
+          await np.waitForFunction(function () { return window.__commits === 2; }, null, { timeout: 10000 })
+            .then(function () { return true; }, function () { return false; });
+        const askedBefore = resumeAsked.length;
+        await np.evaluate(function () { window.location.reload(); }).catch(function () { /* the page went */ });
+        // Up again: a page of its own, which has counted nothing.
+        await np.waitForFunction(function () {
+          const hint = document.getElementById('signout-hint');
+          return window.__commits === undefined && !!hint && /other devices/.test(hint.textContent) &&
+            document.getElementById('input-name').value !== '';
+        }, null, { timeout: 20000 }).catch(function () { /* reported below */ });
+        resumeOut.asked = resumeAsked.slice(askedBefore);
+        resumeOut.reloaded = await loadSaid(np);
+        resumeOut.left = await storedOf(resumeFootprint, resumeWho.uid);
+        // Asked there, and answered Cancel, then Continue with the box
+        // empty, Delete pressed again as the box still reads DELETE once the
+        // page has given the button back, and after the half second in which
+        // a press near Cancel's is taken as the rest of its run
+        // (swallowRestOfRun in settings.js). The reload left the box empty,
+        // so it is filled first.
+        await np.fill('#delete-confirm', 'DELETE');
+        await np.click('#delete-account');
+        resumeOut.cancelled = await promptOpen(np);
+        if (resumeOut.cancelled) {
+          await h.clickModalAction(np, 'Cancel');
+          resumeOut.cancelSaid = await deleteSaid(np);
+          await h.waitOutRun(np);
+          const given = await np.evaluate(function () {
+            const button = document.getElementById('delete-account');
+            return !!button && !button.disabled;
+          }).catch(function () { return false; });
+          if (given) await np.click('#delete-account');
+          resumeOut.emptied = given && await confirmItsMe(np, '');
+          resumeOut.emptySaid = await deleteSaid(np);
+        }
+        resumeOut.answered = await storedOf(resumeFootprint, resumeWho.uid);
+        // The tab closed, and Settings opened in a new one, as when the person
+        // comes back another day. The sign-in is the session's, and stays.
+        await np.close();
+        np = resuming.watch(await resuming.context.newPage());
+        np.on('dialog', function (dialog) { resumeAsked.push(dialog.type()); return dialog.accept(); });
+        await np.goto(base + '/settings.html', { waitUntil: 'domcontentloaded' });
+        await settingsReady(np);
+        resumeOut.tab = await loadSaid(np);
+        await np.fill('#delete-confirm', 'DELETE');
+        await np.click('#delete-account');
+        resumeOut.again = await confirmItsMe(np, password);
+        await np.waitForURL(h.pageUrl('swipe'), { timeout: 20000 }).catch(function () { /* reported below */ });
+        resumeOut.at = np.url().replace(base, '');
+        resumeOut.after = await storedOf(resumeFootprint, resumeWho.uid);
+        // The note Settings keeps (DELETING_KEY in settings.js), read on the
+        // home page the deletion went to.
+        resumeOut.noted = await np.evaluate(function (uid) {
+          try {
+            return Object.prototype.hasOwnProperty.call(JSON.parse(window.localStorage.getItem('zc.deleting') || '{}'), uid);
+          } catch (err) {
+            return 'unreadable: ' + err.message;
+          }
+        }, resumeWho.uid).catch(function () { return null; });
+        resumeOut.othersLeft = await np.evaluate(function () {
+          try {
+            return Object.keys(JSON.parse(window.localStorage.getItem('zc.deleting') || '{}'));
+          } catch (err) {
+            return 'unreadable: ' + err.message;
+          }
+        }).catch(function () { return null; });
+      } finally {
+        await resuming.context.close();
+      }
+      t.check('Settings says nothing as it loads of a deletion this browser began for another account and did not see finish, and Cancel on the prompt there says that nothing was deleted',
+        resumeOut.before.length === resumeWhole && JSON.stringify(resumeOut.othersNoted) === JSON.stringify([resumeOther]) &&
+          resumeOut.loaded.error === '' && resumeOut.loaded.toasts.length === 0 && resumeOut.otherCancelled &&
+          resumeOut.otherCancelSaid.error === 'Nothing was deleted.' &&
+          resumeOut.otherCancelSaid.toasts.indexOf('Nothing was deleted.') !== -1,
+        'noted ' + JSON.stringify(resumeOut.othersNoted) + ' (the other account ' + resumeOther + '); loaded saying ' +
+          JSON.stringify(resumeOut.loaded.error.slice(0, 44)) + ', toasts ' + JSON.stringify(resumeOut.loaded.toasts) + '; ' +
+          (resumeOut.otherCancelled ? '' : 'no prompt; ') + 'Cancel said ' + JSON.stringify(resumeOut.otherCancelSaid.error) +
+          ', toasts ' + JSON.stringify(resumeOut.otherCancelSaid.toasts));
+      t.check('a deletion cut off by a reload part-way through its purge, answered Leave, is said on the next load of Settings, which said nothing before it began: it did not finish, and how to finish it',
+        resumeOut.before.length === resumeWhole && resumeOut.loaded.error === '' && resumeOut.loaded.toasts.length === 0 &&
+          resumeOut.held && JSON.stringify(resumeOut.asked) === '["beforeunload"]' &&
+          resumeOut.left.join(' ') === 'signIn users discovery swipe likeAtIt match message' &&
+          resumeOut.reloaded.error === unfinished && resumeOut.reloaded.toasts.indexOf(unfinishedToast) !== -1,
+        'loaded saying ' + JSON.stringify(resumeOut.loaded.error.slice(0, 20)) + ', ' + resumeOut.loaded.toasts.length +
+          ' toast(s); ' + (resumeOut.held ? 'purge held at its second commit' : 'no purge held') + '; leaving asked ' +
+          askedOf(resumeOut.asked) + '; reloaded saying ' + JSON.stringify(resumeOut.reloaded.error.slice(0, 44)) +
+          ', toasts ' + JSON.stringify(resumeOut.reloaded.toasts) + '; left: ' + (resumeOut.left.join(' ') || 'nothing'));
+      t.check('and there Cancel on the prompt, and Continue with its box empty, delete nothing more and say so, and that the deletion that did not finish may already have removed some of the data, never that nothing was deleted',
+        resumeOut.cancelled && resumeOut.cancelSaid.error === cancelledMore && resumeOut.cancelSaid.toasts.indexOf(cancelledMore) !== -1 &&
+          resumeOut.cancelSaid.button === 'Delete my account' && resumeOut.emptied &&
+          resumeOut.emptySaid.error === emptyMore && resumeOut.emptySaid.toasts.indexOf(emptyMore) !== -1 &&
+          resumeOut.emptySaid.button === 'Delete my account' &&
+          resumeOut.answered.join(' ') === 'signIn users discovery swipe likeAtIt match message',
+        (resumeOut.cancelled ? '' : 'no prompt; ') + 'Cancel said ' + JSON.stringify(resumeOut.cancelSaid.error) + ', toasts ' +
+          JSON.stringify(resumeOut.cancelSaid.toasts) + ', button ' + JSON.stringify(resumeOut.cancelSaid.button) + '; ' +
+          (resumeOut.emptied ? '' : 'not asked again; ') + 'the box empty said ' + JSON.stringify(resumeOut.emptySaid.error) +
+          ', button ' + JSON.stringify(resumeOut.emptySaid.button) + '; left: ' + (resumeOut.answered.join(' ') || 'nothing'));
+      t.check('and Settings opened in a new tab once that one is closed says the same as it loads, and the deletion finished from there, the password asked again, deletes the rest and the sign-in, lands on the home page and takes the account out of the note, and only that account',
+        resumeOut.tab.error === unfinished && resumeOut.tab.toasts.indexOf(unfinishedToast) !== -1 && resumeOut.again &&
+          h.pageUrl('swipe').test(resumeOut.at) && resumeOut.after.length === 0 && resumeOut.noted === false &&
+          JSON.stringify(resumeOut.othersLeft) === JSON.stringify([resumeOther]) && resuming.errors.length === 0,
+        'new tab saying ' + JSON.stringify(resumeOut.tab.error.slice(0, 44)) + '; ' + (resumeOut.again ? 'asked again' : 'not asked') +
+          '; at ' + resumeOut.at + '; left: ' + (resumeOut.after.join(' ') || 'nothing') + '; noted ' + resumeOut.noted +
+          ', the note holding ' + JSON.stringify(resumeOut.othersLeft) +
+          (resuming.errors.length ? '; ' + resuming.errors[0] : ''));
 
       /* ---- a purge that outlasts Firebase's recent-login window ---- */
 
@@ -3364,9 +4641,14 @@ module.exports = {
         return gate;
       };
       // The landing page's load, 1,500 ms slower, as on a slow phone connection.
-      const slowLanding = function (tab) {
+      // `asked`, when given, runs as the page asks for it, before the wait: the
+      // moment the page is on its way out and still there for 1,500 ms more.
+      const slowLanding = function (tab, asked) {
         return tab.route(function (url) { return /^\/swipe(\.html)?$/.test(url.pathname); }, async function (route) {
-          if (route.request().isNavigationRequest()) await new Promise(function (resolve) { setTimeout(resolve, 1500); });
+          if (route.request().isNavigationRequest()) {
+            if (asked) asked();
+            await new Promise(function (resolve) { setTimeout(resolve, 1500); });
+          }
           return route.continue();
         });
       };
@@ -3463,7 +4745,10 @@ module.exports = {
         await elsewhere.close();
         // Signed in again, and Sign out pressed while the question is held.
         midOut.signedInAgain = await midSignIn();
-        await slowLanding(mp);
+        // The question is let through as the page asks for the landing page,
+        // so its answer lands on a page already on its way out (see the
+        // deleted account's Sign out below).
+        await slowLanding(mp, function () { gate.letThrough(); });
         await watchLeaving(mp);
         await mp.fill('#delete-confirm', 'DELETE');
         gate.holding = true;
@@ -3473,7 +4758,6 @@ module.exports = {
         const outBefore = midNavs.length;
         await mp.click('button.btn-secondary[data-signout]');
         midOut.outLeft = await saidLeaving(mp);
-        gate.letThrough();
         midOut.outAt = await settledAway(mp);
         midOut.outPages = midNavs.slice(outBefore);
         midOut.outSaid = await leavingOf(mp);
@@ -3527,7 +4811,18 @@ module.exports = {
         await qp.waitForURL(h.pageUrl('settings'));
         await settingsReady(qp);
         const gate = await lookupGate(qp);
-        await slowLanding(qp);
+        // The lookup is let through as the page asks for the landing page: the
+        // page has said it is leaving by then, and is still there for the
+        // 1,500 ms the landing page takes, so Firebase's answer that the account
+        // has gone reaches the page that Sign out is taking away. It was let
+        // through once the test had seen the page say it was leaving, read on
+        // each animation frame, and on a loaded machine that read came only
+        // after the page had gone: measured with six busy loops on four CPUs,
+        // Sign out pressed at 4,110 ms, the landing page there at 5,713, and
+        // the leaving seen at 5,907. The lookup was then let through to
+        // nothing, never answered, and the check counted one refusal of the
+        // two, while the answer it is about never reached the page at all.
+        await slowLanding(qp, function () { gate.letThrough(); });
         await watchLeaving(qp);
         await qp.fill('#delete-confirm', 'DELETE');
         await qp.click('#delete-account');
@@ -3544,7 +4839,6 @@ module.exports = {
         const pagesBefore = quitNavs.length;
         await qp.click('button.btn-secondary[data-signout]');
         quitOut.outLeft = await saidLeaving(qp);
-        gate.letThrough();
         quitOut.at = await settledAway(qp);
         quitOut.pages = quitNavs.slice(pagesBefore);
         quitOut.left = await leavingOf(qp);
@@ -3688,28 +4982,38 @@ module.exports = {
           { emailPrivacyConfig: { enableImprovedEmailPrivacy: on } });
       };
       // Each Auth request a tab makes from now on, as its method, its status
-      // and, for a refusal, the message Firebase gave, once that is read.
-      const authAnswers = function (tab) {
+      // and, for a refusal, the message Firebase gave. The answer is fetched
+      // here and handed to the page as it came, so its message is read before
+      // the page has it. It was read off the page's own response, after the
+      // page had it, and a page that leaves on hearing it can be gone by then:
+      // measured with six busy loops on four CPUs, the check after the deleted
+      // account's password below failed in 2 runs of 3, the lookup that told
+      // the page the account had gone counted without its USER_NOT_FOUND. A
+      // request a later route takes for itself (the cut lookup below) is not
+      // counted, as a request that never had an answer was not.
+      const authAnswers = async function (tab) {
         const prefix = '/identitytoolkit.googleapis.com/v1/';
         const answers = [];
-        tab.on('response', function (response) {
-          const at = response.url().indexOf(prefix);
-          if (at === -1) return;
-          const entry = { said: response.url().slice(at + prefix.length).split('?')[0] + ' ' + response.status(), read: null };
-          answers.push(entry);
-          if (response.status() === 200) return;
-          entry.read = response.text().then(function (body) {
-            const message = /"message"\s*:\s*"([^"]+)"/.exec(body);
-            if (message) entry.said += ' ' + message[1];
-          }).catch(function () { /* its page had gone */ });
+        await tab.route('**' + prefix + '**', async function (route) {
+          const url = route.request().url();
+          let answer;
+          try {
+            answer = await route.fetch();
+          } catch (err) {
+            // Not reached: the page asking is told so, as it would have been.
+            return route.abort('internetdisconnected').catch(function () { /* its page had gone */ });
+          }
+          let said = url.slice(url.indexOf(prefix) + prefix.length).split('?')[0] + ' ' + answer.status();
+          if (answer.status() !== 200) {
+            const message = /"message"\s*:\s*"([^"]+)"/.exec(await answer.text().catch(function () { return ''; }));
+            if (message) said += ' ' + message[1];
+          }
+          answers.push(said);
+          return route.fulfill({ response: answer }).catch(function () { /* its page had gone */ });
         });
         return {
           from: function () { return answers.length; },
-          since: async function (from) {
-            const these = answers.slice(from);
-            await Promise.all(these.map(function (entry) { return entry.read; }));
-            return these.map(function (entry) { return entry.said; });
-          }
+          since: async function (from) { return answers.slice(from); }
         };
       };
       const shutEmail = 'e2e-shut-' + Date.now() + '@example.com';
@@ -3738,7 +5042,7 @@ module.exports = {
         const shutting = await h.openSession(ctx.session.context.browser(), ctx.viewport,
           { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
         const sp = shutting.page;
-        const shutAsked = authAnswers(sp);
+        const shutAsked = await authAnswers(sp);
         try {
           await sp.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
           await h.formReady(sp, '#auth-form');
@@ -3784,7 +5088,7 @@ module.exports = {
         const keeping = await h.openSession(ctx.session.context.browser(), ctx.viewport,
           { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
         const kp = keeping.page;
-        const keptAsked = authAnswers(kp);
+        const keptAsked = await authAnswers(kp);
         // The lookup, failed as a dropped connection fails it, and counted.
         const cutKeptLookup = function (route) {
           keptOut.cut += 1;
@@ -3852,7 +5156,7 @@ module.exports = {
           h.pageUrl('auth').test(shutOut.at) && h.pageUrl('settings').test(new URL(shutOut.at).searchParams.get('next') || '') &&
           shutOut.as.signedIn === false && shutOut.as.firebase === false &&
           shutOut.refused === 2 && shutOut.errors.length === 0,
-        (shutOut.on ? '' : 'protection not switched on; ') + 'answered ' + JSON.stringify(shutOut.answers).slice(0, 70) +
+        (shutOut.on ? '' : 'protection not switched on; ') + 'answered ' + JSON.stringify(shutOut.answers) + ', ' + shutOut.refused + ' refused' +
           '; sign-in page says ' + JSON.stringify(shutOut.signIn.text.slice(0, 30)) + (shutOut.signIn.drawn ? '' : ' (not drawn)') +
           '; Settings said ' + JSON.stringify(shutOut.said).slice(0, 60) + ', left ' + shutOut.leaving + 'x; at ' +
           shutOut.at.replace(base, '') + '; ' + JSON.stringify(shutOut.as) + '; ' + (shutOut.errors.slice(0, 2).join(' | ') || 'nothing else'));
@@ -4191,6 +5495,448 @@ module.exports = {
         await passer.context.close();
         await liker.context.close();
         await remover.context.close();
+      }
+
+      /* ---- leaving the deck while its likes are still being stored ---- */
+
+      // The deck says "Liked <name>" as the card leaves and stores the swipe
+      // behind it, one swipe after another, and nothing held the page while
+      // they waited. Measured against the emulators before the deck noted its
+      // swipes: five likes at 20 of 25, then the nav's Matches link straight
+      // after the fifth, left one like stored and four lost, three of them
+      // dealt back on top of the next load; 250 ms after, three stored, one of
+      // them never counted, and the next load offered one more like than the
+      // plan allows. Here a transaction's reads are held at the network
+      // instead of timed, so the page goes at the same point every run: the
+      // first like's, with all five waiting behind it, and the third's, with
+      // two stored. Its reads, not its commit: the SDK waits on a commit before
+      // it goes on with anything else, and with the first commit held, the
+      // third like's budget read never came back, so only two of the five could
+      // be pressed. (The deck used to send the swipe on the SDK's write stream
+      // and only its count in a transaction, so holding the first like's
+      // transaction held its count with its swipe stored.) The page left for
+      // must store every like the deck announced, and the deck loaded again
+      // must have counted them all, 25 of 25, and deal none of them again. A
+      // session of its own, with an account of its own and ten people of its
+      // own to like.
+      const leaveEmail = 'e2e-leaving-' + Date.now() + '@example.com';
+      const leaveMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: leaveEmail, password: password, returnSecureToken: true });
+      const leaveWho = { uid: leaveMade.body && leaveMade.body.localId, name: 'Lee Leaving', age: 30, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + leaveWho.uid, { fields: encodeFields(discoveryDoc(leaveWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + leaveWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(leaveWho), { email: leaveEmail })) });
+      for (let i = 1; i <= 10; i += 1) {
+        const liked = { uid: 'e2e-leaving-to-' + i, name: 'Liked ' + i + ' of the Emulator', age: 26 + i, gender: ['woman', 'man', 'nonbinary'][i % 3] };
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + liked.uid, { fields: encodeFields(discoveryDoc(liked)) });
+      }
+      const leaver = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const leaveHeld = { from: 0, committed: 0, leaving: false };
+      const transactionRpc = function (url) { return /\/documents:(batchGet|commit)$/.test(url.pathname); };
+      const holdReads = function (route) {
+        if (/:commit$/.test(new URL(route.request().url()).pathname)) {
+          leaveHeld.committed += 1;
+          return route.fallback();
+        }
+        // Never answered: the page goes first, and the browser drops it.
+        if (!leaveHeld.leaving && leaveHeld.from && leaveHeld.committed >= leaveHeld.from - 1) return undefined;
+        return route.fallback();
+      };
+      try {
+        const lp = leaver.page;
+        await lp.goto(base + '/auth.html?next=' + encodeURIComponent('/dashboard.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(lp, '#auth-form');
+        await lp.fill('#input-email', leaveEmail);
+        await lp.fill('#input-password', password);
+        await lp.click('#submit-btn');
+        await lp.waitForURL(h.pageUrl('dashboard'));
+        await lp.route(transactionRpc, holdReads);
+        // The likes among `uids` stored for the account, and its count, read
+        // as the emulator's owner.
+        const storedFor = async function (uids) {
+          let liked = 0;
+          for (const uid of uids) {
+            const swipe = await readDoc('swipes/' + leaveWho.uid + '_' + uid);
+            if (swipe && swipe.action === 'like') liked += 1;
+          }
+          return { liked: liked, counted: (((await readDoc('users/' + leaveWho.uid)) || {}).usage || {}).likes };
+        };
+        const untilStored = async function (uids, count, ms) {
+          const deadline = Date.now() + ms;
+          for (;;) {
+            const now = await storedFor(uids);
+            if (now.liked >= count || Date.now() > deadline) return now;
+            await new Promise(function (resolve) { setTimeout(resolve, 200); });
+          }
+        };
+        for (const run of [{ name: 'with all five waiting behind the first', from: 1, before: 0 },
+          { name: 'with two stored and the third held', from: 3, before: 2 }]) {
+          const logged = leaver.errors.length;
+          const today = await lp.evaluate(function () { return window.ZC.util.todayKey(); });
+          await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + leaveWho.uid + '?updateMask.fieldPaths=usage',
+            { fields: encodeFields({ usage: { date: today, likes: 20, superLikes: 0, rewinds: 0 } }) });
+          leaveHeld.from = 0;
+          leaveHeld.leaving = false;
+          await lp.goto(base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+          await lp.waitForSelector('#deck-stack .swipe-card');
+          const fiveLeft = await lp.waitForFunction(function () {
+            return /^5 of 25 likes left today/.test((document.getElementById('usage-hint').textContent || '').trim());
+          }, null, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+          leaveHeld.committed = 0;
+          leaveHeld.from = run.from;
+          const liked = [];
+          const said = [];
+          for (let i = 0; i < 5; i += 1) {
+            const before = await lp.evaluate(function () {
+              const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+              return card ? card.dataset.uid : '';
+            });
+            await lp.keyboard.press('ArrowRight');
+            const moved = before !== '' && await lp.waitForFunction(function (was) {
+              const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+              return !card || card.dataset.uid !== was;
+            }, before, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+            if (!moved) break;
+            liked.push(before);
+            said.push(((await lp.textContent('#deck-status')) || '').split('.')[0]);
+          }
+          // The page goes once the commits the run lets through have landed.
+          const leftWith = await untilStored(liked, run.before, 10000);
+          leaveHeld.leaving = true;
+          await lp.evaluate(function () {
+            Array.prototype.filter.call(document.querySelectorAll('a[href$="matches.html"]'), function (link) {
+              return link.offsetParent !== null;
+            })[0].click();
+          });
+          await lp.waitForURL(h.pageUrl('matches'));
+          const there = await untilStored(liked, 5, 15000);
+          await lp.goto(base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+          await lp.waitForFunction(function () {
+            return / likes left today/.test(document.getElementById('usage-hint').textContent || '');
+          }, null, { timeout: 15000 }).catch(function () { /* reported below */ });
+          const back = await storedFor(liked);
+          const dealt = await lp.evaluate(function (uids) {
+            return {
+              hint: (document.getElementById('usage-hint').textContent || '').split(' · ')[0],
+              again: Array.prototype.map.call(document.querySelectorAll('#deck-stack .swipe-card'), function (card) {
+                return card.dataset.uid;
+              }).filter(function (uid) { return uids.indexOf(uid) !== -1; }).length
+            };
+          }, liked);
+          const errors = leaver.errors.slice(logged);
+          t.check('leaving the deck ' + run.name + ' stores and counts every like it said it made, and deals none of them again',
+            fiveLeft && liked.length === 5 && said.every(function (line) { return /^Liked /.test(line); }) &&
+              there.liked === 5 && back.liked === 5 && back.counted === 25 &&
+              /^0 of 25 likes left today/.test(dealt.hint) && dealt.again === 0 && errors.length === 0,
+            (fiveLeft ? '' : 'the deck never showed 5 of 25 left; ') + 'said ' + JSON.stringify(said) +
+              '; as it left, ' + leftWith.liked + ' of ' + liked.length + ' stored and the count at ' + leftWith.counted +
+              '; on the page left for, ' + there.liked + ' stored and the count at ' + there.counted +
+              '; back on the deck, ' + back.liked + ' stored, counted ' + back.counted + ', "' + dealt.hint + '", ' +
+              dealt.again + ' of them dealt again' + (errors.length ? '; logged ' + errors.slice(0, 2).join(' | ') : ''));
+        }
+      } finally {
+        await leaver.page.unroute(transactionRpc, holdReads).catch(function () {});
+        await leaver.context.close();
+      }
+
+      /* ---- a like an earlier page left, stored behind this page's touch ---- */
+
+      // A swipe a page announced and went before storing is stored by the next
+      // page that loads, from the note the deck left (runOwed in
+      // data-store.js): a like in one transaction with its count, which reads
+      // users/{uid}. A page also touches the account once its stamp has run
+      // out, users/{uid} and then discovery/{uid} (touchActive), and the
+      // transaction waits for that touch: one that read the account before the
+      // touch's write landed and committed after it would be refused and
+      // replayed by the SDK, a 400 on documents:commit in the console. The
+      // leave checks above store their notes on a page inside the five minutes
+      // of the account's last touch, which makes none. Measured against the
+      // emulators on copies without that wait, twice at 390x844 and twice at
+      // 1280x800: with nothing held, the transaction's first read went 22 to
+      // 106 ms before the touch's users/{uid} write, and its commit was
+      // answered 400, logged, and replayed 0.5 to 1.4 s later three times, and
+      // answered 200 as that write went once; with that write held 2.5 s, the
+      // whole transaction was answered before the write was let go, all four
+      // times. So the check holds the order, which a 400 alone does not show. A
+      // session of its own, with an account of its own at 20 of its 25 likes
+      // and two people of its own. Each time, the page before takes the
+      // account's stamp away and notes one like as the deck notes it, and the
+      // conversation list is loaded, once with nothing held and once with the
+      // touch's users/{uid} write held 2.5 s at the network: the transaction
+      // must go after both of the touch's writes, no commit may be answered
+      // 400, and the like must be stored and counted, 21 of 25, with its note
+      // gone and nothing logged.
+      const owedEmail = 'e2e-owed-' + Date.now() + '@example.com';
+      const owedMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: owedEmail, password: password, returnSecureToken: true });
+      const owedWho = { uid: owedMade.body && owedMade.body.localId, name: 'Oda Owing', age: 31, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + owedWho.uid, { fields: encodeFields(discoveryDoc(owedWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + owedWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(owedWho), { email: owedEmail })) });
+      const owedTo = [];
+      for (let i = 1; i <= 2; i += 1) {
+        const liked = { uid: 'e2e-owed-to-' + i, name: 'Owed ' + i + ' of the Emulator', age: 28 + i, gender: ['woman', 'man'][i % 2] };
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + liked.uid, { fields: encodeFields(discoveryDoc(liked)) });
+        owedTo.push(liked);
+      }
+      const owing = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const owedRuns = [];
+      try {
+        const op = owing.page;
+        await op.goto(base + '/auth.html?next=' + encodeURIComponent('/settings.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(op, '#auth-form');
+        await op.fill('#input-email', owedEmail);
+        await op.fill('#input-password', password);
+        await op.click('#submit-btn');
+        await op.waitForURL(h.pageUrl('settings'));
+        // Whether the page has saved the account's stamp, which it does once
+        // its touch has been answered, waiting for it a while.
+        const stamped = function () {
+          return op.waitForFunction(function (uid) {
+            try {
+              return !!JSON.parse(window.localStorage.getItem(window.ZC.store.KEYS.lastTouch) || '{}')[uid];
+            } catch (err) {
+              return false;
+            }
+          }, owedWho.uid, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+        };
+        // Which of the touch's two writes a Write-channel post carries, told
+        // by the document its decoded body names, or '' for any other post.
+        const touchOf = function (request) {
+          if (request.method() !== 'POST') return '';
+          let body = request.postData() || '';
+          try { body = decodeURIComponent(body.replace(/\+/g, ' ')); } catch (err) { /* read as sent */ }
+          if (body.indexOf('lastActiveAt') === -1) return '';
+          if (body.indexOf('documents/users/' + owedWho.uid) !== -1) return 'users';
+          if (body.indexOf('documents/discovery/' + owedWho.uid) !== -1) return 'discovery';
+          return '';
+        };
+        for (const run of [{ name: 'with nothing held', hold: 0, to: owedTo[0] },
+          { name: 'with the touch\'s users/{uid} write held 2.5 s at the network', hold: 2500, to: owedTo[1] }]) {
+          const out = { name: run.name, ready: await stamped(), heard: [], swipe: null, counted: null, noteLeft: null, answered: false, logged: [] };
+          const today = await op.evaluate(function () { return window.ZC.util.todayKey(); });
+          await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + owedWho.uid + '?updateMask.fieldPaths=usage',
+            { fields: encodeFields({ usage: { date: today, likes: 20, superLikes: 0, rewinds: 0 } }) });
+          // The page that notes a swipe stores it itself, so the next page is
+          // the one that stores this one.
+          await op.evaluate(function (a) {
+            const key = window.ZC.store.KEYS.lastTouch;
+            const touched = JSON.parse(window.localStorage.getItem(key) || '{}');
+            delete touched[a.uid];
+            window.localStorage.setItem(key, JSON.stringify(touched));
+            window.ZC.store.noteSwipe(a.uid, a.to, 'like', { count: 'likes' });
+          }, { uid: owedWho.uid, to: run.to.uid });
+          // Everything below in the order this side hears it, with the time
+          // since the page was asked for.
+          const asked = Date.now();
+          const heard = function (what) { out.heard.push({ what: what, at: Date.now() - asked }); };
+          const holdTouch = async function (route) {
+            const touch = touchOf(route.request());
+            if (touch === 'users') {
+              heard('users');
+              if (run.hold) await new Promise(function (resolve) { setTimeout(resolve, run.hold); });
+              heard('users let go');
+            } else if (touch === 'discovery') {
+              heard('discovery');
+            }
+            await route.fallback().catch(function () { /* its page has gone */ });
+          };
+          const onRequest = function (request) {
+            const where = new URL(request.url()).pathname;
+            if (/\/documents:batchGet$/.test(where)) heard('batchGet');
+            else if (/\/documents:commit$/.test(where)) heard('commit');
+          };
+          const onResponse = function (response) {
+            if (/\/documents:commit$/.test(new URL(response.url()).pathname)) heard('commit ' + response.status());
+          };
+          const logged = owing.errors.length;
+          await op.route(WRITE_CALL, holdTouch);
+          op.on('request', onRequest);
+          op.on('response', onResponse);
+          try {
+            await op.goto(base + '/matches.html', { waitUntil: 'domcontentloaded' });
+            out.swipe = await awaitDoc('swipes/' + owedWho.uid + '_' + run.to.uid, function (doc) { return doc.action === 'like'; });
+            // The touch answered, and a second for anything heard after it.
+            out.answered = await stamped();
+            await op.waitForTimeout(1000);
+            out.counted = (((await readDoc('users/' + owedWho.uid)) || {}).usage || {}).likes;
+            out.noteLeft = await op.evaluate(function (a) {
+              const mine = JSON.parse(window.localStorage.getItem(window.ZC.store.KEYS.owedSwipes) || '{}')[a.uid];
+              return !!mine && Object.prototype.hasOwnProperty.call(mine, a.to);
+            }, { uid: owedWho.uid, to: run.to.uid }).catch(function () { return 'not read'; });
+          } finally {
+            op.off('request', onRequest);
+            op.off('response', onResponse);
+            await op.unroute(WRITE_CALL, holdTouch).catch(function () {});
+          }
+          out.logged = owing.errors.slice(logged);
+          owedRuns.push(out);
+        }
+      } finally {
+        await owing.context.close();
+      }
+      owedRuns.forEach(function (out) {
+        const at = function (what) {
+          for (let i = 0; i < out.heard.length; i += 1) if (out.heard[i].what === what) return i;
+          return -1;
+        };
+        const firstRead = at('batchGet');
+        const firstCommit = at('commit');
+        const answers = out.heard.filter(function (e) { return /^commit \d+$/.test(e.what); }).map(function (e) { return e.what.slice(7); });
+        const afterTouch = at('users') !== -1 && at('discovery') > at('users let go') && firstRead > at('discovery') &&
+          firstCommit > firstRead;
+        t.check('a like an earlier page left unstored, ' + out.name + ', is stored by a transaction sent after both of the page\'s touch writes, users/{uid} and then discovery/{uid}, with no commit answered 400, and counted once, its note gone and nothing logged',
+          out.ready && afterTouch && answers.length > 0 && answers.every(function (s) { return s === '200'; }) &&
+            !!out.swipe && out.swipe.action === 'like' && out.counted === 21 && out.noteLeft === false && out.answered &&
+            out.logged.length === 0,
+          (out.ready ? '' : 'the page before never saved its stamp; ') + 'heard ' +
+            out.heard.map(function (e) { return e.what + ' ' + e.at; }).join(', ') + '; swipe ' + (out.swipe ? out.swipe.action : 'none') +
+            ', counted ' + out.counted + ', note ' + (out.noteLeft === false ? 'gone' : 'left: ' + out.noteLeft) +
+            (out.answered ? '' : ', the touch never answered') + (out.logged.length ? '; logged ' + out.logged.slice(0, 2).join(' | ') : ''));
+      });
+
+      /* ---- a like checked against a count that holds the like before it ---- */
+
+      // A like is counted in the write that stores it, and answered only once
+      // the store has looked for a match after it, a round trip later. A like
+      // pressed in between was checked against a counter that already held
+      // the first like, with the first like's hold still held, so the deck
+      // counted that like twice. Measured against the emulators before a hold
+      // went with the first read whose count showed its like, four likes left
+      // and pressed as fast as the card moved: in 4 of 16 runs the third like
+      // left the deck saying 0 of 25 likes were left, with the limit banner up
+      // and Like disabled, for 27 to 73 ms, with one left; pressed in that
+      // time, as the arrow key presses whatever the button says, the fourth
+      // was refused in 3 of 16, the deck saying the day's likes were used up
+      // and to go Premium. Here the first like's answer is held in the page
+      // once the store has it, its count in users/{uid}, so the second and
+      // third likes are pressed in that window every run. With three likes
+      // left, the second must leave the deck saying one is left, with no
+      // banner and Like enabled, and the third must be taken, stored and
+      // counted. A session of its own, with an account of its own; three
+      // people of its own are added, and the first three cards the deck deals
+      // are liked, whoever they are.
+      const lastEmail = 'e2e-last-like-' + Date.now() + '@example.com';
+      const lastMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: lastEmail, password: password, returnSecureToken: true });
+      const lastWho = { uid: lastMade.body && lastMade.body.localId, name: 'Lia Last', age: 30, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + lastWho.uid, { fields: encodeFields(discoveryDoc(lastWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + lastWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(lastWho), { email: lastEmail })) });
+      for (let i = 1; i <= 3; i += 1) {
+        const liked = { uid: 'e2e-last-like-to-' + i, name: 'Last ' + i + ' of the Emulator', age: 26 + i, gender: ['woman', 'man', 'nonbinary'][i % 3] };
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + liked.uid, { fields: encodeFields(discoveryDoc(liked)) });
+      }
+      const laster = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      try {
+        const lp = laster.page;
+        await lp.goto(base + '/auth.html?next=' + encodeURIComponent('/dashboard.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(lp, '#auth-form');
+        await lp.fill('#input-email', lastEmail);
+        await lp.fill('#input-password', password);
+        await lp.click('#submit-btn');
+        await lp.waitForURL(h.pageUrl('dashboard'));
+        const today = await lp.evaluate(function () { return window.ZC.util.todayKey(); });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + lastWho.uid + '?updateMask.fieldPaths=usage',
+          { fields: encodeFields({ usage: { date: today, likes: 22, superLikes: 0, rewinds: 0 } }) });
+        await lp.goto(base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+        await lp.waitForSelector('#deck-stack .swipe-card');
+        const threeLeft = await lp.waitForFunction(function () {
+          return /^3 of 25 likes left today/.test((document.getElementById('usage-hint').textContent || '').trim());
+        }, null, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+        const run = await lp.evaluate(function () {
+          return Array.prototype.map.call(document.querySelectorAll('#deck-stack .swipe-card:not([data-exiting])'),
+            function (card) { return card.dataset.uid || ''; });
+        });
+        // The hint, whether the banner is up, whether Like is disabled, and
+        // every toast up.
+        const deckShows = function () {
+          return lp.evaluate(function () {
+            return {
+              hint: (document.getElementById('usage-hint').textContent || '').split(' · ')[0],
+              banner: !document.getElementById('limit-banner').classList.contains('hidden'),
+              likeDisabled: document.getElementById('btn-like').disabled,
+              said: (document.getElementById('deck-status').textContent || '').trim(),
+              toasts: Array.prototype.map.call(document.querySelectorAll('.toast'), function (node) {
+                return (node.textContent || '').trim();
+              })
+            };
+          });
+        };
+        // What a press of Like on `uid` came to: 'taken' once the card moves
+        // off, 'refused' once the deck says the like is unavailable, or
+        // 'nothing' after ten seconds.
+        const likeOn = async function (uid) {
+          await lp.keyboard.press('ArrowRight');
+          return lp.waitForFunction(function (was) {
+            if (/Like unavailable/.test(document.getElementById('deck-status').textContent || '')) return 'refused';
+            const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+            return !card || card.dataset.uid !== was ? 'taken' : false;
+          }, uid, { timeout: 10000 }).then(function (handle) { return handle.jsonValue(); }, function () { return 'nothing'; });
+        };
+        // Only the first like's answer is held. The other two are written
+        // after it, one at a time, and wait for it.
+        await lp.evaluate(function () {
+          const store = window.ZC.store;
+          const held = { recordSwipe: store.recordSwipe, release: null };
+          window.__zcAnswer = held;
+          store.recordSwipe = function () {
+            store.recordSwipe = held.recordSwipe;
+            return held.recordSwipe.apply(store, arguments).then(function (answer) {
+              return new Promise(function (resolve) { held.release = resolve; }).then(function () { return answer; });
+            });
+          };
+        });
+        const first = threeLeft && run.length >= 3 ? await likeOn(run[0]) : 'not pressed';
+        const answerHeld = first === 'taken' && await lp.waitForFunction(function () {
+          return !!window.__zcAnswer.release;
+        }, null, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        const countedFirst = answerHeld ? await awaitDoc('users/' + lastWho.uid, function (doc) {
+          return !!doc.usage && doc.usage.likes === 23;
+        }) : null;
+        const inWindow = !!countedFirst && countedFirst.usage.likes === 23;
+        const second = inWindow ? await likeOn(run[1]) : 'not pressed';
+        const afterSecond = await deckShows();
+        const third = second === 'taken' ? await likeOn(run[2]) : 'not pressed';
+        const atThird = await deckShows();
+        await lp.evaluate(function () {
+          const held = window.__zcAnswer;
+          window.ZC.store.recordSwipe = held.recordSwipe;
+          delete window.__zcAnswer;
+          if (held.release) held.release();
+        });
+        const counted = await awaitDoc('users/' + lastWho.uid, function (doc) {
+          return !!doc.usage && doc.usage.likes >= 25;
+        });
+        const stored = [];
+        for (const uid of run.slice(0, 3)) {
+          const swipe = third === 'taken' ? await awaitDoc('swipes/' + lastWho.uid + '_' + uid, null, 5000) : null;
+          stored.push(swipe ? swipe.action : null);
+        }
+        const usedUp = function (shown) {
+          return shown.toasts.some(function (text) { return /used today's likes/.test(text); });
+        };
+        t.check('a like pressed while the one before it is stored and counted, and not yet answered, is measured against that like once: with three likes left, the deck then says one is left, with no limit banner and Like enabled',
+          inWindow && second === 'taken' && /^1 of 25 likes left today/.test(afterSecond.hint) && !afterSecond.banner &&
+            !afterSecond.likeDisabled,
+          (threeLeft ? '' : 'the deck never showed 3 of 25 left; ') +
+          (inWindow ? '' : 'the first like came to ' + first + ', its answer ' + (answerHeld ? 'held' : 'never held') +
+            ' and its count at ' + (countedFirst && countedFirst.usage ? countedFirst.usage.likes : 'nothing') + '; ') +
+          'the second like came to ' + second + ', and the deck then said "' + afterSecond.hint + '", the banner ' +
+          (afterSecond.banner ? 'up' : 'down') + ', Like ' + (afterSecond.likeDisabled ? 'disabled' : 'enabled'));
+        t.check('and the last like, pressed in that same window, is taken, stored and counted, nothing says the day\'s likes are used up before it, and the session logs nothing',
+          third === 'taken' && stored.every(function (action) { return action === 'like'; }) &&
+            !!counted && !!counted.usage && counted.usage.likes === 25 && !/unavailable/i.test(atThird.said) &&
+            !usedUp(afterSecond) && !usedUp(atThird) && laster.errors.length === 0,
+          'the third like came to ' + third + ', said ' + JSON.stringify(atThird.said) + ', toasts ' +
+          JSON.stringify(atThird.toasts) + '; stored ' + JSON.stringify(stored) + ', counted ' +
+          (counted && counted.usage ? counted.usage.likes : 'nothing') +
+          (laster.errors.length ? '; logged ' + laster.errors.slice(0, 2).join(' | ') : ''));
+      } finally {
+        await laster.context.close();
       }
 
       /* ---- the save that finishes a profile, before the sign-in goes ---- */
@@ -5241,8 +6987,8 @@ module.exports = {
       // two matches. The other device moves the top of the age range in its
       // Settings, each time so that a reload sends all three likers the
       // other way, and each draw here is compared with a reload of the page,
-      // so a draw sorted with the copy the page had cannot pass. Last in the
-      // spec, so the people seeded for it are in no deck above.
+      // so a draw sorted with the copy the page had cannot pass. After every
+      // section that loads a deck, so the people seeded for it are in none.
       const likedEmail = 'e2e-liked-' + Date.now() + '@example.com';
       const likedMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
         { email: likedEmail, password: password, returnSecureToken: true });
@@ -5307,16 +7053,18 @@ module.exports = {
         }
         // On this device: the list's stream on a string, as 03-matches has it
         // (`__e2eStopList()` stops it as a lost connection does, and with
-        // `?e2ehold=1` the first subscription's deliveries are never passed
-        // on, as one still on its way has not been); every ZC.store.getUser of
-        // this account counted once the page has the account, and held 400 ms
-        // once `__e2eHoldReads` is set, the panel's re-read among them (it goes
-        // through auth.js refresh), so that a draw which does not wait for it
-        // sorts with the copy the page had; and every get() of a document,
-        // with whether the server answered it, for the cost below. Against the
-        // emulators the re-read is otherwise answered before the list's own
-        // reads are: with the wait taken out of renderLikes and nothing held,
-        // the three draws below matched a reload all the same.
+        // `?e2ehold=1` the first subscription's deliveries are held, as one
+        // still on its way has not come, until `__e2eDeliver()` passes the
+        // last of them on; `__e2eListCalls` counts the subscriptions); every
+        // ZC.store.getUser of this account counted once the page has the
+        // account, and held 400 ms once `__e2eHoldReads` is set, the panel's
+        // re-read among them (it goes through auth.js refresh), so that a draw
+        // which does not wait for it sorts with the copy the page had; and
+        // every get() of a document, with whether the server answered it, for
+        // the cost below. Against the emulators the re-read is otherwise
+        // answered before the list's own reads are: with the wait taken out of
+        // renderLikes and nothing held, the three draws below matched a reload
+        // all the same.
         await hp.addInitScript(function () {
           const hold = new URLSearchParams(window.location.search).get('e2ehold') === '1';
           window.__e2eReads = [];
@@ -5353,11 +7101,18 @@ module.exports = {
             const listen = store.listenMatchViews;
             store.listenMatchViews = function (uid, onViews, onError) {
               calls += 1;
-              const held = hold && calls === 1;
+              window.__e2eListCalls = calls;
+              let held = hold && calls === 1;
+              let waiting = null;
               const stop = listen.call(store, uid, function (views) {
-                if (!held) onViews(views);
+                if (held) waiting = views;
+                else onViews(views);
               }, onError);
               window.__e2eWaiting = held;
+              window.__e2eDeliver = function () {
+                held = false;
+                if (waiting) onViews(waiting);
+              };
               window.__e2eStopList = function () {
                 stop();
                 onError(new Error('Missing or insufficient permissions.'));
@@ -5520,10 +7275,17 @@ module.exports = {
         // Put away before its list came, as 03-matches puts it away: the
         // first subscription's deliveries held with the browser online, so
         // nothing is said to fail, then `pagehide`; the range narrowed again
-        // there while the page is away; then `visibilitychange`, on which the
-        // page subscribes again, and `pageshow`. The first draw is read
-        // before `pageshow`, and compared with a load of the page without the
-        // hold.
+        // there while the page is away; then `visibilitychange`, and the held
+        // first delivery let through, as one on its way lands once the page
+        // is back; then `pageshow`. The first draw is read before `pageshow`,
+        // and compared with a load of the page without the hold. Until round
+        // 31 the page dropped its subscription on that `pagehide` and opened
+        // another on the `visibilitychange`, and the draw this waited for
+        // came on the new one's first delivery. A page the cache keeps now
+        // keeps its subscription (matches.js teardown), so the draw comes on
+        // the first subscription's delivery, and the page must have opened no
+        // other: the Back counted at the end of this spec paid again for the
+        // conversations that had not changed when it did.
         await hp.goto(base + '/matches.html?e2ehold=1', { waitUntil: 'domcontentloaded' });
         // Subscribed, and nothing delivered, said to fail or drawn.
         const waiting = await becomes(function () {
@@ -5537,6 +7299,7 @@ module.exports = {
         const narrowedAway = await rangeThere(18);
         await holdReads();
         await hp.evaluate(function () { document.dispatchEvent(new Event('visibilitychange')); });
+        await hp.evaluate(function () { window.__e2eDeliver(); });
         const drawnRestored = (await becomes(function () {
           return !document.getElementById('likes-card').classList.contains('hidden') &&
             document.getElementById('likes-body').children.length > 0;
@@ -5545,13 +7308,15 @@ module.exports = {
         await hp.evaluate(function () {
           window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
         });
+        const subscriptions = await hp.evaluate(function () { return window.__e2eListCalls; });
         const afterRestore = await reloaded(true);
         t.check('and so does its first draw on a page the back-forward cache hands back before its list came, once the range is narrowed there while it was away',
-          waiting && narrowedAway && !!drawnRestored && heldRestored > 0 && afterRestore.discover.length === 0 &&
+          waiting && narrowedAway && !!drawnRestored && heldRestored > 0 && subscriptions === 1 && afterRestore.discover.length === 0 &&
             afterRestore.settings.length === likers.length && sameAs(drawnRestored, afterRestore) &&
             here.errors.length === 0 && there.errors.length === 0,
           (waiting ? '' : 'the list delivered, failed or drew the panel before the page was put away; ') +
             (narrowedAway ? '' : 'the range did not move there alone; ') + (heldRestored > 0 ? '' : 'no read of the account was held; ') +
+            (subscriptions === 1 ? '' : subscriptions + ' subscriptions, where the one kept through the cache should be the only one; ') +
             'drawn: ' + (drawnRestored ? said(drawnRestored) : 'never drawn') + '; load: ' + said(afterRestore) + errorsSaid());
 
         // What the re-read costs. renderLikes says one more read of
@@ -5624,6 +7389,452 @@ module.exports = {
       } finally {
         await there.context.close();
         await here.context.close();
+      }
+
+      /* ---- Back to a long conversation, handed back by the back-forward cache ---- */
+
+      // A page the back-forward cache hands back is the same document, its
+      // listeners and all, and matches.js keeps the open conversation's
+      // listener and the list through a `pagehide` that puts it there (see
+      // teardown). It used to drop both and open them again on `pageshow`.
+      // The SDK holds what a listener has read in memory only, so the
+      // conversation came back as a new query with nothing to resume from,
+      // and Firestore billed its whole window again: round 31 measured 203
+      // reads for each Back from Profile to a conversation of 200 messages,
+      // where a load cost 211. Counted here as Firestore bills, from the
+      // Listen channel this section's own server forwards (listenReads),
+      // across a Back from Profile to a conversation of 200 messages, with
+      // one message written to it while the page is away. Playwright starts
+      // Chromium with the cache switched off, and its default headless build
+      // keeps no page there even with that switch taken away (measured: Back
+      // loaded the page again), so this has a browser of its own, the full
+      // build with the cache on, and pages served with firebase.json's
+      // Cache-Control, since a page served no-store is never kept. In-app
+      // notifications are off, so no badge holds the list's stream: the list
+      // is this page's alone, and a Back that dropped it billed again the
+      // conversations that had not changed. An account of its own, with
+      // three matches, the first of them the long conversation.
+      const cachedEmail = 'e2e-back-' + Date.now() + '@example.com';
+      const cachedMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: cachedEmail, password: password, returnSecureToken: true });
+      const cachedWho = { uid: cachedMade.body && cachedMade.body.localId, name: 'Rhea Returning', age: 30, gender: 'woman' };
+      const cachedAccount = Object.assign(userDoc(cachedWho), { email: cachedEmail });
+      cachedAccount.preferences.notifications = false;
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + cachedWho.uid, { fields: encodeFields(discoveryDoc(cachedWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + cachedWho.uid, { fields: encodeFields(cachedAccount) });
+      // The 200 messages a second apart, the last at 00:03:20 on 3 August.
+      const longAt = function (n) { return new Date(Date.UTC(2026, 7, 3) + n * 1000).toISOString(); };
+      const cachedMatched = [
+        { uid: 'e2e-back-lars', name: 'Lars Longtalk', age: 32, gender: 'man', last: 'Message 200 of a long conversation.', at: longAt(200) },
+        { uid: 'e2e-back-quinn', name: 'Quinn Quiet', age: 29, gender: 'nonbinary', last: 'Hello from Quinn.', at: '2026-08-02T12:00:00.000Z' },
+        { uid: 'e2e-back-stella', name: 'Stella Still', age: 31, gender: 'woman', last: 'Hello from Stella.', at: '2026-08-02T06:00:00.000Z' }
+      ];
+      const pairWith = function (who) { return [cachedWho.uid, who.uid].sort().join('_'); };
+      for (const who of cachedMatched) {
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + who.uid, { fields: encodeFields(discoveryDoc(who)) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + who.uid, { fields: encodeFields(userDoc(who)) });
+        await likeFrom(who.uid, cachedWho.uid);
+        await likeFrom(cachedWho.uid, who.uid);
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + pairWith(who), { fields: encodeFields({
+          id: pairWith(who), users: [cachedWho.uid, who.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+          lastMessage: who.last, lastMessageAt: who.at, unread: { [cachedWho.uid]: 0, [who.uid]: 0 }
+        }) });
+      }
+      // The 200 messages, in one commit.
+      const longPair = pairWith(cachedMatched[0]);
+      const longWrites = [];
+      for (let n = 1; n <= 200; n += 1) {
+        const id = 'm' + String(n).padStart(3, '0');
+        longWrites.push({ update: {
+          name: 'projects/' + PROJECT + '/databases/(default)/documents/matches/' + longPair + '/messages/' + id,
+          fields: encodeFields({
+            id: id, from: n % 2 ? cachedMatched[0].uid : cachedWho.uid, text: 'Message ' + n + ' of a long conversation.', createdAt: longAt(n)
+          })
+        } });
+      }
+      const longSeeded = await emulator(FIRESTORE, 'POST', DOCS + ':commit', { writes: longWrites });
+      const billed = listenReads();
+      const cachedServer = await h.startServer(undefined, {
+        cacheHeaders: true,
+        proxy: {
+          '/v1/': FIRESTORE.port,
+          '/google.firestore.': FIRESTORE.port,
+          '/identitytoolkit.googleapis.com/': AUTH.port,
+          '/securetoken.googleapis.com/': AUTH.port,
+          '/www.googleapis.com/': AUTH.port
+        },
+        watch: billed.watch
+      });
+      let cachedBrowser = null;
+      let launchFailed = '';
+      try {
+        try {
+          cachedBrowser = await h.loadPlaywright().chromium.launch({
+            channel: 'chromium', ignoreDefaultArgs: ['--disable-back-forward-cache']
+          });
+        } catch (err) {
+          launchFailed = 'no full Chromium build to launch: ' + String(err && err.message).split('\n')[0];
+        }
+        if (cachedBrowser) {
+          const back = await h.openSession(cachedBrowser, ctx.viewport,
+            { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+          await back.context.addInitScript(function () {
+            window.__e2eRestored = 0;
+            window.addEventListener('pageshow', function (event) { if (event.persisted) window.__e2eRestored += 1; });
+          });
+          const bp = back.page;
+          // Until nothing more is read for a second, at most ten.
+          const settled = async function () {
+            let last = -1;
+            for (let quiet = 0, waited = 0; quiet < 2 && waited < 10000; waited += 500) {
+              const now = billed.mark();
+              quiet = now === last ? quiet + 1 : 0;
+              last = now;
+              await bp.waitForTimeout(500);
+            }
+          };
+          const inLong = function (path) { return path.indexOf('matches/' + longPair + '/messages/') === 0; };
+          const still = cachedMatched.slice(1).map(function (who) { return 'matches/' + pairWith(who); });
+          const isStill = function (path) { return still.indexOf(path) !== -1; };
+
+          // Signed in through the form, which goes on to the conversation.
+          const loadMark = billed.mark();
+          await bp.goto(cachedServer.origin + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + longPair),
+            { waitUntil: 'domcontentloaded' });
+          await h.formReady(bp, '#auth-form');
+          await bp.fill('#input-email', cachedEmail);
+          await bp.fill('#input-password', password);
+          await bp.click('#submit-btn');
+          await bp.waitForURL(h.pageUrl('matches'));
+          const longDrawn = await bp.waitForFunction(function () {
+            return document.querySelectorAll('#chat-log .msg').length === 200;
+          }, null, { timeout: 20000 }).then(function () { return true; }, function () { return false; });
+          await settled();
+          const loaded = billed.since(loadMark);
+
+          // Away to Profile by the tab bar, and the other person writes, as
+          // their app would: the message, then the conversation's row.
+          await bp.evaluate(function () { window.__e2eDocument = 'as it was left'; });
+          const backMark = billed.mark();
+          await bp.click('[data-zc-tabbar] a[href$="profile.html"]');
+          await bp.waitForURL(h.pageUrl('profile'));
+          await bp.waitForLoadState('load');
+          const awayText = 'Written while you were on your profile.';
+          const awayAt = new Date().toISOString();
+          await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + longPair + '/messages/away', { fields: encodeFields({
+            id: 'away', from: cachedMatched[0].uid, text: awayText, createdAt: awayAt
+          }) });
+          await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + longPair +
+            '?updateMask.fieldPaths=lastMessage&updateMask.fieldPaths=lastMessageAt&updateMask.fieldPaths=unread',
+          { fields: encodeFields({
+            lastMessage: awayText, lastMessageAt: awayAt, unread: { [cachedWho.uid]: 1, [cachedMatched[0].uid]: 0 }
+          }) });
+          await bp.waitForTimeout(1000);
+          await bp.goBack({ waitUntil: 'commit' });
+          // Not waitForURL: a document handed back by the cache fires no load.
+          await bp.waitForFunction(function () {
+            return /\/matches(\.html)?\?/.test(location.href) && !!document.getElementById('chat-log');
+          }, null, { timeout: 20000 });
+          const awayShown = await bp.waitForFunction(function (want) {
+            const log = document.getElementById('chat-log');
+            return !!log && log.textContent.indexOf(want) !== -1;
+          }, awayText, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+          await settled();
+          const away = billed.since(backMark);
+          const handedBack = await bp.evaluate(function () {
+            return window.__e2eDocument === 'as it was left' && window.__e2eRestored === 1;
+          });
+          const cachedErrors = back.errors.length ? '; ' + back.errors.slice(0, 2).join(' | ') : '';
+          const cachedSaid = handedBack ? '' : ', loaded again, not handed back by the cache, so this tested nothing';
+          t.check('a conversation of 200 messages the back-forward cache hands back pays for the one message written while the page was away, not for the 200 again',
+            longSeeded.status === 200 && longDrawn && loaded.filter(inLong).length === 200 && handedBack && awayShown &&
+              away.filter(inLong).length === 1 && back.errors.length === 0,
+            'messages read: ' + loaded.filter(inLong).length + ' by the load, ' + away.filter(inLong).length + ' across Back' +
+              (awayShown ? '' : ', the message written meanwhile not shown') + cachedSaid + cachedErrors);
+          t.check('and, with in-app notifications off, nothing for the two conversations that did not change while it was away',
+            loaded.filter(isStill).length === 2 && handedBack && away.filter(isStill).length === 0 && back.errors.length === 0,
+            'reads of those two: ' + loaded.filter(isStill).length + ' by the load, ' + away.filter(isStill).length + ' across Back' +
+              cachedSaid + cachedErrors);
+          await back.context.close();
+        } else {
+          t.check('a conversation of 200 messages the back-forward cache hands back pays for the one message written while the page was away, not for the 200 again',
+            false, launchFailed);
+          t.check('and, with in-app notifications off, nothing for the two conversations that did not change while it was away',
+            false, launchFailed);
+        }
+      } finally {
+        // The browser first, so no request of its own is cut by the server.
+        if (cachedBrowser) await cachedBrowser.close();
+        await cachedServer.stop();
+      }
+
+      /* ---- a message read in an open conversation, as Firestore bills it ---- */
+
+      // A message that lands in the conversation open in front is cleared
+      // from its reader's unread count, and the clear is a write to the
+      // match. The sender stores the message and only then raises the count
+      // (sendMessage), and the list's delivery of the count is what clears
+      // it (matches.js onViews). The page also forced a clear as the message
+      // itself landed, which came before the count it was meant to clear and
+      // changed nothing: round 31 measured 59 writes to the match for 30
+      // messages read in front at 1280x800, 29 of them acknowledged as
+      // changing nothing, where 30 cleared every count. Counted here as
+      // Firestore bills them, from the Write channel the reader's own server
+      // forwards (writesMade), with the other person typing into their own
+      // page's composer, in a session of their own: each message waited on
+      // until the reader's page shows it, the stored count is back at 0, and
+      // the reader has sent nothing for a second. Then the ways the clear
+      // still has to come: a tab hidden while messages come, cleared when it
+      // is in front again; the reader's connection gone while one comes,
+      // where the list brings the count once the connection is back, and the
+      // message with it, which forced a second clear; and the list's stream
+      // stopped as a lost connection stops it, where nothing brings the
+      // count and the clear is forced as the message lands, as it always
+      // was. The hidden tab and the stopped list each end with a message
+      // read in front again, which must cost one write. An account of its
+      // own on each side, with one conversation between them.
+      const readingEmail = 'e2e-reading-' + Date.now() + '@example.com';
+      const writingEmail = 'e2e-writing-' + Date.now() + '@example.com';
+      const talker = async function (email, who) {
+        const made = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+          { email: email, password: password, returnSecureToken: true });
+        who.uid = made.body && made.body.localId;
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + who.uid, { fields: encodeFields(discoveryDoc(who)) });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + who.uid, { fields: encodeFields(Object.assign(userDoc(who), { email: email })) });
+        return who;
+      };
+      const readingWho = await talker(readingEmail, { name: 'Rhea Reading', age: 30, gender: 'woman' });
+      const writingWho = await talker(writingEmail, { name: 'Sami Writing', age: 32, gender: 'man' });
+      await likeFrom(readingWho.uid, writingWho.uid);
+      await likeFrom(writingWho.uid, readingWho.uid);
+      const talkPair = [readingWho.uid, writingWho.uid].sort().join('_');
+      const FIRST_WORDS = 'Hello from Sami.';
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + talkPair, { fields: encodeFields({
+        id: talkPair, users: [readingWho.uid, writingWho.uid].sort(), createdAt: '2026-08-02T00:00:00.000Z',
+        lastMessage: FIRST_WORDS, lastMessageAt: '2026-08-02T00:00:01.000Z', unread: { [readingWho.uid]: 0, [writingWho.uid]: 0 }
+      }) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/matches/' + talkPair + '/messages/w0', { fields: encodeFields({
+        id: 'w0', from: writingWho.uid, text: FIRST_WORDS, createdAt: '2026-08-02T00:00:01.000Z'
+      }) });
+      const written = writesMade();
+      const readingServer = await h.startServer(undefined, {
+        proxy: {
+          '/v1/': FIRESTORE.port,
+          '/google.firestore.': FIRESTORE.port,
+          '/identitytoolkit.googleapis.com/': AUTH.port,
+          '/securetoken.googleapis.com/': AUTH.port,
+          '/www.googleapis.com/': AUTH.port
+        },
+        watch: written.watch
+      });
+      const reading = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const writing = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      try {
+        const rp = reading.page;
+        const wp = writing.page;
+        // The reader's list on a string, as in the section above:
+        // `__e2eStopList()` stops it as a lost connection does.
+        await rp.addInitScript(function () {
+          const wrap = function () {
+            const store = window.ZC && window.ZC.store;
+            if (!store || store.__e2eStoppable) return;
+            store.__e2eStoppable = true;
+            const listen = store.listenMatchViews;
+            store.listenMatchViews = function (uid, onViews, onError) {
+              const stop = listen.call(store, uid, onViews, onError);
+              window.__e2eStopList = function () {
+                stop();
+                onError(new Error('Missing or insufficient permissions.'));
+              };
+              return stop;
+            };
+          };
+          // Once auth.js has run, before app.js or the page's own script can
+          // have asked for the list, as in the section above.
+          document.addEventListener('load', function shared(event) {
+            if (!event.target || !/\/js\/auth\.js$/.test(event.target.src || '')) return;
+            document.removeEventListener('load', shared, true);
+            wrap();
+          }, true);
+          document.addEventListener('DOMContentLoaded', wrap);
+          window.setTimeout(wrap, 0);
+          window.setTimeout(wrap, 50);
+        });
+        // Both signed in through the form, which goes on to the conversation.
+        for (const [session, origin, email] of [[reading, readingServer.origin, readingEmail], [writing, base, writingEmail]]) {
+          await session.page.goto(origin + '/auth.html?next=' + encodeURIComponent('/matches.html?m=' + talkPair),
+            { waitUntil: 'domcontentloaded' });
+          await h.formReady(session.page, '#auth-form');
+          await session.page.fill('#input-email', email);
+          await session.page.fill('#input-password', password);
+          await session.page.click('#submit-btn');
+          await session.page.waitForURL(h.pageUrl('matches'));
+          await session.page.waitForFunction(function (words) {
+            return ((document.getElementById('chat-log') || {}).textContent || '').indexOf(words) !== -1;
+          }, FIRST_WORDS, { timeout: 20000 });
+        }
+        // Until the reader has sent nothing for a second, at most ten.
+        const quietHere = async function () {
+          let last = -1;
+          for (let still = 0, waited = 0; still < 4 && waited < 10000; waited += 250) {
+            const now = written.mark();
+            still = now === last ? still + 1 : 0;
+            last = now;
+            await rp.waitForTimeout(250);
+          }
+        };
+        // The next message, typed into the other person's composer and sent,
+        // once their last send has finished: the composer takes no send while
+        // one is out, and a message stored already can still be waiting for
+        // the server's answer there.
+        let typed = 0;
+        const typeOne = async function () {
+          typed += 1;
+          const text = 'Message ' + typed + ' from Sami.';
+          await wp.waitForFunction(function () {
+            return !document.getElementById('chat-send').hasAttribute('aria-busy');
+          });
+          await wp.fill('#chat-input', text);
+          await wp.press('#chat-input', 'Enter');
+          return text;
+        };
+        const shownHere = function (text) {
+          return rp.waitForFunction(function (want) {
+            return ((document.getElementById('chat-log') || {}).textContent || '').indexOf(want) !== -1;
+          }, text, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+        };
+        // Stored as the conversation's latest with the reader's count at
+        // `owed`: the send has finished, and so has any clear owed for it.
+        const storedWith = async function (text, owed) {
+          const row = await awaitDoc('matches/' + talkPair, function (doc) {
+            return doc.lastMessage === text && !!doc.unread && doc.unread[readingWho.uid] === owed;
+          });
+          return !!row && row.lastMessage === text && !!row.unread && row.unread[readingWho.uid] === owed;
+        };
+        // The reader's clears of their own count, and how many writes else.
+        const clearsIn = function (writes) {
+          return writes.filter(function (write) {
+            return write.path === 'matches/' + talkPair && write.mask.join() === 'unread.' + readingWho.uid;
+          }).length;
+        };
+        const saidOf = function (writes) {
+          const others = writes.length - clearsIn(writes);
+          return clearsIn(writes) + (others ? ' and ' + others + ' else' : '');
+        };
+        // One message read in front, and what the reader wrote for it.
+        const readInFront = async function () {
+          const mark = written.mark();
+          const text = await typeOne();
+          const shown = await shownHere(text);
+          const stored = await storedWith(text, 0);
+          await quietHere();
+          const writes = written.since(mark);
+          return {
+            ok: shown && stored && clearsIn(writes) === 1 && writes.length === 1,
+            said: saidOf(writes) + (shown ? '' : ', not shown') + (stored ? '' : ', the count not cleared')
+          };
+        };
+        const talkErrors = function () {
+          const both = reading.errors.concat(writing.errors);
+          return both.length ? '; ' + both.slice(0, 2).join(' | ') : '';
+        };
+        const noErrors = function () { return reading.errors.length === 0 && writing.errors.length === 0; };
+        // The reader's tab hidden, as a browser reports a tab nobody is
+        // looking at, or in front again.
+        const inFront = function (shown) {
+          return rp.evaluate(function (visible) {
+            if (visible) {
+              delete document.visibilityState;
+              delete document.hidden;
+            } else {
+              Object.defineProperty(document, 'visibilityState', { configurable: true, get: function () { return 'hidden'; } });
+              Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return true; } });
+            }
+            document.dispatchEvent(new Event('visibilitychange'));
+          }, shown);
+        };
+        await quietHere();
+
+        const fronted = [];
+        for (let n = 0; n < 3; n += 1) fronted.push(await readInFront());
+        t.check('each message read in a conversation open in front costs its reader one write, the clear of their own unread count, not two',
+          fronted.every(function (one) { return one.ok; }) && noErrors(),
+          'writes for each of 3: ' + fronted.map(function (one) { return one.said; }).join('; ') + talkErrors());
+
+        // Hidden while two messages come, then in front again.
+        await inFront(false);
+        const hiddenMark = written.mark();
+        const hiddenSeen = [];
+        for (let owed = 1; owed <= 2; owed += 1) {
+          const text = await typeOne();
+          const shown = await shownHere(text);
+          hiddenSeen.push((shown ? '' : 'not shown, ') + ((await storedWith(text, owed)) ? 'counted' : 'not counted'));
+        }
+        const hiddenCounted = hiddenSeen.every(function (seen) { return seen === 'counted'; });
+        await quietHere();
+        const whileHidden = written.since(hiddenMark);
+        const returnMark = written.mark();
+        await inFront(true);
+        const returned = await awaitDoc('matches/' + talkPair, function (doc) {
+          return !!doc.unread && doc.unread[readingWho.uid] === 0;
+        });
+        await quietHere();
+        const onReturn = written.since(returnMark);
+        const afterReturn = await readInFront();
+        t.check('and a tab hidden while two messages come pays nothing for them, one write when it is in front again, and one for the next message read there',
+          hiddenCounted && whileHidden.length === 0 && !!returned && returned.unread[readingWho.uid] === 0 &&
+            clearsIn(onReturn) === 1 && onReturn.length === 1 && afterReturn.ok && noErrors(),
+          'while hidden ' + saidOf(whileHidden) + (hiddenCounted ? '' : ' (' + hiddenSeen.join('; ') + ')') +
+            ', on return ' + saidOf(onReturn) + ', next ' + afterReturn.said + talkErrors());
+
+        // The connection gone while one comes, then back: the SDK's own switch.
+        await rp.evaluate(function () { return window.ZC.firebase.db.disableNetwork(); });
+        const awayMark = written.mark();
+        const awayText = await typeOne();
+        const awayCounted = await storedWith(awayText, 1);
+        await rp.evaluate(function () { return window.ZC.firebase.db.enableNetwork(); });
+        const awayShown = await shownHere(awayText);
+        const awayCleared = await storedWith(awayText, 0);
+        await quietHere();
+        const away = written.since(awayMark);
+        t.check('and a message that comes while the reader\'s connection is gone costs one write once it is back, the clear for the count the list brings',
+          awayCounted && awayShown && awayCleared && clearsIn(away) === 1 && away.length === 1 && noErrors(),
+          'writes ' + saidOf(away) + (awayCounted ? '' : ', not counted while away') + (awayShown ? '' : ', not shown') +
+            (awayCleared ? '' : ', the count not cleared') + talkErrors());
+
+        // The list's stream stopped, then opened again by coming back to the
+        // tab (onVisible). The count is raised after the message lands, and
+        // the clear forced as it lands can come before it, so the count
+        // stored once the message has landed is not asked; once the list is
+        // open again it must be 0.
+        reading.expectConsoleError(/conversation list stopped/);
+        await rp.evaluate(function () { window.__e2eStopList(); });
+        const stoppedMark = written.mark();
+        const stoppedText = await typeOne();
+        const stoppedShown = await shownHere(stoppedText);
+        const stoppedRow = await awaitDoc('matches/' + talkPair, function (doc) { return doc.lastMessage === stoppedText; });
+        await quietHere();
+        reading.expectConsoleError(null);
+        const whileStopped = written.since(stoppedMark);
+        const reopenMark = written.mark();
+        await inFront(false);
+        await inFront(true);
+        const reopened = await storedWith(stoppedText, 0);
+        await quietHere();
+        const onReopen = written.since(reopenMark);
+        const afterReopen = await readInFront();
+        t.check('and with the list\'s stream stopped, a message read in front still gets its clear, forced as it lands; the list opened again clears what that missed, and the next message read there costs one write',
+          stoppedShown && !!stoppedRow && stoppedRow.lastMessage === stoppedText && clearsIn(whileStopped) === 1 &&
+            whileStopped.length === 1 && reopened && clearsIn(onReopen) === onReopen.length && onReopen.length <= 1 &&
+            afterReopen.ok && noErrors(),
+          'while stopped ' + saidOf(whileStopped) + (stoppedShown ? '' : ', not shown') + ', on reopening ' + saidOf(onReopen) +
+            (reopened ? '' : ', the count not cleared') + ', next ' + afterReopen.said + talkErrors());
+      } finally {
+        await reading.context.close();
+        await writing.context.close();
+        await readingServer.stop();
       }
 
       /**

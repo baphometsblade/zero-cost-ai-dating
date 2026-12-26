@@ -100,7 +100,9 @@
     putAway: false,      // whether the page was put away before its list's first delivery (see teardown and firstViews)
     ended: false,        // the open conversation was ended by the other side
     readRefused: null,   // matchId whose unread counter the store last refused to clear
-    offering: null       // the last offer to block, settled once it is answered and its block made (see offerBlock)
+    offering: null,      // the last offer to block, settled once it is answered and its block made (see offerBlock)
+    mending: false,      // the box is being edited by keepMarksPaired itself, not by the person
+    mendFrom: null       // the box's text before a delete only the browser knows the reach of (see keepMarksPaired)
   };
 
   // Wide enough for both panes at once — the same breakpoint .two-pane uses.
@@ -383,7 +385,7 @@
     const name = nameOf(match.other);
     const unread = Math.max(0, Number(match.unread) || 0);
     const preview = typeof match.lastMessage === 'string' && match.lastMessage.trim()
-      ? match.lastMessage.trim()
+      ? ZC.util.withIsolatesClosed(match.lastMessage.trim(), { lineBreaksAsSpaces: true })
       : 'You matched — say something first.';
     const stamp = ZC.util.timeAgo(match.lastMessageAt || match.createdAt);
 
@@ -408,7 +410,14 @@
     // "!" and its last clause, the message's or the other person's. dir="auto"
     // takes the direction of the first letter that has one and passes over
     // anything with a dir of its own, so the hidden English in front of an
-    // unread message carries dir="ltr", and the message decides.
+    // unread message carries dir="ltr", and the message decides. An isolate
+    // the message leaves open is closed here as in its bubble, on the preview
+    // as the row lays it out, a line feed drawn as a space: the preview of an
+    // opener whose closing mark a Backspace removed read "What’s the best
+    // thing about ! Israel , אביב תל" at 390x844 and at 1280x800. Closed at
+    // each line feed, as the bubble's lines are, an isolate opened on one
+    // line and closed on the next was closed early, and the place it held
+    // read "אביב תל , Israel" from the left at both sizes.
     const unreadText = unread ? unread + ' unread ' + (unread === 1 ? 'message' : 'messages') + ': ' : '';
 
     const row = el('a', {
@@ -924,6 +933,17 @@
    * the header, a dialog, a toast or a notice, or the heading of a
    * conversation with nothing in it (buildNoMessages), sets the name apart
    * with ZC.util.isolate, so the line keeps the page's direction around it.
+   *
+   * An isolate the message leaves open is the exception: the bubble closes
+   * it after the last letter of its line, or takes it out
+   * (ZC.util.withIsolatesClosed). An opener's marks are text in the box, and
+   * a Backspace past its "?" removed the one that closes the place it
+   * quotes: a "!" typed then was drawn in front of the place, at its left,
+   * in the box and in the bubble, "What’s the best thing about ! Israel ,
+   * אביב תל" at 1280x800. The box now keeps the pair as it is edited
+   * (keepMarksPaired), and the bubble closes what a message still leaves
+   * open, one another client wrote among them, and draws the "!" after the
+   * place.
    * @param {Object} message a MessageDoc
    * @returns {HTMLElement}
    */
@@ -935,7 +955,7 @@
       class: 'msg ' + (mine ? 'msg-me' : 'msg-them'),
       dataset: { id: String(message.id || ''), at: String(message.createdAt || '') }
     }, [
-      el('p', { class: 'msg-text', text: String(message.text || ''), attrs: { dir: 'auto' } }),
+      el('p', { class: 'msg-text', text: ZC.util.withIsolatesClosed(message.text || ''), attrs: { dir: 'auto' } }),
       el('span', {
         class: 'msg-time',
         text: (mine ? 'You · ' : '') + stampText(message),
@@ -1214,14 +1234,60 @@
       added = messages.slice(next);
       added.forEach(appendMessage);
     } else {
-      // Even a real rebuild announces only what was not on screen before it.
+      // Even a real rebuild announces only what was not on screen before it,
+      // and of that, nothing stamped at or before a message that was on
+      // screen and that this delivery leaves out. A window that loses
+      // messages from its middle, as one does while its conversation is
+      // deleted, is filled again from below, with messages older than all it
+      // held, and each such delivery was drawn as history that had changed,
+      // with what it brought announced as new. Measured in round 31 against
+      // the emulators, ending a conversation of 450 messages with it open on
+      // both people's pages: the page ending it said "44 new messages from"
+      // the other person and then "3 new messages from" them, and the other
+      // page said "New message from" the person ending it for 44 old
+      // messages, one at a time, and wrote markRead for each, which the rules
+      // refuse once the match has gone. unmatch now deletes oldest first, so
+      // that its deletes never fill a window from below (deleteMatchMessages
+      // in data-store.js), but a page that has not loaded this round's code
+      // still deletes in id order.
+      //
+      // A window takes a message from below only in place of one it lost,
+      // so whether a message not drawn before came from below or is new is
+      // told by what the delivery leaves out, not by the stamps of what it
+      // keeps: a new message can reach the window late, stamped before what
+      // has been written since, from a phone that held the send with no
+      // connection while its owner wrote from a laptop, or from a phone whose
+      // clock is slow. Measured against the emulators, the rule this
+      // replaced, nothing stamped at or before the oldest message its author
+      // had on screen, said nothing for the held send in 4 runs of 4 and for
+      // the slow clock's in 5 of 5, and while a page without this round's
+      // code deleted a conversation in id order, it announced an old message
+      // whose author had nothing on screen, in 3 runs of 3. And "newer than
+      // the newest message on screen" said nothing for a reply stamped 300 ms
+      // before the message this page had just drawn as sent, as two people
+      // writing at once can stamp it. A stamp equal to the newest one left
+      // out counts as before it: a message from below can carry the stamp of
+      // the one it replaces, and a new message carries it only by matching,
+      // to the millisecond, the oldest message of a full window, the one it
+      // pushed off the bottom.
       const seen = {};
-      state.rendered.forEach(function (message) { seen[message.id] = true; });
+      const kept = {};
+      messages.forEach(function (message) { kept[message.id] = true; });
+      // The newest stamp of a message that was on screen and is not in this
+      // delivery.
+      let gone = -Infinity;
+      state.rendered.forEach(function (message) {
+        seen[message.id] = true;
+        const at = Date.parse(message.createdAt);
+        if (!kept[message.id] && isFinite(at) && at > gone) gone = at;
+      });
       fill(dom.log, null);
       state.rendered = [];
       state.lastDay = null;
       messages.forEach(appendMessage);
-      added = messages.filter(function (message) { return !seen[message.id]; });
+      added = messages.filter(function (message) {
+        return !seen[message.id] && !(Date.parse(message.createdAt) <= gone);
+      });
     }
 
     refreshStamps();
@@ -1235,7 +1301,23 @@
       announce(incoming.length === 1
         ? 'New message from ' + name + ': ' + incoming[incoming.length - 1].text
         : incoming.length + ' new messages from ' + name + '.');
-      if (document.visibilityState === 'visible') markRead(true);
+      if (document.visibilityState === 'visible') {
+        // A new message landing is a reason to ask about a refused counter
+        // again (see markRead). The clear itself is the live list's to make:
+        // the sender stores the message and only then raises the count
+        // (sendMessage), so the list delivers the count after this, and
+        // `onViews` clears it; or before it, as it did for a reader whose
+        // browser came back online with a message waiting, and `onViews` has
+        // cleared it already. Forced here as well, the write came before the
+        // count it was meant to clear and changed nothing, and each message
+        // read here cost its reader two writes: round 31 measured 59 to the
+        // match for 30 messages against the emulators, 29 of them
+        // acknowledged as changing nothing, where 30 cleared every one. A
+        // list that is not live delivers no count, so it is forced then, as
+        // it always was.
+        state.readRefused = null;
+        markRead(!listLive());
+      }
     }
     state.firstPaint = false;
   }
@@ -1329,6 +1411,198 @@
       dom.input.setSelectionRange(end, end);
     } catch (err) {
       // Some browsers refuse this on a hidden field; harmless either way.
+    }
+  }
+
+  /**
+   * Keep the marks that set a quote apart paired in the box, as the person
+   * edits it. An opener that quotes a place puts the place's marks in the
+   * box with it (buildNoMessages, and showMatchBurst in dashboard.js), and
+   * they are text there that nobody sees, so an ordinary edit took one of a
+   * pair and left the other: a Backspace or a Delete with the caret next to
+   * one, "Israel" double-clicked, which selected the word and the U+2069
+   * after it, with something typed over it, and Ctrl+Backspace there, which
+   * took the word and the mark. Measured on the commit before this in the
+   * demo, at 390x844 and at 1280x800, each sent the opener with the place's
+   * isolate open, its bubble and its list row drawing the rest of the
+   * opener inside the place, or with its U+2068 gone and the place drawn
+   * out of its own direction (ZC.util.editKeepingIsolates and
+   * ZC.util.pressPastIsolates say what each read).
+   *
+   * It is heard before the browser edits the box (`beforeinput`). A
+   * Backspace or a Delete next to a mark with a partner takes the character
+   * past the marks instead, so the press shows (pressPastIsolates); an edit
+   * over a selection that holds one mark of a pair and not the other keeps
+   * that mark (editKeepingIsolates); and what is typed next to a pair's
+   * marks goes to the side of them that what it is calls for: a letter
+   * written in the place's direction, or one that goes on the place's last
+   * word, inside, punctuation outside, and a space where the caret is, and a
+   * paste goes in as typed, its own marks left as they are
+   * (typedNextToIsolates). Each is made with execCommand('insertText'),
+   * which the browser keeps as one step to undo, as its own edit would have
+   * been, and which sends the `input` that grows the box and turns Send on.
+   *
+   * What goes in is cut first to the room the box has, MESSAGE_MAX
+   * characters with what it keeps (its maxlength), as the browser cuts it,
+   * and a carriage return in it goes in as a line feed, as the box holds a
+   * line break. Worked on whole, a long paste froze the page before the
+   * browser cut it: measured at 1280x800 on fb8a229, 200,000 letters and
+   * spaces pasted at the end of the opener took 9,846 ms, and 20,000
+   * characters of Hebrew with the caret just before the place's U+2069 took
+   * 12,779 ms (ZC.util.typedNextToIsolates). And a carriage return the box
+   * then dropped put the caret one character further on for each: "a", a
+   * carriage return, a line feed and "b" pasted just before the place's
+   * U+2069 left the caret after the "?", where an "X" typed next went.
+   *
+   * How far a word or a line reaches, for Ctrl+Backspace and its kin, only
+   * the browser knows, so those are let through and mended once they are
+   * made, in the same step to undo (mendMarks), as is an edit the browser
+   * does not let be cancelled. IME composition is left alone, and so are a
+   * drag within the box and the browser's own undo and redo. What the box
+   * still sends with an isolate open in it, a paste that holds one among
+   * them, the bubble and the row close where they draw it
+   * (ZC.util.withIsolatesClosed), as they do for what another client wrote.
+   * @param {InputEvent} event beforeinput on the composer
+   * @returns {void}
+   */
+  function keepMarksPaired(event) {
+    const box = dom.input;
+    state.mendFrom = null;
+    if (!box || state.mending) return;
+    const type = String(event.inputType || '');
+    if (event.isComposing || /Composition|Drag|Drop|^history|^format/.test(type)) return;
+    const value = box.value;
+    const start = box.selectionStart;
+    const end = box.selectionEnd;
+    let text = '';
+    if (type === 'insertLineBreak' || type === 'insertParagraph') text = '\n';
+    else if (typeof event.data === 'string') text = event.data;
+    else if (event.dataTransfer && typeof event.dataTransfer.getData === 'function') text = event.dataTransfer.getData('text/plain');
+    // The box holds a line break as a line feed alone, whatever a paste
+    // brings, and the helpers cut what goes in to the room the box has.
+    text = text.replace(/\r\n?/g, '\n');
+    let next = null;
+    if (start === end) {
+      if (type === 'deleteContentBackward' || type === 'deleteContentForward') {
+        next = ZC.util.pressPastIsolates(value, start, type === 'deleteContentBackward');
+      } else if (type.indexOf('delete') === 0) {
+        state.mendFrom = value;
+        return;
+      } else if (/^insert(Text|FromPaste|LineBreak|Paragraph)$/.test(type) && text) {
+        next = ZC.util.typedNextToIsolates(value, start, text, MESSAGE_MAX);
+      }
+    } else if (type.indexOf('delete') === 0) {
+      next = ZC.util.editKeepingIsolates(value, start, end, '');
+    } else if (type.indexOf('insert') === 0 && type !== 'insertTranspose' && text) {
+      next = ZC.util.editKeepingIsolates(value, start, end, text, MESSAGE_MAX);
+    }
+    if (!next) return;
+    if (!event.cancelable) {
+      state.mendFrom = value;
+      return;
+    }
+    event.preventDefault();
+    replaceInBox(next);
+  }
+
+  /**
+   * Mend a delete keepMarksPaired let through: what it took is worked out
+   * from the box's text before and after, and a mark it took whose partner
+   * stayed is put back, as editKeepingIsolates puts it back for an edit over
+   * a selection. Ctrl+Backspace with the caret just after the U+2069 that
+   * closes the place in an opener took "Israel" and the mark, measured in
+   * Chromium, and "Haifa" typed next went out with the place's isolate open.
+   *
+   * The delete and its mend are one step to undo: the browser's delete is
+   * taken back with execCommand('undo') and the whole edit made again from
+   * the text before it, in one replaceInBox. Made as a step of its own after
+   * the delete, the mend was all one Ctrl+Z took back, which changed nothing
+   * on screen and left the place's U+2068 with nothing to close it, measured
+   * at 390x844 and at 1280x800: after Ctrl+Backspace there, one Ctrl+Z and
+   * "Haifa", the bubble read "What’s the best thing about Haifa ? I keep
+   * meaning to visit , אביב תל ." from the left at 1280x800, and after
+   * Ctrl+Delete in front of "Israel" and one Ctrl+Z it read "What’s the best
+   * thing about I keep meaning to visit , אביב תל ." there, and the row read
+   * so at both sizes. Where the undo does not give back the text before the
+   * delete, as when the browser has kept the delete in one step with an edit
+   * before it, a redo puts the delete back and the mend is made as its own
+   * step, as before.
+   * @param {string} before the box's text before the delete
+   * @returns {void}
+   */
+  function mendMarks(before) {
+    const box = dom.input;
+    const now = box.value;
+    const at = box.selectionStart;
+    const gone = before.length - now.length;
+    if (gone <= 0 || box.selectionEnd !== at || before.slice(0, at) + before.slice(at + gone) !== now) return;
+    const next = ZC.util.editKeepingIsolates(before, at, at + gone, '');
+    if (!next) return;
+    state.mending = true;
+    try {
+      let undone = false;
+      try {
+        undone = document.execCommand('undo') && box.value === before;
+      } catch (err) {
+        undone = false;
+      }
+      if (!undone && box.value !== now) {
+        try {
+          document.execCommand('redo');
+        } catch (err) {
+          // replaceInBox below makes the box hold `next` from whatever it holds.
+        }
+      }
+    } finally {
+      state.mending = false;
+    }
+    replaceInBox(next);
+  }
+
+  /**
+   * Make the box hold `next.value`, with the caret at `next.caret`, by
+   * replacing only what differs, through execCommand('insertText') so the
+   * browser keeps it as one step to undo. A browser without the command gets
+   * the text set directly, and the `input` the command would have sent.
+   * What is replaced never starts or ends inside a character written as two
+   * UTF-16 units, an emoji among them, which two emoji next to each other
+   * can share the first unit of.
+   * @param {{value: string, caret: number}} next what the box is to hold
+   * @returns {void}
+   */
+  function replaceInBox(next) {
+    const box = dom.input;
+    const now = box.value;
+    const low = function (text, at) {
+      const unit = text.charCodeAt(at);
+      return unit >= 0xDC00 && unit <= 0xDFFF;
+    };
+    let start = 0;
+    while (start < now.length && start < next.value.length && now.charAt(start) === next.value.charAt(start)) start += 1;
+    if (start > 0 && (low(now, start) || low(next.value, start))) start -= 1;
+    let end = 0;
+    while (end < now.length - start && end < next.value.length - start &&
+      now.charAt(now.length - 1 - end) === next.value.charAt(next.value.length - 1 - end)) end += 1;
+    if (end > 0 && (low(now, now.length - end) || low(next.value, next.value.length - end))) end -= 1;
+    state.mending = true;
+    try {
+      if (now !== next.value) {
+        const text = next.value.slice(start, next.value.length - end);
+        box.setSelectionRange(start, now.length - end);
+        let done = false;
+        try {
+          done = document.execCommand('insertText', false, text);
+        } catch (err) {
+          done = false;
+        }
+        if (!done) {
+          box.setRangeText(text, start, now.length - end, 'end');
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      box.setSelectionRange(next.caret, next.caret);
+    } finally {
+      state.mending = false;
     }
   }
 
@@ -1492,6 +1766,19 @@
      9. Opening and closing a conversation
      ------------------------------------------------------------------------ */
 
+  /**
+   * Live messages for the open conversation. The callback runs until
+   * stopListening.
+   * @param {string} matchId the conversation that is open
+   * @returns {void}
+   */
+  function listen(matchId) {
+    state.unsubscribe = ZC.store.listenMessages(matchId, function (list) {
+      if (!state.active || state.active.matchId !== matchId) return;
+      renderMessages(list);
+    });
+  }
+
   /** Drop the live subscription for whatever was open. */
   function stopListening() {
     if (typeof state.unsubscribe === 'function') {
@@ -1507,7 +1794,10 @@
   /**
    * Clear this conversation's unread counter and repaint what depends on it.
    * The stored counter is only written when there is something to clear, or
-   * when `force` says a message just landed in a thread that is already open.
+   * when `force` says a message just landed in a thread that is already open
+   * while the list is not live to bring the count it raised (see
+   * renderMessages). In firebase mode each write is one Firestore bills,
+   * whether or not it changes the count.
    *
    * A refusal is something this has to hear, and both adapters say it by
    * resolving `false` — neither rejects. Ignoring the answer left the row
@@ -1690,11 +1980,8 @@
       setComposer(unsent ? unsent.text : '');
     }
 
-    // Live messages. The callback runs until this returns unsubscribe().
-    state.unsubscribe = ZC.store.listenMessages(matchId, function (list) {
-      if (!state.active || state.active.matchId !== matchId) return;
-      renderMessages(list);
-    });
+    // Live messages, until stopListening.
+    listen(matchId);
 
     // Opening a conversation is a reason to try a refused counter again.
     state.readRefused = null;
@@ -2030,10 +2317,35 @@
     // The unmatch goes first even when both were asked for: a block is
     // permanent and has no undo anywhere in the app, so it must never be the
     // half that lands on its own.
+    //
+    // When the other person's end lands a moment before this one, the
+    // unmatch resolves as one asked for once the match has gone (data-store.js
+    // unmatch), and the block follows it as it follows any end: the match is
+    // gone either way. It used to reject. Measured in round 31 with both
+    // people choosing "Block and unmatch" at once, against the emulators at
+    // 1280x800: the slower page said "That did not go through. Please try
+    // again." and saved no block, in 4 of 4 tries. e2e/specs/10-firebase runs
+    // one such end: this page's unmatch held after its pass while the other
+    // person's end is landed as the emulator's owner.
+    //
+    // The conversation stops listening first, if it is the one open. The
+    // unmatch deletes its messages under it, and the deletes reached this
+    // page as deliveries: measured in round 31 against the emulators with
+    // 450 messages, five deliveries, two of which had it say "44 new
+    // messages from" the other person and then "3 new messages from" them
+    // (see renderMessages), with markRead written for each. Nothing it could
+    // deliver now is worth drawing: the conversation closes once the unmatch
+    // answers. One the unmatch fails is still there, so it listens again, if
+    // it is still the one open.
+    const open = !!state.active && state.active.matchId === match.matchId;
+    if (open) stopListening();
     try {
       await ZC.store.unmatch(match.matchId, state.me.uid);
     } catch (err) {
       console.warn('[zc] Could not end the match:', err);
+      if (open && state.active && state.active.matchId === match.matchId && !state.ended && !state.unsubscribe) {
+        listen(match.matchId);
+      }
       toast('That did not go through. Please try again.', 'error');
       return;
     }
@@ -2397,18 +2709,20 @@
     // The other case is a page put away before its first delivery. The
     // back-forward cache can hand it back any time later, with no failure
     // said, because `teardown` stops the deadline; its first delivery then
-    // comes on the subscription the return to the tab opens, and its draw
-    // reads the account again too. Measured in full Chromium with the cache
-    // on and the first delivery held back, as one still on its way is: the
-    // page was left for Settings in the same tab, the range narrowed to 18
-    // there and Back pressed, and the page handed back sent all nine likers
-    // to Discover, where a load sent them to Settings, in demo mode; against
-    // the emulators, with the range narrowed straight into users/{uid} while
-    // the page was on Settings, it sent all three to Discover where a load
-    // sent them to Settings. The flag is set as the page is put away (see
-    // teardown), not as it is shown again: a restore fires
-    // `visibilitychange` before `pageshow`, and in demo mode the new
-    // subscription's first delivery drew the panel in between.
+    // comes on the subscription it kept through the cache (see teardown),
+    // and its draw reads the account again too. Measured in full Chromium
+    // with the cache on and the first delivery held back, as one still on
+    // its way is: the page was left for Settings in the same tab, the range
+    // narrowed to 18 there and Back pressed, and the page handed back sent
+    // all nine likers to Discover, where a load sent them to Settings, in
+    // demo mode; against the emulators, with the range narrowed straight into
+    // users/{uid} while the page was on Settings, it sent all three to
+    // Discover where a load sent them to Settings. The flag is set as the
+    // page is put away (see teardown), not as it is shown again: a restore
+    // fires `visibilitychange` before `pageshow`, and in demo mode the first
+    // delivery of the subscription the page used to open again there drew
+    // the panel in between, as a first delivery that lands as the page is
+    // handed back can.
     renderLikes(state.listFailed || state.putAway);
   }
 
@@ -2468,6 +2782,18 @@
     const stop = listStop;
     listStop = null;
     stop();
+  }
+
+  /**
+   * Whether the list is live: subscribed, its first delivery in, and no
+   * failure said since. While it is, the list brings `onViews` each count the
+   * other side raises, or a later one, and `onViews` clears the open
+   * conversation's while the tab is in front (and `onVisible` once it is in
+   * front again).
+   * @returns {boolean}
+   */
+  function listLive() {
+    return !!listStop && state.gotFirst && !state.error;
   }
 
   /**
@@ -2535,9 +2861,10 @@
   /** Re-read unread state whenever the tab comes back to the foreground. */
   function onVisible() {
     if (document.visibilityState !== 'visible') return;
-    // Idempotent, and here rather than on a timer: a tab restored from the
-    // back-forward cache has run `teardown` and needs its subscription back —
-    // and so does a page whose stream died while it was in the background.
+    // Idempotent, and here rather than on a timer: a page whose stream died
+    // while it was in the background needs its subscription back, and so
+    // does one whose `teardown` released it. A tab the back-forward cache
+    // hands back has kept its own (see teardown).
     subscribeList();
     if (state.active) {
       // A person looking at the conversation again is the retry a refused
@@ -2547,8 +2874,14 @@
     }
   }
 
-  /** Release the message listener, the subscription and the timers. */
-  function teardown() {
+  /**
+   * Release the message listener, the subscription and the timers: all of
+   * them when the page is unloaded, and only the timers when the
+   * back-forward cache keeps it.
+   * @param {PageTransitionEvent} [event] the `pagehide`
+   * @returns {void}
+   */
+  function teardown(event) {
     // Until the list's first delivery, the copy of the account the guard
     // read is only as old as the page's wait for the list, which the
     // deadline keeps short: past it the page says the list failed, and the
@@ -2565,9 +2898,31 @@
     // again on every return would cost a read of users/{uid} each Back, on
     // Premium, for a sort that only a change saved elsewhere makes wrong.
     if (!state.gotFirst) state.putAway = true;
-    stopListening();
     stopStampTicker();
     stopListDeadline();
+    // A page the back-forward cache keeps (`persisted`) keeps the open
+    // conversation's listener and the list: an idle listener costs nothing
+    // (docs/ARCHITECTURE.md §7), and dropping them here paid for the whole
+    // conversation again. The SDK holds what a listener has read in memory
+    // only, and lets it go with the last listener on the query, so the one
+    // `pageshow` opened again was a new query with nothing to resume from,
+    // and Firestore billed every message in its window. Measured by round 31
+    // in full Chromium with the cache on, against the emulators, with a
+    // conversation of 200 messages open: a load cost 211 reads, and each Back
+    // from Profile 203, the window's 200 among them, or 200 with nothing
+    // changed while the page was away. Kept, a Back cost 4, the one message
+    // written meanwhile among them, and 0 with nothing changed. With in-app
+    // notifications off no badge holds the list's stream, and dropping it
+    // billed the conversations that had not changed as well: a Back to a
+    // conversation of 20 cost 26 reads, and 3 with both kept. Keeping them
+    // kept the page out of the cache no more often: every one of those Backs
+    // was handed back by it, and with the browser suite's proxy holding the
+    // Listen channel open for up to 600 s, where the suite closes it after
+    // 5 s, the page was handed back after 30 s away and evicted after 70 s
+    // (NetworkRequestTimeout), kept or dropped alike. The timers stop either
+    // way, and `pageshow` starts them again.
+    if (event && event.persisted) return;
+    stopListening();
     unsubscribeList();
   }
 
@@ -2631,7 +2986,13 @@
     }
 
     if (dom.input) {
+      dom.input.addEventListener('beforeinput', keepMarksPaired);
       dom.input.addEventListener('input', function () {
+        if (state.mendFrom !== null && !state.mending) {
+          const before = state.mendFrom;
+          state.mendFrom = null;
+          mendMarks(before);
+        }
         autoGrow();
         syncComposer();
       });
@@ -2718,8 +3079,18 @@
     // conversation restores the message listener; the stamp ticker is started
     // again below whether or not a conversation is open, since it belongs to
     // the page rather than to any one conversation.
-    // `stopListDeadline` is the one that needs nothing: `subscribeList` starts
-    // it again, and it returns early once the first delivery has landed.
+    // `stopListDeadline` needed nothing while this subscribed again:
+    // `subscribeList` starts the deadline, and it returns early once the
+    // first delivery has landed.
+    //
+    // Since round 31 a `pagehide` that puts the page in the cache stops the
+    // timers and nothing else (see teardown), so a restore has the timers to
+    // put back, and the list's deadline with them. Opening the conversation
+    // again is left for a page whose `teardown` released its listener, and
+    // subscribing again for one whose list was let go, by `teardown` or by a
+    // stream that died (onListError): every restore round 31 measured
+    // followed a `pagehide` with `persisted` set, and the checks that
+    // dispatch the two events by hand reach the rest.
     window.addEventListener('pageshow', function (event) {
       // All of this runs ONLY for a genuine back-forward restore, and the
       // `persisted` flag is the only thing that says so. `pageshow` also fires
@@ -2736,15 +3107,26 @@
       // not load and then took that back. On an ordinary load, boot opens the
       // list; coming back to the tab (`onVisible`) and "Try again" retry it.
       if (!event || !event.persisted) return;
-      subscribeList();
+      // A list the page kept through the cache still has its subscription,
+      // and the deadline `teardown` stopped starts again, as it did when this
+      // subscribed again, unless the page already says the list failed;
+      // `startListDeadline` returns at once if the first delivery has landed.
+      if (listStop) {
+        if (!state.error) startListDeadline();
+      } else {
+        subscribeList();
+      }
 
       // Idempotent, and needed even with no conversation open: the list's own
       // relative stamps go stale without it.
       startStampTicker();
       // Not an ended conversation: it has no listener to put back, and its
       // match has left the list, so re-opening it found nothing and closed it,
-      // emptying the box it had just said it would keep.
-      if (state.active && !state.ended) {
+      // emptying the box it had just said it would keep. Nor one whose
+      // listener the page kept through the cache (see teardown): that listener
+      // hears what was written while the page was away, and opening the
+      // conversation again paid for its whole window.
+      if (state.active && !state.ended && !state.unsubscribe) {
         const id = state.active.matchId;
         // A restored page is the same document, box and all, and `openMatch`
         // resets the composer, so what was in it is put back afterwards.

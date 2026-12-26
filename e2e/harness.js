@@ -145,9 +145,10 @@ function toAddress(value) {
  * @param {Object} res the response to write
  * @param {{host:string, port:number}} target where the emulator listens
  * @param {Set} live upstream requests to destroy when the server stops
+ * @param {Function} [watch] startServer's `opts.watch`
  * @returns {void}
  */
-function forward(req, res, target, live) {
+function forward(req, res, target, live, watch) {
   const headers = {};
   Object.keys(req.headers).forEach(function (name) {
     if (HOP_BY_HOP.indexOf(name) === -1) headers[name] = req.headers[name];
@@ -156,6 +157,8 @@ function forward(req, res, target, live) {
   // own address rather than the page's.
   headers.host = target.host + ':' + target.port;
 
+  // What `watch` returned for this request, which hears the answer.
+  let hear = null;
   const upstream = http.request({
     host: target.host, port: target.port, method: req.method, path: req.url,
     headers: headers, agent: PROXY_AGENT
@@ -170,6 +173,7 @@ function forward(req, res, target, live) {
     const cap = setTimeout(function () { res.end(); upstream.destroy(); }, MAX_PROXY_ANSWER_MS);
     answer.on('end', function () { clearTimeout(cap); });
     answer.on('close', function () { clearTimeout(cap); });
+    if (watch) answer.on('data', function (chunk) { if (hear) hear(chunk); });
     answer.pipe(res);
   });
   live.add(upstream);
@@ -193,6 +197,15 @@ function forward(req, res, target, live) {
   // finished — hanging up on a completed exchange is how sockets get pulled
   // out from under the next request.
   res.on('close', function () { if (!res.writableEnded) upstream.destroy(); });
+  // Added before the pipe, so `hear` is set before the request is sent on.
+  if (watch) {
+    const sent = [];
+    req.on('data', function (chunk) { sent.push(chunk); });
+    req.on('end', function () {
+      const heard = watch(req.url, Buffer.concat(sent));
+      hear = typeof heard === 'function' ? heard : null;
+    });
+  }
   req.pipe(upstream);
 }
 
@@ -264,6 +277,11 @@ function globToRegExp(glob) {
  * @param {boolean} [opts.cacheHeaders] answer with the Cache-Control
  *   firebase.json gives each path instead of `no-store`, so the browser's own
  *   HTTP cache behaves as it does in production
+ * @param {Function} [opts.watch] hears what the proxy forwards, for a spec
+ *   that counts what Firestore bills: called with each request's path and the
+ *   whole body the page sent, once it has come, and what it returns, when that
+ *   is a function, with each piece of the emulator's answer as it streams
+ *   back. The page is answered the same whatever it does.
  * @returns {Promise<{origin:string, base:string, stop:function():Promise<void>}>}
  */
 async function startServer(root, opts) {
@@ -291,7 +309,7 @@ async function startServer(root, opts) {
     // exist under public/ anyway.
     const route = routes.find(function (candidate) { return pathname.indexOf(candidate.prefix) === 0; });
     if (route) {
-      forward(req, res, route.target, live);
+      forward(req, res, route.target, live, opts && opts.watch);
       return;
     }
     // The companions' server, which vercel.json puts at /api on the production
