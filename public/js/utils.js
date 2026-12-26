@@ -640,8 +640,8 @@
    *   the space when it is not: " יפו" typed at the end of "תל אביב" makes
    *   the place "תל אביב יפו", and " and the beach" typed at the end of "תל
    *   אביב, Israel" follows the place.
-   * - So does a letter typed past the U+2069 where only white space and
-   *   dashes lie between the caret and it, as when the place ends with a
+   * - So does a letter typed past the U+2069, where only white space and
+   *   dashes lie between the caret and it, when the place ends with a
    *   letter: written in the place's direction, it goes in front of the
    *   U+2069 with them (typedPastIsolate). A click just left of the "?" put
    *   the caret just after the U+2069, at 390x844 and at 1280x800, as did
@@ -651,21 +651,22 @@
    *   1280x800, and "…about תל / אביב יפו ? …" in the bubble at 390x844. A
    *   hyphen typed on either side of the U+2069 went after it, being
    *   punctuation, and "יפו" typed next with it: "…about אביב תל - יפו ? …"
-   *   at both sizes, where "-יפו" typed just before the U+2069 read "…about
-   *   יפו - אביב תל ? …" before the box kept the marks paired (5375689),
-   *   as each now reads, the place as written read from the right.
+   *   at both sizes. Before the box kept the marks paired (5375689), "-יפו"
+   *   typed just before the U+2069 went inside and read "…about יפו - אביב
+   *   תל ? …", the place as written read from the right, and so do these
+   *   now.
    * - Punctuation or a symbol goes outside the marks, after the U+2069 or in
    *   front of the U+2068, with the white space the place ends with in front
    *   of it: with the caret just before the U+2069, a "!" typed after
    *   "Israel" went inside the place and was drawn in front of it, "What’s
    *   the best thing about ! Israel , אביב תל ? I keep meaning to visit .".
    * - A mark that combines with the letter before it, a Hebrew point among
-   *   them, typed on either side of the U+2069 goes in front of it, on the
-   *   place's last letter. Typed just after the U+2069, where a click just
-   *   left of the "?" puts the caret, a dagesh was drawn apart from its
-   *   letter: "What’s the best thing about אביב תל ּ ? I keep meaning to
-   *   visit ." from the left in the bubble and the row, at 390x844 and at
-   *   1280x800.
+   *   them, typed on either side of the U+2069 of a place that ends with a
+   *   letter goes in front of the U+2069, on that letter. Typed just after
+   *   the U+2069, where a click just left of the "?" puts the caret, a
+   *   dagesh was drawn apart from its letter: "What’s the best thing about
+   *   אביב תל ּ ? I keep meaning to visit ." from the left in the bubble and
+   *   the row, at 390x844 and at 1280x800.
    * - White space, a digit or anything else goes in front of the U+2068
    *   when it is typed against the place's first word, and stays where the
    *   caret is at the place's end. A space typed with the caret just before

@@ -757,7 +757,8 @@ test('typedNextToIsolates and editKeepingIsolates take no time, however long the
     const ms = Number(process.hrtime.bigint() - at) / 1e6;
     assert.ok(ms < 1000, label + ' took ' + ms.toFixed(0) + ' ms');
   };
-  // Away from the marks the paste goes in whole, given no room at all.
+  // Away from the marks the paste goes in whole, with no room given to cut
+  // it to.
   timed('200,000 characters at the end of the opener', function () {
     util.typedNextToIsolates(PLACE_OPENER, PLACE_OPENER.length, latin);
   });
