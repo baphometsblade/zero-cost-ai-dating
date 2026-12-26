@@ -1388,10 +1388,12 @@
    * that mark (editKeepingIsolates); and what is typed next to a pair's
    * marks goes to the side of them that what it is calls for: a letter
    * written in the place's direction, or one that goes on the place's last
-   * word, inside, punctuation outside, and a space where the caret is
-   * (typedNextToIsolates). Each is made with execCommand('insertText'),
-   * which the browser keeps as one step to undo, as its own edit would have
-   * been, and which sends the `input` that grows the box and turns Send on.
+   * word, inside, punctuation outside, and a space where the caret is, and a
+   * paste goes in as typed, its own marks left as they are
+   * (typedNextToIsolates). Each is made with
+   * execCommand('insertText'), which the browser keeps as one step to undo,
+   * as its own edit would have been, and which sends the `input` that grows
+   * the box and turns Send on.
    * How far a word or a line reaches, for Ctrl+Backspace and its kin, only
    * the browser knows, so those are let through and mended once they are
    * made, in the same step to undo (mendMarks), as is an edit the browser

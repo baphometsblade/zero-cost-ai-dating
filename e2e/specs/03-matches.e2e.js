@@ -1432,6 +1432,126 @@ module.exports = {
           !!read.emptied && read.emptied.value === '' && read.emptied.sendOff;
       }, boxSaid);
 
+    /* ---- an opener pasted with its marks ---- */
+
+    // Typed a character at a time all through, a paste's own marks were
+    // taken for the box's (ZC.util.typedNextToIsolates). Measured on the
+    // commit before this, in the demo: the opener copied from the box with
+    // Ctrl+A and Ctrl+C and pasted with Ctrl+V into another conversation's
+    // empty box went in as "What’s the best thing about תל אביב,
+    // [U+2068]Israel[U+2069]? I keep meaning to visit.", the place's U+2068
+    // moved past its Hebrew, and its bubble and its list row read "What’s the
+    // best thing about אביב תל , Israel ? I keep meaning to visit ." from the
+    // left at 1280x800, where the opener sent as it is reads "…about Israel ,
+    // אביב תל ? …"; at 390x844 the bubble read "…about תל / אביב , Israel ?
+    // …" and the row as at 1280x800. So it went with the opener copied from
+    // its sent bubble, and with it pasted after "Hi! ". A paste is now typed
+    // a character at a time up to the first mark it brings, and the rest goes
+    // in as it is.
+    //
+    // Two more people are liked back, in a session of their own, and given
+    // the place "תל אביב, Israel". The opener is put in the first one's box
+    // and copied from there, and pasted into the second one's box and sent;
+    // its bubble and its row are read.
+    const pasteEdits = {};
+    const pasteRead = {};
+    const pasteSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = pasteSession.page;
+      await h.signIn(p, ctx.base);
+      const made = await p.evaluate(async function (labels) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const out = [];
+        for (let i = 0; i < labels.length; i += 1) {
+          const liker = window.ZC.SEED_INBOUND_LIKES[i].from;
+          const id = (await store.recordSwipe(me, liker, 'like')).matchId;
+          const doc = await store.getUser(liker);
+          const at = (doc && doc.profile && doc.profile.location) || { lat: 47.6062, lng: -122.3321 };
+          await store.updateUser(liker, {
+            profile: { interests: [], bio: '', location: { label: labels[i], lat: at.lat, lng: at.lng } }
+          });
+          out.push({ id: id, liker: liker });
+        }
+        return out;
+      }, [EDITED_PLACE, EDITED_PLACE]);
+      const rowOf = function (match) {
+        return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
+      };
+      // `match`'s conversation opened, with its icebreakers offered once
+      // one quotes `place`, the first such marked.
+      const opened = async function (match, place) {
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(match.id), { waitUntil: 'domcontentloaded' });
+        return p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
+            if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
+            node.dataset.zcPasted = '1';
+            return true;
+          });
+        }, place, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+      };
+      // What the box holds sent, and its bubble read with `quote` as the
+      // place, then its row, from the list, which at 390x844 is hidden
+      // while a conversation is open.
+      const sentAndRead = async function (match, read, quote) {
+        read.typed = await p.inputValue('#chat-input');
+        await p.click('#chat-send');
+        read.sent = await p.waitForFunction(function () {
+          const node = document.querySelector('#chat-log .msg-me .msg-text');
+          if (node) node.dataset.zcPasted = '1';
+          return !!node;
+        }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        if (!read.sent) return;
+        read.bubble = await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-pasted="1"]', quote);
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        read.listed = await p.waitForFunction(function (args) {
+          const node = document.querySelector(args.row);
+          return !!node && node.getBoundingClientRect().width > 0 &&
+            node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
+        }, { row: rowOf(match), want: read.typed.replace(/[\u2066-\u2069]/g, '') }, { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        read.row = read.listed ? await h.quotedAsWritten(p, rowOf(match), quote) : null;
+      };
+      try {
+        const read = pasteEdits.copied = {};
+        read.offered = await opened(made[0], EDITED_PLACE);
+        if (read.offered) {
+          await p.click('#chat-log .icebreaker[data-zc-pasted="1"]');
+          read.opener = await p.inputValue('#chat-input');
+          await p.focus('#chat-input');
+          await p.keyboard.press('Control+a');
+          await p.keyboard.press('Control+c');
+          read.offered = await opened(made[1], EDITED_PLACE);
+        }
+        if (read.offered) {
+          await p.focus('#chat-input');
+          await p.keyboard.press('Control+v');
+          await sentAndRead(made[1], read, EDITED_PLACE);
+        }
+      } catch (err) {
+        // Its own checks say so.
+        pasteEdits.copied = { error: String(err && err.message || err).split('\n')[0] };
+      }
+    } catch (err) {
+      // The checks below say so, rather than the spec stopping here.
+      pasteRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await pasteSession.context.close();
+    }
+    const pasteCheck = function (name, title, holds, said) {
+      const read = pasteEdits[name];
+      let why = pasteRead.error || (!read ? 'not edited' : read.error || (read.offered === false ? 'no opener quoted the place' : null));
+      if (!why && read.sent === false) why = 'the message was not sent';
+      t.check(title, !why && holds(read) && pasteSession.errors.length === 0,
+        (why ? why + '; ' : '') + (pasteSession.errors.length ? pasteSession.errors[0] + '; ' : '') +
+          (said ? said(read) : 'its bubble from the left ' + fromTheLeft(read && read.bubble)) +
+          (read && read.typed !== undefined ? '; the box held ' + marked(read.typed) : ''));
+    };
+    pasteCheck('copied', 'the opener copied from the box with Ctrl+A and Ctrl+C and pasted into another conversation\'s empty box keeps its marks where they were: sent, its bubble draws "תל אביב, Israel" in its own direction, as the opener sent as it is does',
+      function (read) { return !!read.opener && read.typed === read.opener && readsAsTyped(read.bubble); });
+    pasteCheck('copied', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return !!read.opener && read.typed === read.opener && readsAsTyped(read.row); }, rowSaid);
+
     /* ---- a name's own direction controls stay inside its quote ---- */
 
     // A line of ours sets a name it quotes apart: U+2068 in front of it and

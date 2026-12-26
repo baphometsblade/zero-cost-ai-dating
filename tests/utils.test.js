@@ -658,6 +658,29 @@ test('typedNextToIsolates takes more than one character in, as a paste brings, a
     edited(about + 'living in ', FSI + 'תל אביב, Israel' + PDI + '? I keep meaning to visit.'), 'and goes there from inside it');
 });
 
+// Typed a character at a time all through, a paste's own marks were taken
+// for the box's: the opener copied from the box and pasted into an empty one
+// went in as "…about תל אביב, [FSI]Israel[PDI]? …" and was drawn out of order
+// (measured in utils.js), where each of these was the browser's own paste.
+test('typedNextToIsolates leaves the marks a paste brings as they are', function () {
+  const about = 'What’s the best thing about ';
+  assert.equal(util.typedNextToIsolates('', 0, PLACE_OPENER), null, 'the opener, into an empty box');
+  assert.equal(util.typedNextToIsolates('Hi! ', 4, PLACE_OPENER), null, 'after "Hi! "');
+  assert.equal(util.typedNextToIsolates('', 0, FSI + PDI), null, 'a FSI and its PDI');
+  assert.equal(util.typedNextToIsolates('', 0, 'Hi \u2067Noa' + PDI + '!'), null, 'a name set apart with RLI');
+  // Next to the box's marks the paste is typed a character at a time up to
+  // its first mark, which goes in with the rest as it is: a place pasted with
+  // its marks just after the place's PDI keeps them, where the "ח" went in
+  // front of the pasted FSI and the pasted PDI closed nothing.
+  const telAviv = about + FSI + 'תל אביב' + PDI + '?';
+  assert.equal(util.typedNextToIsolates(telAviv, telAviv.length - 1, FSI + 'חיפה' + PDI), null);
+  // " and " follows "תל אביב, Israel" as typed, and the place pasted after
+  // it keeps its marks.
+  const typed = about + FSI + 'תל אביב, Israel';
+  assert.deepEqual(util.typedNextToIsolates(typed + PDI + '?', typed.length, ' and ' + FSI + 'Haifa' + PDI),
+    edited(typed + PDI + ' and ' + FSI + 'Haifa' + PDI, '?'));
+});
+
 // A name, pronouns or a place can be nothing a reader sees: two marks, two
 // zero-width spaces or two Hangul fillers were each drawn 0px wide where a
 // name goes (measured in utils.js). visibleText is what is left to see, which

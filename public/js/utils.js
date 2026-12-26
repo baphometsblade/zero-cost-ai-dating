@@ -641,10 +641,24 @@
    *
    * With the caret inside an isolate that holds nothing, which an edit over
    * a selection can leave, punctuation goes outside it, and it goes with its
-   * marks; anything else is typed inside it. Text of more than one
-   * character, a paste among them, goes in as if typed a character at a
-   * time, so " and the beach" pasted at the place's end follows it as it
-   * does typed.
+   * marks; anything else is typed inside it.
+   *
+   * Text of more than one character, a paste among them, goes in as if
+   * typed a character at a time, so " and the beach" pasted at the place's
+   * end follows it as it does typed, up to the first mark the text brings
+   * with it, U+2066 to U+2069: from there the rest goes in as it is, in one
+   * piece. Typed a character at a time all through, a paste's own marks
+   * were taken for the box's. A U+2068 just typed, with nothing yet to close
+   * it, was taken to be left to right, so the Hebrew letters after it went
+   * in front of it, and so did the U+2069 after them: the opener "What’s the
+   * best thing about [U+2068]תל אביב, Israel[U+2069]? I keep meaning to
+   * visit." copied from the box and pasted into another conversation's
+   * empty box went in as "…about תל אביב, [U+2068]Israel[U+2069]? …", and
+   * its bubble and its list row read "What’s the best thing about אביב תל ,
+   * Israel ? I keep meaning to visit ." from the left at 1280x800, where the
+   * opener sent as it is reads "…about Israel , אביב תל ? …"; at 390x844 the
+   * bubble read "…about תל / אביב , Israel ? …" and the row as at 1280x800.
+   * A U+2068 and its U+2069 pasted alone went in as U+2069 then U+2068.
    * @param {string} value the box's text
    * @param {number} caret where the caret is, with nothing selected
    * @param {string} text what is typed
@@ -655,10 +669,16 @@
     const written = String(value === null || value === undefined ? '' : value);
     const typed = String(text === null || text === undefined ? '' : text);
     let now = { value: written, caret: caret };
-    Array.from(typed).forEach(function (ch) {
+    let at = 0;
+    while (at < typed.length) {
+      const ch = String.fromCodePoint(typed.codePointAt(at));
+      if (isIsolateMark(ch)) break;
       now = typedCharacterNextToIsolates(now.value, now.caret, ch) ||
         { value: now.value.slice(0, now.caret) + ch + now.value.slice(now.caret), caret: now.caret + ch.length };
-    });
+      at += ch.length;
+    }
+    const rest = typed.slice(at);
+    if (rest) now = { value: now.value.slice(0, now.caret) + rest + now.value.slice(now.caret), caret: now.caret + rest.length };
     if (now.value === written.slice(0, caret) + typed + written.slice(caret) && now.caret === caret + typed.length) return null;
     return now;
   }
