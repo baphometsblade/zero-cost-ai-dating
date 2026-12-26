@@ -1416,8 +1416,10 @@
 
   // What the page says when the person was not confirmed before a deletion,
   // by the reason reauthenticateForDeletion gives. Nothing has been deleted
-  // then, and each one says so. An account Firebase says has gone, or been
-  // disabled, is told so on the sign-in page it is taken to instead (see
+  // then, and each one says so; on an account whose deletion this browser
+  // began and did not see finish, each says that nothing more was (see
+  // onDeleteAccount). An account Firebase says has gone, or been disabled, is
+  // told so on the sign-in page it is taken to instead (see
   // ACCOUNT_GONE_ANSWERS); a disabled one Firebase could not answer for is
   // told here. A reason with no sentence of its own is given the last one,
   // and so is another account's, when Firebase could not be asked whether
@@ -1666,11 +1668,11 @@
    * purge is cut off.
    *
    * A deletion run again finishes it, but only a person who knows it stopped
-   * runs it again, so the next load of this page for the account says it did
-   * not finish (see sayUnfinishedDeletion). The question goes when the
-   * deletion does, when Firebase refuses the answer, and when the app leaves
-   * by itself (`zc:leaving`, see wire), as matches.js's does for a message
-   * still sending.
+   * runs it again, so the next load of this page for the account in this
+   * browser says it did not finish (see sayUnfinishedDeletion). The question
+   * goes when the deletion does, when Firebase refuses the answer, and when
+   * the app leaves by itself (`zc:leaving`, see wire), as matches.js's does
+   * for a message still sending.
    * @param {boolean} on true while a deletion runs
    * @returns {void}
    */
@@ -1832,12 +1834,30 @@
         const said = (refused === 'auth/user-mismatch' || refused === 'auth/invalid-credential') && asked === 'unknown'
           ? NOT_CONFIRMED.unknown
           : (NOT_CONFIRMED[refused] || NOT_CONFIRMED.unknown);
+        // On an account whose deletion this browser began and has not seen
+        // finish (see sayUnfinishedDeletion), that deletion may already have
+        // removed some of its data, so none of these may say nothing was
+        // deleted. Each says "Nothing was deleted." or "so nothing was
+        // deleted"; there it says nothing more was, and adds that the deletion
+        // that did not finish may already have removed some of the data, as
+        // the notice it replaces had said. Measured against the emulators at
+        // 390x844 and 1280x800 before it did, with the purge cut off by a
+        // reload once its first batch, the account's report, had landed:
+        // Cancel said "Nothing was deleted." under the box and in a toast, in
+        // place of the notice, and Continue with the box empty said "No
+        // password was entered, so nothing was deleted. Enter it and try
+        // again."
+        const told = readMap(DELETING_KEY)[me.uid]
+          ? said.replace('Nothing was deleted.', 'Nothing more was deleted.')
+            .replace('so nothing was deleted', 'so nothing more was deleted') +
+            ' The deletion that did not finish may already have removed some of your data.'
+          : said;
         // Said in the box's error line, with the box itself left unmarked:
         // it holds the phrase it asks for, and what was not given is the
         // password. Marked, it read aria-invalid="true" and was drawn in the
         // error colour after a Cancel or a wrong password.
-        setFieldError(null, dom.deleteError, said);
-        toast(said, refused === 'cancelled' ? 'info' : 'warn');
+        setFieldError(null, dom.deleteError, told);
+        toast(told, refused === 'cancelled' ? 'info' : 'warn');
         return;
       }
       busy(dom.deleteButton, true, 'Deleting…');
