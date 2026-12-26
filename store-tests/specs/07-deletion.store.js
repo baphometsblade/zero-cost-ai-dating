@@ -710,6 +710,34 @@ module.exports = {
           '; left ' + k.show(one.after) + '; the other person reads ' + k.show(one.takerReads);
       }).join(' · '));
 
+    // And every such conversation, not only the first the look finds: three
+    // of them under one account, each with the match and both likes taken
+    // away by the other person, swept by one purge. Run with the look stopped
+    // after the first conversation it sweeps, the purge answered true and
+    // left both messages under each of the other two.
+    const manyAuthor = 'purge-unnamed-many';
+    const many = [];
+    for (let i = 0; i < 3; i += 1) {
+      const taker = manyAuthor + '-taker-' + i;
+      const pair = await seedMatched(manyAuthor, taker);
+      await sendAs(manyAuthor, pair, 'message ' + i + ' from the account');
+      await sendAs(taker, pair, 'reply ' + i);
+      const theirs = signedAs(taker);
+      await theirs.collection('matches').doc(pair).delete();
+      await theirs.collection('swipes').doc(manyAuthor + '_' + taker).delete();
+      await theirs.collection('swipes').doc(taker + '_' + manyAuthor).delete();
+      many.push(pair);
+    }
+    const manyBefore = [];
+    for (const pair of many) manyBefore.push((await leftUnder(pair)).length);
+    const manyOutcome = await purgeAs(manyAuthor);
+    const manyAfter = [];
+    for (const pair of many) manyAfter.push(await leftUnder(pair));
+
+    t.check('and one purge takes every such conversation the account has words in, three of them, not only the first it finds',
+      k.same(manyBefore, [2, 2, 2]) && manyOutcome === true && manyAfter.every(function (left) { return left.length === 0; }),
+      'before ' + k.show(manyBefore) + '; returned ' + k.show(manyOutcome) + '; left ' + k.show(manyAfter));
+
     /* ---- a message that lands as the purge deletes a match -------------- */
 
     // The purge used to read a conversation, delete what it found and then

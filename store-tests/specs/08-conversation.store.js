@@ -762,12 +762,14 @@ module.exports = {
     // rejected with `unavailable`, and asked again it answered removed: false
     // without looking, the reply still there. In a page, matches.js said
     // "That did not go through. Please try again." over a conversation that
-    // had ended, and saved no block for "Block and unmatch"
-    // (e2e/specs/10-firebase runs that page). The end stands now, whatever
-    // that look answers, and an end asked for again looks once more. The
-    // reply lands as in section 9, and the cut is made as in section 8, on
-    // the ender's client alone: its first query is the look before the
-    // delete, and its second the look after.
+    // had ended, and saved no block for "Block and unmatch" (measured in a
+    // page of its own against the emulators; e2e/specs/10-firebase runs that
+    // page, but its "Block and unmatch" only as the other person's end lands,
+    // never with this look cut). The end stands now, whatever that look
+    // answers, and an end asked for again looks once more. The reply lands as
+    // in section 9, and the cut is made as in section 8, on the ender's client
+    // alone: its first query is the look before the delete, and its second the
+    // look after.
     const afterEnder = 'conv-after-ender';
     const afterReplier = 'conv-after-replier';
     const afterPair = await seedMatched(afterEnder, afterReplier);
@@ -819,6 +821,39 @@ module.exports = {
         !afterState.match && afterState.pass === 'pass',
       'reply ' + (afterReply && afterReply.id ? 'stored' : k.show(afterReply)) + '; cut ' + afterCuts + '; unmatch ' + k.show(afterEnded) +
         '; left ' + k.show(afterState));
+
+    // And an end asked for again whose look the server does not answer still
+    // answers that it removed nothing, rather than failing: the match was gone
+    // before it asked. Its one query, that look, is cut as the one above was,
+    // and the reply stays for the next look.
+    const cutProto = Object.getPrototypeOf(afterClient.collection('swipes').limit(1));
+    const cutGet = cutProto.get;
+    let cutAgain = 0;
+    cutProto.get = function () {
+      const query = this;
+      const args = arguments;
+      if (query.firestore !== afterClient) return cutGet.apply(query, args);
+      cutAgain += 1;
+      return afterClient.disableNetwork()
+        .then(function () { return cutGet.apply(query, args); })
+        .finally(function () { return afterClient.enableNetwork(); });
+    };
+    let cutEnded = null;
+    try {
+      k.ctx.ZC.firebase.db = afterClient;
+      cutEnded = await k.store.unmatch(afterPair, afterEnder).catch(function (err) {
+        return { rejected: (err && err.code) || String(err), said: String((err && err.message) || '') };
+      });
+    } finally {
+      cutProto.get = cutGet;
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    const cutLeft = await leftUnder(afterPair);
+
+    t.check('and one asked again whose look the server does not answer answers that it removed nothing, and leaves the reply for the next look',
+      cutAgain === 1 && !!cutEnded && cutEnded.ok === true && cutEnded.removed === false && cutLeft.length === 1,
+      'cut ' + cutAgain + '; unmatch ' + k.show(cutEnded) + '; left ' + k.show(cutLeft));
 
     // And what that look could not take is taken by an end asked for again,
     // as a page that still shows the conversation asks it: here the other
@@ -896,7 +931,8 @@ module.exports = {
     // milliseconds apart at most, each from a copy of the shipped store of its
     // own over a signed-in client of its own, as two people's pages run them.
     // A copy is evaluated as a page evaluates the store, with a ZC of its own,
-    // so the two share nothing but the emulator. Whichever is slower, both
+    // so the two share no state of the store's own, only the emulator, the
+    // config and this process's localStorage. Whichever is slower, both
     // resolve, and one of the two answers that it removed the match.
     const pageStore = function (client) {
       const kept = globalThis.window.ZC;
@@ -950,10 +986,10 @@ module.exports = {
     // And "Block and unmatch" against the other person's plain unmatch, held
     // the same way. matches.js saves the block once the unmatch has answered,
     // and only then, so that a block never lands on its own; with the unmatch
-    // rejected, the block that person had asked for was never saved. Done
-    // here as matches.js does it, as the account blocking, under these rules:
-    // the unmatch, then its own document read again and its list saved with
-    // the other person on it.
+    // rejected, the block that person had asked for was not saved by that try.
+    // Done here as matches.js does it, as the account blocking, under these
+    // rules: the unmatch, then its own document read again and its list saved
+    // with the other person on it.
     const blockerUid = 'conv-both-blocker';
     const enderUid = 'conv-both-ender';
     const blockPair = await seedMatched(blockerUid, enderUid);
@@ -990,6 +1026,30 @@ module.exports = {
         !!blockerDoc && Array.isArray(blockerDoc.blocked) && blockerDoc.blocked.indexOf(enderUid) !== -1,
       'other ' + k.show(enderEnd) + '; unmatch ' + k.show(blocking.end) + '; block ' + k.show(blocking.saved || null) +
         '; stored ' + k.show(blockerDoc && blockerDoc.blocked) + '; match ' + (blockMatch === null ? 'gone' : 'still there'));
+
+    // And a refusal of the delete with the match still there is not an end:
+    // the read after it finds the match, and the refusal stands. The delete is
+    // refused here as the rules refuse one, before it reaches the server, so
+    // the match stays in place.
+    const refusedUid = 'conv-refused-ender';
+    const refusedOther = 'conv-refused-other';
+    const refusedPair = await seedMatched(refusedUid, refusedOther);
+    const refusing = holdOnce(signedIn(refusedUid), 'matches/' + refusedPair, 'delete', function () {
+      return Promise.reject(Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }));
+    });
+    let refusedEnd = null;
+    try {
+      k.ctx.ZC.firebase.db = refusing;
+      refusedEnd = await k.store.unmatch(refusedPair, refusedUid).catch(answer);
+    } finally {
+      k.ctx.ZC.firebase.db = openDb;
+    }
+    k.ctx.drainWarnings();
+    const refusedMatch = await stored('matches/' + refusedPair);
+
+    t.check('and an unmatch whose delete is refused while the match is still there rejects with that refusal, rather than answering as an end',
+      !!refusedEnd && refusedEnd.rejected === 'permission-denied' && refusedMatch !== null,
+      'unmatch ' + k.show(refusedEnd) + '; match ' + (refusedMatch === null ? 'gone' : 'still there'));
 
     /* ---- 13. an unmatch never fills an open window from further back ---- */
 

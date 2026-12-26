@@ -447,6 +447,39 @@ module.exports = {
       gone.reads + ' read(s) in ' + gone.calls + ' quer(ies), against ' + (7 + MESSAGES) +
       ' in 8 billed — one query and ' + MESSAGES + ' reads of it are the message scan, one read each the looks under the match\'s ref before and after its delete, and one the look for the account\'s own messages');
 
+    // And that look asks for one of the account's messages at a time, so a
+    // conversation nothing names any longer, with many of them in it, is read
+    // once, by its sweep, and not once more by the look. Here 30 of the
+    // account's messages and 2 of the other person's under a pair with no
+    // match and no likes left (07-deletion takes them away through the rules):
+    // four empty queries (reports, swipes each way, matches), the look's one
+    // message, the sweep's 32, and the look again, empty. Asked for all of
+    // them at once, the look bills the account's 30 before the sweep reads
+    // them again.
+    const owner = 'wc-owner';
+    const ownerOther = 'wc-owner-other';
+    const ownerPair = k.h.pairId(owner, ownerOther);
+    await k.admin.setMany('users', [owner, ownerOther].map(function (uid) {
+      return { id: uid, data: k.h.userDoc(uid) };
+    }));
+    await k.admin.setMany('discovery', [owner, ownerOther].map(function (uid) {
+      return { id: uid, data: k.h.discoveryDoc(uid) };
+    }));
+    const OWN = 30;
+    const THEIRS = 2;
+    const unnamed = [];
+    for (let i = 0; i < OWN + THEIRS; i += 1) {
+      unnamed.push({ id: 'u' + i, data: k.h.messageDoc(i < OWN ? owner : ownerOther) });
+    }
+    await k.admin.setMany('matches/' + ownerPair + '/messages', unnamed);
+    const ownerGone = await measure(function () { return k.store.deleteAccountData(owner); });
+    k.ctx.drainWarnings();
+    const ownerLeft = (await k.admin.list('matches/' + ownerPair + '/messages')) || [];
+
+    t.check('and that look reads one of the account\'s messages at a time: a conversation nothing names, with 30 of them in it, is read once, by its sweep',
+      ownerGone.value === true && ownerGone.calls === 7 && ownerGone.reads === 6 + OWN + THEIRS && ownerLeft.length === 0,
+      ownerGone.reads + ' read(s) in ' + ownerGone.calls + ' quer(ies), against ' + (6 + OWN + THEIRS) + ' in 7; left ' + ownerLeft.length);
+
     /* ---- 10. the instrument: more ways a reference reaches the app ------- */
 
     // A snapshot's `ref` is one way out of the counter. These are others it
