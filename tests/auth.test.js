@@ -2408,7 +2408,10 @@ test('leaveIfGone takes a page whose account has gone to the sign-in page once, 
 });
 
 test('leaveIfGone carries only a word the sign-in page has a sentence for', async function () {
-  for (const word of ['deletion-gone', 'constructor', 'something-else', '']) {
+  // 'deletion-disabled-unfinished' is Settings' word for a disabled account
+  // whose deletion this browser began and has not seen finish.
+  const said = ['deletion-gone', 'deletion-disabled-unfinished'];
+  for (const word of said.concat(['constructor', 'something-else', ''])) {
     await resetWorld();
     const gone = { now: false };
     try {
@@ -2423,7 +2426,7 @@ test('leaveIfGone carries only a word the sign-in page has a sentence for', asyn
       assert.equal(await quiet(function () { return booted.auth.leaveIfGone('fb-xia', word); }), 'gone');
       await tick();
       assert.deepEqual(locationShim.replaced,
-        [word === 'deletion-gone' ? 'auth.html?ended=deletion-gone&next=%2Fsettings.html' : 'auth.html?next=%2Fsettings.html'],
+        [said.indexOf(word) !== -1 ? 'auth.html?ended=' + word + '&next=%2Fsettings.html' : 'auth.html?next=%2Fsettings.html'],
         'for ' + JSON.stringify(word));
     } finally {
       delete window.ZC.firebase;

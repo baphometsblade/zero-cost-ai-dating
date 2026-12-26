@@ -46,8 +46,9 @@
   // messages half of one press of the button; the swipe history is read whole.
   // Measured against the emulator: 750 swipes and ten conversations of 40
   // messages cost 1,170 reads, and ten of 600 cost 5,780, of the 50,000 a day
-  // the whole deployment shares. A conversation longer than this is cut, and
-  // the file says so (see collectExport).
+  // the whole deployment shares, before the export read the account's own
+  // document as well, which adds one to each. A conversation longer than this
+  // is cut, and the file says so (see collectExport).
   const EXPORT_MESSAGE_LIMIT = 500;
 
   /** Where the Firebase override lives, mirroring firebase-config.js. */
@@ -142,7 +143,11 @@
   let themeClicks = 0;
   let themeFailed = false;
 
-  /** Set once the app has said it is leaving this page (`zc:leaving`). */
+  // Set once the page has begun to leave by itself: once the app has said it
+  // is leaving (`zc:leaving`), and as this page starts a reload of its own (a
+  // Firebase config saved or cleared, the demo reset) or goes to the landing
+  // page after a deletion. The page asks nothing on its way out then (see
+  // askIfUnsaved), and says nothing of a refused prompt (see onDeleteAccount).
   let leaving = false;
 
   // The discovery preferences as the form last showed them stored, field by
@@ -155,6 +160,13 @@
   // together, so a range saved here never meets half of a range saved from
   // another tab.
   let discoveryBaseline = {};
+
+  // The display name as the account card last showed it stored, as the box
+  // holds it, trimmed: painted from the document on load and after Back or
+  // Forward, and taken up again after a name save. A rename saved in another
+  // tab is not painted here (onAccountDoc), so it does not count as an edit
+  // made here (see askIfUnsaved).
+  let nameBaseline = '';
 
   /**
    * Fire a toast when the overlay layer is present.
@@ -279,6 +291,7 @@
   function fillAccount(doc) {
     dom.email.value = doc.email || '';
     dom.nameInput.value = doc.displayName || '';
+    nameBaseline = dom.nameInput.value.trim();
     fillPlanBadge(doc);
   }
 
@@ -320,6 +333,7 @@
     busy(dom.saveAccount, true, 'Saving…');
     try {
       await saveUser({ displayName: name });
+      nameBaseline = name;
       setStatus(dom.accountStatus, 'Saved.');
       toast('Display name updated.', 'success');
     } catch (err) {
@@ -911,6 +925,7 @@
 
     toast('Config saved. Reloading to connect to “' + result.config.projectId + '”…', 'success');
     busy(dom.saveFirebase, true, 'Reloading…');
+    leaving = true;
     // A page reload is the only way to re-run firebase-config.js.
     window.setTimeout(function () { window.location.reload(); }, 700);
   }
@@ -940,6 +955,7 @@
     dom.firebaseInput.value = '';
     toast('Config cleared. Reloading in demo mode…', 'success');
     busy(dom.resetFirebase, true, 'Reloading…');
+    leaving = true;
     window.setTimeout(function () { window.location.reload(); }, 700);
   }
 
@@ -1176,8 +1192,8 @@
   }
 
   /**
-   * Build the export payload: everything of yours, and only a name and an id
-   * for the people you matched with.
+   * Build the export payload: everything of yours, as stored when it is made,
+   * and only a name and an id for the people you matched with.
    *
    * Complete, or saying where it is not. Each conversation carries `complete`,
    * with a `note` when it is false, and the file carries `complete` for the
@@ -1193,9 +1209,20 @@
    * @returns {Promise<Object>} JSON-serialisable export
    */
   async function collectExport(uid) {
-    const [swipes, matches] = await Promise.all([
+    // The account is read again with the rest, not taken from the copy this
+    // page holds (`me`). That copy is the one the page loaded with, or the one
+    // its own saves, or a theme, notifications or plan change or a demo reset
+    // made in another tab of this browser, had it read again (onAccountDoc); a
+    // profile saved since in another tab, or on another device, is not in it.
+    // Measured in demo mode at 390x844 and at 1280x800, with Settings open and
+    // the bio and pronouns saved from the profile editor in a second tab: the
+    // file held the old bio and "she/they" under "complete": true, while the
+    // store held the new ones. In firebase mode it costs one more read per
+    // press, of users/{uid}.
+    const [swipes, matches, account] = await Promise.all([
       ZC.store.getSwipes(uid),
-      ZC.store.getMatches(uid)
+      ZC.store.getMatches(uid),
+      ZC.store.getUser(uid)
     ]);
 
     const conversations = [];
@@ -1234,7 +1261,8 @@
       storage: ZC.store.mode,
       exportedAt: new Date().toISOString(),
       complete: conversations.every(function (entry) { return entry.complete; }),
-      account: me,
+      // With no document read back, the page's copy is the account there is.
+      account: account || me,
       swipes: swipes,
       conversations: conversations
     };
@@ -1293,6 +1321,7 @@
       // re-read costs nothing here: demo mode reads this browser's storage.
       if (ZC.app && typeof ZC.app.accountChanged === 'function') ZC.app.accountChanged();
       toast('Demo data reset. Reloading…', 'success');
+      leaving = true;
       window.setTimeout(function () { window.location.reload(); }, 700);
     } catch (err) {
       console.error('[zc] Could not reset the demo data:', err);
@@ -1631,6 +1660,49 @@
   }
 
   /**
+   * Whether the account card or the discovery card holds a change its Save
+   * button has not stored: a name that differs from nameBaseline, or a
+   * discovery control that differs from discoveryBaseline. A control moved
+   * and moved back holds none. The theme and the notifications switch save
+   * themselves as they are clicked, and a deletion asks a question of its
+   * own (see holdThePage).
+   * @returns {boolean}
+   */
+  function unsavedHere() {
+    if (dom.nameInput.value.trim() !== nameBaseline) return true;
+    const now = discoveryFields(discoveryValues());
+    return Object.keys(now).some(function (field) { return now[field] !== discoveryBaseline[field]; });
+  }
+
+  /**
+   * Ask before the page is left with a change its Save button has not stored
+   * (unsavedHere), as the profile editor asks before its own edits are left
+   * behind. Browsers show their own wording; all this can do is ask for the
+   * prompt. "Show me in other people's decks" is saved by Save preferences,
+   * while the notifications switch under it, which looks the same, saves
+   * itself as it is clicked. Measured in demo mode at 390x844 and at
+   * 1280x800 before this asked: with the pause clicked off, leaving by the
+   * nav's Discover or Profile link, by Back or by a reload asked nothing,
+   * nothing on the page had said the pause was not saved, and the account
+   * stayed in every deck, its switch on again when Settings was opened
+   * again. A distance moved and left was dropped the same way. The profile
+   * editor, left by the same Discover link with its bio edited, asked once.
+   *
+   * Nothing is asked once the page has begun to leave by itself (`leaving`):
+   * after the app's `zc:leaving`, as the profile editor lets its edits go
+   * with a session that has ended; on this page's own reloads, where "Stay"
+   * would leave their button on "Reloading…"; and on its way to the landing
+   * page once the account has been deleted.
+   * @param {BeforeUnloadEvent} event the page is about to be left
+   * @returns {void}
+   */
+  function askIfUnsaved(event) {
+    if (leaving || !unsavedHere()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  }
+
+  /**
    * Hold the page while a deletion runs, from the moment the person answers
    * who they are (for a provider's popup, from the moment it is asked for)
    * until it has finished or stopped: its links and Sign out
@@ -1796,8 +1868,26 @@
       // to be said here, on a page already on its way to the sign-in page, and
       // were on screen for 13 to 19 ms (see leaveIfGone). The button is given
       // back only once Firebase has answered, on a page that is staying.
+      //
+      // A disabled account whose deletion this browser began and has not seen
+      // finish (see sayUnfinishedDeletion) is not told that nothing was
+      // deleted, though: that deletion may already have removed some of its
+      // data. Its word has the sign-in page say that nothing more was deleted,
+      // and that the deletion that did not finish may already have removed
+      // some of the data, as the refusals below say on such an account.
+      // Measured against the emulators on 68e3c1e, with a deletion cut off by
+      // a reload once its first batch, the account's report, had landed, and
+      // the account disabled while the prompt that asked again was open: the
+      // sign-in page said "This account has been disabled, so nothing was
+      // deleted.", with the report gone. Only this account's place in the note
+      // counts, and the note is this browser's: a deletion begun on another
+      // device and cut off there is still told here that nothing was deleted.
+      let ended = 'deletion-gone';
+      if (refused === 'auth/user-disabled') {
+        ended = readMap(DELETING_KEY)[uid] ? 'deletion-disabled-unfinished' : 'deletion-disabled';
+      }
       const asked = ACCOUNT_GONE_ANSWERS.indexOf(refused) !== -1 && ZC.auth && typeof ZC.auth.leaveIfGone === 'function'
-        ? await ZC.auth.leaveIfGone(uid, refused === 'auth/user-disabled' ? 'deletion-disabled' : 'deletion-gone')
+        ? await ZC.auth.leaveIfGone(uid, ended)
         : '';
       if (asked === 'gone') return;
       // Nor is a refusal said on a page the app has begun to leave
@@ -1900,6 +1990,7 @@
       toast('Your account and its data have been deleted.', 'success');
       const home = (ZC.app && typeof ZC.app.url === 'function') ? ZC.app.url('swipe.html') : 'swipe.html';
       holdThePage(false);
+      leaving = true;
       window.location.replace(home);
     } catch (err) {
       console.error('[zc] Account deletion failed:', err);
@@ -2011,14 +2102,22 @@
     // when the account signed out or changed in another tab, and for the
     // landing page after this page's own Sign out: the deletion was being
     // made as an account that has gone, and asking would only hold the way
-    // out (see holdThePage). Nor does a refused prompt say anything on a page
-    // the app is leaving (see onDeleteAccount).
+    // out (see holdThePage). The question about a change not saved goes as
+    // well, the change being that account's too (see askIfUnsaved). Nor does
+    // a refused prompt say anything on a page the app is leaving (see
+    // onDeleteAccount).
     window.addEventListener('zc:leaving', function () {
       leaving = true;
       window.removeEventListener('beforeunload', askBeforeLeaving);
     });
+    // Leaving with a name or a discovery change not saved asks first. The
+    // listener stays for the page's life, as profile.js's does; matches.js
+    // adds its own only while it asks, for Firefox's back-forward cache (see
+    // startAsking there).
+    window.addEventListener('beforeunload', askIfUnsaved);
     // A page the back-forward cache hands back is in use again, as profile.js
-    // has it: left set, `leaving` would keep a later refusal from being said.
+    // has it: left set, `leaving` would keep a later refusal from being said,
+    // and let a later change go without the question.
     window.addEventListener('pageshow', function (event) {
       if (event.persisted) leaving = false;
     });
