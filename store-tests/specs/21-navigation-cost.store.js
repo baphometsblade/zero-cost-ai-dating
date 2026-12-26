@@ -294,12 +294,13 @@ module.exports = {
       k.show({ first: iso(opened), second: iso(sixLater), stored: afterOutage }));
 
     // And the window the second opened is its own. Once the first has been
-    // answered the second is still out, and a touch asked a second after the
-    // second must answer false, as it would had the second been the only one:
-    // the first's answer must leave the second's entry alone. The second's
-    // discovery/{uid} update is held at the store until that third touch has
-    // answered, which is the order whenever the second's answer comes back
-    // after the first's, as it did 24 and 31 ms after it in the browser.
+    // answered the second is still out, and a touch asked 4 min 59 s after the
+    // second must answer false, inside the five minutes the second holds back,
+    // as it would had the second been the only one: the first's answer must
+    // leave the second's entry alone. The second's discovery/{uid} update is
+    // held at the store until that third touch has answered, which is the
+    // order whenever the second's answer comes back after the first's, as it
+    // did 24 and 31 ms after it in the browser.
     const overlap = await withConversations('nav-touch-overlap', 0);
     clearStamp();
     const realDb = k.ctx.ZC.firebase.db;
@@ -317,7 +318,7 @@ module.exports = {
         await asked[0];
         const realNow = Date.now;
         try {
-          Date.now = function () { return overlapLater + 1000; };
+          Date.now = function () { return overlapLater + 5 * 60 * 1000 - 1000; };
           third = await k.store.touchActive(overlap);
         } finally {
           Date.now = realNow;
@@ -330,7 +331,7 @@ module.exports = {
     }
     k.ctx.drainWarnings();
 
-    t.check('and one asked a second after that, once the first has been answered and while the second is still out, answers false',
+    t.check('and one asked 4 min 59 s after that, once the first has been answered and while the second is still out, answers false',
       k.same(overlapAnswers, [true, true]) && third === false,
       'answered ' + k.show(overlapAnswers) + ', then ' + k.show(third));
 
