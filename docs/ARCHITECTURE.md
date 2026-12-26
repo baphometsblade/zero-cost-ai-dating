@@ -449,7 +449,7 @@ cache rather than the server, because offline `get()` answers from the cache ins
 failing. So do `deleteAccountData`'s reads, and the read of a conversation's messages that
 `unmatch` and `deleteAccountData` make before they delete its match (`deleteMatchMessages`):
 an empty answer from the cache had the match deleted over messages that nothing in the app
-looks for once their match has gone, but account deletion.
+looks for once their match has gone, but account deletion and an unmatch asked for again.
 
 `writeJson` returns false when the write did not land, and whether a caller must check it
 follows from whether the write can FAIL rather than from taste. A write that GROWS the
@@ -658,30 +658,33 @@ asserted and the other remembered.
 
 ### Shared semantics
 
-- `recordSwipe(from, to, action)` writes `swipes/{from}_{to}`; if the reciprocal swipe exists
-  and both are positive (`like`/`super`), it creates `matches/{sortedPair}` and returns
-  `{ matched: true, matchId }`. Idempotent in both adapters. A pair that already has a
-  decision keeps it: no swipe is written and the one on record is not overwritten, and the
-  answer adds `existing: true` and the `action` that stands, so the deck neither counts nor
-  learns from a swipe that was never recorded (unless it is its own retry of a write that
-  came back failed yet landed). The match check still runs on the decision that stands, so a
-  mutual pair whose match document is missing gets it then. A conversation `unmatch` has
-  ended is not such a pair, since it records the ender's pass in place of their like (one
-  ended before it did so still has both likes). When that match check fails, the
-  rejection is marked `swipeStored` and carries the same `existing` and `action`, so the
-  deck treats it the same way: it says which decision stands, neither counts nor teaches the
-  swipe, and adds that the match could not be checked, without the "Saved" it says only of a
-  swipe it wrote.
-- `reconcileMatches(uid)` finishes a match check that was started and never answered. The
-  facade notes the pair in `localStorage` before calling the adapter, whatever key was
-  pressed (a pass on a pair whose like already stands runs the match check too), clears the
-  note on any settled outcome, and keeps it only for a rejection that says the swipe itself,
-  or a decision already on record, landed;
-  `app.js` drains the log once per page. It is a note rather than a sweep because `unmatch`
-  used to leave both likes behind, so a mutual like with no match document is
-  indistinguishable from a conversation ended that way — a sweep would reopen every one of
-  those. Costs three reads and one write per repair, and nothing at all when nothing is owed.
-  Device-local: it finishes what that browser began.
+- `recordSwipe(from, to, action, { count })` writes `swipes/{from}_{to}`, and with `count`
+  (`'likes'` or `'superLikes'`) that counter in the same write (one transaction in the
+  Firestore adapter); if the reciprocal swipe exists and both are positive (`like`/`super`),
+  it creates `matches/{sortedPair}` and returns `{ matched: true, matchId }`. Idempotent in
+  both adapters. A pair that already has a decision keeps it: no swipe is written and the one
+  on record is not overwritten, and the answer adds `existing: true` and the `action` that
+  stands, so the deck neither counts nor learns from a swipe that was never recorded (unless
+  it is its own retry of a write that came back failed yet landed, or a swipe another page
+  stored from this deck's note, which the answer marks `replayed`). The match check still
+  runs on the decision that stands, so a mutual pair whose match document is missing gets it
+  then. A conversation `unmatch` has ended is not such a pair, since it records the ender's
+  pass in place of their like (one ended before it did so still has both likes). When that
+  match check fails, the rejection is marked `swipeStored` and carries the same `existing`
+  and `action`, so the deck treats it the same way: it says which decision stands, neither
+  counts nor teaches the swipe, and adds that the match could not be checked, without the
+  "Saved" it says only of a swipe it wrote.
+- `reconcileMatches(uid)` finishes a match check that was started and never answered. It
+  first stores the swipes a deck noted and left before storing them (`finishOwedSwipes`),
+  counted only on the day they were made, with their match checks. The facade notes the pair
+  in `localStorage` before calling the adapter, whatever key was pressed (a pass on a pair
+  whose like already stands runs the match check too), clears the note on any settled
+  outcome, and keeps it only for a rejection that says the swipe itself, or a decision
+  already on record, landed; `app.js` drains the log once per page. It is a note rather than
+  a sweep because `unmatch` used to leave both likes behind, so a mutual like with no match
+  document is indistinguishable from a conversation ended that way — a sweep would reopen
+  every one of those. Costs three reads and one write per repair, and nothing at all when
+  nothing is owed. Device-local: it finishes what that browser began.
 - `undoSwipe` deletes the swipe, and refuses — `{ ok: false, reason: 'matched' }`, nothing
   deleted — when the pair already have a match. A match is two people's: the other side can
   have read it and written into it, so one of them pressing rewind may not take it away. The
@@ -705,12 +708,20 @@ asserted and the other remembered.
   delete was left under the deleted match, 14 replies in 42 sent 13 to 27 ms into an unmatch.
   The second look takes it, which `firestore.rules` allows because a message's read and delete
   rules prove membership from the match id, which names the pair, rather than from the match
-  document; a message's create still needs the match, so nothing arrives after that look. A
-  reply whose match goes after it is stored and before its sender reads the match back is
-  taken back by `sendMessage`, which then rejects, so the page gives the words back rather
-  than say "Message sent." With a pass on record the pair is no longer
-  mutual, so none of these brings the conversation back: either person's stale deck tab, a
-  pending-match note on another device, or the other person writing the match document
+  document; a message's create still needs the match, so nothing arrives after that look. That
+  look cannot fail the unmatch, since the match has already gone: one the server does not
+  answer is warned about and the unmatch resolves as removed, and an unmatch asked for again
+  once the match has gone looks under the pair once more, two reads when nothing is left (the
+  match, and that look). A delete of the match refused because the other person's end deleted
+  it first is followed by a read of the match: gone on the server, the unmatch answers as one
+  asked for once the match has gone (`{ ok: true, removed: false }`), so the slower of two
+  people ending a conversation at once still ends it and saves its block
+  (`store-tests/specs/08-conversation.store.js`, sections 11 and 12); an answer from the cache
+  leaves the refusal standing. A reply whose match goes after it is stored and before its
+  sender reads the match back is taken back by `sendMessage`, which then rejects, so the page
+  gives the words back rather than say "Message sent." With a pass on record the pair is no
+  longer mutual, so none of these brings the conversation back: either person's stale deck
+  tab, a pending-match note on another device, or the other person writing the match document
   directly (`store-tests/specs/08-conversation.store.js` runs each under the real rules).
   Only the ender can bring it back: by taking the pass back (`undoSwipe`) and liking again,
   or by writing the match document directly, which the create rule still allows them because
@@ -781,7 +792,7 @@ asserted and the other remembered.
   the form to pin the first, with the sign-in page's writes held, and with only its
   `discovery/{uid}` write held, which a stamp saved on the first answer fails;
   `specs/21-navigation-cost.store.js` counts the second, and with the connection gone asks
-  again six minutes after a touch still out, a second after that, and with the clock set
+  again six minutes after a touch still out, 4 min 59 s after that, and with the clock set
   back behind it.
   The price is a touch on the next page after every page that leaves before its touch is
   answered: a sign-in is three writes against the emulators (`users/{uid}` from the sign-in
@@ -884,17 +895,18 @@ poll has no visibility gate at all.
 `matches.js` is the other listener holder, and until recently was the reason this whole section
 was only half true: it kept a 20-second `getMatches` poll of its own long after the badges had
 moved. It now subscribes with `listenMatchViews`, through the same shared stream `app.js` uses,
-and holds `listStop` released by a `pagehide` that unloads the page and re-taken by `pageshow`
-and `visibilitychange`. The `pageshow` handler is the one this app did not have anywhere: a
-document restored from the back-forward cache re-runs none of the boot path, and the poll was
-quietly covering for that. A `pagehide` that puts the page in the cache (`persisted`) keeps the
-list and the open conversation's listener, and the restore leaves both alone. Dropped there and
-opened again, they were new queries with nothing to resume from, as the SDK holds what a listener
-read in memory only: round 31 measured 203 reads for a Back from Profile to a conversation of 200
-messages, where a load costs 211, and 4 with both kept, the one message written meanwhile among
-them. Keeping them kept the page out of the cache no more than dropping them did: with the Listen
-channel held open as production holds it, Chrome handed the page back after 30 s away and
-evicted it after 70 s either way.
+and holds `listStop` until a `pagehide` that unloads the page; a stream that died lets go of
+it, and `visibilitychange`, `focus` and a restore's `pageshow` take it again. The `pageshow`
+handler is the one this app did not have anywhere: a document restored from the back-forward
+cache re-runs none of the boot path, and the poll was quietly covering for that. A `pagehide`
+that puts the page in the cache (`persisted`) keeps the list and the open conversation's
+listener, and the restore leaves both alone. Dropped there and opened again, they were new
+queries with nothing to resume from, as the SDK holds what a listener read in memory only:
+round 31 measured 203 reads for a Back from Profile to a conversation of 200 messages, where a
+load costs 211, and 4 with both kept, the one message written meanwhile among them. Keeping
+them kept the page out of the cache no more than dropping them did: with the browser suite's
+proxy holding the Listen channel open for up to 600 s, where the suite closes it after 5 s,
+Chrome handed the page back after 30 s away and evicted it after 70 s either way.
 
 A stream that DIED and one that is merely SLOW are handled differently, and conflating them
 cost the page its own recovery: the store reports a death once and the stream is over, so the
@@ -958,18 +970,18 @@ new stream's. `history.replaceState` keeps the match id current without adding h
   (`.list-skeleton:not(.hidden) ~ .list-after-load`), not a `hidden` class for `matches.js`
   to lift: a page and its scripts can come from two deploys, and a card the previous script
   did not know to reveal stayed hidden with every conversation in it. Hosting serves scripts
-  `no-cache` now, which closes that window there (DEPLOY.md, section 6); GitHub Pages caches
-  every file for ten minutes and cannot be told otherwise. The plans page started today's usage empty
-  above the plan cards and their switch buttons (0.17); it arrives with placeholder rows in
-  the shape `subscription.js` draws, which `tests/static.test.js` holds to `USAGE_ROWS`, and
+  `no-cache` now, which closes that window there for every load but a Back with no service
+  worker in control (DEPLOY.md, section 6); GitHub Pages caches every file for ten minutes
+  and cannot be told otherwise. The plans page started today's usage empty above the plan
+  cards and their switch buttons (0.17); it arrives with placeholder rows in the shape
+  `subscription.js` draws, which `tests/static.test.js` holds to `USAGE_ROWS`, and
   `.usage-row` keeps a row without a meter — Premium's unlimited ones — as tall as one with,
   and a read that fails keeps the list's height under its one line of explanation;
-  `11-subscription` measures all three.
-  `e2e/specs/06-layout.e2e.js` lets every signed-in page finish loading and holds the total
-  to under 0.1, Core Web Vitals' "good". What is left is the plan summary growing from its
-  one-line "Loading" to its full sentence, and on Premium the plan cards restyling for the
-  current plan — 0.008 to 0.04 depending on plan and screen — which only knowing the plan
-  before it is read could avoid.
+  `11-subscription` measures all three. `e2e/specs/06-layout.e2e.js` lets every signed-in
+  page finish loading and holds the total to under 0.1, Core Web Vitals' "good". What is left
+  is the plan summary growing from its one-line "Loading" to its full sentence, and on
+  Premium the plan cards restyling for the current plan — 0.008 to 0.04 depending on plan and
+  screen — which only knowing the plan before it is read could avoid.
 - **The shared header has its room before it exists.** `app.js` builds the nav on
   `DOMContentLoaded`, so a page's first paint has nothing above `<main>`, and the nav's
   arrival used to push the whole page down by its own height. Until it is there, `style.css`

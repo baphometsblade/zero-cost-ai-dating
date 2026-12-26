@@ -1306,7 +1306,9 @@
         // again (see markRead). The clear itself is the live list's to make:
         // the sender stores the message and only then raises the count
         // (sendMessage), so the list delivers the count after this, and
-        // `onViews` clears it. Forced here as well, the write came before the
+        // `onViews` clears it; or before it, as it did for a reader whose
+        // browser came back online with a message waiting, and `onViews` has
+        // cleared it already. Forced here as well, the write came before the
         // count it was meant to clear and changed nothing, and each message
         // read here cost its reader two writes: round 31 measured 59 to the
         // match for 30 messages against the emulators, 29 of them
@@ -2322,8 +2324,9 @@
     // gone either way. It used to reject. Measured in round 31 with both
     // people choosing "Block and unmatch" at once, against the emulators at
     // 1280x800: the slower page said "That did not go through. Please try
-    // again." and saved no block, in 4 of 4 tries (e2e/specs/10-firebase
-    // runs it).
+    // again." and saved no block, in 4 of 4 tries. e2e/specs/10-firebase runs
+    // one such end: this page's unmatch held after its pass while the other
+    // person's end is landed as the emulator's owner.
     //
     // The conversation stops listening first, if it is the one open. The
     // unmatch deletes its messages under it, and the deletes reached this
@@ -2783,9 +2786,10 @@
 
   /**
    * Whether the list is live: subscribed, its first delivery in, and no
-   * failure said since. While it is, every unread count the other side raises
-   * reaches `onViews`, which clears the open conversation's while the tab is
-   * in front (and `onVisible` once it is in front again).
+   * failure said since. While it is, the list brings `onViews` each count the
+   * other side raises, or a later one, and `onViews` clears the open
+   * conversation's while the tab is in front (and `onVisible` once it is in
+   * front again).
    * @returns {boolean}
    */
   function listLive() {
@@ -2912,10 +2916,11 @@
     // billed the conversations that had not changed as well: a Back to a
     // conversation of 20 cost 26 reads, and 3 with both kept. Keeping them
     // kept the page out of the cache no more often: every one of those Backs
-    // was handed back by it, and with the Listen channel held open as long
-    // as production holds it, the page was handed back after 30 s away and
-    // evicted after 70 s (NetworkRequestTimeout), kept or dropped alike. The
-    // timers stop either way, and `pageshow` starts them again.
+    // was handed back by it, and with the browser suite's proxy holding the
+    // Listen channel open for up to 600 s, where the suite closes it after
+    // 5 s, the page was handed back after 30 s away and evicted after 70 s
+    // (NetworkRequestTimeout), kept or dropped alike. The timers stop either
+    // way, and `pageshow` starts them again.
     if (event && event.persisted) return;
     stopListening();
     unsubscribeList();
@@ -3081,10 +3086,11 @@
     // Since round 31 a `pagehide` that puts the page in the cache stops the
     // timers and nothing else (see teardown), so a restore has the timers to
     // put back, and the list's deadline with them. Opening the conversation
-    // again, and subscribing again, are left for a page whose `teardown`
-    // released everything: every restore round 31 measured followed a
-    // `pagehide` with `persisted` set, and the checks that dispatch the two
-    // events by hand reach the rest.
+    // again is left for a page whose `teardown` released its listener, and
+    // subscribing again for one whose list was let go, by `teardown` or by a
+    // stream that died (onListError): every restore round 31 measured
+    // followed a `pagehide` with `persisted` set, and the checks that
+    // dispatch the two events by hand reach the rest.
     window.addEventListener('pageshow', function (event) {
       // All of this runs ONLY for a genuine back-forward restore, and the
       // `persisted` flag is the only thing that says so. `pageshow` also fires
