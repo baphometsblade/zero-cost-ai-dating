@@ -1090,13 +1090,13 @@ module.exports = {
     // raced against the other person's unmatch, from two copies of the
     // shipped store started 0 to 140 ms apart, and 6 in 63 started 10 to
     // 50 ms apart, where a purge that reads the match after the refusal
-    // rejected in none. Here each lands at exactly that point: the purge's
-    // delete of the match waits for the other person's end to finish first,
-    // through the shipped store as them, on a client of their own. Their
-    // unmatch and their deletion take what is under the match themselves; a
-    // delete of their own takes nothing, so before it they write once more,
-    // after the purge's look at the conversation, and only the purge's look
-    // after its refused delete can take that.
+    // rejected in none of those 63. Here each lands at exactly that point:
+    // the purge's delete of the match waits for the other person's end to
+    // finish first, through the shipped store as them, on a client of their
+    // own. Their unmatch and their deletion take what is under the match
+    // themselves; a delete of their own takes nothing, so before it they
+    // write once more, after the purge's look at the conversation, and only
+    // the purge's look after its refused delete can take that.
     const exists = async function (path) {
       let out = false;
       await k.rulesEnv.withSecurityRulesDisabled(async function (c) {

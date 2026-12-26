@@ -4718,11 +4718,12 @@
       // under the real rules, the purge made 155 queries one after another,
       // where it was 4 before round 31, and with 20 ms added to each query's
       // answer it took 4.2 s, the median of three runs; eight at a time, with
-      // the same reads and writes, it took 0.9 s that way. A look that fails
-      // stops any more starting, and the purge throws only once the looks
-      // already started have settled, their deletes with them, so nothing of
-      // it is still deleting when Settings hears, and the swipes a retry
-      // starts from are all still there.
+      // the same reads and writes, it took 0.9 s that way, and 0.95 s once the
+      // look asked first (above) made it 305 reads in 156 queries. A look that
+      // fails stops any more starting, and the purge throws only once the
+      // looks already started have settled, their deletes with them, so
+      // nothing of it is still deleting when Settings hears, and the swipes a
+      // retry starts from are all still there.
       const pairs = {};
       found[0].docs.forEach(function (doc) {
         const data = doc.data() || {};
@@ -5277,8 +5278,8 @@
    * Two decks of this device deciding on the same card each note it, and the
    * later note takes the pair's place, holding the earlier one under it
    * (`under`) until it is stored or forgotten itself, when the earlier one
-   * takes its place again. So a note leaves storage only once a page has
-   * stored it or its own deck has forgotten it, and the earlier deck's write,
+   * takes its place again. So another deck's note on the card no longer
+   * takes an earlier note out of storage, and the earlier deck's write,
    * finding the later deck's decision on record with its own note still
    * there, is told it as any decision on record is: the later deck counted
    * it and taught it. When the later note took the earlier one's place
