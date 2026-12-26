@@ -43,15 +43,20 @@ const harness = require('./harness');
 const PUBLIC_JS = path.join(harness.ROOT, 'public', 'js');
 
 /**
- * The compat SDK version the pages load from gstatic, read out of the deck's
- * own script tag so there is no second copy of the number to drift.
- * tests/static.test.js holds every page to the same three tags.
- * @returns {string|null} e.g. '10.12.2', or null when the tag is not found
+ * The compat SDK version the pages load from gstatic, read out of the list
+ * public/js/firebase-config.js fetches it from, so there is no second copy of
+ * the number to drift. No page names the SDK: firebase-config.js adds it, and
+ * only for a real config. This read the deck's own script tag until the pages
+ * stopped carrying one, and then found nothing, so a run pinned to the shipped
+ * SDK refused to start ("the pages load null") while every other run went on.
+ * tests/static.test.js holds the list to its three bundles, and holds this to
+ * the version in it.
+ * @returns {string|null} e.g. '10.12.2', or null when the list names none
  */
 function shippedSdkVersion() {
-  const html = fs.readFileSync(path.join(harness.ROOT, 'public', 'dashboard.html'), 'utf8');
-  const tag = /https:\/\/www\.gstatic\.com\/firebasejs\/(\d+\.\d+\.\d+)\/firebase-firestore-compat\.js/.exec(html);
-  return tag ? tag[1] : null;
+  const source = fs.readFileSync(path.join(PUBLIC_JS, 'firebase-config.js'), 'utf8');
+  const url = /https:\/\/www\.gstatic\.com\/firebasejs\/(\d+\.\d+\.\d+)\/firebase-firestore-compat\.js/.exec(source);
+  return url ? url[1] : null;
 }
 
 /**
@@ -140,7 +145,7 @@ function sdkProblem() {
   }
   if (firebase.SDK_VERSION !== shippedSdkVersion()) {
     return named + ' holds firebase ' + firebase.SDK_VERSION + ', but the pages load ' +
-      shippedSdkVersion() + ' (public/dashboard.html). A pinned run has to drive the store through the\n' +
+      shippedSdkVersion() + ' (public/js/firebase-config.js). A pinned run has to drive the store through the\n' +
       'SDK that ships; install firebase@' + shippedSdkVersion() + ' there, or move the pages and CI together.';
   }
   return null;

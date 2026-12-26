@@ -64,8 +64,9 @@ export ZC_STORE_SDK=/tmp/zc-sdk/node_modules
 NODE_PATH=/tmp/zc-emu/node_modules npm run test:store
 ```
 
-`ZC_STORE_SDK` is where the store is driven from. It has to be the version in the pages'
-gstatic tags: 12.18 and 12.19 keep a document in their memory cache after a read and 10.12.2
+`ZC_STORE_SDK` is where the store is driven from. It has to be the version
+`public/js/firebase-config.js` fetches from gstatic, which no page names in a tag of its own
+(the runner reads it there, `shippedSdkVersion` in `context.js`): 12.18 and 12.19 keep a document in their memory cache after a read and 10.12.2
 does not, which once let a check pass here that failed on the shipped SDK. Without it the run
 uses `NODE_PATH`'s firebase and says which version it drove. With it pointing at a directory
 that holds no compat SDK, or any other version, the runner exits 3 and says which directory it
