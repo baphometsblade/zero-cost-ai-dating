@@ -686,7 +686,8 @@ test('typedNextToIsolates leaves a letter typed past the PDI where it is when a 
   const at = telAviv.length + 2;
   ['and Jaffa', '2024', '\uD83D\uDE00', '(Jaffa)', '-x', '"Jaffa"', '\'Jaffa\'', '»Jaffa«', '#Jaffa', 'יפו',
     '& Jaffa', '/ Jaffa', '• Jaffa', '* Jaffa', '@ Jaffa', '# Jaffa', '\uFEFFand Jaffa',
-    ':) Jaffa', ';) Jaffa', ':] Jaffa', ';} Jaffa', ':\') Jaffa', ':\u2019)', ':)'].forEach(function (what) {
+    ':) Jaffa', ';) Jaffa', ':] Jaffa', ';} Jaffa', ':\') Jaffa', ':\u2019)', ':)', ':") Jaffa', ':\u201D) Jaffa', ':,) Jaffa',
+    ';,]'].forEach(function (what) {
     assert.equal(util.typedNextToIsolates(telAviv + PDI + ' ' + what + rest, at, 'י'), null, 'in front of ' + what);
   });
   // Pasted as typed: the browser's own paste, "יפו" outside the place.

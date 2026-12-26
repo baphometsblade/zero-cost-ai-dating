@@ -456,13 +456,14 @@
   // takes a U+FEFF, which draws nothing: with \s asked for, a letter typed in
   // front of a U+FEFF and "and" joined the place in Node, leaving "and" after
   // the U+2069 with nothing drawn between them. Nor is a smiley, a colon or a
-  // semicolon with a closing bracket after it, as in ":)" or ";]", an
-  // apostrophe between them or not, which stands as a word of its own though
-  // it is made of that punctuation: 687eca8 sent "יפו " typed just before the
-  // ":)" of " :) Jaffa" as '…[U+2068]תל אביב יפו [U+2069]:) Jaffa? …', and the
-  // smiley was drawn 0 px from the word to its left in the bubble and the row,
-  // at both sizes.
-  const FOLLOWS_A_WORD = /^(?![:;]['\u2019]?\p{Pe})[\p{Terminal_Punctuation}\p{Pe}\p{Pf}"'\u2026]*(?:[\p{Zs}\t\n\r]|$)/u;
+  // semicolon with a closing bracket after it, as in ":)" or ";]", a tear
+  // between them or not (an apostrophe, a straight or closing double quote or
+  // a comma, as in ":')", ':")', ":”)" or ":,)"), which stands as a word of its
+  // own though it is made of that punctuation: 687eca8 sent "יפו " typed just
+  // before the ":)" of " :) Jaffa" as '…[U+2068]תל אביב יפו [U+2069]:) Jaffa?
+  // …', and the smiley was drawn 0 px from the word to its left in the bubble
+  // and the row, at both sizes; 33cc70a drew ':")', ":”)" and ":,)" the same.
+  const FOLLOWS_A_WORD = /^(?![:;]['\u2019"\u201D,]?\p{Pe})[\p{Terminal_Punctuation}\p{Pe}\p{Pf}"'\u2026]*(?:[\p{Zs}\t\n\r]|$)/u;
   // The blocks Unicode gives the letters written right to left, Hebrew's,
   // Arabic's, Syriac's and Thaana's among them: U+0590 to U+08FF, U+FB1D to
   // U+FDFF and U+FE70 to U+FEFF, and U+10800 to U+10FFF and U+1E800 to
