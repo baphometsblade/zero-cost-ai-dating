@@ -369,7 +369,8 @@
     }, [
       el('img', {
         class: 'new-match-avatar',
-        attrs: { src: ZC.util.photoOf(match.other), alt: '', width: '64', height: '64', decoding: 'async' }
+        attrs: { src: ZC.util.photoOf(match.other), alt: '', width: '64', height: '64', decoding: 'async' },
+        on: { error: ZC.util.photoFallback(match.other) }
       }),
       el('span', { text: shortNameOf(match.other), attrs: { dir: 'auto' } })
     ]), match.matchId);
@@ -429,7 +430,8 @@
     }, [
       el('img', {
         class: 'match-row-avatar',
-        attrs: { src: ZC.util.photoOf(match.other), alt: '', width: '52', height: '52', decoding: 'async' }
+        attrs: { src: ZC.util.photoOf(match.other), alt: '', width: '52', height: '52', decoding: 'async' },
+        on: { error: ZC.util.photoFallback(match.other) }
       }),
       el('span', { class: 'match-row-body' }, [
         el('span', { class: 'match-row-name', text: name, attrs: { dir: 'auto' } }),
@@ -598,7 +600,8 @@
       const face = [
         el('img', {
           class: 'new-match-avatar',
-          attrs: { src: ZC.util.photoOf(doc), alt: '', width: '64', height: '64', decoding: 'async' }
+          attrs: { src: ZC.util.photoOf(doc), alt: '', width: '64', height: '64', decoding: 'async' },
+          on: { error: ZC.util.photoFallback(doc) }
         }),
         el('span', { text: shortNameOf(doc), attrs: { dir: 'auto' } })
       ];
@@ -1872,6 +1875,10 @@
     const name = nameOf(other);
     const age = ageOf(other);
     if (dom.peerPhoto) {
+      // The header's <img> stays from one conversation to the next, so its
+      // error listener is set rather than added: the stand-in it puts there
+      // is the one of whoever it shows now.
+      dom.peerPhoto.onerror = ZC.util.photoFallback(other);
       dom.peerPhoto.setAttribute('src', ZC.util.photoOf(other));
       dom.peerPhoto.setAttribute('alt', '');
     }
@@ -2176,7 +2183,8 @@
     const card = el('article', { class: 'swipe-card' }, [
       el('img', {
         class: 'swipe-photo',
-        attrs: { src: ZC.util.photoOf(other, 'card'), alt: '', draggable: 'false', decoding: 'async' }
+        attrs: { src: ZC.util.photoOf(other, 'card'), alt: '', draggable: 'false', decoding: 'async' },
+        on: { error: ZC.util.photoFallback(other, 'card') }
       }),
       el('div', { class: 'swipe-gradient', attrs: { 'aria-hidden': 'true' } })
     ]);

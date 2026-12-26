@@ -266,11 +266,13 @@
     if (index > 0) card.setAttribute('aria-hidden', 'true');
 
     // Photo (a demo profile's bundled portrait, or a generated avatar, when
-    // they have not linked one) and the scrim
-    // that keeps the text on top of it readable.
+    // they have not linked one, or the one they linked does not load: see
+    // photoFallback in utils.js) and the scrim that keeps the text on top of
+    // it readable.
     card.appendChild(el('img', {
       class: 'swipe-photo',
-      attrs: { src: ZC.util.photoOf(doc, 'card'), alt: '', draggable: 'false', decoding: 'async' }
+      attrs: { src: ZC.util.photoOf(doc, 'card'), alt: '', draggable: 'false', decoding: 'async' },
+      on: { error: ZC.util.photoFallback(doc, 'card') }
     }));
     card.appendChild(el('div', { class: 'swipe-gradient', attrs: { 'aria-hidden': 'true' } }));
 
@@ -1988,11 +1990,24 @@
       })));
     }
 
-    // The numbers behind the score.
+    // The numbers behind the score, less the age and the distance of somebody
+    // who keeps them off their card. Both still count ("turning them off
+    // changes what people read, not who you are shown to", profile.html), and
+    // the engine leaves them out of the reasons for that (buildReasons in
+    // matching-engine.js), but their rows here printed each to the per cent.
+    // The age term falls 5% for each year between the two ages, to 0% at 20
+    // years apart, so "Age 100%" told a viewer who knows their own age how old
+    // somebody is who asked not to show it; "Distance 100%", under a 500 km
+    // limit, that they are within 15 km. Measured in demo mode with an account
+    // that turned both switches off in the profile editor, 31 and in Portland
+    // as the demo account is: its card showed no age, no distance and neither
+    // reason, and this panel said "Distance 100%" and "Age 100%", at 390x844
+    // and at 1280x800. The line under the rows says that the two still count.
     const weights = (ZC.matching && ZC.matching.DEFAULT_WEIGHTS) || {};
     const breakdown = result.breakdown || {};
+    const kept = { age: p.showAge === false, distance: p.showDistance === false };
     const rows = COMPONENT_LABELS.filter(function (item) {
-      return typeof breakdown[item.key] === 'number';
+      return typeof breakdown[item.key] === 'number' && !kept[item.key];
     }).map(function (item) {
       return breakdownRow(item.label, breakdown[item.key], Number(weights[item.key]) || 0);
     });
@@ -2000,6 +2015,13 @@
       detailsBodyEl.appendChild(el('hr', { class: 'divider' }));
       detailsBodyEl.appendChild(el('p', { class: 'text-muted', text: 'How the ' + score + '% was built:' }));
       detailsBodyEl.appendChild(el('div', { class: 'stack stack-sm' }, rows));
+      let note = '';
+      if (kept.age && kept.distance) {
+        note = 'Their age and their distance count as well, but they keep both off their card, so neither is shown here.';
+      } else if (kept.age || kept.distance) {
+        note = 'Their ' + (kept.age ? 'age' : 'distance') + ' counts as well, but they keep it off their card, so it is not shown here.';
+      }
+      if (note) detailsBodyEl.appendChild(el('p', { class: 'text-muted', text: note }));
     }
 
     // Context that is not part of the score but is worth knowing. The label
@@ -2114,8 +2136,16 @@
 
     const inner = el('div', { class: 'match-burst-inner' }, [
       el('div', { class: 'match-avatars' }, [
-        el('img', { class: 'match-avatar', attrs: { src: ZC.util.photoOf(state.me), alt: '', 'aria-hidden': 'true' } }),
-        el('img', { class: 'match-avatar', attrs: { src: ZC.util.photoOf(other), alt: '', 'aria-hidden': 'true' } })
+        el('img', {
+          class: 'match-avatar',
+          attrs: { src: ZC.util.photoOf(state.me), alt: '', 'aria-hidden': 'true' },
+          on: { error: ZC.util.photoFallback(state.me) }
+        }),
+        el('img', {
+          class: 'match-avatar',
+          attrs: { src: ZC.util.photoOf(other), alt: '', 'aria-hidden': 'true' },
+          on: { error: ZC.util.photoFallback(other) }
+        })
       ]),
       el('div', { class: 'match-copy' }, [
         el('h2', { text: 'It\'s a match!', attrs: { id: titleId } }),

@@ -271,7 +271,7 @@ rather than only for producing this table.
 | --- | --- |
 | Firebase **Spark (free)** plan only | **No Cloud Functions.** All logic is client-side. |
 | No paid LLM/embedding API | Matching is a local, deterministic engine (TF‑IDF + cosine + vector compatibility). There is no `fetch` to any AI provider, ever. |
-| No Cloud Storage (needs Blaze on new projects) | Photos are optional user-supplied external image URLs; without one, a demo profile shows its bundled illustrated portrait and anyone else a deterministic generated SVG avatar. No uploads. |
+| No Cloud Storage (needs Blaze on new projects) | Photos are optional user-supplied external image URLs; without one, or when the one linked does not load, a demo profile shows its bundled illustrated portrait and anyone else a deterministic generated SVG avatar. No uploads. |
 | No build step at runtime | Plain classic scripts, which one small loader runs in a fixed order. No bundler, no npm runtime deps. Node is dev-only, for tests and the seed export. |
 | Must be demoable with zero setup | **Demo mode**: if Firebase is not configured or not reachable, the entire app runs off `localStorage`, seeded from bundled profiles. Without a config the Firebase SDK is not even downloaded. |
 
