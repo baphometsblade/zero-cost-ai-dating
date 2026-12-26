@@ -2913,10 +2913,11 @@
     // billed the conversations that had not changed as well: a Back to a
     // conversation of 20 cost 26 reads, and 3 with both kept. Keeping them
     // kept the page out of the cache no more often: every one of those Backs
-    // was handed back by it, and with the Listen channel held open as long
-    // as production holds it, the page was handed back after 30 s away and
-    // evicted after 70 s (NetworkRequestTimeout), kept or dropped alike. The
-    // timers stop either way, and `pageshow` starts them again.
+    // was handed back by it, and with the proxy holding the Listen channel
+    // open for up to 600 s, where the browser suite closes it after 5 s, the
+    // page was handed back after 30 s away and evicted after 70 s
+    // (NetworkRequestTimeout), kept or dropped alike. The timers stop either
+    // way, and `pageshow` starts them again.
     if (event && event.persisted) return;
     stopListening();
     unsubscribeList();
@@ -3082,10 +3083,11 @@
     // Since round 31 a `pagehide` that puts the page in the cache stops the
     // timers and nothing else (see teardown), so a restore has the timers to
     // put back, and the list's deadline with them. Opening the conversation
-    // again, and subscribing again, are left for a page whose `teardown`
-    // released everything: every restore round 31 measured followed a
-    // `pagehide` with `persisted` set, and the checks that dispatch the two
-    // events by hand reach the rest.
+    // again is left for a page whose `teardown` released its listener, and
+    // subscribing again for one whose list was let go, by `teardown` or by a
+    // stream that died (onListError): every restore round 31 measured
+    // followed a `pagehide` with `persisted` set, and the checks that
+    // dispatch the two events by hand reach the rest.
     window.addEventListener('pageshow', function (event) {
       // All of this runs ONLY for a genuine back-forward restore, and the
       // `persisted` flag is the only thing that says so. `pageshow` also fires
