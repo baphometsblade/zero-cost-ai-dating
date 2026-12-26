@@ -1647,6 +1647,172 @@ module.exports = {
       },
       function (read) { return 'the box held ' + marked(read && read.crlf && read.crlf.typed); });
 
+    /* ---- what is typed just past the place's marks ---- */
+
+    // A click just left of the "?" puts the caret just after the U+2069 of
+    // the place, at 390x844 and at 1280x800, as does one ArrowLeft from after
+    // the "?". Measured on the commit before this, in the demo, " יפו" typed
+    // there went out of a place that is "תל אביב", its space after the
+    // U+2069 and the word with it: the bubble and the row read "What’s the
+    // best thing about אביב תל יפו ? I keep meaning to visit ." from the left
+    // at 1280x800, and the bubble "…about תל / אביב יפו ? …" at 390x844. And
+    // "-יפו" typed with the caret just before the U+2069 went after it, the
+    // hyphen being punctuation and "יפו" going with it: "…about אביב תל - יפו
+    // ? …" in the bubble and the row at both sizes, where it read "…about יפו
+    // - אביב תל ? …" before the box kept the marks paired. A letter typed
+    // past the U+2069, where only white space and dashes lie between the
+    // caret and it, now goes in front of the U+2069 with them when it is
+    // written in the place's direction (ZC.util.typedNextToIsolates).
+    //
+    // Two more people are liked back, in a session of their own, and given
+    // the place "תל אביב". In the first conversation the box is clicked just
+    // left of the "?" of the opener, where a copy of the box with its style
+    // draws it, and the caret must then be just after the U+2069; in the
+    // second the caret is put just before the U+2069. The word is typed, the
+    // message sent, and its bubble and its row read.
+    const pastEdits = {};
+    const pastRead = {};
+    const pastSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = pastSession.page;
+      await h.signIn(p, ctx.base);
+      const made = await p.evaluate(async function (labels) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const out = [];
+        for (let i = 0; i < labels.length; i += 1) {
+          const liker = window.ZC.SEED_INBOUND_LIKES[i].from;
+          const id = (await store.recordSwipe(me, liker, 'like')).matchId;
+          const doc = await store.getUser(liker);
+          const at = (doc && doc.profile && doc.profile.location) || { lat: 47.6062, lng: -122.3321 };
+          await store.updateUser(liker, {
+            profile: { interests: [], bio: '', location: { label: labels[i], lat: at.lat, lng: at.lng } }
+          });
+          out.push({ id: id, liker: liker });
+        }
+        return out;
+      }, [TYPED_PLACE, TYPED_PLACE]);
+      const rowOf = function (match) {
+        return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
+      };
+      // The opener that quotes "תל אביב" put in the box of `match`'s
+      // conversation, `edit` made, and what the box then holds sent, its
+      // bubble read with `quote` as the place and then its row, from the
+      // list, which at 390x844 is hidden while a conversation is open.
+      const typedPast = async function (match, quote, edit) {
+        const read = {};
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(match.id), { waitUntil: 'domcontentloaded' });
+        read.offered = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
+            if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
+            node.dataset.zcPast = '1';
+            return true;
+          });
+        }, TYPED_PLACE, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        if (!read.offered) return read;
+        await p.click('#chat-log .icebreaker[data-zc-past="1"]');
+        read.opener = await p.inputValue('#chat-input');
+        await edit(read.opener, read);
+        read.typed = await p.inputValue('#chat-input');
+        await p.click('#chat-send');
+        read.sent = await p.waitForFunction(function () {
+          const node = document.querySelector('#chat-log .msg-me .msg-text');
+          if (node) node.dataset.zcPast = '1';
+          return !!node;
+        }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        if (!read.sent) return read;
+        read.bubble = await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-past="1"]', quote);
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        read.listed = await p.waitForFunction(function (args) {
+          const node = document.querySelector(args.row);
+          return !!node && node.getBoundingClientRect().width > 0 &&
+            node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
+        }, { row: rowOf(match), want: read.typed.replace(/[\u2066-\u2069]/g, '') }, { timeout: 5000 })
+          .then(function () { return true; }, function () { return false; });
+        read.row = read.listed ? await h.quotedAsWritten(p, rowOf(match), quote) : null;
+        return read;
+      };
+      try {
+        pastEdits.clicked = await typedPast(made[0], 'תל אביב יפו', async function (opener, read) {
+          const at = opener.indexOf('?');
+          const point = await p.evaluate(function (args) {
+            const box = document.getElementById('chat-input');
+            const styles = getComputedStyle(box);
+            const rect = box.getBoundingClientRect();
+            const copy = document.createElement('div');
+            ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingRight',
+              'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+              'boxSizing', 'direction', 'unicodeBidi', 'textAlign', 'wordSpacing', 'tabSize', 'textIndent', 'textTransform',
+              'overflowWrap', 'wordBreak'].forEach(function (key) { copy.style[key] = styles[key]; });
+            copy.style.position = 'fixed';
+            copy.style.left = rect.left + 'px';
+            copy.style.top = (rect.top - box.scrollTop) + 'px';
+            copy.style.width = rect.width + 'px';
+            copy.style.whiteSpace = 'pre-wrap';
+            copy.style.borderStyle = 'solid';
+            copy.style.borderColor = 'transparent';
+            copy.style.visibility = 'hidden';
+            copy.setAttribute('dir', box.getAttribute('dir') || 'auto');
+            const text = document.createTextNode(box.value);
+            copy.appendChild(text);
+            document.body.appendChild(copy);
+            const range = document.createRange();
+            range.setStart(text, args.at);
+            range.setEnd(text, args.at + 1);
+            const mark = range.getBoundingClientRect();
+            copy.remove();
+            return { x: mark.left + 1, y: mark.top + mark.height / 2 };
+          }, { at: at });
+          await p.mouse.click(point.x, point.y);
+          read.caret = await p.evaluate(function () { return document.getElementById('chat-input').selectionStart; });
+          await p.keyboard.type(' יפו');
+        });
+      } catch (err) {
+        // Its own checks say so.
+        pastEdits.clicked = { error: String(err && err.message || err).split('\n')[0] };
+      }
+      try {
+        pastEdits.hyphen = await typedPast(made[1], 'תל אביב-יפו', async function (opener) {
+          await p.evaluate(function (where) {
+            const box = document.getElementById('chat-input');
+            box.focus();
+            box.setSelectionRange(where, where);
+          }, opener.indexOf('\u2069'));
+          await p.keyboard.type('-יפו');
+        });
+      } catch (err) {
+        // Its own checks say so.
+        pastEdits.hyphen = { error: String(err && err.message || err).split('\n')[0] };
+      }
+    } catch (err) {
+      // The checks below say so, rather than the spec stopping here.
+      pastRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await pastSession.context.close();
+    }
+    const pastCheck = function (name, title, holds, said) {
+      const read = pastEdits[name];
+      let why = pastRead.error || (!read ? 'not edited' : read.error || (read.offered === false ? 'no opener quoted the place' : null));
+      if (!why && read.sent === false) why = 'the message was not sent';
+      t.check(title, !why && holds(read) && pastSession.errors.length === 0,
+        (why ? why + '; ' : '') + (pastSession.errors.length ? pastSession.errors[0] + '; ' : '') +
+          (said ? said(read) : 'its bubble from the left ' + fromTheLeft(read && read.bubble)) +
+          (read && read.caret !== undefined ? '; the click left the caret at ' + read.caret + ', the mark at ' + read.opener.indexOf('\u2069') : '') +
+          (read && read.typed !== undefined ? '; the box held ' + marked(read.typed) : ''));
+    };
+    const clickedRight = function (read) {
+      return read.caret === read.opener.indexOf('\u2069') + 1 && read.typed === YAFO;
+    };
+    const HYPHENED = 'What’s the best thing about \u2068תל אביב-יפו\u2069? I keep meaning to visit.';
+    pastCheck('clicked', '" יפו" typed after a click just left of the "?", which puts the caret just after the mark that closes "תל אביב", lengthens the place: the bubble draws "תל אביב יפו" in its own direction, read from the right',
+      function (read) { return clickedRight(read) && readsAsTyped(read.bubble); });
+    pastCheck('clicked', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return clickedRight(read) && readsAsTyped(read.row); }, rowSaid);
+    pastCheck('hyphen', '"-יפו" typed with the caret just before the mark that closes "תל אביב", where the hyphen goes after the mark, lengthens the place with it: the bubble draws "תל אביב-יפו" in its own direction, read from the right',
+      function (read) { return read.typed === HYPHENED && readsAsTyped(read.bubble); });
+    pastCheck('hyphen', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return read.typed === HYPHENED && readsAsTyped(read.row); }, rowSaid);
+
     /* ---- a name's own direction controls stay inside its quote ---- */
 
     // A line of ours sets a name it quotes apart: U+2068 in front of it and

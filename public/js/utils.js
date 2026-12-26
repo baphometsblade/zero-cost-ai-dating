@@ -420,6 +420,13 @@
   // letter: what a space typed after the isolate's last word left there.
   const ENDS_WITH_SPACE = /[\p{Zs}\t\n\r]+$/u;
   const ENDS_WITH_WORD_AND_SPACE = new RegExp(LETTER.source + '\\p{M}*[\\p{Zs}\\t\\n\\r]+$', 'u');
+  // A space or a dash, which typedPastIsolate lets a word after the U+2069
+  // join the isolate's last word by: Unicode's spaces (Zs), and its dashes
+  // (Pd), the hyphen-minus, U+2010 and U+2011, the en and em dashes and the
+  // maqaf among them. A line break or a tab ends the line or splits it
+  // where a message is drawn (withIsolatesClosed, withoutDirectionControls),
+  // and is not one.
+  const JOINS_WORDS = /^[\p{Zs}\p{Pd}]$/u;
   // The blocks Unicode gives the letters written right to left, Hebrew's,
   // Arabic's, Syriac's and Thaana's among them: U+0590 to U+08FF, U+FB1D to
   // U+FDFF and U+FE70 to U+FEFF, and U+10800 to U+10FFF and U+1E800 to
@@ -630,6 +637,20 @@
    *   the space when it is not: " יפו" typed at the end of "תל אביב" makes
    *   the place "תל אביב יפו", and " and the beach" typed at the end of "תל
    *   אביב, Israel" follows the place.
+   * - So does a letter typed past the U+2069 where only white space and
+   *   dashes lie between the caret and it, as when the place ends with a
+   *   letter: written in the place's direction, it goes in front of the
+   *   U+2069 with them (typedPastIsolate). A click just left of the "?" put
+   *   the caret just after the U+2069, at 390x844 and at 1280x800, as did
+   *   one ArrowLeft from after the "?", and " יפו" typed there went out of a
+   *   place that is "תל אביב": "What’s the best thing about אביב תל יפו ? I
+   *   keep meaning to visit ." from the left in the bubble and the row at
+   *   1280x800, and "…about תל / אביב יפו ? …" in the bubble at 390x844. A
+   *   hyphen typed on either side of the U+2069 went after it, being
+   *   punctuation, and "יפו" typed next with it: "…about אביב תל - יפו ? …"
+   *   at both sizes, where "-יפו" typed just before the U+2069 read "…about
+   *   יפו - אביב תל ? …" before the box kept the marks paired (5375689),
+   *   as each now reads, the place as written read from the right.
    * - Punctuation or a symbol goes outside the marks, after the U+2069 or in
    *   front of the U+2068, with the white space the place ends with in front
    *   of it: with the caret just before the U+2069, a "!" typed after
@@ -649,11 +670,12 @@
    *
    * Text of more than one character, a paste among them, goes in as if
    * typed a character at a time while a mark of the box is next to the
-   * caret, so " and the beach" pasted at the place's end follows it as it
-   * does typed. From the first character typed with no mark next to the
-   * caret, as nothing typed from there on can go anywhere but the caret, or
-   * from the first mark the text brings with it, U+2066 to U+2069, the rest
-   * goes in as it is, in one piece.
+   * caret, or only white space and dashes lie between the caret and a
+   * U+2069 behind it (nextToIsolates), so " and the beach" pasted at the
+   * place's end follows it as it does typed. From the first character typed
+   * anywhere else, as nothing typed from there on can go anywhere but the
+   * caret, or from the first mark the text brings with it, U+2066 to U+2069,
+   * the rest goes in as it is, in one piece.
    *
    * Typed a character at a time all through, a paste took time that grew
    * with the square of its length, before the browser cut it to the room the
@@ -706,13 +728,16 @@
   /**
    * Whether a character typed at `caret` can go anywhere but the caret
    * (typedCharacterNextToIsolates): only when a mark that sets a quote apart
-   * is next to it.
+   * is next to it, or only white space and dashes lie between it and a
+   * U+2069 behind it (typedPastIsolate).
    * @param {string} value the box's text
    * @param {number} caret where the caret is
    * @returns {boolean}
    */
   function nextToIsolates(value, caret) {
-    return isIsolateMark(value.charAt(caret - 1)) || isIsolateMark(value.charAt(caret));
+    if (isIsolateMark(value.charAt(caret - 1)) || isIsolateMark(value.charAt(caret))) return true;
+    const back = joinedBack(value, caret);
+    return back < caret && value.charAt(back - 1) === '\u2069';
   }
 
   /**
@@ -750,7 +775,8 @@
     let to = caret;
     while (from > 0 && isIsolateMark(written.charAt(from - 1))) from -= 1;
     while (to < written.length && isIsolateMark(written.charAt(to))) to += 1;
-    if (from === to || !typed) return null;
+    if (!typed) return null;
+    if (from === to) return typedPastIsolate(written, caret, typed);
     const partner = isolatePartners(written);
     if (caret > 0 && /[\u2066-\u2068]/.test(written.charAt(caret - 1)) && partner[caret - 1] === caret) {
       if (!STARTS_WITH_PUNCTUATION.test(typed)) return null;
@@ -793,6 +819,45 @@
     }
     if (at === caret) return null;
     return { value: written.slice(0, at) + typed + written.slice(at), caret: at + typed.length };
+  }
+
+  /**
+   * typedCharacterNextToIsolates with no mark next to the caret: a letter
+   * typed where only white space and dashes lie between the caret and a
+   * U+2069 behind it goes in front of that U+2069, with them, when the
+   * isolate it closes ends with a letter and the letter typed is written in
+   * its direction (typedNextToIsolates).
+   * @param {string} written the box's text
+   * @param {number} caret where the caret is, no mark next to it
+   * @param {string} typed one character, as a code point
+   * @returns {?{value: string, caret: number}}
+   */
+  function typedPastIsolate(written, caret, typed) {
+    const letter = STARTS_WITH_LETTER.exec(typed);
+    if (!letter) return null;
+    const back = joinedBack(written, caret);
+    if (back === caret || written.charAt(back - 1) !== '\u2069') return null;
+    const close = back - 1;
+    const partner = isolatePartners(written);
+    const opener = partner[close];
+    if (opener === -1 || !ENDS_WITH_LETTER.test(written.slice(opener + 1, close)) ||
+      letterDirection(letter[0]) !== isolateDirection(written, opener, partner)) return null;
+    const head = written.slice(0, close) + written.slice(back, caret) + typed;
+    return { value: head + '\u2069' + written.slice(caret), caret: head.length };
+  }
+
+  /**
+   * Where the white space and dashes just before `at` start, which a word
+   * can follow the word before them by, as "יפו" follows "תל אביב" in "תל
+   * אביב יפו" and "תל אביב-יפו": `at` itself when there are none.
+   * @param {string} text the box's text
+   * @param {number} at an index in it
+   * @returns {number}
+   */
+  function joinedBack(text, at) {
+    let back = at;
+    while (back > 0 && JOINS_WORDS.test(text.charAt(back - 1))) back -= 1;
+    return back;
   }
 
   /**

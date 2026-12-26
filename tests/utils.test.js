@@ -646,6 +646,34 @@ test('typedNextToIsolates leaves white space where the caret is at the place\'s 
   assert.equal(util.typedNextToIsolates(typed + PDI, typed.length, '2'), null, 'a digit stays where the caret is');
 });
 
+// A click just left of the "?" puts the caret just after the place's PDI, and
+// " יפו" typed there went out of "תל אביב", as did "-יפו" typed on either side
+// of the PDI, the hyphen being punctuation: each read "אביב תל" and then "יפו"
+// from the left (measured in utils.js).
+test('typedNextToIsolates puts a letter typed past the PDI after white space or dashes in front of it, with them, when it is written in the place\'s direction', function () {
+  const about = 'What’s the best thing about ';
+  const telAviv = about + FSI + 'תל אביב';
+  const rest = '? I keep meaning to visit.';
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + ' ' + rest, telAviv.length + 2, 'י'),
+    edited(telAviv + ' י', PDI + rest), 'after a space: "תל אביב יפו"');
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + '-' + rest, telAviv.length + 2, 'י'),
+    edited(telAviv + '-י', PDI + rest), 'after a hyphen: "תל אביב-יפו"');
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + ' – ' + rest, telAviv.length + 4, 'י'),
+    edited(telAviv + ' – י', PDI + rest), 'after an en dash and spaces');
+  // Pasted as typed.
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + rest, telAviv.length + 1, ' יפו'), edited(telAviv + ' יפו', PDI + rest));
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + rest, telAviv.length + 1, '-יפו'), edited(telAviv + '-יפו', PDI + rest));
+  // A word written the other way stays where it is typed, and so does one
+  // after a line break, which ends the bubble's line, or after anything but
+  // white space and dashes, one past a place that ends with no letter, and
+  // one past a PDI that closes nothing.
+  assert.equal(util.typedNextToIsolates(telAviv + PDI + ' ' + rest, telAviv.length + 2, 'a'), null);
+  assert.equal(util.typedNextToIsolates(telAviv + PDI + '\n' + rest, telAviv.length + 2, 'י'), null);
+  assert.equal(util.typedNextToIsolates(telAviv + PDI + '! ' + rest, telAviv.length + 3, 'י'), null);
+  assert.equal(util.typedNextToIsolates(telAviv + ',' + PDI + ' ' + rest, telAviv.length + 3, 'י'), null);
+  assert.equal(util.typedNextToIsolates('a ' + PDI + ' b', 4, 'י'), null);
+});
+
 test('typedNextToIsolates takes more than one character in, as a paste brings, as if typed one at a time', function () {
   const about = 'What’s the best thing about ';
   const typed = about + FSI + 'תל אביב, Israel';
