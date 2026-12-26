@@ -656,6 +656,203 @@ module.exports = {
       oddOutcome === true && !oddLeft.user && !oddLeft.like,
       'returned ' + k.show(oddOutcome) + '; left ' + k.show(oddLeft));
 
+    // A look under every pair a like names is a round trip each, and likes
+    // accumulate for as long as an account is used: one at a time, the wait
+    // grew with every like. Measured in round 32 against the emulator under
+    // these rules, a purge of an account with 150 likes and no match made 155
+    // queries one after another, and with 20 ms added to each it took 4.2 s.
+    // It looks under several at once now, each look the one read it was. Here
+    // an account with 30 likes, each naming a pair with nothing under it, is
+    // purged as itself, and its looks under those pairs are counted as they
+    // go out and as they answer, each answer held back 20 ms so that the
+    // looks out at once can be seen.
+    const likedMany = 'purge-many-likes';
+    const MANY = 30;
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const db = rdb(c);
+      await k.fs.setDoc(k.fs.doc(db, 'users', likedMany), k.h.userDoc(likedMany));
+      await k.fs.setDoc(k.fs.doc(db, 'discovery', likedMany), k.h.discoveryDoc(likedMany));
+      const batch = k.fs.writeBatch(db);
+      for (let i = 0; i < MANY; i += 1) {
+        batch.set(k.fs.doc(db, 'swipes', likedMany + '_' + likedMany + '-liked-' + i), k.h.swipeDoc(likedMany, likedMany + '-liked-' + i, 'like'));
+      }
+      await batch.commit();
+    });
+    // The account's own database, with its looks under a pair counted: each
+    // is a query on the messages under a document of `matches` reached by
+    // name, which is how the purge reaches a pair a like names. `answer`
+    // decides what the nth look's get() does, once it has gone out, and each
+    // batch's commit is answered `commitHeld` ms after the server answers it.
+    const heldFor = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
+    const counted = function (own, answer, commitHeld) {
+      const looks = { started: 0, out: 0, most: 0, startedAfterFailure: 0, failed: false, besideFailure: 0, commitsOut: 0 };
+      const chain = function (query) {
+        return new Proxy(query, {
+          get: function (obj, prop) {
+            const value = obj[prop];
+            if (typeof value !== 'function') return value;
+            if (prop === 'orderBy' || prop === 'limit' || prop === 'where') {
+              return function () { return chain(value.apply(obj, arguments)); };
+            }
+            if (prop !== 'get') return value.bind(obj);
+            return function () {
+              const args = arguments;
+              looks.started += 1;
+              if (looks.failed) looks.startedAfterFailure += 1;
+              looks.out += 1;
+              looks.most = Math.max(looks.most, looks.out);
+              return Promise.resolve(answer(looks.started, function () { return value.apply(obj, args); }, looks))
+                .finally(function () { looks.out -= 1; });
+            };
+          }
+        });
+      };
+      const pairRef = function (ref) {
+        return new Proxy(ref, {
+          get: function (obj, prop) {
+            const value = obj[prop];
+            if (typeof value !== 'function') return value;
+            if (prop !== 'collection') return value.bind(obj);
+            return function () { return chain(value.apply(obj, arguments)); };
+          }
+        });
+      };
+      const db = new Proxy(own, {
+        get: function (obj, prop) {
+          const value = obj[prop];
+          if (typeof value !== 'function') return value;
+          if (prop === 'batch') {
+            return function () {
+              const batch = value.apply(obj, arguments);
+              const commit = batch.commit.bind(batch);
+              batch.commit = function () {
+                looks.commitsOut += 1;
+                return commit().then(function (done) { return heldFor(commitHeld || 0).then(function () { return done; }); })
+                  .finally(function () { looks.commitsOut -= 1; });
+              };
+              return batch;
+            };
+          }
+          if (prop !== 'collection') return value.bind(obj);
+          return function (name) {
+            const col = value.apply(obj, arguments);
+            if (name !== 'matches') return col;
+            return new Proxy(col, {
+              get: function (c, p) {
+                const v = c[p];
+                if (typeof v !== 'function') return v;
+                if (p !== 'doc') return v.bind(c);
+                return function () { return pairRef(v.apply(c, arguments)); };
+              }
+            });
+          };
+        }
+      });
+      return { db: db, looks: looks };
+    };
+    const likedRun = counted(k.rulesEnv.authenticatedContext(likedMany).firestore(), function (n, go) {
+      return go().then(function (snap) { return heldFor(20).then(function () { return snap; }); });
+    });
+    let likedOutcome;
+    try {
+      k.ctx.ZC.firebase.db = likedRun.db;
+      likedOutcome = await k.store.deleteAccountData(likedMany).catch(function (err) {
+        return { rejected: (err && err.code) || String(err) };
+      });
+    } finally {
+      k.ctx.ZC.firebase.db = real;
+      k.ctx.drainWarnings();
+    }
+    let likedLeft = null;
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const db = rdb(c);
+      likedLeft = {
+        user: (await k.fs.getDoc(k.fs.doc(db, 'users', likedMany))).exists(),
+        swipes: (await k.fs.getDocs(k.fs.query(k.fs.collection(db, 'swipes'), k.fs.where('from', '==', likedMany)))).size
+      };
+    });
+
+    t.check('an account whose likes name many pairs is looked under several at once, never more than eight, and each pair once',
+      likedOutcome === true && likedRun.looks.started === MANY && likedRun.looks.most > 1 && likedRun.looks.most <= 8 &&
+        !likedLeft.user && likedLeft.swipes === 0,
+      'returned ' + k.show(likedOutcome) + '; ' + likedRun.looks.started + ' looks, at most ' + likedRun.looks.most +
+        ' out at once; left ' + k.show(likedLeft));
+
+    // And a look that fails stops it: no look starts after it, and the purge
+    // rejects only once the looks already out have answered and nothing it
+    // started is still writing, before any swipe goes, so a retry finds the
+    // same pairs from them. Each pair here has a message under it, so a look
+    // that answers goes on to delete it. The fifth look fails as a cut
+    // connection fails one, 60 ms after it went out, by when the looks beside
+    // it have answered, each answer held back 20 ms, and their deletes are
+    // out, each held back 100 ms: a purge that rejected at the failure would
+    // do so with those deletes still going, or, on a slower machine, with
+    // those looks still out. The check asks that other looks were still going
+    // beside the fifth when it failed, looking or deleting, which they never
+    // are in a purge that looks one at a time, so that it holds only of a
+    // purge that looks several at once.
+    const stopped = 'purge-many-stopped';
+    const stoppedPairs = [];
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const db = rdb(c);
+      await k.fs.setDoc(k.fs.doc(db, 'users', stopped), k.h.userDoc(stopped));
+      await k.fs.setDoc(k.fs.doc(db, 'discovery', stopped), k.h.discoveryDoc(stopped));
+      const batch = k.fs.writeBatch(db);
+      for (let i = 0; i < MANY; i += 1) {
+        const liked = stopped + '-liked-' + i;
+        const pair = k.h.pairId(stopped, liked);
+        stoppedPairs.push(pair);
+        batch.set(k.fs.doc(db, 'swipes', stopped + '_' + liked), k.h.swipeDoc(stopped, liked, 'like'));
+        batch.set(k.fs.doc(db, 'matches', pair, 'messages', 'm'), k.h.messageDoc(liked, 'still around?'));
+      }
+      await batch.commit();
+    });
+    const stoppedRun = counted(k.rulesEnv.authenticatedContext(stopped).firestore(), function (n, go, looks) {
+      if (n === 5) {
+        return heldFor(60).then(function () {
+          looks.failed = true;
+          looks.besideFailure = looks.out - 1 + looks.commitsOut;
+          throw Object.assign(new Error('This conversation could not be fetched: the server was not reached.'), { code: 'unavailable' });
+        });
+      }
+      return go().then(function (snap) { return heldFor(20).then(function () { return snap; }); });
+    }, 100);
+    let stoppedOutcome;
+    try {
+      k.ctx.ZC.firebase.db = stoppedRun.db;
+      stoppedOutcome = await k.store.deleteAccountData(stopped).then(function (value) { return { value: value }; }, function (err) {
+        return { rejected: (err && err.code) || String(err) };
+      });
+      stoppedOutcome.lookingOnReject = stoppedRun.looks.out;
+      stoppedOutcome.writingOnReject = stoppedRun.looks.commitsOut;
+    } finally {
+      k.ctx.ZC.firebase.db = real;
+      k.ctx.drainWarnings();
+    }
+    let stoppedLeft = null;
+    await k.rulesEnv.withSecurityRulesDisabled(async function (c) {
+      const db = rdb(c);
+      stoppedLeft = {
+        user: (await k.fs.getDoc(k.fs.doc(db, 'users', stopped))).exists(),
+        discovery: (await k.fs.getDoc(k.fs.doc(db, 'discovery', stopped))).exists(),
+        swipes: (await k.fs.getDocs(k.fs.query(k.fs.collection(db, 'swipes'), k.fs.where('from', '==', stopped)))).size,
+        messages: 0
+      };
+      for (const pair of stoppedPairs) {
+        stoppedLeft.messages += (await k.fs.getDocs(k.fs.collection(db, 'matches', pair, 'messages'))).size;
+      }
+    });
+
+    // Every look started but the one that failed took its pair's message.
+    t.check('and a look that fails with others still going beside it starts no more, and the purge rejects with it only once those have answered and their deletes are done, before any swipe goes',
+      stoppedOutcome.rejected === 'unavailable' && stoppedRun.looks.besideFailure > 0 && stoppedRun.looks.startedAfterFailure === 0 &&
+        stoppedOutcome.lookingOnReject === 0 && stoppedOutcome.writingOnReject === 0 &&
+        stoppedLeft.user && stoppedLeft.discovery && stoppedLeft.swipes === MANY &&
+        stoppedLeft.messages === MANY - (stoppedRun.looks.started - 1),
+      'returned ' + k.show(stoppedOutcome) + '; ' + stoppedRun.looks.started + ' looks started, ' +
+        stoppedRun.looks.besideFailure + ' still going beside the one that failed, ' +
+        stoppedRun.looks.startedAfterFailure + ' after the failure; left ' + k.show(stoppedLeft));
+
     /* ---- a conversation nothing names any longer ------------------------ */
 
     // Everything the purge found a conversation through above, the other
