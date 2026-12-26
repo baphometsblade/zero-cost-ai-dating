@@ -1385,18 +1385,21 @@
    * Backspace or a Delete next to a mark takes the character past the marks
    * instead, so the press shows (pressPastIsolates); an edit over a
    * selection that holds one mark of a pair and not the other keeps that
-   * mark (editKeepingIsolates); and a letter typed against the word a pair
-   * holds goes inside it, anything else outside (typedNextToIsolates). Each
-   * is made with execCommand('insertText'), which the browser keeps as one
-   * step to undo, as its own edit would have been, and which sends the
-   * `input` that grows the box and turns Send on. How far a word or a line
-   * reaches, for Ctrl+Backspace and its kin, only the browser knows, so
-   * those are let through and mended once they are made (mendMarks), as is
-   * an edit the browser does not let be cancelled. IME composition is left
-   * alone, and so are a drag within the box and the browser's own undo and
-   * redo. What the box still sends with an isolate open in it, a paste that
-   * holds one among them, the bubble and the row close where they draw it
-   * (ZC.util.withIsolatesClosed), as they do for what another client wrote.
+   * mark (editKeepingIsolates); and what is typed next to a pair's marks
+   * goes to the side of them that what it is calls for: a letter written in
+   * the place's direction, or one that goes on the place's last word,
+   * inside, punctuation outside, and a space where the caret is
+   * (typedNextToIsolates). Each is made with execCommand('insertText'),
+   * which the browser keeps as one step to undo, as its own edit would have
+   * been, and which sends the `input` that grows the box and turns Send on.
+   * How far a word or a line reaches, for Ctrl+Backspace and its kin, only
+   * the browser knows, so those are let through and mended once they are
+   * made (mendMarks), as is an edit the browser does not let be cancelled.
+   * IME composition is left alone, and so are a drag within the box and the
+   * browser's own undo and redo. What the box still sends with an isolate
+   * open in it, a paste that holds one among them, the bubble and the row
+   * close where they draw it (ZC.util.withIsolatesClosed), as they do for
+   * what another client wrote.
    * @param {InputEvent} event beforeinput on the composer
    * @returns {void}
    */

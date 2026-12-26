@@ -500,7 +500,7 @@ test('pressPastIsolates takes the character past the marks next to the caret and
   assert.equal(util.pressPastIsolates(PLACE_OPENER, PLACE_END + 1, false), null);
 });
 
-test('typedNextToIsolates puts a letter typed against a word the marks hold inside them, and anything else outside them', function () {
+test('typedNextToIsolates puts a letter typed against a word the marks hold inside them, and punctuation outside them', function () {
   const about = 'What’s the best thing about ';
   const pressed = about + FSI + 'תל אביב, Israe' + PDI;
   // The caret just after the PDI, where a Backspace there leaves it.
@@ -510,8 +510,13 @@ test('typedNextToIsolates puts a letter typed against a word the marks hold insi
   // The caret just before it, after the letter typed back.
   const typed = about + FSI + 'תל אביב, Israel';
   assert.deepEqual(util.typedNextToIsolates(typed + PDI, typed.length, '!'), edited(typed + PDI + '!', ''), 'a "!" goes outside');
-  assert.deepEqual(util.typedNextToIsolates(typed + PDI, typed.length, ' '), edited(typed + PDI + ' ', ''), 'and so does a space');
-  assert.deepEqual(util.typedNextToIsolates(typed + PDI, typed.length, '\n'), edited(typed + PDI + '\n', ''), 'and a line break');
+  // A space or a line break stays where the caret is, and the word typed
+  // next decides (below). Put after the PDI, a space typed at the end of
+  // "תל אביב" took the word typed next out of the place, which then read
+  // "אביב תל יפו" from the left (measured in utils.js), where these pinned
+  // the space and the line break after the PDI before.
+  assert.equal(util.typedNextToIsolates(typed + PDI, typed.length, ' '), null, 'a space stays where the caret is');
+  assert.equal(util.typedNextToIsolates(typed + PDI, typed.length, '\n'), null, 'and so does a line break');
   assert.equal(util.typedNextToIsolates(typed + PDI, typed.length, 's'), null, 'a letter is already inside');
   // At the front of the place: a letter against its first word goes inside,
   // a space outside.
@@ -526,6 +531,69 @@ test('typedNextToIsolates puts a letter typed against a word the marks hold insi
   // anything typed away from the marks.
   assert.equal(util.typedNextToIsolates('a ' + PDI + 'b', 3, 'c'), null);
   assert.equal(util.typedNextToIsolates(PLACE_OPENER, 5, '!'), null);
+  // An isolate that holds nothing, the caret inside it: punctuation goes out
+  // of it, and it goes; anything else is typed inside it.
+  assert.deepEqual(util.typedNextToIsolates(about + FSI + PDI + '? I', about.length + 1, '!'), edited(about + '!', '? I'));
+  assert.equal(util.typedNextToIsolates(about + FSI + PDI + '? I', about.length + 1, 'H'), null);
+});
+
+// An isolate takes its direction from its first letter, and "living in "
+// typed with the caret just before the place's FSI went inside and turned
+// the place left to right (measured in utils.js). The caret on either side
+// of the FSI is drawn in the same place.
+test('typedNextToIsolates puts a letter typed against the place\'s first word inside its marks only when it is written in the place\'s direction', function () {
+  const about = 'What’s the best thing about ';
+  assert.equal(util.typedNextToIsolates(PLACE_OPENER, PLACE_AT, 'l'), null, '"living in " stays in front of the place');
+  assert.deepEqual(util.typedNextToIsolates(PLACE_OPENER, PLACE_AT + 1, 'l'),
+    edited(about + 'l', FSI + 'תל אביב, Israel' + PDI + '? I keep meaning to visit.'), 'and goes there from inside it');
+  assert.equal(util.typedNextToIsolates(about + FSI + 'ל', about.length + 1, '\u05EA'), null, 'a Hebrew letter stays inside');
+  assert.deepEqual(util.typedNextToIsolates('מה הכי טוב ב' + FSI + 'Portland, OR' + PDI + '?', 12, 'd'),
+    edited('מה הכי טוב ב' + FSI + 'd', 'Portland, OR' + PDI + '?'), 'a place written left to right takes a Latin letter in');
+  // Everything else typed against the place's first word goes in front of
+  // its FSI.
+  assert.deepEqual(util.typedNextToIsolates(about + FSI + 'ל', about.length + 1, '('), edited(about + '(', FSI + 'ל'));
+  assert.deepEqual(util.typedNextToIsolates(about + FSI + 'ל', about.length + 1, '5'), edited(about + '5', FSI + 'ל'));
+  // U+2066 and U+2067 say their direction themselves.
+  assert.deepEqual(util.typedNextToIsolates('Hi \u2067Noa' + PDI, 3, 'ש'), edited('Hi \u2067ש', 'Noa' + PDI));
+  assert.equal(util.typedNextToIsolates('Hi \u2067Noa' + PDI, 3, 'x'), null);
+  assert.deepEqual(util.typedNextToIsolates('Hi \u2066נועה' + PDI, 3, 'x'), edited('Hi \u2066x', 'נועה' + PDI));
+});
+
+// A space typed at the place's end stays where the caret is, and a letter
+// typed after it starts a word that stays in the place when it is written in
+// the place's direction and goes after the PDI, with the space, when it is
+// not. Put after the PDI at once, the space took "יפו" typed next out of
+// "תל אביב" (measured in utils.js).
+test('typedNextToIsolates leaves white space where the caret is at the place\'s end, and lets the word typed next decide', function () {
+  const about = 'What’s the best thing about ';
+  const typed = about + FSI + 'תל אביב, Israel';
+  assert.equal(util.typedNextToIsolates(typed + PDI, typed.length + 1, ' '), null, 'a space after the PDI stays there');
+  const telAviv = about + FSI + 'תל אביב ';
+  assert.equal(util.typedNextToIsolates(telAviv + PDI + '?', telAviv.length, 'י'), null,
+    'a word written in the place\'s direction stays in it: "תל אביב יפו"');
+  assert.deepEqual(util.typedNextToIsolates(telAviv + PDI + '?', telAviv.length + 1, 'י'), edited(telAviv + 'י', PDI + '?'),
+    'from either side of the PDI');
+  assert.deepEqual(util.typedNextToIsolates(typed + ' ' + PDI + '?', typed.length + 1, 'a'),
+    edited(typed + PDI + ' a', '?'), 'one written the other way goes out, with the space: " and the beach" follows the place');
+  assert.deepEqual(util.typedNextToIsolates(typed + '\n' + PDI + '?', typed.length + 2, 'a'),
+    edited(typed + PDI + '\na', '?'), 'from either side, and after a line break too');
+  assert.equal(util.typedNextToIsolates(about + FSI + 'תל אביב, ' + PDI, about.length + 10, 'H'), null,
+    'a word after the place\'s comma, where Ctrl+Backspace on "Israel" leaves the caret, stays in it');
+  assert.deepEqual(util.typedNextToIsolates(typed + ' ' + PDI + '?', typed.length + 1, '!'), edited(typed + PDI + ' !', '?'),
+    'punctuation takes the white space the place ends with out with it');
+  assert.equal(util.typedNextToIsolates(typed + PDI, typed.length, '2'), null, 'a digit stays where the caret is');
+});
+
+test('typedNextToIsolates takes more than one character in, as a paste brings, as if typed one at a time', function () {
+  const about = 'What’s the best thing about ';
+  const typed = about + FSI + 'תל אביב, Israel';
+  assert.deepEqual(util.typedNextToIsolates(typed + PDI + '?', typed.length, ' and the beach'),
+    edited(typed + PDI + ' and the beach', '?'), '" and the beach" pasted at the place\'s end follows the place');
+  assert.equal(util.typedNextToIsolates(about + FSI + 'תל אביב' + PDI + '?', about.length + 8, ' יפו'), null,
+    '" יפו" pasted at the end of "תל אביב" lengthens it, where the browser puts it');
+  assert.equal(util.typedNextToIsolates(PLACE_OPENER, PLACE_AT, 'living in '), null, '"living in " stays in front of the place');
+  assert.deepEqual(util.typedNextToIsolates(PLACE_OPENER, PLACE_AT + 1, 'living in '),
+    edited(about + 'living in ', FSI + 'תל אביב, Israel' + PDI + '? I keep meaning to visit.'), 'and goes there from inside it');
 });
 
 // A name, pronouns or a place can be nothing a reader sees: two marks, two

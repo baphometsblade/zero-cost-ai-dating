@@ -412,6 +412,62 @@
     return ch >= '\u2066' && ch <= '\u2069';
   }
 
+  // What typed text starts with, besides a letter (see typedNextToIsolates):
+  // white space, or punctuation or a symbol, an emoji among the symbols.
+  const STARTS_WITH_SPACE = /^[\p{Zs}\t\n\r]/u;
+  const STARTS_WITH_PUNCTUATION = /^[\p{P}\p{S}]/u;
+  // The white space an isolate's text ends with, and that white space after a
+  // letter: what a space typed after the isolate's last word left there.
+  const ENDS_WITH_SPACE = /[\p{Zs}\t\n\r]+$/u;
+  const ENDS_WITH_WORD_AND_SPACE = new RegExp(LETTER.source + '\\p{M}*[\\p{Zs}\\t\\n\\r]+$', 'u');
+  // The blocks Unicode gives the letters written right to left, Hebrew's,
+  // Arabic's, Syriac's and Thaana's among them: U+0590 to U+08FF, U+FB1D to
+  // U+FDFF and U+FE70 to U+FEFF, and U+10800 to U+10FFF and U+1E800 to
+  // U+1EFFF past the first plane, where Unicode's bidi class is R or AL for
+  // every letter.
+  const RIGHT_TO_LEFT = /^[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+
+  /**
+   * Which way a letter is written: right to left in one of the blocks
+   * RIGHT_TO_LEFT names, left to right anywhere else.
+   * @param {string} letter one letter
+   * @returns {string} 'rtl' or 'ltr'
+   */
+  function letterDirection(letter) {
+    return RIGHT_TO_LEFT.test(letter) ? 'rtl' : 'ltr';
+  }
+
+  /**
+   * The direction an isolate is drawn in, as Unicode's bidi algorithm gives
+   * it: left to right for U+2066, right to left for U+2067, and for U+2068
+   * that of the first letter it holds outside the isolates inside it, or
+   * left to right when it holds none.
+   * @param {string} text the box's text
+   * @param {number} opener the index of the mark that opens the isolate
+   * @param {number[]} partner isolatePartners(text)
+   * @returns {string} 'rtl' or 'ltr'
+   */
+  function isolateDirection(text, opener, partner) {
+    const mark = text.charAt(opener);
+    if (mark === '\u2066') return 'ltr';
+    if (mark === '\u2067') return 'rtl';
+    const end = partner[opener] === -1 ? text.length : partner[opener];
+    const each = new RegExp('[\\u2066-\\u2068\\u001C-\\u001E\\u0085\\u2029]|' + LETTER.source, 'gu');
+    each.lastIndex = opener + 1;
+    let found;
+    while ((found = each.exec(text)) && found.index < end) {
+      if (/^[\u2066-\u2068]$/.test(found[0])) {
+        if (partner[found.index] === -1) break;
+        each.lastIndex = partner[found.index] + 1;
+      } else if (/^[\u001C-\u001E\u0085\u2029]$/.test(found[0])) {
+        break;
+      } else {
+        return letterDirection(found[0]);
+      }
+    }
+    return 'ltr';
+  }
+
   /**
    * Which mark closes which isolate, in text that a line feed or a carriage
    * return does not end: for each index, the index of the mark it is paired
@@ -527,21 +583,56 @@
 
   /**
    * The box's text after `text` is typed with the caret next to the marks
-   * that set a quote apart, and the caret after it: a letter typed against a
-   * word the marks hold goes inside them, with the word, and anything else
-   * goes outside them. The marks show nothing, and what was typed went on
-   * whichever side of them the caret happened to be. Measured with
-   * pressPastIsolates and without this, at 1280x800: two Backspaces with the
-   * caret just after the U+2069 that closes the place in an opener took "el"
-   * off "Israel" and left the caret outside the place, and an "l" typed then
-   * went outside it, "What’s the best thing about Isra , אביב תל l ? I keep
-   * meaning to visit ." from the left; with the caret just before that
-   * U+2069, a "!" typed after "Israel" went inside the place and was drawn
-   * in front of it, "What’s the best thing about ! Israel , אביב תל ? I keep
-   * meaning to visit .". As
-   * the bubble closes an isolate a message leaves open after its last
-   * letter (withIsolatesClosed), a letter joins the word it is typed
-   * against, and a space, a line break or punctuation ends it.
+   * that set a quote apart, and the caret after it. The marks show nothing,
+   * and the caret on either side of one is drawn in the same place: measured
+   * in the demo's box at 1280x800, with the caret just before or just after
+   * the U+2068 of the place in an opener it was drawn at the place's left
+   * edge, right after "about ", and just before or just after the U+2069 at
+   * its right edge, before the "?". A click just right of the space after
+   * "about" put it before the U+2068, and one ArrowRight more after it, as
+   * did a click on the left edge of a place that is "תל אביב". So what is
+   * typed there goes to the side of the marks that what it is calls for:
+   *
+   * - A letter typed against the place's first word, on either side of its
+   *   U+2068, goes inside the marks when it is written in the place's
+   *   direction (isolateDirection), and in front of them when it is not. An
+   *   isolate takes its direction from its first letter, and "living in "
+   *   typed in front of the U+2068 went inside the place and turned it left
+   *   to right: the bubble read "What’s the best thing about living in אביב
+   *   תל , Israel ? I keep meaning to / visit ." from the left at 1280x800,
+   *   and the list row the same, where they read "…about living in Israel ,
+   *   אביב תל ? …" now. A Hebrew letter typed there joins the place.
+   * - A letter typed against the place's last word, on either side of its
+   *   U+2069, goes inside, with the word: two Backspaces with the caret just
+   *   after the U+2069 that closes "תל אביב, Israel" took "el" off "Israel"
+   *   and left the caret outside the place, and an "l" typed then went
+   *   outside it, "What’s the best thing about Isra , אביב תל l ? I keep
+   *   meaning to visit ." from the left.
+   * - A letter typed after a space that follows the place's last letter
+   *   inside its marks starts a word, which stays inside with the space when
+   *   it is written in the place's direction and goes after the U+2069 with
+   *   the space when it is not: " יפו" typed at the end of "תל אביב" makes
+   *   the place "תל אביב יפו", and " and the beach" typed at the end of "תל
+   *   אביב, Israel" follows the place.
+   * - Punctuation or a symbol goes outside the marks, after the U+2069 or in
+   *   front of the U+2068, with the white space the place ends with in front
+   *   of it: with the caret just before the U+2069, a "!" typed after
+   *   "Israel" went inside the place and was drawn in front of it, "What’s
+   *   the best thing about ! Israel , אביב תל ? I keep meaning to visit .".
+   * - White space, a digit or anything else goes in front of the U+2068
+   *   when it is typed against the place's first word, and stays where the
+   *   caret is at the place's end. A space typed with the caret just before
+   *   the U+2069 of "תל אביב" went after it, and "יפו" typed next went with
+   *   it, out of the place: "What’s the best thing about אביב תל יפו ? I
+   *   keep meaning to visit ." from the left in the bubble and the row at
+   *   1280x800, where they read "…about יפו אביב תל ? …" now.
+   *
+   * With the caret inside an isolate that holds nothing, which an edit over
+   * a selection can leave, punctuation goes outside it, and it goes with its
+   * marks; anything else is typed inside it. Text of more than one
+   * character, a paste among them, goes in as if typed a character at a
+   * time, so " and the beach" pasted at the place's end follows it as it
+   * does typed.
    * @param {string} value the box's text
    * @param {number} caret where the caret is, with nothing selected
    * @param {string} text what is typed
@@ -551,23 +642,67 @@
   function typedNextToIsolates(value, caret, text) {
     const written = String(value === null || value === undefined ? '' : value);
     const typed = String(text === null || text === undefined ? '' : text);
+    let now = { value: written, caret: caret };
+    Array.from(typed).forEach(function (ch) {
+      now = typedCharacterNextToIsolates(now.value, now.caret, ch) ||
+        { value: now.value.slice(0, now.caret) + ch + now.value.slice(now.caret), caret: now.caret + ch.length };
+    });
+    if (now.value === written.slice(0, caret) + typed + written.slice(caret) && now.caret === caret + typed.length) return null;
+    return now;
+  }
+
+  /**
+   * typedNextToIsolates for one character.
+   * @param {string} written the box's text
+   * @param {number} caret where the caret is, with nothing selected
+   * @param {string} typed one character, as a code point
+   * @returns {?{value: string, caret: number}}
+   */
+  function typedCharacterNextToIsolates(written, caret, typed) {
     let from = caret;
     let to = caret;
     while (from > 0 && isIsolateMark(written.charAt(from - 1))) from -= 1;
     while (to < written.length && isIsolateMark(written.charAt(to))) to += 1;
     if (from === to || !typed) return null;
+    const partner = isolatePartners(written);
+    if (caret > 0 && /[\u2066-\u2068]/.test(written.charAt(caret - 1)) && partner[caret - 1] === caret) {
+      if (!STARTS_WITH_PUNCTUATION.test(typed)) return null;
+      const without = written.slice(0, caret - 1) + written.slice(caret + 1);
+      return typedCharacterNextToIsolates(without, caret - 1, typed) ||
+        { value: without.slice(0, caret - 1) + typed + without.slice(caret - 1), caret: caret - 1 + typed.length };
+    }
+    // Outside: past the marks that close an isolate, short of those that open one.
+    let out = from;
+    while (out < to && written.charAt(out) === '\u2069') out += 1;
+    let upTo = to;
+    while (upTo > out && /[\u2066-\u2068]/.test(written.charAt(upTo - 1))) upTo -= 1;
+    const outside = Math.min(Math.max(caret, out), upTo);
+    // The isolate the caret is at the end of and what it holds, and the one
+    // it is at the start of.
+    const ending = written.charAt(from) === '\u2069' ? partner[from] : -1;
+    const held = ending === -1 ? '' : written.slice(ending + 1, from);
+    const starting = /[\u2066-\u2068]/.test(written.charAt(to - 1)) ? to - 1 : -1;
+    const letter = STARTS_WITH_LETTER.exec(typed);
     let at = caret;
-    if (STARTS_WITH_LETTER.test(typed)) {
-      if (written.charAt(from) === '\u2069' && ENDS_WITH_LETTER.test(written.slice(Math.max(0, from - 16), from))) at = from;
-      else if (/[\u2066-\u2068]/.test(written.charAt(to - 1)) && STARTS_WITH_LETTER.test(written.slice(to))) at = to;
-    } else {
-      // Outside: past the marks that close an isolate, short of those that open one.
-      let out = from;
-      while (out < to && written.charAt(out) === '\u2069') out += 1;
-      let upTo = to;
-      while (upTo > out && /[\u2066-\u2068]/.test(written.charAt(upTo - 1))) upTo -= 1;
-      if (caret < out) at = out;
-      else if (caret > upTo) at = upTo;
+    let space = '';
+    if (letter && ending !== -1 && ENDS_WITH_LETTER.test(held)) {
+      at = from;
+    } else if (letter && ending !== -1 && ENDS_WITH_WORD_AND_SPACE.test(held)) {
+      if (letterDirection(letter[0]) === isolateDirection(written, ending, partner)) at = from;
+      else space = ENDS_WITH_SPACE.exec(held)[0];
+    } else if (letter && starting !== -1) {
+      at = letterDirection(letter[0]) === isolateDirection(written, starting, partner) ? to : outside;
+    } else if (!letter && STARTS_WITH_PUNCTUATION.test(typed)) {
+      at = outside;
+      const trailing = ending !== -1 && at >= out ? ENDS_WITH_SPACE.exec(held) : null;
+      if (trailing && trailing[0].length < held.length) space = trailing[0];
+    } else if (!letter && starting !== -1 && caret > upTo) {
+      at = upTo;
+    }
+    if (space) {
+      // The white space the isolate ends with goes out, in front of what is typed.
+      const head = written.slice(0, from - space.length) + written.slice(from, out) + space + typed;
+      return { value: head + written.slice(out), caret: head.length };
     }
     if (at === caret) return null;
     return { value: written.slice(0, at) + typed + written.slice(at), caret: at + typed.length };

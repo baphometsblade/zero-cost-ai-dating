@@ -1122,6 +1122,192 @@ module.exports = {
       (lineWhy ? lineWhy + '; ' : '') + (editSession.errors.length ? editSession.errors[0] + '; ' : '') +
         'its bubble from the left ' + fromTheLeft(editRead.line));
 
+    /* ---- what is typed next to the place's marks ---- */
+
+    // The marks show nothing, and the caret on either side of one is drawn
+    // in the same place: in the demo's box at 1280x800, the caret just before
+    // or just after the place's U+2068 was drawn at the place's left edge,
+    // right after "about ", and just before or just after its U+2069 at its
+    // right edge, before the "?". Measured before the changes below, at
+    // 1280x800 and at 390x844, the box put what was typed there on the wrong
+    // side of a mark. "living in " typed with the caret just before the
+    // U+2068, where a click just right of the space after "about" puts it,
+    // went inside the place, which then took its direction from the "l": the
+    // bubble read "What’s the best thing about living in אביב תל , Israel ? I
+    // keep meaning to / visit ." from the left at 1280x800, and the row
+    // "What’s the best thing about living in אביב תל , Israel ? I keep
+    // meaning to visit ." at both sizes; so it did with the caret just after
+    // the U+2068, one ArrowRight on, where a click on the left edge of a
+    // place that is "תל אביב" puts it too. A space typed with the caret just
+    // before the U+2069 of a place that is "תל אביב" went after the U+2069,
+    // and "יפו" typed next with it: "What’s the best thing about אביב תל יפו
+    // ? I keep meaning to visit ." in the bubble and the row at 1280x800.
+    //
+    // The box now puts a letter typed against the place's first word inside
+    // the marks only when it is written in the place's direction, and leaves
+    // a space where the caret is and lets the word typed next decide
+    // (ZC.util.typedNextToIsolates). Four more people are liked back, in a
+    // session of their own, and given a place, "תל אביב" for one and "תל
+    // אביב, Israel" for the rest, and in each conversation an edit is made as
+    // above and sent, and its bubble read, and for two of them its row. " and
+    // the beach" typed with the caret just before the U+2069 must follow the
+    // place, as it did before this: kept inside with the space, it was drawn
+    // "What’s the best thing about Israel and the beach , אביב תל ? I keep /
+    // meaning to visit ." from the left at 1280x800.
+    const TYPED_PLACE = 'תל אביב';
+    const typedEdits = {};
+    const typedRead = {};
+    const typedSession = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = typedSession.page;
+      await h.signIn(p, ctx.base);
+      const places = [EDITED_PLACE, EDITED_PLACE, TYPED_PLACE, EDITED_PLACE];
+      const made = await p.evaluate(async function (labels) {
+        const store = window.ZC.store;
+        const me = window.ZC.auth.current.uid;
+        const out = [];
+        for (let i = 0; i < labels.length; i += 1) {
+          const liker = window.ZC.SEED_INBOUND_LIKES[i].from;
+          const id = (await store.recordSwipe(me, liker, 'like')).matchId;
+          const doc = await store.getUser(liker);
+          const at = (doc && doc.profile && doc.profile.location) || { lat: 47.6062, lng: -122.3321 };
+          await store.updateUser(liker, {
+            profile: { interests: [], bio: '', location: { label: labels[i], lat: at.lat, lng: at.lng } }
+          });
+          out.push({ id: id, liker: liker });
+        }
+        return out;
+      }, places);
+      const rowOf = function (match) {
+        return '#match-list .match-row[data-match-id="' + match.id + '"] .match-row-preview';
+      };
+      const caretAt = async function (at) {
+        await p.evaluate(function (where) {
+          const box = document.getElementById('chat-input');
+          box.focus();
+          box.setSelectionRange(where, where);
+        }, at);
+      };
+      // The opener that quotes `place`, put in the box of `match`'s
+      // conversation, `edit` made, and, for `quote`, what the box then holds
+      // sent and its bubble read with `quote` as the place.
+      const typedEdit = async function (match, place, edit, quote) {
+        const read = {};
+        await p.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(match.id), { waitUntil: 'domcontentloaded' });
+        read.offered = await p.waitForFunction(function (want) {
+          return Array.prototype.some.call(document.querySelectorAll('#chat-log .icebreaker'), function (node) {
+            if (node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(want) === -1) return false;
+            node.dataset.zcTyped = '1';
+            return true;
+          });
+        }, place, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        if (!read.offered) return read;
+        await p.click('#chat-log .icebreaker[data-zc-typed="1"]');
+        read.opener = await p.inputValue('#chat-input');
+        await edit(read.opener, read);
+        read.typed = await p.inputValue('#chat-input');
+        if (!quote) return read;
+        await p.click('#chat-send');
+        read.sent = await p.waitForFunction(function () {
+          const node = document.querySelector('#chat-log .msg-me .msg-text');
+          if (node) node.dataset.zcTyped = '1';
+          return !!node;
+        }, null, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        read.bubble = read.sent ? await h.quotedAsWritten(p, '#chat-log .msg-text[data-zc-typed="1"]', quote) : null;
+        return read;
+      };
+      // The row of a conversation whose message was just sent, read from the
+      // list, which at 390x844 is hidden while a conversation is open.
+      const typedRow = async function (match, read, quote) {
+        if (!read.sent) return;
+        if (await p.locator('#chat-back').isVisible()) await p.click('#chat-back');
+        const want = read.typed.replace(/[\u2066-\u2069]/g, '');
+        read.listed = await p.waitForFunction(function (args) {
+          const node = document.querySelector(args.row);
+          return !!node && node.getBoundingClientRect().width > 0 &&
+            node.textContent.replace(/[\u2066-\u2069]/g, '').indexOf(args.want) !== -1;
+        }, { row: rowOf(match), want: want }, { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+        read.row = read.listed ? await h.quotedAsWritten(p, rowOf(match), quote) : null;
+      };
+      const guarded = async function (name, run) {
+        try {
+          typedEdits[name] = await run();
+        } catch (err) {
+          // Its own check says so, and the others are left to their own reads.
+          typedEdits[name] = { error: String(err && err.message || err).split('\n')[0] };
+        }
+      };
+
+      // "living in " with the caret just before the U+2068.
+      await guarded('living', async function () {
+        const read = await typedEdit(made[0], EDITED_PLACE, async function (opener) {
+          await caretAt(opener.indexOf('\u2068'));
+          await p.keyboard.type('living in ');
+        }, EDITED_PLACE);
+        await typedRow(made[0], read, EDITED_PLACE);
+        return read;
+      });
+      // The same with the caret just after it.
+      await guarded('inside', function () {
+        return typedEdit(made[1], EDITED_PLACE, async function (opener) {
+          await caretAt(opener.indexOf('\u2068') + 1);
+          await p.keyboard.type('living in ');
+        }, EDITED_PLACE);
+      });
+      // " יפו" with the caret just before the U+2069 of "תל אביב".
+      await guarded('yafo', async function () {
+        const read = await typedEdit(made[2], TYPED_PLACE, async function (opener) {
+          await caretAt(opener.indexOf('\u2069'));
+          await p.keyboard.type(' יפו');
+        }, 'תל אביב יפו');
+        await typedRow(made[2], read, 'תל אביב יפו');
+        return read;
+      });
+      // " and the beach" with the caret just before the U+2069.
+      await guarded('beach', function () {
+        return typedEdit(made[3], EDITED_PLACE, async function (opener) {
+          await caretAt(opener.indexOf('\u2069'));
+          await p.keyboard.type(' and the beach');
+        }, EDITED_PLACE);
+      });
+    } catch (err) {
+      // The checks below say so, rather than the spec stopping here.
+      typedRead.error = String(err && err.message || err).split('\n')[0];
+    } finally {
+      await typedSession.context.close();
+    }
+    const typedCheck = function (name, title, holds, said) {
+      const read = typedEdits[name];
+      let why = typedRead.error || (!read ? 'not edited' : read.error || (read.offered === false ? 'no opener quoted the place' : null));
+      if (!why && read.sent === false) why = 'the message was not sent';
+      t.check(title, !why && holds(read) && typedSession.errors.length === 0,
+        (why ? why + '; ' : '') + (typedSession.errors.length ? typedSession.errors[0] + '; ' : '') +
+          (said ? said(read) : 'its bubble from the left ' + fromTheLeft(read && read.bubble)) +
+          (read && read.picked !== undefined ? '; the selection held ' + marked(read.picked) : '') +
+          (read && read.typed !== undefined ? '; the box held ' + marked(read.typed) : ''));
+    };
+    const rowSaid = function (read) {
+      return (read && read.listed === false ? 'the list showed no row with the message; ' : '') +
+        'its preview from the left ' + fromTheLeft(read && read.row);
+    };
+    const LIVING = 'What’s the best thing about living in \u2068' + EDITED_PLACE + '\u2069? I keep meaning to visit.';
+    typedCheck('living', '"living in " typed with the caret just before the mark that opens the place goes in front of it, where it was typed: the bubble draws "living in" and then the place in its own direction',
+      function (read) { return read.typed === LIVING && readsAsTyped(read.bubble); });
+    typedCheck('living', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return read.typed === LIVING && readsAsTyped(read.row); }, rowSaid);
+    typedCheck('inside', 'and "living in " typed with the caret just after that mark, one ArrowRight on, goes in front of the place too, which keeps its own direction in the bubble',
+      function (read) { return read.typed === LIVING && readsAsTyped(read.bubble); });
+    const YAFO = 'What’s the best thing about \u2068תל אביב יפו\u2069? I keep meaning to visit.';
+    typedCheck('yafo', '" יפו" typed with the caret just before the mark that closes "תל אביב" lengthens the place: the bubble draws "תל אביב יפו" in its own direction, read from the right',
+      function (read) { return read.typed === YAFO && readsAsTyped(read.bubble); });
+    typedCheck('yafo', 'and the list row\'s preview of that message reads the same way',
+      function (read) { return read.typed === YAFO && readsAsTyped(read.row); }, rowSaid);
+    typedCheck('beach', '" and the beach" typed with the caret just before the mark that closes "תל אביב, Israel" follows the place, the space with it: the bubble draws the place in its own direction and "and the beach" after it',
+      function (read) {
+        return read.typed === 'What’s the best thing about \u2068' + EDITED_PLACE + '\u2069 and the beach? I keep meaning to visit.' &&
+          readsAsTyped(read.bubble);
+      });
+
     /* ---- a name's own direction controls stay inside its quote ---- */
 
     // A line of ours sets a name it quotes apart: U+2068 in front of it and
