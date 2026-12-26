@@ -1877,7 +1877,9 @@
     if (dom.peerPhoto) {
       // The header's <img> stays from one conversation to the next, so its
       // error listener is set rather than added: the stand-in it puts there
-      // is the one of whoever it shows now.
+      // is the one of whoever it shows now. And photoFallback acts only while
+      // the picture is broken, so an error still to be fired for the last
+      // link is not taken for this one's.
       dom.peerPhoto.onerror = ZC.util.photoFallback(other);
       dom.peerPhoto.setAttribute('src', ZC.util.photoOf(other));
       dom.peerPhoto.setAttribute('alt', '');

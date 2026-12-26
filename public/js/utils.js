@@ -1465,7 +1465,13 @@
    * stand-in for that link from then on, until the page is loaded again. The
    * profile editor's preview, which is "what people swipe on", already fell
    * back so (setImage and brokenPhotos in profile.js), and Add photo says "If
-   * the preview shows your avatar instead, the link did not load". Everywhere
+   * the preview shows your avatar instead, the link did not load". It acts
+   * only on an <img> broken as it runs (complete, with no natural width): the
+   * conversation header keeps one <img> from one conversation to the next,
+   * and an error for the last link that had not yet been fired when the next
+   * link was set would otherwise mark that link failed, still loading or
+   * already drawn, and put its stand-in up until the page is loaded again.
+   * Everywhere
    * else the link was drawn as it was: measured in demo mode with a photo link
    * the host answered 404 for, the deck's card drew Chromium's broken-image
    * icon in its corner over an empty picture, 382x478 at 1280x800 and 356x494
@@ -1484,7 +1490,7 @@
   function photoFallback(profile, shape) {
     return function (event) {
       const img = event && event.currentTarget;
-      if (!img) return;
+      if (!img || img.complete === false || img.naturalWidth > 0) return;
       const src = img.getAttribute('src') || '';
       const back = standInOf(profile, shape);
       if (src === back) return;
