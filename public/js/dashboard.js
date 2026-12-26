@@ -860,7 +860,14 @@
     parts.push(likes.limit === Infinity
       ? 'Unlimited likes'
       : remainingOf('likes') + ' of ' + likes.limit + ' likes left today');
-    if (supers) {
+    // Left out while it is a guess (`estimatedBudget`, standing in for a read
+    // that failed), whose limit is Infinity, until a read answers for it.
+    // Drawn, it told a free account "unlimited super likes": in demo mode, at
+    // 390x844 and at 1280x800, the hint said "25 of 25 likes left today ·
+    // unlimited super likes · Free plan" after a super like whose own read
+    // failed, and "24 of 25 ..." after a like whose own read was answered
+    // while the deck's full reads failed.
+    if (supers && !supers.estimated) {
       const left = remainingOf('superLikes');
       parts.push(supers.limit === Infinity
         ? 'unlimited super likes'

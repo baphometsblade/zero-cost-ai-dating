@@ -2801,6 +2801,100 @@ module.exports = {
       await unread.context.close();
     }
 
+    /* ---- the hint while the super likes' read has failed ---- */
+
+    // A budget the store could not give is a guess (dashboard.js
+    // `estimatedBudget`) whose limit is Infinity, and the hint drew the super
+    // likes' guess with the likes' read answered. Measured in demo mode at
+    // 390x844 and at 1280x800, the seeded free account was told "25 of 25
+    // likes left today · unlimited super likes · Free plan" after a super
+    // like whose own read failed, and "24 of 25 likes left today · unlimited
+    // super likes · Free plan" after a like whose own read was answered while
+    // the deck's full reads failed, as round 31's review saw it. Here each of
+    // those two writes is held before the store, so the hint stays as the
+    // press left it until it is read, and every text the hint takes is kept.
+    // In a session of its own, because it spends a super like and a like.
+    const guessed = await h.openSession(page.context().browser(), ctx.viewport);
+    try {
+      const p = guessed.page;
+      await h.signIn(p, ctx.base);
+      const mine = await p.evaluate(function () { return window.ZC.auth.current.uid; });
+      const run = heldLikes(p, ctx.base, mine);
+      const hint = function () {
+        return p.evaluate(function () { return (document.getElementById('usage-hint').textContent || '').trim(); });
+      };
+      // Three likes left, the free plan's one super like, and on top three
+      // people who have not liked us, so no match overlay goes up.
+      const guessLeft = await run.likesLeft(3, 3, 3);
+      const guessRun = await run.stackOf();
+      await p.evaluate(function () {
+        const el = document.getElementById('usage-hint');
+        window.__zcHints = [];
+        new MutationObserver(function () { window.__zcHints.push((el.textContent || '').trim()); })
+          .observe(el, { childList: true, characterData: true, subtree: true });
+      });
+
+      // The super like's own read rejected, as a read the connection dropped
+      // under is. Once its write is let go, the read after it answers.
+      await p.evaluate(function () {
+        const store = window.ZC.store;
+        const canSpend = store.canSpend;
+        window.__zcSuperRead = canSpend;
+        store.canSpend = function (uid, field) {
+          if (field === 'superLikes') return Promise.reject(new Error('e2e: the connection dropped before the super likes were read'));
+          return canSpend.apply(store, arguments);
+        };
+      });
+      await run.holdWrites();
+      const superGuess = guessLeft ? await run.superAfresh(guessRun[0]) : 'not pressed';
+      const superOut = superGuess === 'taken' && await run.writesAsked(1);
+      const atSuperGuess = await hint();
+      await p.evaluate(function () {
+        window.ZC.store.canSpend = window.__zcSuperRead;
+        delete window.__zcSuperRead;
+      });
+      await run.writesFree();
+      const superBack = superOut && await becomes(p, function () {
+        return / · 0 super likes left · /.test(document.getElementById('usage-hint').textContent || '');
+      });
+      const atSuperBack = await hint();
+
+      // Then every full read rejected: a pass's, which comes before its write,
+      // and the like after it checked by its own read, which is answered.
+      await run.holdReads();
+      await run.failReads(100);
+      if (superBack) await p.keyboard.press('ArrowLeft');
+      const passStored = superBack && await movedOff(p, guessRun[1]) ? await storedAction(p, mine, guessRun[1]) : null;
+      const atPass = await hint();
+      await run.holdWrites();
+      const likeGuess = passStored === 'pass' ? await run.likeAfresh(guessRun[2]) : 'not pressed';
+      const likeOut = likeGuess === 'taken' && await run.writesAsked(1);
+      const atLikeGuess = await hint();
+      const guessFailed = await run.readsFailed();
+      await run.readsFree();
+      await run.writesFree();
+      const likeBack = likeOut && await becomes(p, function () {
+        return / · 0 super likes left · /.test(document.getElementById('usage-hint').textContent || '');
+      });
+      const atLikeBack = await hint();
+      const guessHints = await p.evaluate(function () { return window.__zcHints.slice(); });
+      t.check('a free account\'s hint never calls its super likes unlimited while their read has failed: with three likes left, after a super like whose own read failed and after a like whose own read was answered while every full read failed, it says the likes left and the plan, and the super likes left only once a read answers for them',
+        superOut && /^3 of \d+ likes left today · Free plan$/.test(atSuperGuess) &&
+          /^3 of \d+ likes left today · 0 super likes left · Free plan$/.test(atSuperBack) &&
+          atPass === 'Drag a card, tap a button, or use the arrow keys.' && guessFailed > 0 && likeOut &&
+          /^2 of \d+ likes left today · Free plan$/.test(atLikeGuess) &&
+          /^2 of \d+ likes left today · 0 super likes left · Free plan$/.test(atLikeBack) &&
+          !guessHints.some(function (text) { return /unlimited/i.test(text); }) && guessed.errors.length === 0,
+        (guessLeft ? '' : 'the deck never showed three likes left with three people who have not liked us on top; ') +
+        'the super like came to ' + superGuess + (superOut ? ', its write held' : '') + ', the hint then "' + atSuperGuess +
+        '", after its write "' + atSuperBack + '"; after the pass "' + atPass + '" with ' + guessFailed +
+        ' full read(s) rejected; the like came to ' + likeGuess + (likeOut ? ', its write held' : '') + ', the hint then "' +
+        atLikeGuess + '", after its write "' + atLikeBack + '"; every hint ' + JSON.stringify(guessHints) +
+        (guessed.errors.length ? '; logged ' + guessed.errors.slice(0, 3).join(' | ') : ''));
+    } finally {
+      await guessed.context.close();
+    }
+
     // Two decks open at once. Each built a swipe's learning on the copy of the
     // affinity table it loaded with and saved that over the stored one, so a
     // deck opened before another tab's like wiped what the like had taught:
