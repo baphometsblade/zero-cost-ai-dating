@@ -5177,7 +5177,7 @@
    * review measured one to three 409s in the console, and every like stored
    * and counted once. A write the page left had in flight can land under the
    * next page's transaction the same way, a 400 on documents:commit: round
-   * 31's review logged one in 3 of the 37 leaves whose console it recorded,
+   * 31's review logged one in 3 of the 71 leaves whose console it recorded,
    * against an emulator run without the rules.
    *
    * The storage idiom is the match notes', a bare `setItem` with nothing to

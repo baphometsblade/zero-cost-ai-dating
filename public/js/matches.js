@@ -2916,9 +2916,9 @@
     // billed the conversations that had not changed as well: a Back to a
     // conversation of 20 cost 26 reads, and 3 with both kept. Keeping them
     // kept the page out of the cache no more often: every one of those Backs
-    // was handed back by it, and with the proxy holding the Listen channel
-    // open for up to 600 s, where the browser suite closes it after 5 s, the
-    // page was handed back after 30 s away and evicted after 70 s
+    // was handed back by it, and with the browser suite's proxy holding the
+    // Listen channel open for up to 600 s, where the suite closes it after
+    // 5 s, the page was handed back after 30 s away and evicted after 70 s
     // (NetworkRequestTimeout), kept or dropped alike. The timers stop either
     // way, and `pageshow` starts them again.
     if (event && event.persisted) return;

@@ -904,9 +904,9 @@ listener, and the restore leaves both alone. Dropped there and opened again, the
 queries with nothing to resume from, as the SDK holds what a listener read in memory only:
 round 31 measured 203 reads for a Back from Profile to a conversation of 200 messages, where a
 load costs 211, and 4 with both kept, the one message written meanwhile among them. Keeping
-them kept the page out of the cache no more than dropping them did: with the proxy holding the
-Listen channel open for up to 600 s, where the browser suite closes it after 5 s, Chrome handed
-the page back after 30 s away and evicted it after 70 s either way.
+them kept the page out of the cache no more than dropping them did: with the browser suite's
+proxy holding the Listen channel open for up to 600 s, where the suite closes it after 5 s,
+Chrome handed the page back after 30 s away and evicted it after 70 s either way.
 
 A stream that DIED and one that is merely SLOW are handled differently, and conflating them
 cost the page its own recovery: the store reports a death once and the stream is over, so the

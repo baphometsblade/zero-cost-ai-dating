@@ -365,12 +365,12 @@ until they finish — the console's Firestore → Indexes tab shows the progress
 stylesheets are all served `no-cache`, which is not "do not cache": the browser keeps them,
 and asks the server before each reuse whether the file has changed. Hosting sends an ETag with
 every file and answers that question with a `304` and no body when nothing has, so the cost is
-one round trip per file — thirteen for the dashboard, in three waves: the page, then the
-four files its head names and loader.js, then the seven scripts loader.js adds — and no
-bytes. Back is the exception: a page Back loads again is rebuilt from what the browser kept,
-without asking, so with no service worker it can run the page and its own script from before
-a deploy beside shared scripts from after it. With the worker in control, `sw.js` asks the
-server for that page and for each of its scripts and stylesheets, and
+one round trip per file — thirteen for the dashboard, in three waves: the page, then the two
+scripts and two stylesheets its head names and loader.js, then the seven scripts loader.js
+adds — and no bytes. Back is the exception: a page Back loads again is rebuilt from what the
+browser kept, without asking, so with no service worker it can run the page and its own
+script from before a deploy beside shared scripts from after it. With the worker in control,
+`sw.js` asks the server for that page and for each of its scripts and stylesheets, and
 `e2e/specs/07-offline.e2e.js` fails if Back runs an older deck page, deck script, shared
 script or stylesheet. Data a page's scripts fetch is not covered: with the header Vercel
 gives a file `vercel.json` names none for, Back to the companions' list after a deploy that
