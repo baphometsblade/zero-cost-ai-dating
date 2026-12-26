@@ -647,9 +647,9 @@ test('typedNextToIsolates leaves white space where the caret is at the place\'s 
 });
 
 // A click just left of the "?" puts the caret just after the place's PDI, and
-// " יפו" typed there went out of "תל אביב", as did "-יפו" typed on either side
-// of the PDI, the hyphen being punctuation: each read "אביב תל" and then "יפו"
-// from the left (measured in utils.js).
+// " יפו" typed there went out of "תל אביב", as did "-יפו" typed on either
+// side of the PDI, the hyphen being punctuation: each read "אביב תל" and then
+// "יפו" from the left (measured in utils.js).
 test('typedNextToIsolates puts a letter typed past the PDI after white space or dashes in front of it, with them, when it is written in the place\'s direction', function () {
   const about = 'What’s the best thing about ';
   const telAviv = about + FSI + 'תל אביב';

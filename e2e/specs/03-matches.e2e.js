@@ -1141,15 +1141,16 @@ module.exports = {
     // place that is "תל אביב" puts it too. A space typed with the caret just
     // before the U+2069 of a place that is "תל אביב" went after the U+2069,
     // and "יפו" typed next with it: "What’s the best thing about אביב תל יפו
-    // ? I keep meaning to visit ." in the bubble and the row at 1280x800. A "?" typed over ", Israel", its U+2069 and
-    // the rest of the opener, selected with Ctrl+Shift+End from the comma,
-    // went in front of the U+2069 and was drawn in front of the place,
-    // "What’s the best thing about ? אביב תל" in the bubble and the row at
-    // 1280x800. And with Ctrl+Backspace just after the U+2069, the mark the
-    // box put back was a step to undo of its own: one Ctrl+Z took back only
-    // that, and left the U+2068 with nothing to close it, and the box
-    // Backspaced from its end then came down to that mark alone, which no
-    // Backspace or Delete took, its counter at "1 / 1000" and Send on.
+    // ? I keep meaning to visit ." in the bubble and the row at 1280x800. A
+    // "?" typed over ", Israel", its U+2069 and the rest of the opener,
+    // selected with Ctrl+Shift+End from the comma, went in front of the
+    // U+2069 and was drawn in front of the place, "What’s the best thing
+    // about ? אביב תל" in the bubble and the row at 1280x800. And with
+    // Ctrl+Backspace just after the U+2069, the mark the box put back was a
+    // step to undo of its own: one Ctrl+Z took back only that, and left the
+    // U+2068 with nothing to close it, and the box Backspaced from its end
+    // then came down to that mark alone, which no Backspace or Delete took,
+    // its counter at "1 / 1000" and Send on.
     //
     // The box now puts a letter typed against the place's first word inside
     // the marks only when it is written in the place's direction, leaves a
@@ -1424,6 +1425,12 @@ module.exports = {
       function (read) {
         return read.pressed === 'What’s the best thing about \u2068תל אביב, \u2069? I keep meaning to visit.' && read.undone === read.opener;
       }, boxSaid);
+    // This one holds while either of two changes is in: one Ctrl+Z gives the
+    // whole opener back (mendMarks), or a Backspace takes a mark with no
+    // partner (pressPastIsolates). Measured at 1280x800 with one of them
+    // taken out, it held, and the check before it or the paste's check after
+    // it failed; with both taken out, it failed with them, the box come down
+    // to the lone U+2068 with Send on.
     typedCheck('undone', 'and the box then Backspaced from its end holds nothing, with Send off',
       function (read) { return !!read.emptied && read.emptied.value === '' && read.emptied.sendOff; }, boxSaid);
     typedCheck('pasted', 'a mark that closes nothing, pasted back with "Israel" after a cut, is taken by a Backspace as any character is: the box Backspaced from its end holds nothing, with Send off',
