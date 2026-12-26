@@ -3039,6 +3039,93 @@ module.exports = {
       'first said ' + JSON.stringify(between.first) + '; ' + between.gap + ' ms between the two stamps; stamped between them ' +
         between.stamped + '; then said ' + JSON.stringify(between.said) + '; drawn ' + JSON.stringify(between.log));
 
+    /* ---- a message from below that carries the stamp of the one it replaces ---- */
+
+    // What a window filled again from below takes in is told by the newest
+    // stamp of what the delivery leaves out: nothing stamped at or before it
+    // is new (renderMessages). Two messages can carry one stamp, to the
+    // millisecond: two devices writing at once can stamp them so, and so can
+    // two sends a script makes on one page, one after the other, though a
+    // person sending by hand from one page cannot. The message that comes in
+    // from below in place of one deleted can then carry the deleted one's
+    // stamp, and with "before" in that comparison in place of "at or before"
+    // it was announced as new: measured on 68e3c1e with `<` there, the page
+    // said "New message from" the other person for it, at 390x844 and at
+    // 1280x800, and every other check held. Here two messages of the other
+    // person's are stored with one stamp and two of the reader's after them,
+    // a millisecond apart; a window of three opens on the second of the two
+    // and the reader's, that second one is deleted, and the first comes in
+    // from below: nothing may be said about new messages and no counter
+    // cleared.
+    const SAME_STAMP = ['theirs, first at one stamp ' + Date.now(), 'theirs, second at the same stamp ' + Date.now()];
+    const AFTER_SAME = ['mine, after the two ' + Date.now(), 'mine, newest ' + Date.now()];
+    const sameStamped = await page.evaluate(async function (send) {
+      const store = window.ZC.store;
+      const me = window.ZC.auth.current.uid;
+      const at = Date.now();
+      const plan = [
+        { from: send.otherUid, text: send.same[0], stamp: new Date(at).toISOString() },
+        { from: send.otherUid, text: send.same[1], stamp: new Date(at).toISOString() },
+        { from: me, text: send.after[0], stamp: new Date(at + 1).toISOString() },
+        { from: me, text: send.after[1], stamp: new Date(at + 2).toISOString() }
+      ];
+      // Only the stamp sendMessage takes from nowIso, as above.
+      let stamp = null;
+      const realIso = Date.prototype.toISOString;
+      Date.prototype.toISOString = function () {
+        const stack = String(new Error().stack || '');
+        return stamp && /\bnowIso\b/.test(stack) && /\bsendMessage\b/.test(stack) ? stamp : realIso.call(this);
+      };
+      try {
+        for (const one of plan) {
+          stamp = one.stamp;
+          await store.sendMessage(send.matchId, one.from, one.text);
+        }
+      } finally {
+        Date.prototype.toISOString = realIso;
+      }
+      const stored = JSON.parse(localStorage.getItem(store.KEYS.messages))[send.matchId];
+      return plan.map(function (one) {
+        const kept = stored.filter(function (message) { return message.text === one.text; })[0];
+        return kept ? kept.createdAt : null;
+      });
+    }, { matchId: long.matchId, otherUid: long.otherUid, same: SAME_STAMP, after: AFTER_SAME });
+    await page.goto(ctx.base + '/matches.html?m=' + encodeURIComponent(long.matchId) + '&zcwindow=3',
+      { waitUntil: 'domcontentloaded' });
+    const sameOpened = await page.waitForFunction(function (want) {
+      const drawn = Array.prototype.map.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) { return node.textContent; });
+      return JSON.stringify(drawn) === JSON.stringify(want);
+    }, [SAME_STAMP[1], AFTER_SAME[0], AFTER_SAME[1]], { timeout: 5000 }).then(function () { return true; }, function () { return false; });
+    const sameRefilled = !sameOpened ? { said: [], marks: 0, log: [] } : await page.evaluate(async function (deleted) {
+      const probe = { said: [], marks: 0 };
+      const status = document.getElementById('chat-status');
+      new MutationObserver(function () {
+        if (status.textContent) probe.said.push(status.textContent);
+      }).observe(status, { childList: true, characterData: true, subtree: true });
+      const realMark = window.ZC.store.markRead;
+      window.ZC.store.markRead = function () {
+        probe.marks += 1;
+        return realMark.apply(window.ZC.store, arguments);
+      };
+      const drawn = function () {
+        return Array.prototype.map.call(document.querySelectorAll('#chat-log .msg .msg-text'), function (node) { return node.textContent; });
+      };
+      const node = Array.prototype.filter.call(document.querySelectorAll('#chat-log .msg'), function (one) {
+        return one.querySelector('.msg-text').textContent === deleted;
+      })[0];
+      window.__zcDelete([node.dataset.id]);
+      await new Promise(function (resolve) { setTimeout(resolve, 300); });
+      return { said: probe.said.slice(), marks: probe.marks, log: drawn() };
+    }, SAME_STAMP[1]);
+    t.check('a window filled again from below with a message that carries, to the millisecond, the stamp of the one deleted says nothing about new messages and clears no counter',
+      sameStamped[0] !== null && sameStamped[0] === sameStamped[1] && sameStamped[1] < sameStamped[2] && sameOpened &&
+        JSON.stringify(sameRefilled.log) === JSON.stringify([SAME_STAMP[0], AFTER_SAME[0], AFTER_SAME[1]]) &&
+        !sameRefilled.said.some(function (line) { return /new message/i.test(line); }) && sameRefilled.marks === 0,
+      'stamped ' + JSON.stringify(sameStamped) + '; ' +
+        (sameOpened ? '' : 'the window of three never opened on the second of the two and the reader\'s; ') +
+        'drawn after the delete ' + JSON.stringify(sameRefilled.log) + '; said ' + JSON.stringify(sameRefilled.said) +
+        '; markRead ' + sameRefilled.marks);
+
     /* ---- the two ways a list can fail, which are not the same thing ---- */
 
     // Both are injected through the URL rather than by patching the live page: each
