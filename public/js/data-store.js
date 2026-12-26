@@ -5274,6 +5274,27 @@
    * tell the person they had decided already. A page never stores its own
    * notes this way: those swipes are its own to write.
    *
+   * Two decks of this device deciding on the same card each note it, and the
+   * later note takes the pair's place, holding the earlier one under it
+   * (`under`) until it is stored or forgotten itself, when the earlier one
+   * takes its place again. So a note leaves storage only once a page has
+   * stored it or its own deck has forgotten it, and the earlier deck's write,
+   * finding the later deck's decision on record with its own note still
+   * there, is told it as any decision on record is: the later deck counted
+   * it and taught it. When the later note took the earlier one's place
+   * outright, nothing was left once its deck forgot it, and the earlier
+   * deck's write was answered `replayed`: round 32 measured it in demo mode,
+   * deck A's write held while deck B liked the same card, the learning map's
+   * like count 0, then 1 after B and 2 after A, each of the card's six
+   * interests 0.15 after B and 0.2775 after A, and deck A saying nothing
+   * where it used to say the like stood; and in firebase mode against the
+   * emulators, with nothing held and 150 ms added to every request, two
+   * decks liking the same three cards one after the other taught 5 likes for
+   * the 3 stored, in each of two runs. An earlier note whose deck has gone
+   * comes back the same way, and the next page load stores it as it stores
+   * any note left behind, finding the later decision on record and counting
+   * nothing again.
+   *
    * Two pages storing the same notes at once, a second tab or a deck given
    * back by the back/forward cache, commit against the same documents, and
    * the one that loses is answered 409 and run again by the SDK: round 31's
@@ -5306,10 +5327,17 @@
     }
   }
 
-  /** A pair's note, or null. */
+  /** A pair's note, or null: the latest, with any it holds under it. */
   function owedNote(fromUid, toUid) {
     const mine = readOwed()[fromUid];
     return isPlainObject(mine) && isPlainObject(mine[toUid]) ? mine[toUid] : null;
+  }
+
+  /** The note noted at `at`, the pair's or one held under it, or null once it has gone. */
+  function owedNoteAt(fromUid, toUid, at) {
+    let note = owedNote(fromUid, toUid);
+    while (isPlainObject(note) && note.at !== at) note = note.under;
+    return isPlainObject(note) ? note : null;
   }
 
   /** The uids an account has swipes noted for. */
@@ -5319,14 +5347,25 @@
   }
 
   /**
-   * Forget a pair's note, if it is still the one noted at `at`: a note another
-   * page put in its place is that page's.
+   * Forget the note noted at `at`, wherever it is: a note another page put in
+   * its place is that page's, and stays, and one it held under it takes its
+   * place.
    */
   function clearOwed(fromUid, toUid, at) {
     const map = readOwed();
     const mine = map[fromUid];
-    if (!isPlainObject(mine) || !isPlainObject(mine[toUid]) || mine[toUid].at !== at) return;
-    delete mine[toUid];
+    let over = null;
+    let note = isPlainObject(mine) ? mine[toUid] : null;
+    while (isPlainObject(note) && note.at !== at) {
+      over = note;
+      note = note.under;
+    }
+    if (!isPlainObject(note)) return;
+    const under = isPlainObject(note.under) ? note.under : null;
+    if (over && under) over.under = under;
+    else if (over) delete over.under;
+    else if (under) mine[toUid] = under;
+    else delete mine[toUid];
     if (!Object.keys(mine).length) delete map[fromUid];
     saveOwed(map);
   }
@@ -5912,10 +5951,13 @@
         // storing it. The stamp, read after the answer, is there whenever that
         // page's write is what this one found on record, since it stamps the
         // note before it writes. A note another page put in this one's place
-        // is not this page's swipe, and is told as any decision on record is.
+        // holds this one under it until it goes itself (`noteSwipe`), so this
+        // one is looked for there too: found there unstamped, what this write
+        // found on record is another page's decision, told as any decision on
+        // record is.
         const at = owedHere[swipeId(fromUid, toUid)];
-        const note = at ? owedNote(fromUid, toUid) : null;
-        if (!at || (note && (note.at !== at || !note.last))) return answer;
+        const note = at ? owedNoteAt(fromUid, toUid, at) : null;
+        if (!at || (note && !note.last)) return answer;
         if (!answer || answer.existing !== true || answer.action !== normalizeAction(action)) return answer;
         try {
           answer.replayed = true;
@@ -5947,7 +5989,13 @@
       const at = nowIso();
       const map = readOwed();
       if (!isPlainObject(map[fromUid])) map[fromUid] = {};
-      map[fromUid][toUid] = { action: normalizeAction(action), count: swipeCount(options), day: todayKey(), at: at, last: null };
+      const was = map[fromUid][toUid];
+      const note = { action: normalizeAction(action), count: swipeCount(options), day: todayKey(), at: at, last: null };
+      // Another page's note on the pair stays, under this one, until this one
+      // is stored or forgotten: its deck may still be writing it, and asks
+      // after it (`recordSwipe`); see "The swipes a deck announced".
+      if (isPlainObject(was) && was.at !== owedHere[swipeId(fromUid, toUid)]) note.under = was;
+      map[fromUid][toUid] = note;
       // Bounded, oldest first, as the match notes are.
       while (countPending(map) > OWED_SWIPES_MAX) {
         let oldest = null;
