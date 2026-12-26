@@ -5054,6 +5054,291 @@ module.exports = {
         await remover.context.close();
       }
 
+      /* ---- leaving the deck while its likes are still being stored ---- */
+
+      // The deck says "Liked <name>" as the card leaves and stores the swipe
+      // behind it, one swipe after another, and nothing held the page while
+      // they waited. Measured against the emulators before the deck noted its
+      // swipes: five likes at 20 of 25, then the nav's Matches link straight
+      // after the fifth, left one like stored and four lost, three of them
+      // dealt back on top of the next load; 250 ms after, three stored, one of
+      // them never counted, and the next load offered one more like than the
+      // plan allows. Here a transaction's reads are held at the network
+      // instead of timed, so the page goes at the same point every run: the
+      // first like's, with all five waiting behind it, and the third's, with
+      // two stored. Its reads, not its commit: the SDK waits on a commit before
+      // it goes on with anything else, and with the first commit held, the
+      // third like's budget read never came back, so only two of the five could
+      // be pressed. (The deck used to send the swipe on the SDK's write stream
+      // and only its count in a transaction, so holding the first like's
+      // transaction held its count with its swipe stored.) The page left for
+      // must store every like the deck announced, and the deck loaded again
+      // must have counted them all, 25 of 25, and deal none of them again. A
+      // session of its own, with an account of its own and ten people of its
+      // own to like.
+      const leaveEmail = 'e2e-leaving-' + Date.now() + '@example.com';
+      const leaveMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: leaveEmail, password: password, returnSecureToken: true });
+      const leaveWho = { uid: leaveMade.body && leaveMade.body.localId, name: 'Lee Leaving', age: 30, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + leaveWho.uid, { fields: encodeFields(discoveryDoc(leaveWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + leaveWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(leaveWho), { email: leaveEmail })) });
+      for (let i = 1; i <= 10; i += 1) {
+        const liked = { uid: 'e2e-leaving-to-' + i, name: 'Liked ' + i + ' of the Emulator', age: 26 + i, gender: ['woman', 'man', 'nonbinary'][i % 3] };
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + liked.uid, { fields: encodeFields(discoveryDoc(liked)) });
+      }
+      const leaver = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      const leaveHeld = { from: 0, committed: 0, leaving: false };
+      const transactionRpc = function (url) { return /\/documents:(batchGet|commit)$/.test(url.pathname); };
+      const holdReads = function (route) {
+        if (/:commit$/.test(new URL(route.request().url()).pathname)) {
+          leaveHeld.committed += 1;
+          return route.fallback();
+        }
+        // Never answered: the page goes first, and the browser drops it.
+        if (!leaveHeld.leaving && leaveHeld.from && leaveHeld.committed >= leaveHeld.from - 1) return undefined;
+        return route.fallback();
+      };
+      try {
+        const lp = leaver.page;
+        await lp.goto(base + '/auth.html?next=' + encodeURIComponent('/dashboard.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(lp, '#auth-form');
+        await lp.fill('#input-email', leaveEmail);
+        await lp.fill('#input-password', password);
+        await lp.click('#submit-btn');
+        await lp.waitForURL(h.pageUrl('dashboard'));
+        await lp.route(transactionRpc, holdReads);
+        // The likes among `uids` stored for the account, and its count, read
+        // as the emulator's owner.
+        const storedFor = async function (uids) {
+          let liked = 0;
+          for (const uid of uids) {
+            const swipe = await readDoc('swipes/' + leaveWho.uid + '_' + uid);
+            if (swipe && swipe.action === 'like') liked += 1;
+          }
+          return { liked: liked, counted: (((await readDoc('users/' + leaveWho.uid)) || {}).usage || {}).likes };
+        };
+        const untilStored = async function (uids, count, ms) {
+          const deadline = Date.now() + ms;
+          for (;;) {
+            const now = await storedFor(uids);
+            if (now.liked >= count || Date.now() > deadline) return now;
+            await new Promise(function (resolve) { setTimeout(resolve, 200); });
+          }
+        };
+        for (const run of [{ name: 'with all five waiting behind the first', from: 1, before: 0 },
+          { name: 'with two stored and the third held', from: 3, before: 2 }]) {
+          const logged = leaver.errors.length;
+          const today = await lp.evaluate(function () { return window.ZC.util.todayKey(); });
+          await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + leaveWho.uid + '?updateMask.fieldPaths=usage',
+            { fields: encodeFields({ usage: { date: today, likes: 20, superLikes: 0, rewinds: 0 } }) });
+          leaveHeld.from = 0;
+          leaveHeld.leaving = false;
+          await lp.goto(base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+          await lp.waitForSelector('#deck-stack .swipe-card');
+          const fiveLeft = await lp.waitForFunction(function () {
+            return /^5 of 25 likes left today/.test((document.getElementById('usage-hint').textContent || '').trim());
+          }, null, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+          leaveHeld.committed = 0;
+          leaveHeld.from = run.from;
+          const liked = [];
+          const said = [];
+          for (let i = 0; i < 5; i += 1) {
+            const before = await lp.evaluate(function () {
+              const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+              return card ? card.dataset.uid : '';
+            });
+            await lp.keyboard.press('ArrowRight');
+            const moved = before !== '' && await lp.waitForFunction(function (was) {
+              const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+              return !card || card.dataset.uid !== was;
+            }, before, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+            if (!moved) break;
+            liked.push(before);
+            said.push(((await lp.textContent('#deck-status')) || '').split('.')[0]);
+          }
+          // The page goes once the commits the run lets through have landed.
+          const leftWith = await untilStored(liked, run.before, 10000);
+          leaveHeld.leaving = true;
+          await lp.evaluate(function () {
+            Array.prototype.filter.call(document.querySelectorAll('a[href$="matches.html"]'), function (link) {
+              return link.offsetParent !== null;
+            })[0].click();
+          });
+          await lp.waitForURL(h.pageUrl('matches'));
+          const there = await untilStored(liked, 5, 15000);
+          await lp.goto(base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+          await lp.waitForFunction(function () {
+            return / likes left today/.test(document.getElementById('usage-hint').textContent || '');
+          }, null, { timeout: 15000 }).catch(function () { /* reported below */ });
+          const back = await storedFor(liked);
+          const dealt = await lp.evaluate(function (uids) {
+            return {
+              hint: (document.getElementById('usage-hint').textContent || '').split(' · ')[0],
+              again: Array.prototype.map.call(document.querySelectorAll('#deck-stack .swipe-card'), function (card) {
+                return card.dataset.uid;
+              }).filter(function (uid) { return uids.indexOf(uid) !== -1; }).length
+            };
+          }, liked);
+          const errors = leaver.errors.slice(logged);
+          t.check('leaving the deck ' + run.name + ' stores and counts every like it said it made, and deals none of them again',
+            fiveLeft && liked.length === 5 && said.every(function (line) { return /^Liked /.test(line); }) &&
+              there.liked === 5 && back.liked === 5 && back.counted === 25 &&
+              /^0 of 25 likes left today/.test(dealt.hint) && dealt.again === 0 && errors.length === 0,
+            (fiveLeft ? '' : 'the deck never showed 5 of 25 left; ') + 'said ' + JSON.stringify(said) +
+              '; as it left, ' + leftWith.liked + ' of ' + liked.length + ' stored and the count at ' + leftWith.counted +
+              '; on the page left for, ' + there.liked + ' stored and the count at ' + there.counted +
+              '; back on the deck, ' + back.liked + ' stored, counted ' + back.counted + ', "' + dealt.hint + '", ' +
+              dealt.again + ' of them dealt again' + (errors.length ? '; logged ' + errors.slice(0, 2).join(' | ') : ''));
+        }
+      } finally {
+        await leaver.page.unroute(transactionRpc, holdReads).catch(function () {});
+        await leaver.context.close();
+      }
+
+      /* ---- a like checked against a count that holds the like before it ---- */
+
+      // A like is counted in the write that stores it, and answered only once
+      // the store has looked for a match after it, a round trip later. A like
+      // pressed in between was checked against a counter that already held
+      // the first like, with the first like's hold still held, so the deck
+      // counted that like twice. Measured against the emulators before a hold
+      // went with the first read whose count showed its like, four likes left
+      // and pressed as fast as the card moved: in 4 of 16 runs the third like
+      // left the deck saying 0 of 25 likes were left, with the limit banner up
+      // and Like disabled, for 27 to 73 ms, with one left; pressed in that
+      // time, as the arrow key presses whatever the button says, the fourth
+      // was refused in 3 of 16, the deck saying the day's likes were used up
+      // and to go Premium. Here the first like's answer is held in the page
+      // once the store has it, its count in users/{uid}, so the second and
+      // third likes are pressed in that window every run. With three likes
+      // left, the second must leave the deck saying one is left, with no
+      // banner and Like enabled, and the third must be taken, stored and
+      // counted. A session of its own, with an account of its own; three
+      // people of its own are added, and the first three cards the deck deals
+      // are liked, whoever they are.
+      const lastEmail = 'e2e-last-like-' + Date.now() + '@example.com';
+      const lastMade = await emulator(AUTH, 'POST', '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=emulator-api-key',
+        { email: lastEmail, password: password, returnSecureToken: true });
+      const lastWho = { uid: lastMade.body && lastMade.body.localId, name: 'Lia Last', age: 30, gender: 'woman' };
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + lastWho.uid, { fields: encodeFields(discoveryDoc(lastWho)) });
+      await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + lastWho.uid,
+        { fields: encodeFields(Object.assign(userDoc(lastWho), { email: lastEmail })) });
+      for (let i = 1; i <= 3; i += 1) {
+        const liked = { uid: 'e2e-last-like-to-' + i, name: 'Last ' + i + ' of the Emulator', age: 26 + i, gender: ['woman', 'man', 'nonbinary'][i % 3] };
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/discovery/' + liked.uid, { fields: encodeFields(discoveryDoc(liked)) });
+      }
+      const laster = await h.openSession(ctx.session.context.browser(), ctx.viewport,
+        { firebase: module.exports.session.firebase, serviceWorkers: 'block' });
+      try {
+        const lp = laster.page;
+        await lp.goto(base + '/auth.html?next=' + encodeURIComponent('/dashboard.html'), { waitUntil: 'domcontentloaded' });
+        await h.formReady(lp, '#auth-form');
+        await lp.fill('#input-email', lastEmail);
+        await lp.fill('#input-password', password);
+        await lp.click('#submit-btn');
+        await lp.waitForURL(h.pageUrl('dashboard'));
+        const today = await lp.evaluate(function () { return window.ZC.util.todayKey(); });
+        await emulator(FIRESTORE, 'PATCH', DOCS + '/users/' + lastWho.uid + '?updateMask.fieldPaths=usage',
+          { fields: encodeFields({ usage: { date: today, likes: 22, superLikes: 0, rewinds: 0 } }) });
+        await lp.goto(base + '/dashboard.html', { waitUntil: 'domcontentloaded' });
+        await lp.waitForSelector('#deck-stack .swipe-card');
+        const threeLeft = await lp.waitForFunction(function () {
+          return /^3 of 25 likes left today/.test((document.getElementById('usage-hint').textContent || '').trim());
+        }, null, { timeout: 15000 }).then(function () { return true; }, function () { return false; });
+        const run = await lp.evaluate(function () {
+          return Array.prototype.map.call(document.querySelectorAll('#deck-stack .swipe-card:not([data-exiting])'),
+            function (card) { return card.dataset.uid || ''; });
+        });
+        // The hint, whether the banner is up, whether Like is disabled, and
+        // every toast up.
+        const deckShows = function () {
+          return lp.evaluate(function () {
+            return {
+              hint: (document.getElementById('usage-hint').textContent || '').split(' · ')[0],
+              banner: !document.getElementById('limit-banner').classList.contains('hidden'),
+              likeDisabled: document.getElementById('btn-like').disabled,
+              said: (document.getElementById('deck-status').textContent || '').trim(),
+              toasts: Array.prototype.map.call(document.querySelectorAll('.toast'), function (node) {
+                return (node.textContent || '').trim();
+              })
+            };
+          });
+        };
+        // What a press of Like on `uid` came to: 'taken' once the card moves
+        // off, 'refused' once the deck says the like is unavailable, or
+        // 'nothing' after ten seconds.
+        const likeOn = async function (uid) {
+          await lp.keyboard.press('ArrowRight');
+          return lp.waitForFunction(function (was) {
+            if (/Like unavailable/.test(document.getElementById('deck-status').textContent || '')) return 'refused';
+            const card = document.querySelector('#deck-stack .swipe-card:not([data-exiting])');
+            return !card || card.dataset.uid !== was ? 'taken' : false;
+          }, uid, { timeout: 10000 }).then(function (handle) { return handle.jsonValue(); }, function () { return 'nothing'; });
+        };
+        // Only the first like's answer is held. The other two are written
+        // after it, one at a time, and wait for it.
+        await lp.evaluate(function () {
+          const store = window.ZC.store;
+          const held = { recordSwipe: store.recordSwipe, release: null };
+          window.__zcAnswer = held;
+          store.recordSwipe = function () {
+            store.recordSwipe = held.recordSwipe;
+            return held.recordSwipe.apply(store, arguments).then(function (answer) {
+              return new Promise(function (resolve) { held.release = resolve; }).then(function () { return answer; });
+            });
+          };
+        });
+        const first = threeLeft && run.length >= 3 ? await likeOn(run[0]) : 'not pressed';
+        const answerHeld = first === 'taken' && await lp.waitForFunction(function () {
+          return !!window.__zcAnswer.release;
+        }, null, { timeout: 10000 }).then(function () { return true; }, function () { return false; });
+        const countedFirst = answerHeld ? await awaitDoc('users/' + lastWho.uid, function (doc) {
+          return !!doc.usage && doc.usage.likes === 23;
+        }) : null;
+        const inWindow = !!countedFirst && countedFirst.usage.likes === 23;
+        const second = inWindow ? await likeOn(run[1]) : 'not pressed';
+        const afterSecond = await deckShows();
+        const third = second === 'taken' ? await likeOn(run[2]) : 'not pressed';
+        const atThird = await deckShows();
+        await lp.evaluate(function () {
+          const held = window.__zcAnswer;
+          window.ZC.store.recordSwipe = held.recordSwipe;
+          delete window.__zcAnswer;
+          if (held.release) held.release();
+        });
+        const counted = await awaitDoc('users/' + lastWho.uid, function (doc) {
+          return !!doc.usage && doc.usage.likes >= 25;
+        });
+        const stored = [];
+        for (const uid of run.slice(0, 3)) {
+          const swipe = third === 'taken' ? await awaitDoc('swipes/' + lastWho.uid + '_' + uid, null, 5000) : null;
+          stored.push(swipe ? swipe.action : null);
+        }
+        const usedUp = function (shown) {
+          return shown.toasts.some(function (text) { return /used today's likes/.test(text); });
+        };
+        t.check('a like pressed while the one before it is stored and counted, and not yet answered, is measured against that like once: with three likes left, the deck then says one is left, with no limit banner and Like enabled',
+          inWindow && second === 'taken' && /^1 of 25 likes left today/.test(afterSecond.hint) && !afterSecond.banner &&
+            !afterSecond.likeDisabled,
+          (threeLeft ? '' : 'the deck never showed 3 of 25 left; ') +
+          (inWindow ? '' : 'the first like came to ' + first + ', its answer ' + (answerHeld ? 'held' : 'never held') +
+            ' and its count at ' + (countedFirst && countedFirst.usage ? countedFirst.usage.likes : 'nothing') + '; ') +
+          'the second like came to ' + second + ', and the deck then said "' + afterSecond.hint + '", the banner ' +
+          (afterSecond.banner ? 'up' : 'down') + ', Like ' + (afterSecond.likeDisabled ? 'disabled' : 'enabled'));
+        t.check('and the last like, pressed in that same window, is taken, stored and counted, nothing says the day\'s likes are used up before it, and the session logs nothing',
+          third === 'taken' && stored.every(function (action) { return action === 'like'; }) &&
+            !!counted && !!counted.usage && counted.usage.likes === 25 && !/unavailable/i.test(atThird.said) &&
+            !usedUp(afterSecond) && !usedUp(atThird) && laster.errors.length === 0,
+          'the third like came to ' + third + ', said ' + JSON.stringify(atThird.said) + ', toasts ' +
+          JSON.stringify(atThird.toasts) + '; stored ' + JSON.stringify(stored) + ', counted ' +
+          (counted && counted.usage ? counted.usage.likes : 'nothing') +
+          (laster.errors.length ? '; logged ' + laster.errors.slice(0, 2).join(' | ') : ''));
+      } finally {
+        await laster.context.close();
+      }
+
       /* ---- the save that finishes a profile, before the sign-in goes ---- */
 
       // Settings deletes an account's data and then its sign-in, and Firebase

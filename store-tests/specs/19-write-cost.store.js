@@ -155,9 +155,9 @@ module.exports = {
 
     /* ---- 1. a pass ----------------------------------------------------- */
 
-    // The deck's real sequence, from `dashboard.js`: record the swipe, bump the
+    // The deck's real sequence, from `dashboard.js`: record the swipe, with its
     // counter when the action has one, then save the learning map. A pass has
-    // no counter — `entry.field` is null — so it never reaches the bump.
+    // no counter — `entry.field` is null — so it records the swipe alone.
     const pass = await measure(function () {
       return k.store.recordSwipe(me, passed, 'pass')
         .then(function () { return k.store.saveLearning(me, learning); });
@@ -170,16 +170,20 @@ module.exports = {
 
     /* ---- 2. an ordinary like -------------------------------------------- */
 
+    // The swipe and its counter in one transaction, as the deck now writes
+    // them. It used to record the swipe and then bump the counter in a
+    // transaction of its own, ['swipes:set', 'tx:users:update', ...], and a
+    // deck left between the two kept the like and lost its count; the shape
+    // below pins them to one commit.
     const like = await measure(function () {
-      return k.store.recordSwipe(me, liked, 'like')
-        .then(function () { return k.store.bumpUsage(me, 'likes', 1); })
+      return k.store.recordSwipe(me, liked, 'like', { count: 'likes' })
         .then(function () { return k.store.saveLearning(me, learning); });
     });
     k.ctx.drainWarnings();
 
     t.check('an ordinary like is three: the swipe, the counter, the affinity map',
       like.writes === 3 &&
-        k.same(shape(like.wrote), ['swipes:set', 'tx:users:update', 'users:update']),
+        k.same(shape(like.wrote), ['tx:swipes:set', 'tx:users:update', 'users:update']),
       like.writes + ' write(s): ' + k.show(like.wrote) +
       ' — at three a swipe, a Spark project\'s 20,000 daily writes is about 6,600 of them');
 
@@ -195,12 +199,12 @@ module.exports = {
     // Two tabs on one deck: the other one passed, and this one likes the card
     // it is still showing. Swipes are create-or-delete under the rules, so the
     // decision on record stands, and on a passed pair `recordSwipe` writes
-    // nothing at all (3b is the pair where it still has a write to make) —
-    // and says so, because the deck counts the like and saves the learning
-    // map only for a swipe that was recorded. Without that word those were two
-    // more writes, for a like that never happened.
+    // nothing at all, not the counter it was handed either (3b is the pair
+    // where it still has a write to make) — and says so, because the deck
+    // saves the learning map only for a swipe that was recorded. Without that
+    // word those were two more writes, for a like that never happened.
     const decided = await measure(function () {
-      return k.store.recordSwipe(me, passed, 'like');
+      return k.store.recordSwipe(me, passed, 'like', { count: 'likes' });
     });
     k.ctx.drainWarnings();
 
@@ -217,11 +221,9 @@ module.exports = {
     });
 
     const both = await measure(function () {
-      return k.store.recordSwipe(me, mutual, 'like')
+      return k.store.recordSwipe(me, mutual, 'like', { count: 'likes' })
         .then(function (outcome) {
-          return k.store.bumpUsage(me, 'likes', 1)
-            .then(function () { return k.store.saveLearning(me, learning); })
-            .then(function () { return outcome; });
+          return k.store.saveLearning(me, learning).then(function () { return outcome; });
         });
     });
     k.ctx.drainWarnings();
@@ -229,7 +231,7 @@ module.exports = {
     t.check('a like that turns out mutual is four — the match document is the fourth',
       both.writes === 4 && both.value && both.value.matched === true &&
         k.same(shape(both.wrote),
-          ['swipes:set', 'matches:set', 'tx:users:update', 'users:update']),
+          ['tx:swipes:set', 'tx:users:update', 'matches:set', 'users:update']),
       both.writes + ' write(s): ' + k.show(both.wrote));
 
     /* ---- 3b. a decided mutual pair that has lost its match ---------------- */

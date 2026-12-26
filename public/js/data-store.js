@@ -49,7 +49,10 @@
     // multi-page reason as the two above, with the opposite sign — those
     // remember work still owed, this one remembers work already done. See
     // `fetchProfiles`.
-    profiles: 'zc.profiles'
+    profiles: 'zc.profiles',
+    // Work still owed, as `pendingMatch` is, and in both modes: the swipes a
+    // deck announced and left before it could store them. See `noteSwipe`.
+    owedSwipes: 'zc.owedSwipes'
   };
 
   // auth.js's demo credential vault, `{ [email]: { uid, salt, hash } }`. Not in
@@ -91,6 +94,12 @@
   const RECONCILE_MAX_PER_RUN = 5;
   /** How long before the same pair is worth trying again, across tabs. */
   const RECONCILE_RETRY_MS = 60 * 1000;
+  /**
+   * How many swipes left unstored to remember, oldest dropped first. A note
+   * lasts until its swipe is answered, and a deck holds sixty cards, so this
+   * is two whole decks left at once.
+   */
+  const OWED_SWIPES_MAX = 2 * DEFAULT_CANDIDATE_LIMIT;
 
   /**
    * How long a public profile may be served from storage instead of Firestore.
@@ -479,6 +488,80 @@
   }
 
   /**
+   * How many days after a device's own day a stored usage record may be dated
+   * and still be the record that device's spends count against.
+   *
+   * The counter is one per account, `users/{uid}.usage`, and the day it is
+   * filed under is the local day of the device that last rolled it over
+   * (util.todayKey). Two devices of one account are on different local days
+   * for hours at a time: a phone in New York and a laptop left on UTC from
+   * 19:00 to midnight New York time, every day, or a browser that reports UTC
+   * wherever it is. So is one device whose date steps back, a fast clock
+   * corrected across midnight or a flight west. The roll-over went by
+   * `date !== today`, which took a record dated after the device's own day
+   * for yesterday's and wiped it. Measured in round 31 against the emulators
+   * with the real SDK, every like pressed on the deck: a New York device and
+   * a UTC one at the same instant handed each other a fresh day on every deck
+   * load, so one Free account, whose day is 25 likes and a super like, stored
+   * 75 and 3, and the plans page on the New York device read "0 of 25 used"
+   * after 50 likes on its own Friday.
+   *
+   * A record dated after this device's day is now spent against as it stands,
+   * and the device rolls over only once its own day is later than the
+   * record's. One day is as far apart as two time zones' days are, except
+   * between Pacific zones more than 24 hours apart, whose dates are two apart
+   * for as much of each day as they are over 24 hours apart: UTC+13 against
+   * UTC-12 for an hour, Chatham's UTC+13:45 against UTC-11 for 45 minutes and
+   * against UTC-12 for 105, and UTC+14 against UTC-11 for an hour and against
+   * UTC-12 for two. UTC+13 and UTC-11 are exactly 24 hours apart, and their
+   * dates never differ by two, measured every 15 minutes over 2026 with
+   * Node's zone data (Tongatapu, Apia, Fakaofo, Kanton and Auckland's summer
+   * against Pago Pago, Niue and Midway). A record further ahead is not
+   * another time zone's day but a clock that ran days fast, and spending
+   * against it would hold every device of the account to it until real time
+   * caught up, so it rolls over as before; so does one dated before today,
+   * or not a calendar day at all. Nothing on the server stops a fast clock
+   * writing one: firestore.rules holds the date to its shape, and the note
+   * above usageOk there says why.
+   */
+  const USAGE_DAYS_AHEAD = 1;
+
+  /**
+   * A 'YYYY-MM-DD' day key as a count of whole days, or NaN for anything that
+   * is not a calendar day written that way. Date.UTC takes 2026-02-30 for
+   * 2 March and a year from 0 to 99 for 1900 to 1999, so the day it lands on
+   * is compared with the one written rather than trusted.
+   * @param {*} key a day key
+   * @returns {number} days since 1970-01-01, or NaN
+   */
+  function dayNumber(key) {
+    const parts = typeof key === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(key) : null;
+    if (!parts) return NaN;
+    const year = Number(parts[1]);
+    const month = Number(parts[2]) - 1;
+    const date = Number(parts[3]);
+    const at = new Date(Date.UTC(year, month, date));
+    return at.getUTCFullYear() === year && at.getUTCMonth() === month && at.getUTCDate() === date
+      ? at.getTime() / 86400000 : NaN;
+  }
+
+  /**
+   * Whether a stored usage record is the one a device whose own day is
+   * `today` spends against: dated `today`, or up to USAGE_DAYS_AHEAD days
+   * after it. Any other record is stale and rolls over to `today`'s zeros.
+   * nextUsage and usageFromUser both ask this, so a read and a bump cannot
+   * disagree about which record a device is on.
+   * @param {*} date the stored record's date
+   * @param {string} today the device's own day
+   * @returns {boolean}
+   */
+  function usageCurrent(date, today) {
+    if (date === today) return true;
+    const ahead = dayNumber(date) - dayNumber(today);
+    return ahead > 0 && ahead <= USAGE_DAYS_AHEAD;
+  }
+
+  /**
    * Decide what a usage record becomes after one bump. Pure and deterministic
    * — no storage and no clock — so the Firestore transaction and the demo
    * adapter can replay the same decision and always agree. `today` is the
@@ -491,14 +574,18 @@
    * A stale `date` rolls over to today's zeros *before* the amount lands.
    * That ordering is the whole reason a bare FieldValue.increment cannot do
    * this job: increment can add 1 atomically, but it cannot also decide that
-   * yesterday's 25 should have been a 0 first.
+   * yesterday's 25 should have been a 0 first. A record dated up to a day
+   * after `today` is not stale: it is another device's later day on the same
+   * account, and the amount lands on it as it stands, date and all (see
+   * USAGE_DAYS_AHEAD).
    *
    * @param {Object} current the stored usage record (missing or corrupt is fine)
    * @param {string} field counter to move: 'likes', 'superLikes' or 'rewinds';
    *   anything else leaves the counters alone (the roll-over still applies)
    * @param {number} [amount=1] how far to move it — a negative amount is
    *   allowed but the counter clamps at 0
-   * @param {string} today the YYYY-MM-DD day the result belongs to
+   * @param {string} today the device's own YYYY-MM-DD day: the result is
+   *   dated it, or the later day of a record still current (usageCurrent)
    * @returns {{date:string, likes:number, superLikes:number, rewinds:number}} a new record
    */
   function nextUsage(current, field, amount, today) {
@@ -506,8 +593,8 @@
     // writing a record dated `undefined`.
     const day = typeof today === 'string' && today ? today : todayKey();
     const base = normalizeUsage(current, day);
-    const usage = base.date === day
-      ? { date: day, likes: base.likes, superLikes: base.superLikes, rewinds: base.rewinds }
+    const usage = usageCurrent(base.date, day)
+      ? { date: base.date, likes: base.likes, superLikes: base.superLikes, rewinds: base.rewinds }
       : { date: day, likes: 0, superLikes: 0, rewinds: 0 };
     if (!Object.prototype.hasOwnProperty.call(LIMIT_FIELDS, field)) return usage;
     const by = amount === undefined ? 1 : Number(amount) || 0;
@@ -990,6 +1077,29 @@
   }
 
   /**
+   * The demo counter's bump, in one synchronous run: `bumpUsage` goes through
+   * it, and so does a counted `recordSwipe`, straight after the swipe it
+   * counts, with nothing between the two for a page to leave in.
+   * @param {string} uid the account
+   * @param {string|null} field counter to move; see nextUsage
+   * @param {number} by how far
+   * @returns {{date:string, likes:number, superLikes:number, rewinds:number}} today's view
+   */
+  function bumpDemoUsage(uid, field, by) {
+    // One tab, one thread, one storage entry — the correctness worth having
+    // here is agreeing with the Firestore adapter, so the decision comes
+    // from the same pure function and only the `usage` field is touched.
+    const users = readUsers();
+    const stored = isPlainObject(users[uid]) ? users[uid] : null;
+    const usage = nextUsage(stored && stored.usage, field, by, todayKey());
+    // No account, nothing to write — the caller still gets today's view.
+    if (!stored) return usage;
+    stored.usage = usage;
+    writeUsers(users);
+    return usage;
+  }
+
+  /**
    * The half of the demo recordSwipe that runs once the swipe is stored.
    * @param {string} fromUid the swiper
    * @param {string} toUid the swiped
@@ -1450,7 +1560,7 @@
         .map(cloneDeep);
     },
 
-    async recordSwipe(fromUid, toUid, action) {
+    async recordSwipe(fromUid, toUid, action, count) {
       const act = normalizeAction(action);
       const swipes = readSwipes();
       const id = swipeId(fromUid, toUid);
@@ -1483,6 +1593,8 @@
         // `{matched: true, created: true}` for a match that was never written either.
         // The two adapters answered a storage failure in opposite ways.
         if (!writeSwipes(swipes)) throw new Error('That swipe could not be saved.');
+        // Its count with it, in the same run; see the Firestore adapter's.
+        if (count) bumpDemoUsage(fromUid, count, 1);
         // Before the early returns below, because a one-sided like is exactly
         // the write the who-liked-you badge is watching for and most swipes
         // never reach the match-creation path at the bottom.
@@ -1732,17 +1844,7 @@
     },
 
     async bumpUsage(uid, field, by) {
-      // One tab, one thread, one storage entry — the correctness worth having
-      // here is agreeing with the Firestore adapter, so the decision comes
-      // from the same pure function and only the `usage` field is touched.
-      const users = readUsers();
-      const stored = isPlainObject(users[uid]) ? users[uid] : null;
-      const usage = nextUsage(stored && stored.usage, field, by, todayKey());
-      // No account, nothing to write — the caller still gets today's view.
-      if (!stored) return usage;
-      stored.usage = usage;
-      writeUsers(users);
-      return usage;
+      return bumpDemoUsage(uid, field, by);
     },
 
     async reportUser(fromUid, aboutUid, reason, details) {
@@ -3650,7 +3752,7 @@
       return out;
     },
 
-    async recordSwipe(fromUid, toUid, action) {
+    async recordSwipe(fromUid, toUid, action, count) {
       // Written only for an account that still exists. A device keeps its
       // session for an account deleted on another one, and the rules let it
       // create a swipe from itself (confirmAccount says why). A deck left
@@ -3674,7 +3776,9 @@
       const act = normalizeAction(action);
       const id = swipeId(fromUid, toUid);
       const ref = db().collection('swipes').doc(id);
-      const existing = await ref.get();
+      const swipe = function () {
+        return { id: id, from: fromUid, to: toUid, action: act, createdAt: nowIso() };
+      };
 
       // Swipes are immutable: the rules allow create and delete but never update, and a
       // set() over an existing document counts as an update. Re-recording the same pair
@@ -3684,22 +3788,50 @@
       // goes through undoSwipe, which deletes the document so the next record creates
       // it afresh.
       let effective = act;
-      if (existing.exists) {
-        effective = normalizeAction((existing.data() || {}).action);
-      } else {
-        await ref.set({
-          id: id,
-          from: fromUid,
-          to: toUid,
-          action: act,
-          createdAt: nowIso()
+      let existed = false;
+      if (count) {
+        // A swipe that spends a counter is written with it, in one transaction, so
+        // the two land together or not at all. The deck used to write the swipe and
+        // then bump the counter in a transaction of its own, three round trips
+        // later, and a page left in between kept the swipe and lost the count: round
+        // 31 measured a like at 24 of 25 stored and never counted when the deck was
+        // left 100 to 124 ms after it, and the deck loaded again offered one more
+        // like than the plan allows. The account is read only once the swipe is
+        // found missing: a transaction that read it checks at commit that it has not
+        // moved, and a pair already decided writes nothing, so it has nothing to
+        // check users/{uid} against. With no users/{uid} to count in, the swipe is
+        // written without a count, as bumpUsage fails open on one that is missing.
+        // firestore.rules evaluates each write in the commit on its own, so the
+        // counter's update keeps the evaluation budget it has alone: measured
+        // against the emulator with userDocOk padded, twelve clauses to spare
+        // either way.
+        const userRef = db().collection('users').doc(fromUid);
+        const today = todayKey();
+        let counted = null;
+        await db().runTransaction(async function (tx) {
+          const snap = await tx.get(ref);
+          existed = snap.exists;
+          counted = null;
+          effective = existed ? normalizeAction((snap.data() || {}).action) : act;
+          if (existed) return;
+          const user = await tx.get(userRef);
+          tx.set(ref, swipe());
+          if (!user.exists) return;
+          counted = nextUsage((user.data() || {}).usage, count, 1, today);
+          tx.update(userRef, { usage: counted });
         });
-        // The who-liked-you listener watches swipes aimed *at* this account, so
-        // it never hears about this one. Telling it directly costs no read and
-        // is the difference between a badge that goes down when you answer
-        // somebody and one that does not.
-        noteAnswered(fromUid, toUid, true);
+        if (counted) noteUsage(fromUid, counted);
+      } else {
+        const existing = await ref.get();
+        existed = existing.exists;
+        if (existed) effective = normalizeAction((existing.data() || {}).action);
+        else await ref.set(swipe());
       }
+      // The who-liked-you listener watches swipes aimed *at* this account, so
+      // it never hears about this one. Telling it directly costs no read and
+      // is the difference between a badge that goes down when you answer
+      // somebody and one that does not.
+      if (!existed) noteAnswered(fromUid, toUid, true);
 
       // Everything from here happens *after* the decision is in storage, so a
       // failure below is not a lost swipe — it is a swipe that landed and an
@@ -3714,9 +3846,9 @@
       // the deck would be showing a choice the account no longer has.
       try {
         const outcome = await recordMatchFor(fromUid, toUid, effective);
-        return existing.exists ? decidedEarlier(outcome, effective) : outcome;
+        return existed ? decidedEarlier(outcome, effective) : outcome;
       } catch (err) {
-        throw storedSwipeFailure(err, existing.exists ? effective : null);
+        throw storedSwipeFailure(err, existed ? effective : null);
       }
     },
 
@@ -4969,6 +5101,215 @@
     };
   }
 
+  /* ------------------------------------------------------------------------
+     7d. The swipes a deck announced and left before storing them
+     ------------------------------------------------------------------------ */
+
+  /**
+   * The deck says "Liked <name>" as the card leaves and stores the swipe
+   * behind the animation, one swipe after another (dashboard.js
+   * `queueSwipeBookkeeping`), and nothing holds the page while swipes wait
+   * their turn there. Round 31 measured what leaving cost: five likes at 20
+   * of 25, then the nav's Matches link followed straight after the fifth,
+   * and the deck had said "Liked" for all five, stored one, and dealt three
+   * of the four it lost back on top of the next load; followed 250 ms after
+   * the fifth, three were stored and two dealt back.
+   *
+   * So the deck notes each swipe here as its card leaves (`noteSwipe`) and
+   * forgets it once the swipe has been answered (`forgetSwipe`). A note still
+   * here when another page loads is a swipe whose page went before storing
+   * it, and that page stores it (`finishOwedSwipes`, which `reconcileMatches`
+   * runs on every page), counted as the deck would have counted it. That is
+   * safe to do twice because a counted swipe is one transaction with its
+   * count (the Firestore adapter's recordSwipe): one whose page went after
+   * it committed is found stored, and neither it nor its count is written
+   * again. Until then the deck leaves the card out (`listCandidates`).
+   *
+   * Counted only on the day it was made, because a like spends that day's
+   * budget, and stored on a later day it would take one of that day's likes
+   * instead. A note from an earlier day stores its swipe uncounted, dated the
+   * day it is stored.
+   *
+   * A page still open can have its notes stored by another one: a
+   * conversation opened in a new tab while the deck behind it is still
+   * storing a run. The deck's own write then finds its swipe on record, and
+   * `recordSwipe` says it was this page's (`replayed`), so the deck does not
+   * tell the person they had decided already. A page never stores its own
+   * notes this way: those swipes are its own to write.
+   *
+   * Two pages storing the same notes at once, a second tab or a deck given
+   * back by the back/forward cache, commit against the same documents, and
+   * the one that loses is answered 409 and run again by the SDK: round 31's
+   * review measured one to three 409s in the console, and every like stored
+   * and counted once. A write the page left had in flight can land under the
+   * next page's transaction the same way, a 400 on documents:commit in 2 of
+   * 39 leaves measured.
+   *
+   * The storage idiom is the match notes', a bare `setItem` with nothing to
+   * tell anyone when it fails: a note that cannot be written leaves its swipe
+   * to its own page, which is where this started. And device-local as they
+   * are: what a phone noted, the next page that phone loads stores.
+   */
+
+  /** This page's own notes not yet forgotten: swipe id to the stamp it was noted at. */
+  const owedHere = Object.create(null);
+
+  function readOwed() {
+    const stored = readJson(KEYS.owedSwipes, null);
+    return isPlainObject(stored) ? stored : {};
+  }
+
+  function saveOwed(map) {
+    try {
+      window.localStorage.setItem(KEYS.owedSwipes, JSON.stringify(map));
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  /** A pair's note, or null. */
+  function owedNote(fromUid, toUid) {
+    const mine = readOwed()[fromUid];
+    return isPlainObject(mine) && isPlainObject(mine[toUid]) ? mine[toUid] : null;
+  }
+
+  /** The uids an account has swipes noted for. */
+  function owedPartners(uid) {
+    const mine = readOwed()[uid];
+    return isPlainObject(mine) ? Object.keys(mine) : [];
+  }
+
+  /**
+   * Forget a pair's note, if it is still the one noted at `at`: a note another
+   * page put in its place is that page's.
+   */
+  function clearOwed(fromUid, toUid, at) {
+    const map = readOwed();
+    const mine = map[fromUid];
+    if (!isPlainObject(mine) || !isPlainObject(mine[toUid]) || mine[toUid].at !== at) return;
+    delete mine[toUid];
+    if (!Object.keys(mine).length) delete map[fromUid];
+    saveOwed(map);
+  }
+
+  /** Forget everything owed by an account that no longer exists. */
+  function clearOwedForUser(uid) {
+    const map = readOwed();
+    if (!isPlainObject(map[uid])) return;
+    delete map[uid];
+    saveOwed(map);
+  }
+
+  /**
+   * Stamp a note as taken by the page storing it, before it tries: the deck
+   * that noted it reads the stamp; see `recordSwipe`.
+   */
+  function markOwedTried(fromUid, toUid, at) {
+    const map = readOwed();
+    const note = isPlainObject(map[fromUid]) ? map[fromUid][toUid] : null;
+    if (!isPlainObject(note) || note.at !== at) return;
+    note.last = nowIso();
+    saveOwed(map);
+  }
+
+  let owedRun = null;
+
+  /** This page's touch of users/{uid} (`touchActive`), while it may be out. */
+  let touching = null;
+
+  /** One run per account at a time; a second caller waits for the first. */
+  function finishOwed(uid) {
+    if (owedRun && owedRun.uid === uid) return owedRun.promise;
+    const promise = runOwed(uid).then(function (result) {
+      owedRun = null;
+      return result;
+    }, function (err) {
+      owedRun = null;
+      throw err;
+    });
+    owedRun = { uid: uid, promise: promise };
+    return promise;
+  }
+
+  async function runOwed(uid) {
+    const due = function () {
+      return owedPartners(uid).filter(function (other) { return !owedHere[swipeId(uid, other)]; });
+    };
+    // The ordinary case is free: nothing owed, no reads, no round trips.
+    if (!due().length) return { settled: 0, pending: 0 };
+    // After this page's own touch of users/{uid}, when it made one: a counted
+    // swipe's transaction that read the account before that write landed and
+    // committed after it would be refused and replayed, a 400 on
+    // documents:commit in the console.
+    await Promise.resolve(touching).catch(function () {});
+    const mine = readOwed()[uid] || {};
+    const owed = due().sort(function (a, b) {
+      return (Date.parse((mine[a] || {}).at || '') || 0) - (Date.parse((mine[b] || {}).at || '') || 0);
+    });
+    let settled = 0;
+    for (let i = 0; i < owed.length; i += 1) {
+      const other = owed[i];
+      const note = owedNote(uid, other);
+      if (!note || owedHere[swipeId(uid, other)]) continue;
+      markOwedTried(uid, other, note.at);
+      try {
+        await recordNoted(uid, other, note.action, note.day === todayKey() ? swipeCount(note) : null);
+      } catch (err) {
+        // Stored after all, or refused for good: nothing to come back for
+        // either way. Anything else (offline, a dropped connection) keeps this
+        // note and every one behind it for the next page.
+        if (!(err && err.swipeStored) && !isPermissionDenied(err)) {
+          console.warn('[zc.store] A swipe left by an earlier page could not be stored yet.');
+          break;
+        }
+      }
+      settled += 1;
+      clearOwed(uid, other, note.at);
+    }
+    return { settled: settled, pending: due().length };
+  }
+
+  /**
+   * The counter a swipe spends, from recordSwipe's options or a note:
+   * 'likes', 'superLikes', or null for a swipe that spends none.
+   * @param {{count?:string}} [options]
+   * @returns {string|null}
+   */
+  function swipeCount(options) {
+    const field = options && options.count;
+    return field === 'likes' || field === 'superLikes' ? field : null;
+  }
+
+  /**
+   * The swipe write with its match note around it; see `recordSwipe`.
+   * @returns {Promise<Object>} the adapter's answer
+   */
+  async function recordNoted(fromUid, toUid, action, count) {
+    // The note goes down BEFORE the adapter is called, not after it answers.
+    // The likeliest way to lose a match check is a tab that leaves while the
+    // swipe write is in flight — `dashboard.js` deliberately does not await
+    // this, and the match burst's own link points at another page. A write
+    // whose acknowledgement never arrives may still have committed, and a note
+    // written after that acknowledgement does not exist.
+    //
+    // The cost of being early is one wasted 1-read check on the next load when
+    // the swipe itself never landed, and `finishMatchCheck` answers that
+    // without writing anything.
+    notePendingMatch(fromUid, toUid);
+    try {
+      const outcome = await adapter.recordSwipe(fromUid, toUid, action, count);
+      clearPendingMatch(fromUid, toUid);
+      return outcome;
+    } catch (err) {
+      // A failure BEFORE the swipe landed leaves nothing to finish. Only a
+      // rejection that says the swipe is stored — this one, or a decision
+      // already on record — is worth coming back to.
+      if (!(err && err.swipeStored)) clearPendingMatch(fromUid, toUid);
+      throw err;
+    }
+  }
+
   function planLimits(plan) {
     const limits = (ZC.config && ZC.config.limits) || {};
     return limits[plan === 'premium' ? 'premium' : 'free'] || { likesPerDay: 25, superLikesPerDay: 1, rewinds: 0 };
@@ -5000,8 +5341,11 @@
   async function usageFromUser(uid, user) {
     const today = todayKey();
     if (!uid || !user) return { date: today, likes: 0, superLikes: 0, rewinds: 0 };
-    const usage = normalizeUsage(user.usage);
-    if (usage.date === today) return usage;
+    const usage = normalizeUsage(user.usage, today);
+    // Today's record, or one up to a day ahead that another device of the
+    // account is spending on its own later day, which this device spends
+    // against too (USAGE_DAYS_AHEAD). Neither is written back.
+    if (usageCurrent(usage.date, today)) return usage;
     // No field to move: the bump IS the roll-over, and it already swallows its
     // own write failures. `null` is deliberate rather than careless — in
     // `nextUsage` the day is reset before the field is looked at, and an
@@ -5226,7 +5570,8 @@
     /**
      * The localStorage keys this store owns, exposed for the Settings data
      * tools. Mostly demo data; `lastTouch`, `pendingMatch` and `profiles` are
-     * about Firestore operations instead, and each says so where it is defined.
+     * about Firestore operations instead, `owedSwipes` about swipes in either
+     * mode, and each says so where it is defined.
      */
     KEYS: KEYS,
 
@@ -5290,7 +5635,9 @@
       if (last && elapsed >= 0 && elapsed < TOUCH_THROTTLE_MS) return false;
       seen[uid] = now;
       saveLastTouch(seen);
-      return adapter.setLastActive(uid, new Date(now).toISOString());
+      // Kept for `finishOwedSwipes`, which waits for it; see there.
+      touching = adapter.setLastActive(uid, new Date(now).toISOString());
+      return touching;
     },
 
     /**
@@ -5328,7 +5675,12 @@
     async listCandidates(uid, options) {
       await ready;
       if (!uid) return [];
-      return adapter.listCandidates(uid, options || {});
+      // Nor anyone a swipe is still owed for on this device, decided and not
+      // yet stored (see `noteSwipe`): taken before the walk, so a note stored
+      // and forgotten while it runs still leaves its card out.
+      const owed = owedPartners(uid);
+      const list = await adapter.listCandidates(uid, options || {});
+      return owed.length ? list.filter(function (doc) { return owed.indexOf(doc.uid) === -1; }) : list;
     },
 
     /**
@@ -5355,39 +5707,110 @@
      * In firebase mode, after a read that found the swiper's own users/{uid}
      * missing, it writes nothing unless Firebase says the account still
      * exists, and rejects unmarked; see the Firestore adapter's.
+     *
+     * `options.count` names the counter the swipe spends, 'likes' or
+     * 'superLikes', and it is moved with the swipe, in the same write, or not
+     * at all: a swipe this writes is counted where the account's own document
+     * is there to count it in (without one the swipe is written alone, as
+     * bumpUsage fails open on one that is missing), and one it finds on record
+     * is not counted again. When this page noted the swipe (`noteSwipe`) and
+     * another page stored it from that note meanwhile, the answer that finds
+     * it on record says so with `replayed: true`.
      * @param {string} fromUid swiper
      * @param {string} toUid swiped
      * @param {'like'|'pass'|'super'} action what they did
+     * @param {{count?:string}} [options] the counter it spends
      * @returns {Promise<{matched:boolean, matchId:string|null, created:boolean,
-     *   existing?:boolean, action?:string}>}
+     *   existing?:boolean, action?:string, replayed?:boolean}>}
      */
-    async recordSwipe(fromUid, toUid, action) {
+    async recordSwipe(fromUid, toUid, action, options) {
       await ready;
       if (!fromUid || !toUid) throw new Error('A swipe needs both people.');
       if (fromUid === toUid) throw new Error('You cannot swipe on yourself.');
-
-      // The note goes down BEFORE the adapter is called, not after it answers.
-      // The likeliest way to lose a match check is a tab that leaves while the
-      // swipe write is in flight — `dashboard.js` deliberately does not await
-      // this, and the match burst's own link points at another page. A write
-      // whose acknowledgement never arrives may still have committed, and a note
-      // written after that acknowledgement does not exist.
-      //
-      // The cost of being early is one wasted 1-read check on the next load when
-      // the swipe itself never landed, and `finishMatchCheck` answers that
-      // without writing anything.
-      notePendingMatch(fromUid, toUid);
+      const replayed = function (answer) {
+        // Taken by another page: gone from storage, or stamped by the page
+        // storing it. The stamp, read after the answer, is there whenever that
+        // page's write is what this one found on record, since it stamps the
+        // note before it writes. A note another page put in this one's place
+        // is not this page's swipe, and is told as any decision on record is.
+        const at = owedHere[swipeId(fromUid, toUid)];
+        const note = at ? owedNote(fromUid, toUid) : null;
+        if (!at || (note && (note.at !== at || !note.last))) return answer;
+        if (!answer || answer.existing !== true || answer.action !== normalizeAction(action)) return answer;
+        try {
+          answer.replayed = true;
+        } catch (ignored) {
+          // A frozen rejection keeps what it says: a decision on record.
+        }
+        return answer;
+      };
       try {
-        const outcome = await adapter.recordSwipe(fromUid, toUid, action);
-        clearPendingMatch(fromUid, toUid);
-        return outcome;
+        return replayed(await recordNoted(fromUid, toUid, action, swipeCount(options)));
       } catch (err) {
-        // A failure BEFORE the swipe landed leaves nothing to finish. Only a
-        // rejection that says the swipe is stored — this one, or a decision
-        // already on record — is worth coming back to.
-        if (!(err && err.swipeStored)) clearPendingMatch(fromUid, toUid);
-        throw err;
+        throw replayed(err);
       }
+    },
+
+    /**
+     * Remember a swipe the deck has announced and not yet stored, until
+     * `forgetSwipe`, so that another page stores it should this one go first;
+     * see "The swipes a deck announced and left before storing them". Called
+     * as the card leaves, before anything is awaited.
+     * @param {string} fromUid swiper
+     * @param {string} toUid swiped
+     * @param {'like'|'pass'|'super'} action what they did
+     * @param {{count?:string}} [options] the counter it spends, as recordSwipe takes it
+     * @returns {void}
+     */
+    noteSwipe(fromUid, toUid, action, options) {
+      if (!fromUid || !toUid || fromUid === toUid) return;
+      const at = nowIso();
+      const map = readOwed();
+      if (!isPlainObject(map[fromUid])) map[fromUid] = {};
+      map[fromUid][toUid] = { action: normalizeAction(action), count: swipeCount(options), day: todayKey(), at: at, last: null };
+      // Bounded, oldest first, as the match notes are.
+      while (countPending(map) > OWED_SWIPES_MAX) {
+        let oldest = null;
+        Object.keys(map).forEach(function (uid) {
+          Object.keys(isPlainObject(map[uid]) ? map[uid] : {}).forEach(function (other) {
+            const stamp = Date.parse((map[uid][other] || {}).at || '') || 0;
+            if (!oldest || stamp < oldest.stamp) oldest = { uid: uid, other: other, stamp: stamp };
+          });
+        });
+        if (!oldest) break;
+        delete map[oldest.uid][oldest.other];
+        if (!Object.keys(map[oldest.uid]).length) delete map[oldest.uid];
+      }
+      if (saveOwed(map)) owedHere[swipeId(fromUid, toUid)] = at;
+    },
+
+    /**
+     * Forget a swipe `noteSwipe` remembered: it has been answered, whichever
+     * way, and stored or put back by the deck that noted it.
+     * @param {string} fromUid swiper
+     * @param {string} toUid swiped
+     * @returns {void}
+     */
+    forgetSwipe(fromUid, toUid) {
+      const id = swipeId(fromUid, toUid);
+      const at = owedHere[id];
+      if (!at) return;
+      delete owedHere[id];
+      clearOwed(fromUid, toUid, at);
+    },
+
+    /**
+     * Store the swipes earlier pages of this device noted and did not live to
+     * store, each counted as its page would have counted it, on the day it was
+     * noted. Run by `reconcileMatches` on every page, and awaited by the deck
+     * before it lists anybody. Free when nothing is owed.
+     * @param {string} uid the signed-in account
+     * @returns {Promise<{settled:number, pending:number}>}
+     */
+    async finishOwedSwipes(uid) {
+      await ready;
+      if (!uid) return { settled: 0, pending: 0 };
+      return finishOwed(uid);
     },
 
     /**
@@ -5434,7 +5857,12 @@
       // `applyAuthState` fires twice on an ordinary sign-in, and two runs would
       // race each other over the same notes.
       if (reconcileRun && reconcileRun.uid === uid) return reconcileRun.promise;
-      const promise = runReconcile(uid).then(function (result) {
+      // The swipes earlier pages left unstored go first, and their match
+      // checks with them; see `finishOwedSwipes`. A check one of them could
+      // not finish leaves its note for the run below.
+      const promise = finishOwed(uid).catch(function () {}).then(function () {
+        return runReconcile(uid);
+      }).then(function (result) {
         reconcileRun = null;
         return result;
       }, function (err) {
@@ -5664,10 +6092,13 @@
     },
 
     /**
-     * Today's usage counters, reset automatically when the stored date is not
-     * today. The reset is persisted through the same atomic path a bump takes,
-     * so a roll-over and a swipe racing each other cannot overwrite one
-     * another the way two plain read-modify-writes could.
+     * Today's usage counters, reset automatically when the stored date is
+     * before today, more than a day after it, or not a calendar day. A record
+     * dated up to a day after it is another device's
+     * later day on the account, and is spent against as it stands (see
+     * USAGE_DAYS_AHEAD). The reset is persisted through the same atomic path
+     * a bump takes, so a roll-over and a swipe racing each other cannot
+     * overwrite one another the way two plain read-modify-writes could.
      * @param {string} uid user id
      * @returns {Promise<{date:string, likes:number, superLikes:number, rewinds:number}>}
      */
@@ -5695,14 +6126,29 @@
 
     /**
      * Whether the user has budget left for an action today.
+     *
+     * With `day`, the answer also says which day it is for, from the same
+     * read, as canSpendAll's `day` does. The deck asks it before every like
+     * and super like, and the answer replaces the budget it had on screen, so
+     * the limit banner a like's answer raises counts down to the end of that
+     * day, and a refusal says which midnight the budget comes back at. Taken
+     * from the deck's last full read instead, a deck loaded on its own day
+     * with likes left, whose next day another device of the account then
+     * spent, said after a refused like that they came back in 1h 59m, with
+     * 1,560 minutes left of that day.
      * @param {string} uid user id
      * @param {'likes'|'superLikes'|'rewinds'} field counter to check
-     * @returns {Promise<{allowed:boolean, remaining:number, limit:number, plan:string}>}
+     * @param {{day?:boolean}} [options] also return the answer's day
+     * @returns {Promise<{allowed:boolean, remaining:number, limit:number, plan:string, day?:string}>}
+     *   the budget, and its YYYY-MM-DD `day` when asked
      */
-    async canSpend(uid, field) {
+    async canSpend(uid, field, options) {
       await ready;
       const user = uid ? await adapter.getUser(uid) : null;
-      return spendAnswer(user, await usageFromUser(uid, user), field);
+      const usage = await usageFromUser(uid, user);
+      const answer = spendAnswer(user, usage, field);
+      if (options && options.day) answer.day = usage.date;
+      return answer;
     },
 
     /**
@@ -5722,10 +6168,21 @@
      * With `learning`, the same read also hands back the account's stored
      * affinity table, for the deck to build a swipe's learning on: the copy
      * it loaded with is behind whatever another tab or device has saved since.
+     *
+     * With `day`, it also says which day the answers are for: the device's
+     * own, or the later day of a record another device of the account is
+     * spending (USAGE_DAYS_AHEAD). The counters come back at the end of that
+     * day, so that is the midnight the deck's limit banner counts down to,
+     * and canSpend says the same of the one answer it gives when asked.
+     * Counted to the device's own midnight, a device a day behind promised
+     * the likes back in 1h 28m at 22:31, and three minutes past that midnight
+     * still had none and promised them in 23h 56m.
      * @param {string} uid user id
-     * @param {{learning?:boolean}} [options] also return the stored table
+     * @param {{learning?:boolean, day?:boolean}} [options] also return the
+     *   stored table, or the answers' day
      * @returns {Promise<Object>} `{likes, superLikes, rewinds}`, each a canSpend
-     *   answer, and `learning` (the table, or null without an account) when asked
+     *   answer, `learning` (the table, or null without an account) when asked,
+     *   and `day` (YYYY-MM-DD) when asked
      */
     async canSpendAll(uid, options) {
       await ready;
@@ -5736,6 +6193,7 @@
         out[field] = spendAnswer(user, usage, field);
       });
       if (options && options.learning) out.learning = user && user.learning ? cloneDeep(user.learning) : null;
+      if (options && options.day) out.day = usage.date;
       return out;
     },
 
@@ -5844,8 +6302,10 @@
       if (!uid) throw new Error('deleteAccountData needs a uid.');
       const out = await adapter.deleteAccountData(uid);
       // The account is gone; a note pointing at it would have the next page load
-      // try to create a match for a person who no longer exists.
+      // try to create a match for a person who no longer exists, or store a
+      // swipe from them.
       clearPendingForUser(uid);
+      clearOwedForUser(uid);
       return out;
     },
 

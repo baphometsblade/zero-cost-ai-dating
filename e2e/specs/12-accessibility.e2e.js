@@ -2164,14 +2164,17 @@ module.exports = {
       ticking.ticks >= 2 && ticking.distinct >= 2 && Object.keys(ticking.liveChanges).length === 0,
       JSON.stringify(ticking));
 
-    // Once means once for as long as the banner is up, and the countdown is
-    // not the only thing that comes back to it. A like refused under the
-    // banner repaints it on the way to saying why, in the deck's own region;
-    // the region that made the announcement must not be written to again.
-    // Where no region made it, whichever regions are saying the banner's
-    // sentence are held to the same, so a banner that is its own live region
-    // is too. The deck's region has to change, or the refusal never ran and
-    // the quiet would prove nothing.
+    // Once means once for as long as the banner is up and what it says
+    // stands, and the countdown is not the only thing that comes back to it.
+    // A like refused under the banner, on the day it went up for, repaints it
+    // on the way to saying why, in the deck's own region; the region that
+    // made the announcement must not be written to again, as it has nothing
+    // new to say. (Said again when a read under the banner does change what
+    // it says, as 01-deck holds it to, from round 31.) Where no region made
+    // it, whichever regions are saying the banner's sentence are held to the
+    // same, so a banner that is its own live region is too. The deck's region
+    // has to change, or the refusal never ran and the quiet would prove
+    // nothing.
     const said = announcer ? [announcer.id] : speaking.map(function (region) { return region.id; });
     await page.evaluate(function (selector) {
       const changed = {};

@@ -307,6 +307,32 @@ service cloud.firestore {
           && (!('passCount' in l) || l.passCount >= 0);
       }
 
+      // usage.date is held to its shape and nothing else, and that is a decision, not an
+      // oversight. The counter is one per account, filed under the local day of the device
+      // that last rolled it over, and the store spends against a record dated up to a day after
+      // its own device's day (USAGE_DAYS_AHEAD in public/js/data-store.js): a laptop on UTC
+      // is on that later day while a phone in New York is still on the evening before. Two
+      // rules on the date a write moves were measured against `08-budget`'s floor of five
+      // clauses, on the bump every like sends, which is the routine update with usage moved.
+      //
+      // No later than a day past request.time, as currentStampOk holds the projection's
+      // stamps. Reading the date as a day costs about five plain clauses however it is
+      // written (three slices into `timestamp.date` measured 5.2 alone; `split`, or one
+      // `replace` into `int` against the server's tomorrow, left the same headroom), and
+      // with the diff question that keeps it off the writes that leave usage alone, the
+      // bump had three or four clauses left. That is under the floor.
+      //
+      // Never earlier than the stored record's date. A string comparison, and it fits: nine
+      // to spare on the bump, eleven on the routine update, nine on the repair. But a record
+      // dated more than a day past a device's own day was written by a clock running days
+      // fast, and the store rolls it back to the device's day rather than hold every device
+      // of the account to it. This rule would refuse that, and the store fails open on a
+      // refused bump, as it does offline: a clock set a year ahead for one deck load, then
+      // put right, would leave the account with no daily limit on any device for that year.
+      //
+      // So the order of the days is client-trusted, as the counts are: a client can skip
+      // the bump, write any count of zero or more, or date the record yesterday for a fresh
+      // day. The README's client-side gating says as much.
       function usageOk(u) {
         return u.keys().hasOnly(['date', 'likes', 'superLikes', 'rewinds'])
           && (!('date' in u) || (u.date is string && u.date.size() == 10))
