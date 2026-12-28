@@ -256,7 +256,6 @@ function page(one, all, csp) {
     '  <meta name="theme-color" content="#' + one.bg[1] + '">\n' +
     '  <script src="../js/theme-boot.js"></script>\n' +
     '  <link rel="stylesheet" href="../css/style.css">\n' +
-    '  <link rel="stylesheet" href="../css/components.css">\n' +
     '  <link rel="stylesheet" href="../css/companions.css">\n' +
     '  <link rel="stylesheet" href="../css/people.css">\n' +
     '</head>\n<body class="app-shell co of-' + one.uid + '">\n' +

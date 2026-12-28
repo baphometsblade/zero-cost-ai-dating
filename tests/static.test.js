@@ -1433,3 +1433,54 @@ test('(j) no picture is kept for a year unless its address carries the version o
   }
   assert.equal(problems.length, 0, report('Pictures cached for a year at an address their bytes can change under:', problems));
 });
+
+/* ------------------------------------------------------------------------
+   (k) Each companion page loads only the stylesheets it draws with
+   ------------------------------------------------------------------------ */
+
+// A stylesheet in <head> holds the first paint until it has arrived, so a
+// page that uses none of one waits for it for nothing. components.css is the
+// demo's (46.8 KB, 10.1 KB compressed), and a coverage run used none of it on
+// the landing page, the browse page, a companion's page, the account, owner
+// and legal pages, light or dark: taking it off measured 56 to 72 ms sooner
+// to the first paint on each page tried. The chat draws its conversation with
+// it, the plans page its plan cards, and create.js the list of companions
+// somebody has made (.match-row), so those three keep it.
+const COMPANION_STYLES = ['css/style.css', 'css/companions.css', 'css/people.css'];
+const SHELL_STYLES = {
+  'account.html': COMPANION_STYLES,
+  'chat.html': ['css/style.css', 'css/components.css', 'css/companions.css', 'css/people.css'],
+  'companions.html': COMPANION_STYLES,
+  'create.html': ['css/style.css', 'css/components.css', 'css/companions.css', 'css/people.css'],
+  'index.html': COMPANION_STYLES,
+  'owner.html': COMPANION_STYLES,
+  'plans.html': ['css/style.css', 'css/components.css', 'css/companions.css'],
+  'privacy.html': ['css/style.css', 'css/companions.css'],
+  'refunds.html': ['css/style.css', 'css/companions.css'],
+  'safety.html': ['css/style.css', 'css/companions.css'],
+  'terms.html': ['css/style.css', 'css/companions.css']
+};
+
+test('(k) each companion page loads only the stylesheets it draws with', function () {
+  const problems = [];
+  let checked = 0;
+  PAGES.forEach(function (page) {
+    const want = COMPANION_PAGE.test(page.name) ? COMPANION_STYLES : SHELL_STYLES[page.name];
+    if (!want) return;
+    checked += 1;
+    const head = page.html.slice(0, page.html.indexOf('</head>'));
+    const loaded = [];
+    const re = /<link\b[^>]*>/gi;
+    let m;
+    while ((m = re.exec(head)) !== null) {
+      const attrs = parseAttrs(m[0]);
+      if (String(attrs.rel || '').toLowerCase() !== 'stylesheet') continue;
+      loaded.push(path.relative(PUBLIC_DIR, path.resolve(path.dirname(page.file), attrs.href)).split(path.sep).join('/'));
+    }
+    if (loaded.join(' ') !== want.join(' ')) {
+      problems.push(page.rel + ' loads ' + (loaded.join(', ') || 'no stylesheet') + ', not ' + want.join(', '));
+    }
+  });
+  assert.equal(checked, Object.keys(SHELL_STYLES).length + 31, 'checked ' + checked + ' companion pages');
+  assert.equal(problems.length, 0, report('A companion page loads a stylesheet it does not draw with, or misses one:', problems));
+});
