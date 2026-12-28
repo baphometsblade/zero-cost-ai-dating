@@ -1273,6 +1273,28 @@ test('the daily message reads a plan in the visitor\'s own day, given the time z
   assert.match((await other.me.call('GET', '/chats?zone=Nowhere%2FAtAll')).body.chats[0].last, /you have an interview on Monday/);
 });
 
+test('a message on its way while everything is deleted is answered as from somebody no longer known', async function () {
+  for (const at of ['spend', 'say']) {
+    const s = await site();
+    await s.me.call('POST', '/open', { with: WITH });
+    const id = (await s.base.whoIs(new Request('https://x/', { headers: { authorization: 'Bearer ' + s.me.token } }))).id;
+    const rpc = s.db.rpc;
+    // POST /delete lands between this request finding them and writing for them.
+    s.db.rpc = async function (name, args) {
+      if (name === at) { s.db.rpc = rpc; await rpc.call(s.db, 'delete_person', { p_person: id }); }
+      return rpc.call(s.db, name, args);
+    };
+    const got = await s.me.say('I love hiking in the hills');
+    assert.deepEqual([got.status, got.body], [401, { error: 'who' }], at);
+    assert.deepEqual(s.logged, [], at + ': and it is no fault to log');
+  }
+  // Any other refusal of the kind, from somebody who is still here, is still a fault.
+  const s = await site();
+  s.db.rpc = async function () { throw new Error('insert or update on table "x" violates foreign key constraint "y"'); };
+  s.base.whoIs = async function () { return { id: 'still-here', plan: 'free' }; };
+  assert.equal((await s.me.call('GET', '/me')).status, 503);
+});
+
 test('a friend whose first act is a date, or a message turned down, earns it all the same', async function () {
   for (const first of ['date', 'declined']) {
     const s = await site();

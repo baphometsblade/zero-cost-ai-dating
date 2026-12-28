@@ -969,6 +969,10 @@ export function createApp(parts) {
       return key === 'POST /photo' ? await photo(request, own) : await own(request);
     } catch (err) {
       if (err instanceof Stop) return json(err.answer[0], err.answer[1]);
+      // Everything was deleted while this was on its way, so the database had
+      // nobody to write it for. That is somebody we no longer know, as it
+      // would have been a moment later, and not a fault.
+      if (/violates foreign key constraint/.test(err && err.message) && tokenOf(request) && !(await base.whoIs(request).catch(function () { return true; }))) return json(401, { error: 'who' });
       log('[' + key + '] ' + (err && err.message));
       return json(503, { error: 'failed' });
     }

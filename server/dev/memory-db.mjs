@@ -98,7 +98,8 @@ export function memoryDb({ now = () => new Date() } = {}) {
       if (!(p_units >= 1)) fail('units must be at least 1');
       if (!(p_cost >= 0)) fail('cost cannot be negative');
       if (p_per !== 'day' && p_per !== 'month') fail('per must be day or month');
-      if (!t.people.has(p_person)) fail('no such person');
+      // As Postgres words it when somebody is deleted while this is on its way.
+      if (!t.people.has(p_person)) fail('insert or update on table "usage_days" violates foreign key constraint "usage_days_person_id_fkey"');
       const used = fn.used_today({ p_person, p_kind, p_per });
       const site = at(t.site, key(p_kind, today()), () => ({ units: 0, cost: 0 }));
       const left = (n) => (p_person_cap === null ? null : Math.max(p_person_cap - n, 0));
@@ -191,7 +192,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
       return { plan: l.plan, until: l.until, source: l.source };
     },
     say({ p_person, p_companion, p_messages }) {
-      if (!t.people.has(p_person)) fail('no such person');
+      if (!t.people.has(p_person)) fail('insert or update on table "threads" violates foreign key constraint "threads_person_id_fkey"');
       if (p_messages.some((m) => m.who === 'you' && m.meta && m.meta.sent && named(p_person, p_companion, m.meta.sent))) return null;
       const batch = (tick += 1);
       const row = at(t.threads, key(p_person, p_companion), () => ({ p: p_person, c: p_companion, startedAt: iso(), lastAt: iso(), turns: 0, summary: '', dailyOn: null, readTo: 0, scene: null }));
