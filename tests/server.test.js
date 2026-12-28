@@ -1195,6 +1195,54 @@ test('nobody can make a companion who is a real person, says they are one, or is
   assert.ok(readSpec(Object.assign({}, ok, { about: 'x'.repeat(299) + '\u{1F600}' })).spec.about.isWellFormed());
 });
 
+test('a name written with marks is kept whole, on the account page and on a companion, and one with nothing to keep is refused', async function () {
+  const { readSpec } = await import('../server/made.mjs');
+  const { check } = await import('../server/filter.mjs');
+  const ok = { name: 'Ana', age: 30, pronouns: 'she/her', vibe: ['calm'], likes: ['Tea', 'Maps'] };
+  const written = ['\u092a\u094d\u0930\u093f\u092f\u093e', '\u0e1b\u0e23\u0e35\u0e22\u0e32', '\u09aa\u09cd\u09b0\u09bf\u09af\u09bc\u09be', '\u0ba4\u0bae\u0bbf\u0bb4\u0bcd', 'Nguy\u1ec5n', 'Zo\u00eb', 'Ana Mar\u00eda', '\u0645\u06cc\u200c\u0646\u0627'];
+  const s = await site();
+  for (const name of written) {
+    assert.equal(check(name), null, name);
+    const me = await s.me.call('POST', '/me', { name });
+    assert.equal(me.status, 200, name);
+    assert.equal(me.body.me.name, name, 'every mark kept: ' + name);
+    assert.equal(readSpec(Object.assign({}, ok, { name })).spec.name, name, name);
+  }
+  // Twenty letters, however many marks are on them; past that it is refused, never cut.
+  assert.ok(readSpec(Object.assign({}, ok, { name: '\u0915\u093f'.repeat(20) })).spec);
+  assert.deepEqual(readSpec(Object.assign({}, ok, { name: '\u0915\u093f'.repeat(21) })), { wrong: 'name', why: 'format' });
+  assert.deepEqual(readSpec(Object.assign({}, ok, { name: 'a' + '\u0301'.repeat(80) })), { wrong: 'name', why: 'format' });
+  // Typed, and nothing of it a name: no longer "Saved" with no name.
+  for (const name of ['\u{1F3B8}', '\u{1F3B8}\u{1F3B8}', '...', '-']) assert.deepEqual((await s.me.call('POST', '/me', { name })).body, { error: 'name' }, name);
+  assert.equal((await s.me.call('GET', '/me')).body.me.name, written[written.length - 1], 'and the name they had is kept');
+  assert.equal((await s.me.call('POST', '/me', { name: '' })).body.me.name, null, 'asking for no name still clears it');
+  assert.equal((await s.me.call('POST', '/me', { name: 'Sam \u{1F3B8}' })).body.me.name, 'Sam');
+  // Cut to the 40 characters the database keeps between letters, never inside one.
+  const cut = (await s.me.call('POST', '/me', { name: (written[0] + ' ').repeat(7) })).body.me.name;
+  assert.ok(Array.from(cut).length <= 40);
+  assert.ok(/^(?:\u092a\u094d\u0930\u093f\u092f\u093e ?)+(?:\u092a\u094d|\u092a\u094d\u0930\u093f)?$/.test(cut), cut);
+});
+
+test('a companion that cannot be made says which field and why: how it is written, or what it says', async function () {
+  const { readSpec } = await import('../server/made.mjs');
+  const ok = { name: 'Ana', age: 30, pronouns: 'she/her', vibe: ['calm'], likes: ['Tea', 'Maps'] };
+  const with_ = function (more) { return readSpec(Object.assign({}, ok, more)); };
+  assert.deepEqual(with_({ name: '12<3' }), { wrong: 'name', why: 'format' });
+  assert.deepEqual(with_({ name: 'Taylor Swift' }), { wrong: 'name', why: 'content' });
+  assert.deepEqual(with_({ age: 20 }), { wrong: 'age', why: 'format' });
+  assert.deepEqual(with_({ likes: ['Tea'] }), { wrong: 'likes', why: 'format' });
+  assert.deepEqual(with_({ likes: ['Tea', 'nudes'] }), { wrong: 'likes', why: 'content' });
+  assert.deepEqual(with_({ job: 'my boss' }), { wrong: 'job', why: 'content' });
+  assert.deepEqual(with_({ about: 'a schoolgirl' }), { wrong: 'about', why: 'content' });
+  // A like longer than thirty is refused, and never cut short without a word.
+  assert.deepEqual(with_({ likes: ['Tea', 'Long walks on the beach at sunset'] }), { wrong: 'likes', why: 'format' });
+  assert.deepEqual(with_({ likes: ['Tea', 'Long walks on the beach at sea'] }).spec.likes, ['Tea', 'Long walks on the beach at sea'], 'thirty is fine');
+  const s = await site();
+  const answer = await s.me.call('POST', '/companions', Object.assign({}, ok, { likes: ['Tea', 'Long walks on the beach at sunset'] }));
+  assert.deepEqual([answer.status, answer.body], [400, { error: 'spec', field: 'likes', why: 'format' }]);
+  assert.deepEqual((await s.me.call('POST', '/companions', Object.assign({}, ok, { name: 'Taylor Swift' }))).body, { error: 'spec', field: 'name', why: 'content' });
+});
+
 test('a friend whose first act is a date, or a message turned down, earns it all the same', async function () {
   for (const first of ['date', 'declined']) {
     const s = await site();

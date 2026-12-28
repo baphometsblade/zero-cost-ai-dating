@@ -131,6 +131,30 @@ async function readUpTo(request, max) {
   return new TextDecoder().decode(all);
 }
 
+/**
+ * What somebody asked to be called, fit to keep: letters and digits, each with
+ * the marks written on it, and spaces, full stops, apostrophes and hyphens
+ * between them. The marks stay: Hindi, Bengali, Tamil and Thai write most
+ * vowels with them, and without them "प्रिया" is "परय". It is cut to the 40
+ * characters the database keeps between letters, never inside one.
+ * @returns {string|null} '' when no name was asked for, and null when
+ *   something was typed and nothing of it can be a name, such as an emoji
+ */
+function nameOf(value) {
+  const asked = typed(value);
+  // A letter keeps four marks at most: more is decoration piled on it, not spelling.
+  const parts = (asked.match(/[\p{L}\p{N}][\p{M}\u200c\u200d]{0,4}|[ '.-]|\s+/gu) || []).map(function (p) { return /^\s+$/.test(p) ? ' ' : p; });
+  let name = '';
+  for (const part of parts) {
+    if (part === ' ' && (!name || name.endsWith(' '))) continue;
+    if (Array.from(name + part).length > 40) break;
+    name += part;
+  }
+  name = name.trim();
+  if (/[\p{L}\p{N}]/u.test(name)) return name;
+  return asked ? null : '';
+}
+
 /** Thrown to answer straight away from anywhere inside a handler. */
 class Stop extends Error {
   constructor(status, error, more) { super(error); this.answer = [status, Object.assign({ error }, more)]; }
@@ -504,10 +528,9 @@ export function createApp(parts) {
     'POST /me': async function (request) {
       const who = await person(request);
       const sent = await body(request);
-      const clean = typeof sent.name === 'string' ? sent.name.normalize('NFKC').replace(/[^\p{L}\p{N} '.-]/gu, '').replace(/\s+/g, ' ').trim() : '';
-      // Cut between characters: some are two places long, and half of one cannot be saved.
-      const name = Array.from(clean).slice(0, 40).join('').trim();
-      if (name && !harmless(check(name))) throw new Stop(400, 'name');
+      const name = nameOf(sent.name);
+      // Typed, and nothing of it left to keep: saying "Saved" over no name at all would not be true.
+      if (name === null || (name && !harmless(check(name)))) throw new Stop(400, 'name');
       await db.rpc('set_name', { p_person: who.id, p_name: name });
       return json(200, { me: await meOf(Object.assign({}, who, { name: name || null })) });
     },
@@ -751,7 +774,7 @@ export function createApp(parts) {
       const who = await adult(request);
       await within(who.id, 'make', 40);
       const read = readSpec(await body(request), now());
-      if (read.wrong) throw new Stop(400, 'spec', { field: read.wrong });
+      if (read.wrong) throw new Stop(400, 'spec', { field: read.wrong, why: read.why });
       const made = await db.rpc('make_companion', { p_person: who.id, p_uid: 'made-' + randomCode(12).toLowerCase(), p_spec: read.spec, p_cap: PLANS[who.plan].made });
       if (!made) { await count('limit', who.id); throw new Stop(403, 'plan', { needs: who.plan === 'free' ? 'plus' : 'action', cap: PLANS[who.plan].made, plan: who.plan, selling }); }
       await count('made', who.id);
