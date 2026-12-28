@@ -245,6 +245,35 @@ module.exports = {
       t.check('a companion can be made, never under 21, and says it is an AI like the rest',
         /21/.test(young) && juno.name === 'Juno' && juno.badge === 1 && /AI/.test(juno.first), JSON.stringify({ young: young, juno: juno }));
 
+      await go('/companions.html');
+      await page.waitForSelector('#mine-list > li');
+      await page.waitForFunction(function () { const tools = document.getElementById('browse-tools'); return tools.getClientRects().length && getComputedStyle(tools).visibility === 'visible'; });
+      /** What the list looks like now: the last heading on screen above the 31, who is shown, and what is said. */
+      const listed = function () {
+        return page.evaluate(function () {
+          const drawn = function (node) { const box = node.getBoundingClientRect(); return box.width > 1 && box.height > 1; };
+          let over = '';
+          for (const node of document.querySelectorAll('h1, h2, #people')) {
+            if (node.id === 'people') break;
+            if (drawn(node)) over = node.textContent.trim();
+          }
+          const names = function (list) { return Array.from(document.querySelectorAll(list + ' > li')).filter(drawn).map(function (li) { return li.querySelector('.person-name').textContent; }); };
+          return { over: over, mine: names('#mine-list'), them: names('#people').length, count: document.getElementById('browse-count').textContent, none: drawn(document.getElementById('browse-none')) };
+        });
+      };
+      const search = async function (words) {
+        await page.fill('#browse-find', words);
+        await page.waitForFunction(function (q) { return (new URLSearchParams(location.search).get('q') || '') === q; }, words);
+        return listed();
+      };
+      const made = { all: await listed(), nobody: await search('zzzz'), juno: await search('juno') };
+      await search('');
+      t.check('what they made is listed apart from the 31, and a search narrows both, with one count and one "nobody"',
+        made.all.over === 'All 31 companions' && made.all.mine.join() === 'Juno, 34' && made.all.them === 31 &&
+          made.nobody.none && made.nobody.mine.length === 0 && made.nobody.count === '0 of 32' &&
+          !made.juno.none && made.juno.mine.join() === 'Juno, 34' && made.juno.them === 0 && made.juno.count === '1 of 32' && made.juno.over !== 'All 31 companions',
+        JSON.stringify(made));
+
       /* ---- tomorrow ---- */
 
       clock.ahead = DAY;

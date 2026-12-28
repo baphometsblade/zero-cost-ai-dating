@@ -66,8 +66,12 @@
       <ul class="people" id="mine-list"></ul>
     </section>
 
-    <ul class="people" id="people">
-      <!-- companions: written by scripts/build-companions.js -->
+    <!-- The 31 have a heading of their own, drawn only while "Made by you" is
+         on the page above them, so they are not taken for part of it. -->
+    <section class="browse-all" id="people-all" aria-labelledby="people-title">
+      <h2 id="people-title">All 31 companions</h2>
+      <ul class="people" id="people">
+        <!-- companions: written by scripts/build-companions.js -->
         <li data-vibe="grounded witty adventurous" data-they="she/her">
           <a class="person of-maya-okonkwo" href="companions/maya-okonkwo.html">
             <img class="portrait" src="img/people/maya-okonkwo-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
@@ -285,8 +289,9 @@
             <span class="person-line">Photographs strangers' laundry lines and has theories about socks</span>
           </a>
         </li>
-      <!-- /companions -->
-    </ul>
+        <!-- /companions -->
+      </ul>
+    </section>
 
     <div class="empty hidden" id="browse-none">
       <h2>Nobody like that yet</h2>
