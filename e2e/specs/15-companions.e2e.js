@@ -209,7 +209,7 @@ module.exports = {
       /* ---- everybody else ---- */
 
       await go('/companions.html');
-      await page.waitForSelector('#browse-tools:not(.hidden)');
+      await page.waitForSelector('#browse-tools:not(.is-waiting)');
       await page.fill('#browse-find', 'bridge');
       await page.waitForFunction(function () { return /of 31/.test(document.getElementById('browse-count').textContent); });
       const found = await page.locator('#people > li:not(.hidden) .person-name').allInnerTexts();

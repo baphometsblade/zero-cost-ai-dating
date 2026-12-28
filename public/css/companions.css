@@ -679,6 +679,13 @@
   max-width: 420px;
 }
 
+/* Held in its place, unseen and out of reach, until js/browse.js has what it
+   searches. It shipped as display:none, and appearing pushed the whole list
+   down by its own height: a layout shift of 0.197 on a phone, 0.080 at 1280. */
+.browse-tools.is-waiting {
+  visibility: hidden;
+}
+
 .browse-count {
   min-height: 1.5em;
   color: var(--text-muted);

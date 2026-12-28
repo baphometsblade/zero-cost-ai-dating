@@ -63,6 +63,27 @@ module.exports = {
           fits.every(function (f) { return f.page <= 0 && f.right <= 0 && f.below <= 0; }), JSON.stringify(fits));
       }
 
+      /* ---- the list of all 31, a third of a second from the server ---- */
+
+      // The search needs data/companions.json, so it is ready after the list
+      // has been drawn. It must not push the list down when it is.
+      const slow = session.watch(await session.context.newPage());
+      const cdp = await session.context.newCDPSession(slow);
+      await cdp.send('Network.enable');
+      await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 300, downloadThroughput: -1, uploadThroughput: -1 });
+      await slow.addInitScript(function () {
+        window.__shifted = 0;
+        new PerformanceObserver(function (list) {
+          list.getEntries().forEach(function (shift) { if (!shift.hadRecentInput) window.__shifted += shift.value; });
+        }).observe({ type: 'layout-shift', buffered: true });
+      });
+      await go('/companions.html', slow);
+      await slow.waitForFunction(function () { const tools = document.getElementById('browse-tools'); return tools.getClientRects().length && getComputedStyle(tools).visibility === 'visible'; });
+      await slow.waitForTimeout(300);
+      const shifted = await slow.evaluate(function () { return window.__shifted; });
+      await slow.close();
+      t.check('the list of all 31 does not move when its search arrives, on a slow connection', shifted < 0.01, 'layout shift ' + shifted.toFixed(3));
+
       await go('/');
       await page.fill('#talk-text', 'Rough week. You?');
       await page.press('#talk-text', 'Enter');

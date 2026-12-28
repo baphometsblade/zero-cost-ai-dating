@@ -41,8 +41,9 @@
       <p>31 AI characters. None of them is a real person, and each of them will tell you so.</p>
     </header>
 
-    <!-- js/browse.js makes these work, and shows them once they do. -->
-    <form class="browse-tools hidden" id="browse-tools" role="search">
+    <!-- js/browse.js makes these work, and shows them once they do. Until then
+         they keep their place, so the list does not move down when they appear. -->
+    <form class="browse-tools is-waiting" id="browse-tools" role="search">
       <label class="sr-only" for="browse-find">Search the companions</label>
       <input class="input" id="browse-find" type="search" placeholder="Try &quot;bees&quot;, &quot;jazz&quot; or &quot;Portland&quot;" autocomplete="off">
       <div class="chip-group" role="group" aria-label="Temperament">

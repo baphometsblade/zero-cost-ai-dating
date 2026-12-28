@@ -57,9 +57,12 @@
     find.value = ZC.util.qs('q') || '';
     const vibe = ZC.util.qs('vibe');
     press(chips.find(function (c) { return c.dataset.vibePick === vibe; }), true);
-    $('#browse-tools').classList.remove('hidden');
+    $('#browse-tools').classList.remove('is-waiting');
     draw();
-  }).catch(function () { /* the list is all there, only not narrowed */ });
+  }).catch(function () {
+    // The list is all there, only not narrowed, so the place kept for the search is given back.
+    $('#browse-tools').classList.add('hidden');
+  });
 
   if (ZC.api.known()) {
     ZC.api.ask('/companions').then(function (said) {
