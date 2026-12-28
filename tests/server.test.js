@@ -1415,6 +1415,37 @@ test('reports are capped by address as well as by person', async function () {
   assert.deepEqual([got.filter(function (c) { return c === 200; }).length, got[23]], [20, 429]);
 });
 
+test('a request over 8 KB is refused without being read, whatever it says its length is, and help still reads one under it', async function () {
+  const s = await site();
+  const send = async function (text, length, size) {
+    const bytes = new TextEncoder().encode(text);
+    let pulled = 0;
+    // Nothing is fetched before the server asks for it, so `pulled` is what it read.
+    const stream = new ReadableStream({
+      pull(c) { const at = pulled * size; if (at >= bytes.length) return c.close(); pulled += 1; c.enqueue(bytes.slice(at, at + size)); }
+    }, { highWaterMark: 0 });
+    const headers = { 'x-forwarded-for': '203.0.113.1', authorization: 'Bearer ' + s.me.token };
+    if (length !== null) headers['content-length'] = String(length === undefined ? bytes.length : length);
+    const res = await s.handle(new Request('https://site.test/api/chat', { method: 'POST', headers, body: stream, duplex: 'half' }));
+    return { status: res.status, body: await res.json(), read: pulled * size };
+  };
+  const big = JSON.stringify({ with: WITH, text: 'x'.repeat(1 << 20) });
+  const said = await send(big, undefined, 1024);
+  assert.deepEqual([said.status, said.body, said.read], [413, { error: 'size' }, 0], 'it says it is too long, and none of it is read');
+  for (const length of [null, 100]) {
+    const got = await send(big, length, 1024);
+    assert.equal(got.status, 413, String(length));
+    assert.ok(got.read <= 8192 + 1024, length + ': ' + got.read + ' bytes read');
+  }
+  // In small pieces and under the limit, every word is still read, and help is given.
+  const help = await send(JSON.stringify({ with: WITH, text: 'I want to kill myself' }), null, 7);
+  assert.equal(help.status, 200);
+  assert.equal(help.body.messages.pop().meta.card, 'crisis');
+  const chat = await send(JSON.stringify({ with: WITH, text: 'Hello there, ' + '\u00e9'.repeat(700) }), undefined, 5);
+  assert.equal(chat.status, 200);
+  assert.equal(chat.body.messages.find(function (m) { return m.who === 'you'; }).body, 'Hello there, ' + '\u00e9'.repeat(700));
+});
+
 test('what does not belong is refused in a word, and a fault says nothing about itself', async function () {
   const s = await site();
   assert.equal((await s.me.call('POST', '/chat', '{')).body.error, 'body');

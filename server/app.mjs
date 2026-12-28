@@ -67,6 +67,7 @@ const SHARES = { say: [600, 16000], ai: [60, 2000], photo: [12, 400] };
 const DATABASE_MAX = 500 * 1048576;
 
 const TEXT_MAX = 800;
+/** The most a request may hold, in bytes. Anything a page sends is far less. */
 const BODY_MAX = 8192;
 const REMIND_MS = 3 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -86,6 +87,33 @@ const json = function (status, body) {
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
   });
 };
+
+/**
+ * The words of a request, or null when it is over `max` bytes. What is too
+ * long is never read whole: a request that says it is longer is answered
+ * without reading any of it, and one that does not say, or says less than it
+ * sends, is stopped where it passes the limit.
+ * @returns {Promise<string|null>}
+ */
+async function readUpTo(request, max) {
+  if (Number(request.headers.get('content-length')) > max) return null;
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) { reader.cancel().catch(function () {}); return null; }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) { all.set(chunk, at); at += chunk.byteLength; }
+  // As request.text() would: UTF-8, a byte order mark dropped, anything broken replaced.
+  return new TextDecoder().decode(all);
+}
 
 /** Thrown to answer straight away from anywhere inside a handler. */
 class Stop extends Error {
@@ -121,9 +149,13 @@ export function createApp(parts) {
   const dayNumber = function () { return Math.floor(now().getTime() / 86400000); };
   const count = function (name, id) { return db.rpc('note_event', { p_name: name, p_person: id || null }).catch(function (err) { log('[event] ' + err.message); }); };
 
+  /** Each request's words, read once: POST /chat is read by help() and then by its route. */
+  const bodies = new WeakMap();
+
   async function body(request) {
-    const sent = await request.text();
-    if (sent.length > BODY_MAX) throw new Stop(413, 'size');
+    if (!bodies.has(request)) bodies.set(request, readUpTo(request, BODY_MAX));
+    const sent = await bodies.get(request);
+    if (sent === null) throw new Stop(413, 'size');
     try {
       // Half a character, or the one Postgres cannot hold, is legal JSON and
       // would fail much later, when a reply had been paid for.
@@ -348,7 +380,7 @@ export function createApp(parts) {
   async function help(request) {
     let sent;
     // Too long, or not an object: the route says so.
-    try { sent = await body(request.clone()); } catch (err) { return null; }
+    try { sent = await body(request); } catch (err) { return null; }
     const text = typed(sent.text);
     // "No, I'm not suicidal" may be an answer, and only the chat it is in can say.
     if (saysNo(text)) return null;

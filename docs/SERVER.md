@@ -95,8 +95,9 @@ with one word, the first of these that fits:
 The first two are looked for before anything else about the request: `help()` in `server/app.mjs`.
 Somebody in danger gets those lines when their chats are closed for their age, where companions
 are not offered, past every limit, and when the voice files or the database cannot be reached.
-Only a request over 8 KB is refused unread. The message and the lines are saved when they can be,
-and not in a chat that is closed.
+Only a request over 8 KB is refused unread: one that says it is longer is answered before any of it
+is read, and one that does not say is stopped where it passes 8 KB. The message and the lines are
+saved when they can be, and not in a chat that is closed.
 
 None of these messages reaches a language model, then or later as part of the conversation. The
 words for each are in the same file, `CRISIS_NOTE`, `ASKING_NOTE`, `LOST_NOTE`, `HARMED_NOTE` and `DECLINES`,
