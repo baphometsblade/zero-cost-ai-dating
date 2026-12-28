@@ -391,9 +391,9 @@ load (`max-age=0, must-revalidate`) when it does not. The portraits were redrawn
 same names, and a visitor who had seen them kept the old faces for that year.
 `npm run build:companions` writes the version into every portrait address the pages and
 `ZC.util.portraitOf` name; `tests/static.test.js` (j) fails when a picture is kept for a year at
-an address without one, or when a version is not the file's. `firebase.json` still gives every
-picture and font a year with no such condition, as Hosting cannot match on a query; fonts keep
-their year on Vercel too, and a changed font has to ship under a new file name.
+an address without one, or when a version is not the file's. Firebase Hosting cannot match on a
+query, so `firebase.json` asks about every picture again on every load. Fonts keep their year on
+both hosts, and a changed font has to ship under a new file name.
 
 Useful narrower commands while iterating:
 
