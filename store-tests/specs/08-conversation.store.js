@@ -944,6 +944,7 @@ module.exports = {
           vm.runInThisContext(fs.readFileSync(full, 'utf8'), { filename: full });
         };
         load('utils.js');
+        load('text-direction.js');
         load('seed-data.js');
         zc.config = k.ctx.ZC.config;
         zc.firebase = { db: client };

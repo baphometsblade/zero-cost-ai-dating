@@ -78,6 +78,7 @@ const CORE = [
   'js/loader.js',
   'js/firebase-config.js',
   'js/utils.js',
+  'js/text-direction.js',
   'js/seed-data.js',
   'js/data-store.js',
   'js/matching-engine.js',

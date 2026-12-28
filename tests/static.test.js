@@ -53,6 +53,7 @@ const FIREBASE_SDK = [
 // every page but 404's ends with, LOADER, which runs them in this order.
 const CORE_SCRIPTS = [
   'js/utils.js',
+  'js/text-direction.js',
   'js/seed-data.js',
   'js/data-store.js',
   'js/matching-engine.js',

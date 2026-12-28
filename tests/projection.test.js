@@ -68,6 +68,7 @@ Object.defineProperty(globalThis, 'localStorage', {
 });
 
 require('../public/js/utils.js');
+require('../public/js/text-direction.js');
 require('../public/js/seed-data.js');
 window.ZC.config = {
   mode: 'demo',

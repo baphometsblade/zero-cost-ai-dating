@@ -20,6 +20,7 @@ const assert = require('node:assert/strict');
 // globalThis lets the browser IIFE run untouched under Node.
 globalThis.window = globalThis;
 require('../public/js/utils.js');
+require('../public/js/text-direction.js');
 
 const util = window.ZC.util;
 
