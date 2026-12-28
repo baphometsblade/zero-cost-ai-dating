@@ -205,7 +205,7 @@ export function lost(text, memories) {
   const said = plain(text);
   const living = memories.filter(function (m) { return !mourned(m); });
   const buried = new Set();
-  const put = function (m, fact, kind) { return { slot: m.slot, fact: fact.length > 200 ? 'your ' + kind + ' died' : fact }; };
+  const put = function (m, fact, kind) { return { slot: m.slot, fact: Array.from(fact).length > FACT_MAX ? 'your ' + kind + ' died' : fact }; };
   const them = living.map(function (m) {
     const one = subject(m);
     if (!one) return null;
@@ -276,6 +276,20 @@ const written = function (text) {
 const tidy = function (s) { return s.replace(/\s+/g, ' ').replace(/^[\s"'.,-]+|[\s"'.,-]+$/g, ''); };
 /** The first `n` characters, and never half of one: the database refuses those. */
 const short = function (s, n) { return Array.from(s).slice(0, n).join(''); };
+/** The most characters a kept fact may have. The database counts them as Array.from does, and refuses one more. */
+export const FACT_MAX = 200;
+/**
+ * A fact with how it ended put after it: "you're a nurse, until it ended". A
+ * fact can be edited by hand to nearly the most there is room for, and the
+ * ending is what matters now, so the fact is cut at a word to make room for it.
+ * Saved any longer, the database would refuse it and the whole reply with it.
+ */
+const ended = function (fact, how) {
+  const room = FACT_MAX - Array.from(how).length;
+  if (Array.from(fact).length <= room) return fact + how;
+  const cut = short(fact, room + 1);
+  return tidy(/\s/.test(cut) ? cut.replace(/\s+\S*$/, '') : short(fact, room)) + how;
+};
 const slug = function (s) { return short(plain(s).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, ''), 40); };
 const named = function (s) { return s.charAt(0).toUpperCase() + s.slice(1); };
 
@@ -445,11 +459,11 @@ export function learn(text, now = new Date(), { zone, memories = [], history = [
   const quick = plain(said);
   const noJob = /\bi(?:'ve| have| was| just| got| been){0,8} (?:fired|sacked|laid off|let go|made redundant)\b|\bi(?:'ve| have)?(?: just)? (?:lost|quit) my job\b|\b(?:they|he|she|work) (?:let me go(?=$|[.,!?]| (?:today|yesterday|this|last|because|after|from|with)\b)|fired me\b|sacked me\b)/.test(quick) && !NOT_THIS_JOB.test(quick) && !NOT_SO.test(quick);
   const job = memories.find(function (m) { return noJob && m.slot === 'job' && !over(m); });
-  if (job) facts.push({ slot: job.slot, fact: job.fact + ', until it ended' });
+  if (job) facts.push({ slot: job.slot, fact: ended(job.fact, ', until it ended') });
   const plan = memories.find(function (m) { return isPlan(m) && !over(m) && calledOff(quick, m); });
-  if (plan) facts.push({ slot: plan.slot, fact: plan.fact + ', which was called off' });
+  if (plan) facts.push({ slot: plan.slot, fact: ended(plan.fact, ', which was called off') });
   const ex = memories.find(function (m) { return apart(quick, m); });
-  if (ex) facts.push({ slot: ex.slot, fact: ex.fact.replace(' is called ', ' was called ') + ', until you broke up' });
+  if (ex) facts.push({ slot: ex.slot, fact: ended(ex.fact.replace(' is called ', ' was called '), ', until you broke up') });
   if (facts.length) return { name, facts };
 
   // "Do you like my dog Biscuit?" tells it something. "Do I like jazz?" does not.

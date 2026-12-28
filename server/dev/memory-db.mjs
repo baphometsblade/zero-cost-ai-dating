@@ -43,6 +43,12 @@ export function memoryDb({ now = () => new Date() } = {}) {
     return { email, plan: rows.reduce((a, b) => (b.at > a.at || (b.at === a.at && b.n > a.n) ? b : a)).plan, at: rows.map((w) => w.at).sort()[0] };
   });
   const fail = (why) => { throw new Error('db: ' + why); };
+  /** The CHECKs on memories in the tables' migration. char_length counts characters, as Array.from does. */
+  const factFits = (slot, fact) => {
+    const n = (s) => (typeof s === 'string' ? Array.from(s).length : 0);
+    if (n(slot) < 1 || n(slot) > 80) fail('new row for relation "memories" violates check constraint "memories_slot_check"');
+    if (n(fact) < 3 || n(fact) > 200) fail('new row for relation "memories" violates check constraint "memories_fact_check"');
+  };
 
   const fn = {
     address_ok({ p_address, p_what, p_cap }) {
@@ -207,6 +213,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
       return copy(first ? threadMessages(p_person, p_companion).filter((m) => m.batch === first.batch && m.id >= first.id).map(shown) : []);
     },
     remember({ p_person, p_companion, p_slot, p_fact, p_cap }) {
+      factFits(p_slot, p_fact);
       let row = t.memories.find((m) => m.p === p_person && m.c === p_companion && m.slot === p_slot);
       const fresh = !row;
       if (row) { row.fact = p_fact; row.n = (tick += 1); row.at = iso(); } else {
@@ -270,6 +277,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
     edit_memory({ p_person, p_id, p_fact }) {
       const m = t.memories.find((x) => x.id === p_id && x.p === p_person);
       if (!m) return null;
+      factFits(m.slot, p_fact);
       m.fact = p_fact; m.n = (tick += 1); m.at = iso();
       return { id: m.id, slot: m.slot, fact: m.fact };
     },

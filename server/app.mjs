@@ -580,14 +580,24 @@ export function createApp(parts) {
         const mode = line ? 'ai' : (plainly ? 'note' : 'simple');
         if (!line) { const spoken = speak(given); line = spoken.body; intent = spoken.intent; }
         const cap = PLANS[who.plan].memories;
-        for (const f of learned.facts) await db.rpc('remember', { p_person: who.id, p_companion: voice.uid, p_slot: f.slot, p_fact: f.fact, p_cap: cap });
+        // What is remembered is kept when it can be. A fact the database will
+        // not take is left out and not claimed, and never costs them the reply:
+        // one that was paid for is not given back, so it would be a message
+        // lost each time they sent the same thing again.
+        const kept = [];
+        for (const f of learned.facts) {
+          try {
+            await db.rpc('remember', { p_person: who.id, p_companion: voice.uid, p_slot: f.slot, p_fact: f.fact, p_cap: cap });
+            kept.push(f.fact);
+          } catch (err) { log('[memory] ' + err.message); }
+        }
         if (learned.name && learned.name !== who.name) await db.rpc('set_name', { p_person: who.id, p_name: learned.name });
         const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'chat', body: line, meta: plainly ? null : { mode } }]));
         if (!saved) return await second(who, voice.uid, yours, entry);
         const thanked = await spoke(who, thread);
         return json(200, {
           messages: saved, left: entry.left + (thanked ? INVITE.messages : 0), mode, intent, bonus: thanked ? INVITE : undefined,
-          remembered: learned.facts.map(function (f) { return f.fact; }).concat(learned.name && learned.name !== who.name ? ['you go by ' + learned.name] : [])
+          remembered: kept.concat(learned.name && learned.name !== who.name ? ['you go by ' + learned.name] : [])
         });
       } catch (err) {
         // A reply that was paid for is a message used, or something that never
@@ -647,7 +657,9 @@ export function createApp(parts) {
         return json(200, { gone: sent.id });
       }
       const fact = typeof sent.fact === 'string' ? sent.fact.normalize('NFKC').replace(/[\u0000-\u001f<>{}]/g, ' ').replace(/\s+/g, ' ').trim() : '';
-      if (fact.length < 3 || fact.length > 200 || check(fact)) throw new Stop(400, 'fact');
+      // Counted as the database counts it: an emoji is one character here, and two in fact.length.
+      const size = Array.from(fact).length;
+      if (size < 3 || size > 200 || check(fact)) throw new Stop(400, 'fact');
       const memory = await db.rpc('edit_memory', { p_person: who.id, p_id: sent.id, p_fact: fact });
       if (!memory) throw new Stop(404, 'id');
       return json(200, { memory });
@@ -764,7 +776,7 @@ export function createApp(parts) {
     'POST /waitlist': async function (request) {
       const sent = await body(request);
       const email = typeof sent.email === 'string' ? sent.email.trim().toLowerCase() : '';
-      if (email.length > 200 || !/^[^\s@<>"',;]+@[^\s@<>"',;]+\.[a-z\u00a1-\uffff]{2,}$/.test(email)) throw new Stop(400, 'email');
+      if (Array.from(email).length > 200 || !/^[^\s@<>"',;]+@[^\s@<>"',;]+\.[a-z\u00a1-\uffff]{2,}$/.test(email)) throw new Stop(400, 'email');
       if (sent.plan !== 'plus' && sent.plan !== 'action') throw new Stop(400, 'plan');
       const who = await base.whoIs(request);
       // Somebody who has been deleted since. Saved now, it would be nobody's to delete.

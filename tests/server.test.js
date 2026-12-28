@@ -193,6 +193,47 @@ test('a companion answers, and remembers what it was told in the next conversati
   assert.equal((await s.me.call('GET', '/me')).body.me.name, 'Sam');
 });
 
+test('a memory edited to the longest it may be still ends, and a fact that will not save never costs the reply', async function () {
+  const { learn, FACT_MAX } = await import('../server/remember.mjs');
+  const long = 'you are a nurse on the night ward at the city hospital and you have worked there for eleven years and you love the people you work with even when the shifts are long and the coffee is bad';
+  const known = [['job', long], ['plan-wedding', 'you have a wedding on Saturday ' + 'and '.repeat(42) + 'cake'], ['kin-girlfriend', 'your girlfriend, who you met at university in Leeds when you were both studying chemistry and who you have lived with ever since in the little flat above the bakery \u{1F338}, is called Emma']]
+    .map(function (m) { return { slot: m[0], fact: m[1], at: new Date().toISOString() }; });
+  for (const [said, end] of [['I got fired today', ', until it ended'], ['they cancelled my wedding', ', which was called off'], ['my girlfriend left me last night', ', until you broke up']]) {
+    const fact = learn(said, new Date(), { memories: known }).facts[0].fact;
+    assert.ok(Array.from(fact).length <= FACT_MAX, said + ': ' + Array.from(fact).length);
+    assert.ok(fact.endsWith(end), fact);
+  }
+  assert.equal(learn('I got fired today', new Date(), { memories: known }).facts[0].fact, 'you are a nurse on the night ward at the city hospital and you have worked there for eleven years and you love the people you work with even when the shifts are long and the coffee is, until it ended');
+
+  const s = await site();
+  await s.me.say("I'm a nurse at the city hospital.");
+  const job = (await s.me.call('POST', '/open', { with: WITH })).body.thread.memories.find(function (m) { return m.slot === 'job'; });
+  assert.equal((await s.me.call('POST', '/memory', { id: job.id, fact: long })).status, 200);
+  // Lengths as the database counts them, in characters: two emoji are too short, and two hundred fit.
+  assert.deepEqual((await s.me.call('POST', '/memory', { id: job.id, fact: '\u{1F3B8}\u{1F3B8}' })).body, { error: 'fact' });
+  assert.equal((await s.me.call('POST', '/memory', { id: job.id, fact: '\u{1F3B8}'.repeat(200) })).status, 200);
+  assert.deepEqual((await s.me.call('POST', '/memory', { id: job.id, fact: '\u{1F3B8}'.repeat(201) })).body, { error: 'fact' });
+  assert.equal((await s.me.call('POST', '/memory', { id: job.id, fact: long })).status, 200);
+  const fired = await s.me.say('I got fired today.');
+  assert.equal(fired.status, 200);
+  assert.match(fired.body.remembered[0], /, until it ended$/);
+
+  // The database refusing a fact, whatever the reason, loses them neither a
+  // paid reply nor the message it cost.
+  const ask = model('Oh, tell me more about the dog?');
+  const paid = await site({ model: ask });
+  const remember = paid.db.rpc;
+  paid.db.rpc = function (name, args) { return name === 'remember' ? Promise.reject(new Error('db: memories_fact_check')) : remember.call(paid.db, name, args); };
+  const got = await paid.me.call('POST', '/chat', { with: WITH, text: 'I have a dog called Biscuit', sent: 'abcdefgh1234' });
+  assert.equal(got.status, 200);
+  assert.equal(got.body.mode, 'ai');
+  assert.deepEqual(got.body.remembered, []);
+  assert.ok(paid.logged.some(function (l) { return /^\[memory\] db: memories_fact_check/.test(l); }));
+  const again = await paid.me.call('POST', '/chat', { with: WITH, text: 'I have a dog called Biscuit', sent: 'abcdefgh1234' });
+  assert.equal(again.body.me.left, got.body.left, 'sent again, it is the same message and costs nothing more');
+  assert.equal(ask.seen.length, 1);
+});
+
 test('one visitor\'s chats and memories are nobody else\'s', async function () {
   const s = await site();
   await s.me.say('I have a dog called Biscuit');
