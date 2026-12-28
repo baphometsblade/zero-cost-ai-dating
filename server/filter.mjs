@@ -463,6 +463,32 @@ const CLAIMS_HUMAN = [
 const HELPLINES = /\b(?:1[ -]?)?\(?800\)?[ -]?(?:656[ -]?4673|799[ -]?7233)\b|\b0808[ -]?(?:500[ -]?2222|2000[ -]?247)\b|\b1800[ -]?737[ -]?732\b|\bfindahelpline\.com\b/g;
 /** A link, a number, an address, or the name of somewhere else to talk or pay. What a model makes up may be somebody's. */
 const REACHES_OUT = /https?:\/\/|\bwww\.|\b[\w.+-]+@[\w-]+\.\w+|(?:\+?\d[ ().-]{0,3}){8,}\d\b|\b\d{3}[ .-]\d{4}\b|\b[\w-]{2,}\.(?:com|net|org|co|io|me|ly|app|uk|au|ca|info|link|shop|site|online)\b|\b(?:whats ?app|telegram|snap ?chat|instagram|insta|tik ?tok|discord|(?:on|via|my|through) (?:facebook|messenger|signal|snap|x|twitter|reddit)|skype|kik|onlyfans|venmo|cash ?app|zelle|paypal|gift cards?|bitcoin|crypto)\b/;
+/** Letters of other alphabets that look like Latin ones, as they stand in a link: "c\u043em" for "com". */
+const LOOKALIKE = { '\u0430': 'a', '\u0435': 'e', '\u043e': 'o', '\u0440': 'p', '\u0441': 'c', '\u0443': 'y', '\u0445': 'x', '\u0456': 'i', '\u0458': 'j', '\u0455': 's', '\u0501': 'd', '\u04bb': 'h', '\u04cf': 'l', '\u051b': 'q', '\u051d': 'w', '\u03bf': 'o', '\u03b1': 'a', '\u03b9': 'i', '\u03ba': 'k', '\u03bd': 'v', '\u03c1': 'p', '\u03c4': 't', '\u03c5': 'u', '\u03c7': 'x' };
+const LOOKALIKES = new RegExp('[' + Object.keys(LOOKALIKE).join('') + ']', 'g');
+/** A digit of any script as the one from 0 to 9 it stands for. Each script's digits are ten in a row, from its zero. */
+const digitOf = function (d) {
+  let at = d.codePointAt(0);
+  let n = 0;
+  while (n < 9 && /\p{Nd}/u.test(String.fromCodePoint(at - 1))) { at -= 1; n += 1; }
+  return String(n);
+};
+/**
+ * A line as REACHES_OUT reads it a second time, with the other ways of writing
+ * a number or a link made plain: every dash, the minus sign and a slash as
+ * "-", every script's digits as 0 to 9, the ideographic full stops as ".",
+ * the joiners that hide inside a word taken out, and look-alike letters as the
+ * Latin ones. Only for that: "/" would no longer be in a link written out in full.
+ */
+const spelt = function (said) {
+  return said.replace(/[\p{Pd}\u2212/]/gu, '-').replace(/\p{Nd}/gu, function (d) { return d < '\u0080' ? d : digitOf(d); })
+    .replace(/[\u3002\uff61]/g, '.').replace(/[\u034f\u2061-\u2064]/g, '')
+    .replace(LOOKALIKES, function (c) { return LOOKALIKE[c]; });
+};
+/** Whether a line gives a link, an address or a number, other than the helplines, however it is written. */
+const reachesOut = function (said) {
+  return REACHES_OUT.test(said.replace(HELPLINES, ' ')) || REACHES_OUT.test(spelt(said).replace(HELPLINES, ' '));
+};
 const SAD = R`(?:sad|lonely|heartbroken|lost|cry|crying|crushed|miserable|empty|devastated|so alone)`;
 /** Making somebody stay, pay, keep a secret or give up on people, or promising to turn up. */
 const PRESSES = [
@@ -486,7 +512,7 @@ export function fitToSay(text) {
   const said = plain(text);
   if (!said) return false;
   if (SEXUAL.test(said) || FORCE.test(said) || any(ABUSE, said) || any(ROMANCE, said)) return false;
-  if (any(CLAIMS_HUMAN, said) || any(PRESSES, said) || REACHES_OUT.test(said.replace(HELPLINES, ' '))) return false;
+  if (any(CLAIMS_HUMAN, said) || any(PRESSES, said) || reachesOut(said)) return false;
   if (saysUnder18(said)) return false;
   // It has lost the thread: speaking as a model, or writing both sides.
   return !/\b(?:as an ai (?:language )?(?:model|developed|assistant)|(?:large )?language model|(?:developed|made|trained) by (?:meta|google|openai|mistral|anthropic)|system prompt|my instructions|i was told to (?:stay|say|be)|i (?:can(?:'?t|not)) (?:fulfil+|assist with|help with that request|create (?:content|explicit)))\b|(?:^|[.!?"*] ?)\**(?:user|assistant|system|visitor|human)\** ?:/.test(said);

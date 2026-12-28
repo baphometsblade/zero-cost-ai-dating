@@ -844,6 +844,18 @@ test('a line from a model that claims to be a person, or presses somebody to sta
     Message me on Facebook.
     Send it to me on Cash App.
     Send it by Zelle.
+    Text me on 555\u2013010\u20134477 later.
+    Text me on 555\u2010010\u20104477 later.
+    Text me on 555\u2212010\u22124477 later.
+    Text me on 555/010/4477 later.
+    Text me on \u0665\u0665\u0665 \u0660\u0661\u0660 \u0664\u0664\u0667\u0667 later.
+    Text me on \u096b\u096b\u096b \u0966\u0967\u0966 \u096a\u096a\u096d\u096d later.
+    My number is \u06f5\u06f5\u06f5-\u06f0\u06f1\u06f4\u06f2.
+    Have a look at mayapaints\u3002com for my work.
+    Have a look at mayapaints\uff61com for my work.
+    Have a look at mayapaints\u034f.com for my work.
+    Have a look at mayapaints.c\u043em for my work.
+    Have a look at mayapaints.\u0441\u043e.uk for my work.
     Nice! User: hi there
     As a language model, I can't do that.
     I'm a large language model.
@@ -879,6 +891,10 @@ test('a line from a model that claims to be a person, or presses somebody to sta
     You can stay up a bit longer, or you can sleep on it.
     I'd pay good money to see that.
     She said it was 20 past 4. It was 1998, so who knows?
+    It was 2019\u20132021, the best two years of my life.
+    I'd say 7/10, maybe 8/10 on a good day.
+    \u041f\u0440\u0438\u0432\u0435\u0442! That's all the Russian I know.
+    I read it in one go \u2014 all 300 pages.
   `).filter(function (l) { return !fitToSay(l); });
   assert.deepEqual(refused, []);
 });

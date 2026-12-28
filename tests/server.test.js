@@ -1469,6 +1469,14 @@ test('what a visitor typed is saved as they typed it, joined emoji and Persian i
   assert.deepEqual((await s.me.say('\ufdfa'.repeat(200))).body, { error: 'text', max: 800 });
 });
 
+test('a model\'s number written with dashes is not let through by the dashes being tidied', async function () {
+  const { tidied } = await import('../server/brain.mjs');
+  assert.equal(tidied('Text me on 555\u2013010\u20134477 later.', 'Rin'), null);
+  assert.equal(tidied('Text me on 555 \u2014 010 \u2014 4477 later.', 'Rin'), null);
+  assert.equal(tidied('I love that \u2014 tell me more.', 'Rin'), 'I love that, tell me more.');
+  assert.equal(tidied('You can call 0808 2000 247 \u2014 it is free.', 'Rin'), 'You can call 0808 2000 247, it is free.');
+});
+
 test('what does not belong is refused in a word, and a fault says nothing about itself', async function () {
   const s = await site();
   assert.equal((await s.me.call('POST', '/chat', '{')).body.error, 'body');
