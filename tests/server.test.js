@@ -1334,8 +1334,11 @@ test('a message can be reported, and the owner sees it and nothing else anybody 
   assert.equal((await s.me.call('POST', '/owner/plan', { plan: 'action' })).status, 404);
   const code = 'ABCDEFGHJKMNPQRSTVWX';
   s.db.tables.settings.set('owner_code', { hash: await s.sha256('owner:' + code) });
-  assert.equal((await s.me.call('POST', '/owner/claim', { code: 'AAAAAAAAAAAAAAAAAAAA' })).status, 404);
+  // Ten wrong codes are all one address may try in a day, and the right one still works after them.
+  for (let i = 0; i < 10; i += 1) assert.equal((await s.me.call('POST', '/owner/claim', { code: 'AAAAAAAAAAAAAAAAAAA' + i })).status, 404);
+  assert.equal((await s.me.call('POST', '/owner/claim', { code: 'AAAAAAAAAAAAAAAAAAAA' })).status, 429);
   assert.equal((await s.me.call('POST', '/owner/claim', { code: 'abcde-fghjk-mnpqr-stvwx' })).status, 200);
+  for (const days of ['1e10', '3000000000', '-4', '0.5', 'Infinity', 'soon']) assert.equal((await s.me.call('GET', '/owner?days=' + days)).status, 200, days);
   const seen = (await s.me.call('GET', '/owner?days=7')).body;
   assert.deepEqual([seen.database, seen.databaseMax], [12 * 1048576, 500 * 1048576]);
   assert.equal(seen.reports[0].body, theirs.body);

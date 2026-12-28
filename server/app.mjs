@@ -865,8 +865,10 @@ export function createApp(parts) {
     'GET /owner': async function (request) {
       const who = await person(request);
       if (!who.owner) throw new Stop(404, 'path');
-      const days = Number(new URL(request.url).searchParams.get('days')) || 30;
-      return json(200, Object.assign(await db.rpc('owner_view', { p_days: Math.trunc(days) }), { chat: brain.ready ? 'ai' : 'simple', neurons: CHAT_NEURONS_PER_DAY, databaseMax: DATABASE_MAX, selling, plan: who.plan }));
+      // The page offers 7, 30 and 90, and the database takes no more than 90.
+      // Kept to that here, a number past a Postgres integer is never sent.
+      const days = Math.min(Math.max(Math.trunc(Number(new URL(request.url).searchParams.get('days')) || 30), 1), 90);
+      return json(200, Object.assign(await db.rpc('owner_view', { p_days: days }), { chat: brain.ready ? 'ai' : 'simple', neurons: CHAT_NEURONS_PER_DAY, databaseMax: DATABASE_MAX, selling, plan: who.plan }));
     },
 
     'GET /owner/waitlist': async function (request) {
@@ -878,9 +880,11 @@ export function createApp(parts) {
       const who = await person(request);
       const sent = await body(request);
       const code = (typeof sent.code === 'string' ? sent.code : '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (!(await base.addressOk(request, 'claim', 10, 200))) throw new Stop(429, 'slow');
-      if (code.length !== 20 || !(await db.rpc('claim_owner', { p_person: who.id, p_code_hash: await sha256('owner:' + code) }))) throw new Stop(404, 'code');
-      return json(200, { ok: true });
+      // Only wrong ones are counted, as for POST /restore: ten wrong tries, or
+      // everybody behind the same machine, must not shut out the right code,
+      // which is twenty characters and not to be guessed in ten.
+      if (code.length === 20 && await db.rpc('claim_owner', { p_person: who.id, p_code_hash: await sha256('owner:' + code) })) return json(200, { ok: true });
+      throw (await base.addressOk(request, 'claim', 10, 200)) ? new Stop(404, 'code') : new Stop(429, 'slow');
     },
 
     'POST /owner/report': async function (request) {

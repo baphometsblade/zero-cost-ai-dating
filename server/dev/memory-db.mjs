@@ -394,6 +394,8 @@ export function memoryDb({ now = () => new Date() } = {}) {
       return true;
     },
     owner_view({ p_days = 30 }) {
+      // Its argument is an integer: Postgres has no owner_view for a bigger number, or for a fraction.
+      if (!Number.isInteger(p_days) || Math.abs(p_days) > 2147483647) fail('function public.owner_view(bigint) does not exist');
       const from = new Date(now().getTime() - (Math.min(Math.max(p_days, 1), 90) - 1) * 86400000).toISOString().slice(0, 10);
       const tally = (list) => list.reduce((out, k) => { out[k] = (out[k] || 0) + 1; return out; }, {});
       const plans = [...t.plans.values()].filter((l) => inForce(l) && l.source !== 'owner');

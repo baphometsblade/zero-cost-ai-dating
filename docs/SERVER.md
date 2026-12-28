@@ -382,7 +382,7 @@ machine.
 | Reports | 20 | 500 |
 | Joining the waiting list | 10 | 1,000 |
 | Wrong private codes | 20 | 2,000 |
-| Tries at the owner's code | 10 | 200 |
+| Wrong tries at the owner's code | 10 | 200 |
 | Steps counted for the owner's page | 300 | 20,000 |
 
 Messages, model replies and photos are not counted this way on a paid plan, which has its own
