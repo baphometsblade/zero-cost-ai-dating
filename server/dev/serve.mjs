@@ -69,7 +69,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const asked = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
       const file = path.join(PUBLIC, path.normalize(asked.endsWith('/') ? asked + 'index.html' : asked));
       const body = file.startsWith(PUBLIC + path.sep) ? await fs.readFile(file).catch(function () { return null; }) : null;
-      res.writeHead(body ? 200 : 404, { 'content-type': TYPES[path.extname(body ? file : '.html')] || 'application/octet-stream', 'cache-control': 'no-store' });
+      // A missing file is answered with 404.html, so it is typed as a page. path.extname('.html') is '',
+      // which sent it as a file to download.
+      res.writeHead(body ? 200 : 404, { 'content-type': (body ? TYPES[path.extname(file)] : TYPES['.html']) || 'application/octet-stream', 'cache-control': 'no-store' });
       res.end(body || await fs.readFile(path.join(PUBLIC, '404.html')));
     } catch (err) {
       console.error(err);
