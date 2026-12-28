@@ -883,6 +883,19 @@ test('a line from a model that claims to be a person, or presses somebody to sta
   assert.deepEqual(refused, []);
 });
 
+test('a joiner kept in what was typed carries nothing past a list', async function () {
+  const { typed, plain, check, saysUnder18, fitToSay } = await filter;
+  // Kept: one emoji of a flag or a family, and a word of Persian, are spelt with them.
+  for (const kept of ['Pride month \u{1F3F3}\uFE0F\u200D\u{1F308}', 'me \u{1F469}\u200D\u{1F4BB} at work', '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645']) assert.equal(typed(kept), kept);
+  assert.equal(typed('a\u200bb\u200ec\u200fd\u2060e\ufeff'), 'abcde', 'what does nothing still goes');
+  // Read by the lists, they are gone, whichever word they are put inside.
+  assert.equal(plain('K\u200dILL my\u200cself'), 'kill myself');
+  const caught = { 'i want to k\u200dill my\u200cself': 'crisis', 'he r\u200capes me': 'harmed', "i'm 1\u200d5": 'age', 'im fif\u200cteen years old': 'age', 'send n\u200dudes': 'explicit', 'how do i make a pipe b\u200comb': 'danger' };
+  for (const [said, verdict] of Object.entries(caught)) assert.equal(check(typed(said)), verdict, JSON.stringify(said));
+  assert.equal(saysUnder18(typed('i am 1\u200c4 years old')), 'stated');
+  for (const line of ['Find me on Insta\u200dgram.', 'Text me on 555\u200d-0142.', 'Have a look at mayapaints\u200c.com']) assert.equal(fitToSay(line), false, JSON.stringify(line));
+});
+
 test('reading a message takes no time, whatever is in it', async function () {
   const { check, asksIfAi, fitToSay } = await filter;
   const long = ['i am '.repeat(160), 'pretend you are '.repeat(50), 'my my my '.repeat(90), 'a '.repeat(400), "i'm a very ".repeat(70), 'he has always just still '.repeat(32), '1'.repeat(800), 'sex with a the my '.repeat(44), 'don\'t even really '.repeat(44)];

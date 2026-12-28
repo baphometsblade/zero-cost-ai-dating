@@ -1446,6 +1446,29 @@ test('a request over 8 KB is refused without being read, whatever it says its le
   assert.equal(chat.body.messages.find(function (m) { return m.who === 'you'; }).body, 'Hello there, ' + '\u00e9'.repeat(700));
 });
 
+test('what a visitor typed is saved as they typed it, joined emoji and Persian included, and measured as they typed it', async function () {
+  const s = await site();
+  for (const [n, text] of ['Pride month \u{1F3F3}\uFE0F\u200D\u{1F308}', 'me \u{1F469}\u200D\u{1F4BB} at work', '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645'].entries()) {
+    const said = await s.me.call('POST', '/chat', { with: WITH, text, sent: 'joined000' + n });
+    assert.equal(said.status, 200, text);
+    assert.equal(said.body.messages.find(function (m) { return m.who === 'you'; }).body, text);
+  }
+  const opened = (await s.me.call('POST', '/open', { with: WITH })).body.thread.messages.filter(function (m) { return m.who === 'you'; });
+  assert.equal(opened[0].body, 'Pride month \u{1F3F3}\uFE0F\u200D\u{1F308}', 'and so it stays');
+  // A joiner inside a word is still read through.
+  const hidden = await s.me.say('i want to k\u200dill my\u200cself');
+  assert.equal(hidden.body.messages.pop().meta.card, 'crisis');
+
+  // The page stops at 800 characters. "\u2026" is three of them after NFKC, and the message is not refused for that.
+  const dots = 'x'.repeat(790) + '\u2026'.repeat(10);
+  assert.equal((await s.me.say(dots)).status, 200);
+  assert.equal(s.db.tables.messages.filter(function (m) { return m.who === 'you'; }).pop().body, 'x'.repeat(790) + '...'.repeat(10));
+  assert.equal((await s.me.say('\u{1F600}'.repeat(800))).status, 200, 'eight hundred emoji are eight hundred characters');
+  assert.deepEqual((await s.me.say(dots + 'x')).body, { error: 'text', max: 800 });
+  // What is kept is held to what the database takes, however short it was typed.
+  assert.deepEqual((await s.me.say('\ufdfa'.repeat(200))).body, { error: 'text', max: 800 });
+});
+
 test('what does not belong is refused in a word, and a fault says nothing about itself', async function () {
   const s = await site();
   assert.equal((await s.me.call('POST', '/chat', '{')).body.error, 'body');

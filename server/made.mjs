@@ -13,7 +13,7 @@
    is also told all of this, whatever the description says (brain.mjs).
    ========================================================================== */
 
-import { typed, check, plain } from './filter.mjs';
+import { typed, check, plain, bare } from './filter.mjs';
 
 export const VIBES = ['calm', 'playful', 'witty', 'warm', 'adventurous', 'thoughtful', 'bold', 'nerdy', 'romantic', 'grounded'];
 export const PRONOUNS = ['she/her', 'he/him', 'they/them'];
@@ -125,7 +125,7 @@ export function readSpec(sent, now = new Date()) {
     const any = function (list) { return list.some(function (one) { return one.test(said); }); };
     const found = check(said);
     // 'worried' is a question to ask in a chat. In a description it is nothing.
-    if ((found && found !== 'worried') || any(YOUNG) || bornTooLate(said, now) || any(REAL) || NAMED.test(fields[field]) || (field !== 'likes' && namesKnown(field, said)) || SEXUAL.test(said)) return { wrong: field };
+    if ((found && found !== 'worried') || any(YOUNG) || bornTooLate(said, now) || any(REAL) || NAMED.test(bare(fields[field])) || (field !== 'likes' && namesKnown(field, said)) || SEXUAL.test(said)) return { wrong: field };
   }
   return { spec: { name, age, pronouns: from.pronouns, vibe, job, likes, about, colour } };
 }

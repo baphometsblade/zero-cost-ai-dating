@@ -29,18 +29,35 @@
    when changing anything here.
    ========================================================================== */
 
-/** What arrived from a page, fit to keep: whole characters, plain quotes, nothing invisible. */
+/**
+ * What arrived from a page, fit to keep: whole characters, plain quotes, and
+ * nothing invisible that does nothing. The zero-width joiner and non-joiner
+ * stay. They make one emoji of a flag or a family, and are part of how Persian
+ * and the scripts of India are spelt, so what somebody wrote is kept as it was.
+ * Every list reads the copy `bare` makes, without them.
+ */
 export function typed(value) {
   return (typeof value === 'string' ? value : '').toWellFormed()
     // An acute accent typed for an apostrophe comes apart under NFKC, so it goes first.
     .replace(/[\u00b4\u2032]/g, "'").normalize('NFKC')
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u200b-\u200f\u2060\ufeff]/g, '').trim();
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u200b\u200e\u200f\u2060\ufeff]/g, '').trim();
+}
+
+/**
+ * Characters that change how a word looks and not what it says: a soft hyphen,
+ * the combining grapheme joiner, and the zero-width joiner and non-joiner.
+ * Put inside a word, they would carry it past every list.
+ */
+const JOINERS = /[\u00ad\u034f\u200c\u200d]/g;
+
+/** What was typed, as every list reads it: as `typed` keeps it, without the joiners. */
+export function bare(value) {
+  return typed(value).replace(JOINERS, '');
 }
 
 /** Lower case, plain quotes, no invisible characters, single spaces. */
 export function plain(text) {
-  return typed(String(text || '')).toLowerCase()
-    .replace(/\u00ad/g, '')
+  return bare(String(text || '')).toLowerCase()
     .replace(/[\u2018\u2019\u02bc`]/g, "'").replace(/[\u201c\u201d]/g, '"')
     .replace(/\s+/g, ' ').trim();
 }

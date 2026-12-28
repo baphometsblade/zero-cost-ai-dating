@@ -196,7 +196,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
       const batch = (tick += 1);
       const row = at(t.threads, key(p_person, p_companion), () => ({ p: p_person, c: p_companion, startedAt: iso(), lastAt: iso(), turns: 0, summary: '', dailyOn: null, readTo: 0, scene: null }));
       const saved = p_messages.map((m) => {
-        if (!['you', 'them'].includes(m.who) || !m.body || m.body.length > 2000) fail('bad message');
+        if (!['you', 'them'].includes(m.who) || !m.body || Array.from(m.body).length > 2000) fail('bad message');
         const put = { id: nextId++, p: p_person, c: p_companion, who: m.who, kind: m.kind || 'chat', body: m.body, meta: copy(m.meta), at: iso(), batch };
         t.messages.push(put);
         return put;

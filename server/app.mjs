@@ -66,7 +66,10 @@ const SHARES = { say: [600, 16000], ai: [60, 2000], photo: [12, 400] };
 /** What the free plan's database holds, in bytes. */
 const DATABASE_MAX = 500 * 1048576;
 
+/** The most a message may be, in characters, as the page counts them while they are typed. */
 const TEXT_MAX = 800;
+/** The most a saved line may be, in characters: the CHECK on messages.body. */
+const LINE_MAX = 2000;
 /** The most a request may hold, in bytes. Anything a page sends is far less. */
 const BODY_MAX = 8192;
 const REMIND_MS = 3 * 60 * 60 * 1000;
@@ -80,6 +83,19 @@ const REASONS = ['sexual', 'hurtful', 'underage', 'dangerous', 'wrong', 'other']
 /** Steps the page may count. The rest are counted here, where they happen. */
 const SENT = /^[A-Za-z0-9]{8,40}$/;
 const PAGE_EVENTS = ['landing', 'browse', 'profile', 'plans', 'offer'];
+
+/**
+ * Whether a message is short enough to keep. What they typed is measured as
+ * they typed it: NFKC makes "…" three characters, and an 800-character message
+ * the page let through must not be refused for that. What is kept is held to
+ * what the database takes, which a few characters that come apart under NFKC
+ * could pass.
+ * @param {*} raw as it arrived
+ * @param {string} text as typed() made it
+ */
+const fits = function (raw, text) {
+  return typeof raw === 'string' && Array.from(raw).length <= TEXT_MAX && Array.from(text).length <= LINE_MAX;
+};
 
 const json = function (status, body) {
   return new Response(JSON.stringify(body), {
@@ -424,7 +440,7 @@ export function createApp(parts) {
     const who = await quietly(function () { return asked; });
     const before = who && await quietly(function () { return saidBefore(who, String(sent.with), mine); });
     // Nothing is added to a chat that is closed.
-    const open = who && !before && !who.ageStop && !closedHere(request, now().getTime()) && text.length <= TEXT_MAX;
+    const open = who && !before && !who.ageStop && !closedHere(request, now().getTime()) && fits(sent.text, text);
     const voice = open && await quietly(function () { return companion(who, sent.with); });
     const thread = voice && await quietly(function () { return view(who, voice.uid); });
     const what = helpFor(verdict, text, Boolean(thread) && askedOutright(thread));
@@ -542,7 +558,7 @@ export function createApp(parts) {
       const who = await adult(request);
       const sent = await body(request);
       const text = typed(sent.text);
-      if (!text || text.length > TEXT_MAX) throw new Stop(400, 'text', { max: TEXT_MAX });
+      if (!text || !fits(sent.text, text)) throw new Stop(400, 'text', { max: TEXT_MAX });
       const voice = await companion(who, sent.with);
       let verdict = check(text);
       if (verdict === 'age') throw new Stop(403, 'age', await closeForAge(who, saysUnder18(text)));

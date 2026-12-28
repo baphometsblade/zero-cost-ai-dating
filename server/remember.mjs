@@ -20,7 +20,7 @@
    past, and only them: when it is not certain who is meant, nothing changes.
    ========================================================================== */
 
-import { TREATS, plain, check } from './filter.mjs';
+import { TREATS, plain, bare, check } from './filter.mjs';
 
 /* --- what is not kept ------------------------------------------------------ */
 
@@ -270,7 +270,7 @@ function turned(text) {
 
 /** Plain quotes, nothing that looks like a slot in a written line, and the apostrophes people leave out when they are quick. */
 const written = function (text) {
-  return String(text || '').normalize('NFKC').replace(/[\u2018\u2019`]/g, "'").replace(/[{}]/g, '').replace(/\s+/g, ' ').trim()
+  return bare(String(text || '')).replace(/[\u2018\u2019`]/g, "'").replace(/[{}]/g, '').replace(/\s+/g, ' ').trim()
     .replace(/\bim\b/gi, "I'm").replace(/\bive\b/gi, "I've").replace(/\bdont\b/gi, "don't");
 };
 const tidy = function (s) { return s.replace(/\s+/g, ' ').replace(/^[\s"'.,-]+|[\s"'.,-]+$/g, ''); };
