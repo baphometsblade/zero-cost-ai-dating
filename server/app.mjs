@@ -9,7 +9,8 @@
      POST /start             { adult, invite } -> a token: one tap, no sign-up
      GET  /me                plan, allowance, invite code
      POST /me                { name }
-     GET  /chats             every conversation; today's messages arrive here
+     GET  /chats             ?zone= -> every conversation; today's messages
+                             arrive here, with a plan's day in their time zone
      POST /open              { with } -> the conversation, started if it is new
      GET  /chat              ?with=&before= -> older messages
      POST /chat              { with, text, sent, zone } -> the reply. The same
@@ -338,10 +339,11 @@ export function createApp(parts) {
     return Boolean(card) && (card === messages[messages.length - 1] || now().getTime() - new Date(card.at).getTime() < DAY_MS);
   }
 
-  async function dailyFor(who, voice, thread) {
+  /** @param {string} [zone] the name of their time zone, as POST /chat is given it */
+  async function dailyFor(who, voice, thread, zone) {
     if (hushed(thread.messages)) return false;
     if (!(await db.rpc('claim_daily', { p_person: who.id, p_companion: voice.uid, p_day: today() }))) return false;
-    const line = daily(voice, dayNumber(), thread.memories || [], who.name, now());
+    const line = daily(voice, dayNumber(), thread.memories || [], who.name, now(), zone);
     await say(who, voice, [{ who: 'them', kind: 'daily', body: line, meta: null }]);
     return true;
   }
@@ -537,13 +539,15 @@ export function createApp(parts) {
 
     'GET /chats': async function (request) {
       const who = await adult(request);
+      // Their time zone, read as POST /chat reads it: one that does not exist is UTC.
+      const zone = new URL(request.url).searchParams.get('zone') || undefined;
       let chats = await db.rpc('chats_view', { p_person: who.id });
       const had = chats.filter(function (c) { return c.dailyOn === today(); }).length;
       const due = closedHere(request, now().getTime()) ? [] : chats.filter(function (c) { return c.dailyOn !== today() && String(c.at).slice(0, 10) < today(); }).slice(0, Math.max(0, PLANS[who.plan].daily - had));
       for (const c of due) {
         try {
           const voice = await companion(who, c.with);
-          await dailyFor(who, voice, await view(who, c.with));
+          await dailyFor(who, voice, await view(who, c.with), zone);
         } catch (err) { if (!(err instanceof Stop)) throw err; }
       }
       if (due.length) chats = await db.rpc('chats_view', { p_person: who.id });

@@ -1243,6 +1243,36 @@ test('a companion that cannot be made says which field and why: how it is writte
   assert.deepEqual((await s.me.call('POST', '/companions', Object.assign({}, ok, { name: 'Taylor Swift' }))).body, { error: 'spec', field: 'name', why: 'content' });
 });
 
+test('the daily message reads a plan in the visitor\'s own day, given the time zone the chat is', async function () {
+  const { daily } = await import('../server/voice.mjs');
+  const { learn } = await import('../server/remember.mjs');
+  const told = new Date('2026-12-26T23:00:00Z'); // Sunday, eight in the morning in Tokyo
+  const now = new Date('2026-12-28T22:00:00Z'); // Tuesday, seven in the morning there, and still Monday in UTC
+  const day = Math.floor(now.getTime() / 86400000);
+  // A companion whose message today is about something they were told.
+  const offset = function (uid) { let n = 0; for (const c of uid) n += c.charCodeAt(0); return n; };
+  const uid = fs.readdirSync(VOICES).map(function (f) { return f.replace(/\.json$/, ''); }).find(function (u) { return (day + offset(u)) % 3 === 1; });
+  const m = Object.assign({ id: 1, at: told.toISOString() }, learn('I have an interview tomorrow', told, { zone: 'Asia/Tokyo' }).facts[0]);
+  assert.equal(m.fact, 'you have an interview on Monday');
+  assert.match(daily(voiceFile(uid), day, [m], null, now, 'Asia/Tokyo'), /you had an interview on Monday/);
+  assert.match(daily(voiceFile(uid), day, [m], null, now), /you have an interview on Monday/, 'in UTC it is still Monday');
+
+  const s = await site();
+  s.clock.at = told;
+  await s.me.call('POST', '/open', { with: uid });
+  await s.me.call('POST', '/chat', { with: uid, text: 'I have an interview tomorrow', zone: 'Asia/Tokyo' });
+  s.clock.at = now;
+  const chats = (await s.me.call('GET', '/chats?zone=Asia%2FTokyo')).body.chats;
+  assert.match(chats[0].last, /you had an interview on Monday/);
+  // A zone that does not exist is UTC, as it is for POST /chat.
+  const other = await site();
+  other.clock.at = told;
+  await other.me.call('POST', '/open', { with: uid });
+  await other.me.call('POST', '/chat', { with: uid, text: 'I have an interview tomorrow', zone: 'Asia/Tokyo' });
+  other.clock.at = now;
+  assert.match((await other.me.call('GET', '/chats?zone=Nowhere%2FAtAll')).body.chats[0].last, /you have an interview on Monday/);
+});
+
 test('a friend whose first act is a date, or a message turned down, earns it all the same', async function () {
   for (const first of ['date', 'declined']) {
     const s = await site();
