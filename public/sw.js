@@ -6,6 +6,13 @@
    network is unavailable — which makes demo mode fully usable offline.
    Never intercepts cross-origin requests (the Firebase SDK and APIs go
    straight to the network), and never serves stale HTML when online.
+
+   After changing any file CORE or DEMO lists, run
+
+     node scripts/build-sw.js
+
+   which rewrites PRECACHE_VERSION below from those files' bytes, so that the
+   deploy installs a new worker; tests/pwa.test.js fails until it has.
    ========================================================================== */
 'use strict';
 
@@ -14,18 +21,36 @@
 // computed below is relative to it, so the same worker serves both hosts.
 const BASE = new URL('./', self.location).pathname;
 
-// Bump the version to retire every previously cached asset on next activate.
+// The cache a deploy's worker keeps everything in. Its name carries
+// PRECACHE_VERSION, so each deploy that changes what is precached installs a
+// worker of its own, which fills a cache of its own while the last one goes
+// on serving from the old, and activate drops the old one whole: an offline
+// copy is never half one deploy and half the next.
+//
+// PRECACHE_VERSION is a hash of every file CORE and DEMO list, written by
+//
+//     node scripts/build-sw.js            write it
+//     node scripts/build-sw.js --check    fail if it is out of date
+//
+// and tests/pwa.test.js works it out again and fails when this line is out of
+// date. A browser installs a new worker only when the bytes of sw.js change,
+// and before this line 38 commits changed precached files without touching
+// sw.js: a returning visitor kept the shell its worker installed with, offline,
+// whatever had been deployed since.
+//
 // v4: every earlier shell stored REDIRECTED responses on Firebase Hosting (see
 // `rebuilt` below), so none of it may be served again.
 // v5: v4 shells were precached through the browser's HTTP cache, which held
 // scripts for an hour against pages it did not, so one may mix two deploys.
+// v7: one cache per deploy, named by PRECACHE_VERSION.
 //
 // The name carries BASE, because Cache Storage belongs to the ORIGIN, and on
 // GitHub Pages every project site a user publishes shares one: two copies of
 // this app there — a fork beside the original — would otherwise share a prefix,
 // and each one's `activate` would delete the other's shell.
+const PRECACHE_VERSION = 'ff4efbd4936a';
 const CACHE_PREFIX = 'zc-static:' + BASE + ':';
-const CACHE = CACHE_PREFIX + 'v6';
+const CACHE = CACHE_PREFIX + 'v7-' + PRECACHE_VERSION;
 
 // Names this worker used before they were scoped. All of them predate the fix
 // above — and on Hosting all of them hold redirected responses — so they are
@@ -33,7 +58,26 @@ const CACHE = CACHE_PREFIX + 'v6';
 // running an old worker loses an offline copy it could not have served.
 const LEGACY_CACHE = /^zc-static-v\d+$/;
 
-// The app shell, cached up front so a first visit can go offline immediately.
+// The companions' site, cached up front so a first visit can go offline
+// straight away: every page of it but each companion's own, and everything
+// those pages load. Every visitor's first visit downloads this list, so it is
+// held to a size: tests/pwa.test.js fails it past 250 KB compressed.
+//
+// Deliberately absent, and kept out by tests/static.test.js (f): what only
+// crawlers read (the link-preview images, robots.txt, sitemap.xml), the lines
+// in data/voices/, which the server reads, each companion's own page, the
+// install icons, which the browser fetches itself when somebody installs the
+// app, and 404.html, which the host answers a missing address with: offline,
+// this worker answers a page it has no copy of with a page of its own saying
+// so. A page somebody opens is kept from then on, the one they arrived on too
+// (see `arrivals`), and so are the pictures they see.
+//
+// The large portraits are here, 86 KB of the list: the browse page shows all
+// 31 and each companion's page leads with one, and without them the browse
+// page opened offline showed 19 to 23 of its 31 broken. The square ones the
+// landing page's row of faces uses are not (90 KB more, past the budget): the
+// landing page is where most visits begin, and its pictures are stored with it.
+// No apostrophes in here: tests/static.test.js reads these lists by their quotes.
 const CORE = [
   'index.html',
   'companions.html',
@@ -46,27 +90,8 @@ const CORE = [
   'privacy.html',
   'refunds.html',
   'safety.html',
-  'swipe.html',
-  'auth.html',
-  'dashboard.html',
-  'profile.html',
-  'matches.html',
-  'settings.html',
-  'subscription.html',
-  '404.html',
   'favicon.svg',
   'manifest.webmanifest',
-  // The install icons (scripts/build-og-image.js). The link-preview image,
-  // robots.txt and sitemap.xml are deliberately absent: only crawlers read
-  // them, and tests/static.test.js (f) keeps them out of this list. So are
-  // the pictures in img/share/, each companion's own page and large portrait,
-  // and the lines in data/voices/, which the server reads. Those are a
-  // megabyte and a half, for a chat that needs a connection anyway; a page
-  // somebody has opened is kept from then on.
-  'img/icons/apple-touch-icon.png',
-  'img/icons/icon-192.png',
-  'img/icons/icon-512.png',
-  'img/icons/icon-maskable-512.png',
   'css/style.css',
   'css/components.css',
   'css/companions.css',
@@ -74,10 +99,67 @@ const CORE = [
   'fonts/gabarito-latin.woff2',
   'data/companions.json',
   'js/theme-boot.js',
-  'js/auth-boot.js',
   'js/loader.js',
-  'js/firebase-config.js',
   'js/utils.js',
+  'js/api.js',
+  'js/shell.js',
+  'js/photos.js',
+  'js/plans.js',
+  'js/landing.js',
+  'js/browse.js',
+  'js/companion.js',
+  'js/chat.js',
+  'js/create.js',
+  'js/account.js',
+  'js/owner.js',
+  'img/people/adaeze-nwosu-cut.svg',
+  'img/people/amara-osei-cut.svg',
+  'img/people/bea-ferreira-cut.svg',
+  'img/people/bram-de-vries-cut.svg',
+  'img/people/camille-rousseau-cut.svg',
+  'img/people/devin-alvarez-cut.svg',
+  'img/people/diego-salcedo-cut.svg',
+  'img/people/elliot-vance-cut.svg',
+  'img/people/fatima-bennani-cut.svg',
+  'img/people/gil-abernathy-cut.svg',
+  'img/people/grace-tanaka-boyd-cut.svg',
+  'img/people/hana-bergstrom-cut.svg',
+  'img/people/isaiah-brooks-cut.svg',
+  'img/people/jonah-kimball-cut.svg',
+  'img/people/kofi-mensah-cut.svg',
+  'img/people/lucia-moreno-cut.svg',
+  'img/people/marcus-deleon-cut.svg',
+  'img/people/maya-okonkwo-cut.svg',
+  'img/people/nadia-haddad-cut.svg',
+  'img/people/noor-rahimi-cut.svg',
+  'img/people/oliver-nakamura-cut.svg',
+  'img/people/priya-raghunathan-cut.svg',
+  'img/people/rin-matsuda-cut.svg',
+  'img/people/sam-whitfield-cut.svg',
+  'img/people/simone-beaulieu-cut.svg',
+  'img/people/solveig-ramirez-cut.svg',
+  'img/people/terrence-wu-cut.svg',
+  'img/people/tess-kowalczyk-cut.svg',
+  'img/people/theo-lindqvist-cut.svg',
+  'img/people/wren-alsop-cut.svg',
+  'img/people/yuki-sorensen-cut.svg'
+];
+
+// The old matching demo: its pages, its scripts and its profiles' portraits,
+// 378 KB compressed that a visitor to the companions' site has no use for. They
+// are cached once this browser has opened a page of the demo: the whole list
+// at once, so the rest of the demo opens offline as well (see `withDemo`), and
+// by every later install while this browser keeps them.
+const DEMO = [
+  'swipe.html',
+  'auth.html',
+  'dashboard.html',
+  'profile.html',
+  'matches.html',
+  'settings.html',
+  'subscription.html',
+  'js/firebase-config.js',
+  'js/auth-boot.js',
   'js/text-direction.js',
   'js/seed-data.js',
   'js/data-store.js',
@@ -89,20 +171,6 @@ const CORE = [
   'js/matches.js',
   'js/settings.js',
   'js/subscription.js',
-  'js/photos.js',
-  'js/plans.js',
-  'js/api.js',
-  'js/shell.js',
-  'js/landing.js',
-  'js/browse.js',
-  'js/companion.js',
-  'js/chat.js',
-  'js/create.js',
-  'js/account.js',
-  'js/owner.js',
-  // Portraits of the demo profiles (scripts/build-portraits.js), so the deck
-  // still has faces offline. No apostrophes in here: tests/static.test.js
-  // reads this list by its quotes.
   'img/people/adaeze-nwosu-card.svg',
   'img/people/adaeze-nwosu.svg',
   'img/people/amara-osei-card.svg',
@@ -166,6 +234,19 @@ const CORE = [
   'img/people/yuki-sorensen-card.svg',
   'img/people/yuki-sorensen.svg'
 ];
+
+// The demo's pages: opening one fills the cache with DEMO.
+const DEMO_PAGES = DEMO.filter(function (path) { return /\.html$/.test(path); });
+
+// How many copies of what a visitor opened (pages and pictures outside the
+// two lists above) are kept beside them. Past this the oldest written goes.
+// The 31 companions' pages and both shapes of portrait the lists leave out
+// come to 93; a visitor who opened every one keeps them all.
+const MOST_VISITED = 120;
+
+// How many pictures a page this worker stores at install is read for: the
+// landing page names 35, a companion's page 5.
+const MOST_PICTURES = 48;
 
 /**
  * The response read in full and built again from its bytes: never redirected,
@@ -272,41 +353,177 @@ function pageKey(url) {
   return rel === '' ? 'index.html' : rel.replace(/\.html$/, '') + '.html';
 }
 
+/** Every path the two lists name, as the cache keys them: an absolute URL. */
+const LISTED = new Set(CORE.concat(DEMO).map(function (path) { return new URL(path, self.location).href; }));
+
+/**
+ * Fetch each path from the server and hand it back rebuilt, in hand before
+ * anything is stored.
+ *
+ * `no-cache`: asked of the server, not of the browser's HTTP cache. A new
+ * worker installs because a deploy changed it, and a script or page the
+ * browser cached before that deploy is exactly what must not be stored as this
+ * deploy's offline copy. GitHub Pages caches every file for ten minutes and
+ * cannot be told otherwise.
+ *
+ * Read in full as it arrives, redirected or not. Holding two dozen responses
+ * unread until the last one landed kept each one's connection busy, and a
+ * browser opens six to a host: the seventh fetch waited for a connection that
+ * never came, and the install never finished.
+ * @param {Array<{url: string, key: string}>} wanted what to fetch, and the key to store each under
+ * @param {boolean} strict fail as a whole when any one is not a success, or else leave that one out
+ * @returns {Promise<Array<{key: string, response: Response}>>}
+ */
+function gather(wanted, strict) {
+  return Promise.all(wanted.map(function (one) {
+    return fetch(one.url, { cache: 'no-cache' }).then(function (response) {
+      if (!response.ok) throw new Error('precache: ' + one.url + ' answered ' + response.status);
+      return rebuilt(response).then(function (clean) { return { key: one.key, response: clean }; });
+    }).catch(function (err) {
+      if (strict) throw err;
+      return null;
+    });
+  })).then(function (got) { return got.filter(Boolean); });
+}
+
+/** A path in a list as gather takes it. */
+function listed(path) { return { url: path, key: path }; }
+
+/**
+ * Whether a URL is one of this deployment's own pages or files that this
+ * worker may keep: same origin, under BASE, and not the server's.
+ * @param {URL} url
+ * @returns {boolean}
+ */
+function ours(url) {
+  return url.origin === self.location.origin && url.pathname.indexOf(BASE) === 0 &&
+    url.pathname.indexOf(BASE + 'api/') !== 0;
+}
+
+/**
+ * The page each open tab of this site is on, and the pictures it names, to
+ * be stored with the install.
+ *
+ * The page a visit begins on is fetched before any worker has the tab, so the
+ * fetch handler never sees it, and CORE lists no companion's own page: offline,
+ * the page somebody arrived on from a shared link, and every picture on it,
+ * was the one thing they had seen that would not open, and the 404 page said
+ * nothing was broken. Asked for now, it comes from the browser's HTTP cache
+ * (a 304 for the page, nothing at all for a versioned picture), and is stored
+ * as a visit would have stored it. Best effort: none of it fails the install.
+ * @returns {Promise<Array<{key: string, response: Response}>>}
+ */
+function arrivals() {
+  return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (tabs) {
+    const pages = [];
+    (tabs || []).forEach(function (tab) {
+      const url = new URL(tab.url);
+      url.hash = '';
+      if (ours(url) && !pages.some(function (one) { return one.url === url.href; })) {
+        pages.push({ url: url.href, key: pageKey(url) });
+      }
+    });
+    return gather(pages, false);
+  }).then(function (stored) {
+    // Each page read for the pictures it names, which are stored with it.
+    return Promise.all(stored.map(function (entry) {
+      return entry.response.clone().text().then(function (html) {
+        const page = new URL(entry.key, self.location);
+        const found = [];
+        const re = /\ssrc=(?:"([^"]+)")/g;
+        let m;
+        while ((m = re.exec(html)) !== null && found.length < MOST_PICTURES) {
+          const url = new URL(m[1].replace(/&amp;/g, '&'), page);
+          if (!/\.(?:svg|png|jpe?g|webp|gif|avif)$/.test(url.pathname) || !ours(url)) continue;
+          if (!found.some(function (one) { return one.url === url.href; })) found.push({ url: url.href, key: url.href });
+        }
+        return found;
+      });
+    })).then(function (lists) {
+      return gather([].concat.apply([], lists), false);
+    }).then(function (pictures) { return stored.concat(pictures); });
+  }).catch(function () { return []; });
+}
+
+/**
+ * The caches this deployment's earlier workers left, newest name last.
+ * @returns {Promise<string[]>}
+ */
+function earlier() {
+  return caches.keys().then(function (names) {
+    return names.filter(function (name) { return name.indexOf(CACHE_PREFIX) === 0 && name !== CACHE; });
+  });
+}
+
+/**
+ * What the last worker kept that the lists do not name (the pages and
+ * pictures this visitor opened), fetched again from this deploy, so that what
+ * opened offline before the deploy opens after it, and from one deploy. And
+ * whether it kept the demo, which this install then keeps too. Best effort,
+ * and no more than MOST_VISITED.
+ * @returns {Promise<{demo: boolean, visited: Array<{url: string, key: string}>}>}
+ */
+function carriedOver() {
+  return earlier().then(function (names) {
+    return Promise.all(names.map(function (name) {
+      return caches.open(name).then(function (cache) { return cache.keys(); });
+    }));
+  }).then(function (lists) {
+    const demoAt = new URL(DEMO_PAGES[0], self.location).href;
+    let demo = false;
+    const visited = [];
+    lists.forEach(function (requests) {
+      (requests || []).forEach(function (request) {
+        if (request.url === demoAt) demo = true;
+        if (LISTED.has(request.url) || visited.some(function (one) { return one.key === request.url; })) return;
+        if (ours(new URL(request.url))) visited.push({ url: request.url, key: request.url });
+      });
+    });
+    return { demo: demo, visited: visited.slice(-MOST_VISITED) };
+  }).catch(function () { return { demo: false, visited: [] }; });
+}
+
+/**
+ * Whether a tab of this site is on a page of the demo now.
+ * @returns {Promise<boolean>}
+ */
+function demoOpen() {
+  return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (tabs) {
+    return (tabs || []).some(function (tab) {
+      const url = new URL(tab.url);
+      return ours(url) && DEMO_PAGES.indexOf(pageKey(url)) !== -1;
+    });
+  }).catch(function () { return false; });
+}
+
 self.addEventListener('install', function (event) {
-  // No catch here on purpose: if any CORE asset fails to fetch, installation
+  // No catch on CORE on purpose: if any of it fails to fetch, installation
   // must fail so the previous worker — and its working cache — stay active.
   // Swallowing the failure would activate an empty shell and then delete the
-  // old cache below. A failed install simply retries on the next visit.
+  // old cache below. A failed install simply retries on the next visit. The
+  // demo is held to the same rule when this install keeps it, as offline it is
+  // all of it or none. What a visitor opened is fetched again best effort.
   //
   // Not `cache.addAll(CORE)`, which stores what it fetched as it fetched it —
   // redirects and all. Each asset is fetched, refused if it is not a success
   // (the same rule addAll applies), and stored without its redirect.
   //
-  // Every asset is in hand before any is stored. This worker writes into the
-  // cache its predecessor is still serving offline from whenever sw.js changes
-  // without a version bump, and storing each as it arrived meant one failure
-  // rejected the install — the old worker stays — after the others had
-  // overwritten its copies: an offline shell half from each deploy.
+  // Everything is in hand before any is stored, and stored in this deploy's own
+  // cache, which nothing serves from until this worker activates.
   event.waitUntil(
-    Promise.all(CORE.map(function (path) {
-      // `no-cache`: asked of the server, not of the browser's HTTP cache.
-      // A new worker installs because a deploy changed it, and a script or
-      // page the browser cached before that deploy is exactly what must not
-      // be stored as this deploy's offline copy. GitHub Pages caches every
-      // file for ten minutes and cannot be told otherwise.
-      //
-      // Read in full as it arrives, redirected or not. Holding two dozen
-      // responses unread until the last one landed kept each one's connection
-      // busy, and a browser opens six to a host: the seventh fetch waited for a
-      // connection that never came, and the install never finished.
-      return fetch(path, { cache: 'no-cache' }).then(function (response) {
-        if (!response.ok) throw new Error('precache: ' + path + ' answered ' + response.status);
-        return rebuilt(response).then(function (clean) { return { path: path, response: clean }; });
-      });
-    }))
-      .then(function (shell) {
+    Promise.all([carriedOver(), demoOpen()]).then(function (found) {
+      const keepDemo = found[0].demo || found[1];
+      return Promise.all([
+        gather(CORE.map(listed), true),
+        keepDemo ? gather(DEMO.map(listed), true) : [],
+        gather(found[0].visited, false),
+        arrivals()
+      ]);
+    })
+      .then(function (parts) {
+        const all = [].concat.apply([], parts);
         return caches.open(CACHE).then(function (cache) {
-          return Promise.all(shell.map(function (entry) { return cache.put(entry.path, entry.response); }));
+          return Promise.all(all.map(function (entry) { return cache.put(entry.key, entry.response); }));
         });
       })
       .then(function () { return self.skipWaiting(); })
@@ -329,6 +546,88 @@ self.addEventListener('activate', function (event) {
     }).then(function () { return self.clients.claim(); })
   );
 });
+
+/**
+ * Store a copy of what a visit fetched, rebuilt as the install stores it, and
+ * keep no more than MOST_VISITED copies beyond the two lists: past that, the
+ * oldest written goes. A copy written again moves to the end, as Cache.put
+ * takes out the old entry and adds the new one.
+ * @param {string|Request} key what it is stored under
+ * @param {Response} copy a clone of the fetched response
+ * @returns {Promise<void>}
+ */
+function remember(key, copy) {
+  return caches.open(CACHE).then(function (cache) {
+    return rebuilt(copy).then(function (clean) { return cache.put(key, clean); }).then(function () {
+      return cache.keys();
+    }).then(function (requests) {
+      const visited = requests.filter(function (request) { return !LISTED.has(request.url); });
+      return Promise.all(visited.slice(0, Math.max(0, visited.length - MOST_VISITED)).map(function (request) {
+        return cache.delete(request);
+      }));
+    });
+  });
+}
+
+// The demo's list, being fetched; one fetch of it at a time.
+let filling = null;
+
+/**
+ * Store whatever of DEMO this deploy's cache lacks, once a page of the demo
+ * has been opened, so the rest of the demo opens offline too: each of its
+ * pages links to the others, and its data is all on this device. Best effort.
+ * @param {string} opened the page being opened, which its own visit stores
+ * @returns {Promise<void>}
+ */
+function withDemo(opened) {
+  if (filling) return filling;
+  filling = caches.open(CACHE).then(function (cache) {
+    return cache.keys().then(function (requests) {
+      const have = new Set(requests.map(function (request) { return request.url; }));
+      const missing = DEMO.filter(function (path) {
+        return path !== opened && !have.has(new URL(path, self.location).href);
+      });
+      return gather(missing.map(listed), false).then(function (got) {
+        return Promise.all(got.map(function (entry) { return cache.put(entry.key, entry.response); }));
+      });
+    });
+  }).catch(function () {}).then(function () { filling = null; });
+  return filling;
+}
+
+/**
+ * What an offline navigation to a page this worker has no copy of is
+ * answered with. It used to be the 404 page, whose "Nothing is broken on your
+ * side" and "that page slipped away" were both untrue offline: the page
+ * exists, and it is the connection that is gone. Written here, whole, as it
+ * has to open with nothing else cached, under any folder. 503 because the
+ * page is there and cannot be had right now.
+ * @returns {Response}
+ */
+function offlinePage() {
+  const link = function (path, text) { return '<a href="' + BASE + path + '">' + text + '</a>'; };
+  const html = '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1">\n' +
+    '<meta name="color-scheme" content="light dark">\n<meta name="robots" content="noindex">\n' +
+    '<title>You are offline · Zero Cost AI Dating</title>\n<style>\n' +
+    'body{margin:0;font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#fffaf7;color:#2b2330}\n' +
+    'main{max-width:34rem;margin:0 auto;padding:18vh 1.5rem 3rem}\nh1{font-size:1.75rem;line-height:1.2;margin:0 0 .75rem}\n' +
+    'a{color:#a23a5b}\n@media (prefers-color-scheme:dark){body{background:#17131a;color:#efe8f2}a{color:#f4a6be}}\n' +
+    '</style>\n</head>\n<body>\n<main>\n<h1>You are offline</h1>\n' +
+    '<p>This page has not been saved on this device yet, so it cannot open without a connection. ' +
+    'It will open as soon as you are back online.</p>\n' +
+    '<p>These open without one: ' + link('', 'the front page') + ', ' + link('companions.html', 'every companion') +
+    ' and ' + link('chat.html', 'your chats') + '.</p>\n</main>\n</body>\n</html>\n';
+  return new Response(html, {
+    status: 503,
+    statusText: 'Offline',
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    }
+  });
+}
 
 self.addEventListener('fetch', function (event) {
   const request = event.request;
@@ -361,6 +660,12 @@ self.addEventListener('fetch', function (event) {
     ? { cache: 'no-cache' }
     : undefined;
 
+  // A page of the demo opened: keep the rest of the demo as well, so that it
+  // opens offline as it did when the install precached it for everybody.
+  if (request.mode === 'navigate' && DEMO_PAGES.indexOf(pageKey(url)) !== -1) {
+    event.waitUntil(withDemo(pageKey(url)));
+  }
+
   // Network first: a live response is always preferred and refreshes the
   // cache; the cache only answers when the network fails.
   event.respondWith(
@@ -392,20 +697,15 @@ self.addEventListener('fetch', function (event) {
         // `return cache.put(...)`: the write's promise used to be dropped inside
         // the callback, so the `.catch` below caught only `caches.open` and a
         // failed write — quota, mostly — escaped as an unhandled rejection.
-        const copy = response.clone();
-        caches.open(CACHE)
-          .then(function (cache) {
-            return rebuilt(copy).then(function (clean) { return cache.put(key, clean); });
-          })
-          .catch(function () {});
+        remember(key, response.clone()).catch(function () {});
       }
       return response;
     }).catch(function () {
       // Back and Forward, offline: when this worker has no copy, what the
       // browser kept answers, as it answered while the `force-cache` Back asks
-      // with was passed on; a page neither holds is answered with the 404
-      // page, and a script or stylesheet neither holds fails as a network
-      // error. CORE lists no companion's own page, so one a visit began on,
+      // with was passed on; a page neither holds is answered with the page
+      // saying it is offline (offlinePage), and a script or stylesheet neither
+      // holds fails as a network error. CORE lists no companion's own page, so one a visit began on,
       // from a shared link and before this worker took the tab, is in the HTTP
       // cache alone; and so is one this worker stored before a deploy that
       // bumped CACHE, whose activate drops the old cache while its install
@@ -418,13 +718,14 @@ self.addEventListener('fetch', function (event) {
       const kept = function () {
         return init ? fetch(request).catch(function () { return undefined; }) : undefined;
       };
-      // A navigation is answered with its page, or with the 404 page when that
-      // page is not cached — never with a network error for a page that is.
+      // A navigation is answered with its page, or with the offline page when
+      // that page is not cached — never with a network error for a page that
+      // is, and never with the 404 page, which says the address is wrong.
       if (request.mode === 'navigate') {
         return caches.match(pageKey(url)).then(function (hit) {
           return hit || kept();
         }).then(function (hit) {
-          return hit || caches.match('404.html');
+          return hit || offlinePage();
         });
       }
       // A picture is named with its version (`?v=`, scripts/build-companions.js)

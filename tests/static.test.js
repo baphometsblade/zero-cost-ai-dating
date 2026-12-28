@@ -818,42 +818,70 @@ const CRAWLER_ONLY = {
   'sitemap.xml': 'read by crawlers only'
 };
 
-// Whole groups of files the shell does without, a megabyte and a half between
-// them: what crawlers and the server read, and a companion's own page and
-// large portrait, which are kept once somebody has opened them.
+// Whole groups of files the worker does not precache, a megabyte and a half
+// between them: what crawlers and the server read, a companion's own page,
+// which is kept once somebody has opened it, the install icons, which the
+// browser fetches itself when somebody installs the app, and the 404 page,
+// which the host answers a wrong address with; offline the worker answers a
+// page it has no copy of with a page of its own instead.
 const LEFT_OUT = [
   { re: /^img\/share\/[a-z0-9-]+\.jpg$/, why: 'a link-preview image, read by crawlers' },
   { re: /^data\/voices\/[a-z0-9-]+\.json$/, why: 'what the server knows a companion by' },
   { re: COMPANION_PAGE, why: 'one companion\'s page, kept once it is opened' },
-  { re: /^img\/people\/[a-z0-9-]+-cut\.svg$/, why: 'a large portrait, kept once it is seen' }
+  { re: /^img\/icons\/[a-z0-9-]+\.png$/, why: 'an install icon, fetched by the browser when somebody installs the app' },
+  { re: /^404\.html$/, why: 'the page the host answers a wrong address with, online' }
 ];
 
-test('(f) sw.js CORE precache list matches the shipped assets', function () {
-  const swPath = path.join(PUBLIC_DIR, 'sw.js');
-  assert.ok(fs.existsSync(swPath), 'public/sw.js is missing');
-  const sw = fs.readFileSync(swPath, 'utf8');
-
-  // Pull the CORE array out with plain string work, same as everything else.
-  const coreMatch = /const CORE = \[([\s\S]*?)\];/.exec(sw);
-  assert.ok(coreMatch, 'Could not find "const CORE = [...]" in public/sw.js');
-  const listed = [];
+/**
+ * The paths a list in sw.js names, read by their quotes.
+ * @param {string} sw the worker's source
+ * @param {string} name 'CORE' or 'DEMO'
+ * @returns {string[]|null} null when there is no such list
+ */
+function swList(sw, name) {
+  const m = new RegExp('const ' + name + ' = \\[([\\s\\S]*?)\\];').exec(sw);
+  if (!m) return null;
+  const out = [];
   const entryRe = /'([^']+)'/g;
   let e;
   // Its comments hold apostrophes of their own, so they go first.
-  const entries = coreMatch[1].replace(/^\s*\/\/.*$/gm, '');
-  while ((e = entryRe.exec(entries)) !== null) listed.push(e[1]);
+  const entries = m[1].replace(/^\s*\/\/.*$/gm, '');
+  while ((e = entryRe.exec(entries)) !== null) out.push(e[1]);
+  return out;
+}
+
+// Files only the old demo uses, which the companions' first visit must not download.
+const DEMO_ONLY = [
+  'swipe.html', 'auth.html', 'dashboard.html', 'profile.html', 'matches.html', 'settings.html', 'subscription.html',
+  'js/firebase-config.js', 'js/auth-boot.js', 'js/text-direction.js', 'js/seed-data.js', 'js/data-store.js',
+  'js/matching-engine.js', 'js/auth.js', 'js/app.js', 'js/dashboard.js', 'js/profile.js', 'js/matches.js',
+  'js/settings.js', 'js/subscription.js'
+];
+
+test('(f) sw.js precaches the companions\' site, keeps the demo apart, and lists every shipped asset once', function () {
+  const swPath = path.join(PUBLIC_DIR, 'sw.js');
+  assert.ok(fs.existsSync(swPath), 'public/sw.js is missing');
+  const sw = fs.readFileSync(swPath, 'utf8');
+  const core = swList(sw, 'CORE');
+  assert.ok(core, 'Could not find "const CORE = [...]" in public/sw.js');
+  // The old matching demo is cached once somebody opens a page of it, not by
+  // every visitor's first install: 48 of the 119 files the install downloaded,
+  // 378 KB of its 688, were the demo's, for every visitor to the companions.
+  const demo = swList(sw, 'DEMO');
+  assert.ok(demo, 'Could not find "const DEMO = [...]" in public/sw.js');
+  const listed = core.concat(demo);
 
   const problems = [];
 
-  // Every listed asset must exist — a typo here caches nothing and breaks
-  // cache.addAll() for the whole shell.
+  // Every listed asset must exist — a typo here caches nothing and fails the
+  // install for the whole shell.
   listed.forEach(function (rel) {
     if (!fs.existsSync(path.join(PUBLIC_DIR, rel))) {
-      problems.push('sw.js CORE lists "' + rel + '" which does not exist in public/');
+      problems.push('sw.js lists "' + rel + '" which does not exist in public/');
     }
   });
 
-  // And every shell asset must be listed — an app shell that silently skips a
+  // And every shipped asset must be listed — a site that silently skips a
   // page or script is not usable offline. The worker itself is excluded (the
   // browser manages its lifecycle; caching it would pin old versions).
   //
@@ -876,7 +904,7 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
       if (group !== -1) {
         left[group] += 1;
         if (listed.indexOf(rel) !== -1) {
-          problems.push('sw.js CORE lists "' + rel + '" (' + LEFT_OUT[group].why + '): every install would download it');
+          problems.push('sw.js lists "' + rel + '" (' + LEFT_OUT[group].why + '): an install would download it');
         }
         return;
       }
@@ -889,10 +917,10 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
   });
   // A walk that stopped finding things would pass by checking nothing.
   assert.ok(expected.length >= listed.length,
-    'the walk of public/ found ' + expected.length + ' files, fewer than the ' + listed.length + ' CORE lists');
+    'the walk of public/ found ' + expected.length + ' files, fewer than the ' + listed.length + ' sw.js lists');
   expected.forEach(function (rel) {
     if (listed.indexOf(rel) === -1) {
-      problems.push('public/' + rel + ' is not in sw.js CORE — it will not be available offline');
+      problems.push('public/' + rel + ' is in neither CORE nor DEMO in sw.js — it will not be available offline');
     }
   });
   Object.keys(CRAWLER_ONLY).forEach(function (rel) {
@@ -900,12 +928,39 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
       problems.push('CRAWLER_ONLY names "' + rel + '", which is not in public/ any more: drop it from the list');
     }
     if (listed.indexOf(rel) !== -1) {
-      problems.push('sw.js CORE lists "' + rel + '" (' + CRAWLER_ONLY[rel] + '): every install would download it for nothing');
+      problems.push('sw.js lists "' + rel + '" (' + CRAWLER_ONLY[rel] + '): an install would download it for nothing');
     }
+  });
+
+  // Every script and stylesheet a companion page loads is in CORE, so a first
+  // visit opens any of them offline; and nothing of the demo's is, so a first
+  // visit downloads none of it. A demo page's are in one list or the other.
+  PAGES.forEach(function (page) {
+    if (page.name === '404.html') return;
+    const companion = COMPANION_PAGE.test(page.name) || Object.prototype.hasOwnProperty.call(SHELL_PAGES, page.name);
+    const used = [];
+    parseScripts(page.html).forEach(function (tag) {
+      if (tag.attrs.src && !EXTERNAL_RE.test(tag.attrs.src)) used.push(tag.attrs.src.replace(/^(\.\.\/)+/, ''));
+      if (tag.attrs['data-scripts']) loaderScripts(tag).forEach(function (src) { used.push(src); });
+    });
+    const re = /<link\b[^>]*rel="stylesheet"[^>]*>/gi;
+    let m;
+    while ((m = re.exec(page.html)) !== null) used.push(parseAttrs(m[0]).href.replace(/^(\.\.\/)+/, ''));
+    used.forEach(function (rel) {
+      if (companion && core.indexOf(rel) === -1) problems.push(page.rel + ' loads ' + rel + ', which CORE does not list');
+      if (!companion && listed.indexOf(rel) === -1) problems.push(page.rel + ' loads ' + rel + ', which neither list names');
+    });
+  });
+  core.forEach(function (rel) {
+    if (demo.indexOf(rel) !== -1) problems.push('sw.js lists "' + rel + '" in CORE and in DEMO');
+  });
+  DEMO_ONLY.forEach(function (rel) {
+    if (core.indexOf(rel) !== -1) problems.push('CORE lists the demo\'s ' + rel + ': every visitor\'s first install would download it');
   });
 
   assert.equal(problems.length, 0, report('Service worker precache problems:', problems));
 });
+
 
 test('(g) every glyph the stylesheets generate has alternative text', function () {
   // Generated content is read aloud, so a decorative glyph is noise and a

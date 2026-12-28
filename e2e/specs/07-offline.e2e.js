@@ -17,7 +17,7 @@ const path = require('node:path');
 /**
  * Wait up to 15 s, as the precache check below waits, for a service worker to
  * take the page. It installs while the first pages load and takes the tab once
- * it has stored the shell, 119 files since the companions' pages arrived, so a
+ * it has stored the shell (64 files, and the demo's 82 more for a tab on the demo), so a
  * page loaded before that ran nothing it handed over. The checks after a
  * deploy read `controlled` once, after the visitor has signed in and opened
  * two more pages, and that used to be all the time the worker had: it was
@@ -306,18 +306,23 @@ function loadedByBack(seen) {
 /**
  * Open a companion's own page first, as a shared link opens it, wait for the
  * service worker to take the tab, open the landing page, shut the front door,
- * and go Back. The companion's page was loaded before the worker had the tab,
- * and CORE lists no companion's page, so the worker has no copy of it: the
- * browser's HTTP cache has the only one. Hosting's headers, and a browser of
- * this spec's own with that cache on, as deployedScriptRuns has them.
+ * and go Back; then reload, open the browse page, and a companion never opened.
+ * The companion's page was loaded before the worker had the tab, and CORE lists
+ * no companion's page. Hosting's headers, and a browser of this spec's own with
+ * that cache on, as deployedScriptRuns has them.
  *
  * Back asks for a page with `force-cache`, and while the worker passed that on,
  * offline Back took the browser's copy. Once the worker asked the server
  * `no-cache` instead, and looked in its own cache alone when that failed, Back
- * offline to this page showed the 404 page.
+ * offline to this page showed the 404 page. And a reload offline showed it
+ * whatever Back did, as the worker never stored the page a visit began on: it
+ * now stores it, and the pictures on it, as it installs. The browse page had
+ * 19 to 23 of its 31 portraits broken offline, and a companion's page never
+ * opened showed the 404 page, which said nothing was broken.
  * @param {Object} h the harness
- * @returns {Promise<Object>} whether the worker took the tab and had no copy
- *   of the page, and what Back showed
+ * @returns {Promise<Object>} whether the worker took the tab and stored the
+ *   page, what Back and a reload showed, the browse page's broken pictures,
+ *   and what a page never opened showed
  */
 async function firstPageOfflineBack(h) {
   const site = fs.mkdtempSync(path.join(os.tmpdir(), 'zc-first-back-'));
@@ -363,7 +368,50 @@ async function firstPageOfflineBack(h) {
     } catch (err) {
       back = { failed: err && err.message ? err.message.split('\n')[0] : String(err) };
     }
-    return { claimed: claimed, stored: stored, back: back };
+    const failed = function (err) { return { failed: err && err.message ? err.message.split('\n')[0] : String(err) }; };
+    let reloaded = null;
+    try {
+      await page.reload({ waitUntil: 'load', timeout: 15000 });
+      reloaded = await page.evaluate(function () {
+        const h1 = document.querySelector('h1');
+        return { title: document.title, h1: h1 ? h1.textContent.trim() : null };
+      });
+    } catch (err) {
+      reloaded = failed(err);
+    }
+    let browse = null;
+    try {
+      await page.goto(door.origin + '/companions', { waitUntil: 'load', timeout: 15000 });
+      // Every portrait is lazy, so each is brought into view in turn, and
+      // then given until it has settled one way or the other.
+      browse = await page.evaluate(async function () {
+        const imgs = Array.prototype.slice.call(document.querySelectorAll('main img'));
+        for (const img of imgs) {
+          img.scrollIntoView();
+          await new Promise(function (resolve) { setTimeout(resolve, 30); });
+        }
+        const deadline = Date.now() + 8000;
+        while (imgs.some(function (img) { return !img.complete; }) && Date.now() < deadline) {
+          await new Promise(function (resolve) { setTimeout(resolve, 100); });
+        }
+        return {
+          title: document.title,
+          imgs: imgs.length,
+          broken: imgs.filter(function (img) { return img.complete && img.naturalWidth === 0; }).length,
+          unsettled: imgs.filter(function (img) { return !img.complete; }).length
+        };
+      });
+    } catch (err) {
+      browse = failed(err);
+    }
+    let unseen = null;
+    try {
+      await page.goto(door.origin + '/companions/kofi-mensah', { waitUntil: 'load', timeout: 15000 });
+      unseen = { title: await page.title() };
+    } catch (err) {
+      unseen = failed(err);
+    }
+    return { claimed: claimed, stored: stored, back: back, reloaded: reloaded, browse: browse, unseen: unseen };
   } finally {
     if (browser) await browser.close();
     if (door) await door.stop();
@@ -550,9 +598,11 @@ module.exports = {
         registered ? 'active' : 'no active worker after 15 s')) return;
 
       // The worker precaches on install; wait for the cache to actually hold
-      // the shell rather than for an arbitrary delay.
+      // the shell rather than for an arbitrary delay. The demo's pages are
+      // not in every visitor's install any more: this one keeps them because
+      // a tab was on the deck while it installed.
       const cached = await page.evaluate(function () {
-        const wanted = ['index.html', 'matches.html', '404.html'];
+        const wanted = ['index.html', 'matches.html', 'companions.html'];
         const deadline = Date.now() + 15000;
         // Find the shell by the cache-name prefix rather than the exact
         // version: sw.js bumps its CACHE constant whenever the shell changes,
@@ -617,8 +667,11 @@ module.exports = {
       // name too, and a fallback that quietly served it would still "pass".
       t.check('offline "/" serves the landing page', /AI companions/.test(landed('/') || ''), shown('/'));
       t.check('offline "/matches" serves the matches page', /Matches/i.test(landed('/matches') || ''), shown('/matches'));
-      t.check('offline an unknown route serves the 404 page',
-        /404|not found|lost/i.test(landed('/definitely-not-a-page') || ''), shown('/definitely-not-a-page'));
+      // Offline, an address the worker holds no copy of may well be a page:
+      // the 404 page said it had slipped away and that nothing was broken.
+      t.check('offline, an address the worker has no copy of opens the page saying so, not the 404 page',
+        /offline/i.test(landed('/definitely-not-a-page') || '') && !/not found|404/i.test(landed('/definitely-not-a-page') || ''),
+        shown('/definitely-not-a-page'));
 
       // Serving the shell is only half of it: the page has to come up with its
       // own data too, since demo mode keeps everything on the device.
@@ -696,13 +749,26 @@ module.exports = {
     // browser kept. With the worker looking in its own cache alone once the
     // server could not be reached, Back to the page a visit began on, which it
     // never stored, showed '404 — that page slipped away', where passing
-    // `force-cache` on had shown the page.
+    // `force-cache` on had shown the page. The worker now stores that page as
+    // it installs, so Back finds its own copy; tests/pwa.test.js keeps the
+    // browser's copy covered for a page the worker has none of.
     const firstBack = await firstPageOfflineBack(h);
-    t.check('and offline, Back to the page a visit began on, opened before the worker took the tab and never stored by it, shows that page and not the 404 page',
-      firstBack.claimed && firstBack.stored === false && !!firstBack.back && !firstBack.back.failed &&
+    t.check('and offline, Back to the page a visit began on, opened before the worker took the tab, shows that page and not the 404 page',
+      firstBack.claimed && firstBack.stored === true && !!firstBack.back && !firstBack.back.failed &&
         firstBack.back.type === 'back_forward' && firstBack.back.persisted === false &&
         /Maya/.test(firstBack.back.title) && !/not found/i.test(firstBack.back.title),
       JSON.stringify(firstBack));
+    t.check('and a reload of it offline shows its heading, not the 404 page',
+      !!firstBack.reloaded && !firstBack.reloaded.failed && firstBack.reloaded.h1 === 'Maya',
+      JSON.stringify(firstBack.reloaded));
+    t.check('and the browse page opens offline with none of its portraits broken',
+      !!firstBack.browse && !firstBack.browse.failed && firstBack.browse.imgs >= 31 &&
+        firstBack.browse.broken === 0 && firstBack.browse.unsettled === 0,
+      JSON.stringify(firstBack.browse));
+    t.check('and a companion never opened says it is offline, not that the page slipped away',
+      !!firstBack.unseen && !firstBack.unseen.failed && /offline/i.test(firstBack.unseen.title) &&
+        !/not found/i.test(firstBack.unseen.title),
+      JSON.stringify(firstBack.unseen));
 
     /* ---- after a deploy, offline: the page and its scripts from one deploy ---- */
 
