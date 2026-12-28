@@ -69,7 +69,10 @@ export function createTries(parts) {
       making.set(name, (async function () {
         const kept = await store.get(FOLDER + '/' + name);
         if (kept) return kept;
-        if ((await store.list(FOLDER)).length >= MOST) throw Object.assign(new Error('all ' + MOST + ' are made'), { why: 'full' });
+        // The ones started before this and not kept yet count too. Looked at
+        // before the bucket is, so that one kept in between is not missed.
+        const ahead = Array.from(making.keys()).indexOf(name);
+        if (ahead + (await store.list(FOLDER)).length >= MOST) throw Object.assign(new Error('all ' + MOST + ' are made'), { why: 'full' });
         const made = await maker.make(Object.assign({ seed: await seedFor(FOLDER + '/' + name) }, await ask()));
         await store.put(FOLDER + '/' + name, made.bytes, made.type);
         return made;

@@ -700,6 +700,25 @@ test('only what is on the lists can be tried, and there is an end to it', async 
   assert.equal(spent.bucket.size, 0);
 });
 
+test('tries asked for together count each other, so the end is where it says', async function () {
+  const left = function (n) { return Object.fromEntries(Array.from({ length: MOST - n }, function (x, i) { return ['tries/old.' + i, JPEG]; })); };
+  const statuses = function (said) { return said.map(function (one) { return one.status; }); };
+  const faces = ['/try?with=maya-okonkwo&n=0', '/try?with=maya-okonkwo&n=1', '/try?with=theo-lindqvist&n=0'];
+
+  const one = await wholeServer({ tries_until: soon() }, { bucket: left(1) });
+  assert.deepEqual(statuses(await one.ask(faces)), [200, 429, 429], 'room for one');
+  assert.deepEqual([one.asked.length, one.bucket.size], [1, MOST]);
+
+  const both = await wholeServer({ tries_until: soon() }, { bucket: left(3) });
+  assert.deepEqual(statuses(await both.ask(faces)), [200, 200, 200], 'room for all three');
+  assert.equal(both.bucket.size, MOST);
+
+  // A photo needs its portrait made too, so with room for one there is room for neither.
+  const scene = await wholeServer({ tries_until: soon() }, { bucket: left(1) });
+  assert.deepEqual(await scene.ask('/try?with=maya-okonkwo&scene=street'), { status: 429, body: { error: 'full' } });
+  assert.deepEqual([scene.asked.length, scene.bucket.size], [0, MOST - 1]);
+});
+
 test('only a companion whose portrait was chosen sends photos', async function () {
   const site = await wholeServer({ photo_secret: 's', tries_until: soon() }, { bucket: { 'tries/maya-okonkwo.0': JPEG } });
   const list = (await site.ask('/photos')).body;
