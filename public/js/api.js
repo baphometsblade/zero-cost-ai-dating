@@ -64,8 +64,9 @@
   /**
    * Ask the server something.
    * @param {string} path starting with /api/
-   * @param {{method?: string, body?: Object, headers?: Object, signal?: AbortSignal, patience?: number}} [options]
-   *   `patience`: how many milliseconds to wait, when a minute is too few
+   * @param {{method?: string, body?: Object, headers?: Object, signal?: AbortSignal, patience?: number, cache?: string}} [options]
+   *   `patience`: how many milliseconds to wait, when a minute is too few.
+   *   `cache`: as fetch has it, for the few answers that may be kept
    * @returns {Promise<Response|null>} null when there is no server to answer: no
    *   connection, one that took the request and says nothing, or a host that
    *   serves these pages and nothing else
@@ -88,7 +89,7 @@
         method: how.method || (how.body === undefined ? 'GET' : 'POST'),
         headers: headers,
         body: how.body === undefined ? undefined : JSON.stringify(how.body),
-        cache: 'no-store',
+        cache: how.cache || 'no-store',
         signal: signal
       });
     } catch (err) {

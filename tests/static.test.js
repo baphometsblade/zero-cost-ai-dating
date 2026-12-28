@@ -824,7 +824,9 @@ const LEFT_OUT = [
   { re: /^img\/share\/[a-z0-9-]+\.jpg$/, why: 'a link-preview image, read by crawlers' },
   { re: /^data\/voices\/[a-z0-9-]+\.json$/, why: 'what the server knows a companion by' },
   { re: COMPANION_PAGE, why: 'one companion\'s page, kept once it is opened' },
-  { re: /^img\/people\/[a-z0-9-]+-cut\.svg$/, why: 'a large portrait, kept once it is seen' }
+  { re: /^img\/people\/[a-z0-9-]+-cut\.svg$/, why: 'a large portrait, kept once it is seen' },
+  // None until the owner's image key is in and the first face is chosen (docs/SERVER.md).
+  { re: /^img\/faces\/[a-z0-9-]+\.jpg$/, why: 'what the server makes photos from', maybeNone: true }
 ];
 
 test('(f) sw.js CORE precache list matches the shipped assets', function () {
@@ -884,7 +886,7 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
   })('');
   // A group that names nothing any more is a hole waiting for a file.
   left.forEach(function (count, i) {
-    if (!count) problems.push('LEFT_OUT names ' + LEFT_OUT[i].re + ', which matches nothing in public/: drop it');
+    if (!count && !LEFT_OUT[i].maybeNone) problems.push('LEFT_OUT names ' + LEFT_OUT[i].re + ', which matches nothing in public/: drop it');
   });
   // A walk that stopped finding things would pass by checking nothing.
   assert.ok(expected.length >= listed.length,

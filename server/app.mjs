@@ -667,9 +667,14 @@ export function createApp(parts) {
       if (typeof sent.with !== 'string' || !UID.test(sent.with)) throw new Stop(400, 'with');
       if (!REASONS.includes(sent.reason)) throw new Stop(400, 'reason');
       if (!(await base.addressOk(request, 'report', 20, 500))) throw new Stop(429, 'slow');
+      const about = Number.isSafeInteger(sent.message) ? sent.message : null;
+      // The words under a photo are the same whatever is wrong with it. Which
+      // one it was is where the bucket keeps it.
+      const m = about === null ? null : (await view(who, sent.with, about + 1, 1)).messages[0];
+      const which = m && m.id === about && m.kind === 'photo' && m.meta ? '[photo ' + [m.meta.companion, m.meta.scene, m.meta.n].join('/') + '] ' : '';
       const id = await db.rpc('file_report', {
-        p_person: who.id, p_companion: sent.with, p_message: Number.isSafeInteger(sent.message) ? sent.message : null,
-        p_reason: sent.reason, p_details: typeof sent.details === 'string' ? sent.details : ''
+        p_person: who.id, p_companion: sent.with, p_message: about,
+        p_reason: sent.reason, p_details: which + (typeof sent.details === 'string' ? sent.details : '')
       });
       if (id === null) throw new Stop(409, 'report');
       return json(200, { ok: true });
@@ -844,22 +849,47 @@ export function createApp(parts) {
     }
   };
 
+  /** Photos being asked for right now, by who asked, whom, and the name the page gave the request. */
+  const asking = new Map();
+
   /**
    * A photo is asked for like anything else said in a chat, and stays in it.
    * photos.mjs decides whether there is one; this keeps under-18s out and
    * puts what came back into the conversation, so a reload still has it.
+   *
+   * Making one takes long enough for a connection to drop, and one that was
+   * made has been paid for. So a page names each request, as it does a message,
+   * and the same name again is answered with the photo it got the first time.
    */
   async function photo(request, ask) {
     const who = await adult(request.clone());
+    const wanted = await body(request.clone());
+    const name = typeof wanted.sent === 'string' && SENT.test(wanted.sent) && typeof wanted.companion === 'string' && UID.test(wanted.companion) ? wanted.sent : null;
+    if (!name) return json(...await onePhoto(request, ask, who, null));
+    const key = [who.id, wanted.companion, name].join(' ');
+    if (!asking.has(key)) {
+      asking.set(key, onePhoto(request, ask, who, { name, uid: wanted.companion }).finally(function () { asking.delete(key); }));
+    }
+    return json(...await asking.get(key));
+  }
+
+  /** @returns {Promise<[number, Object]>} the status and the body to answer with */
+  async function onePhoto(request, ask, who, wanted) {
+    if (wanted) {
+      // From before a message there is not yet: asking for the end of the chat would mark it as read.
+      const kept = (await view(who, wanted.uid, Number.MAX_SAFE_INTEGER)).messages.find(function (m) { return m.kind === 'photo' && m.meta && m.meta.sent === wanted.name; });
+      if (kept) return [200, Object.assign({}, kept.meta, { id: kept.id, at: kept.at })];
+    }
     if (!(await share(request, who, 'photo'))) throw new Stop(429, 'slow');
     const res = await ask(request);
-    if (res.status !== 200) return res;
-    const sent = await res.clone().json();
-    if (typeof sent.companion === 'string' && UID.test(sent.companion)) {
-      const { left, ...kept } = sent;
-      await db.rpc('say', { p_person: who.id, p_companion: sent.companion, p_messages: [{ who: 'them', kind: 'photo', body: String(sent.caption || 'A photo').slice(0, 300), meta: kept }] });
-    }
-    return res;
+    const said = await res.json();
+    if (res.status !== 200 || typeof said.companion !== 'string' || !UID.test(said.companion)) return [res.status, said];
+    const { left, ...meta } = said;
+    if (wanted) meta.sent = wanted.name;
+    const [row] = await db.rpc('say', { p_person: who.id, p_companion: said.companion, p_messages: [{ who: 'them', kind: 'photo', body: String(said.caption || 'A photo').slice(0, 300), meta }] });
+    // They asked for it and are looking at it, so it is not an unread one.
+    await view(who, said.companion, null, 1);
+    return [200, Object.assign(said, { id: row.id, at: row.at })];
   }
 
   /** Answer one request. Never throws. */

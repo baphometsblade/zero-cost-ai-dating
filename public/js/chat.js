@@ -565,16 +565,32 @@
      Photos (js/photos.js, server/photos.mjs)
      ------------------------------------------------------------------------ */
 
-  async function askPhoto(chat, start) {
-    if (chat.busy) return;
-    const scene = await ZC.photos.choose(chat.person, start);
-    if (!scene || open !== chat || chat.busy) return;
+  /** @param {string} [words] what was typed to ask for it, to be given back if nothing is asked for */
+  async function askPhoto(chat, start, words) {
+    if (chat.busy || chat.choosing) return;
+    let scene = null;
+    chat.choosing = true;
+    try { scene = await ZC.photos.choose(chat.person, start); } finally { chat.choosing = false; }
+    if (!scene) {
+      if (!words) return;
+      // It may have been meant for them to hear, and sent again it is.
+      chat.meant = words.trim();
+      giveBack(chat, words, newId());
+      say(chat, 'No photo was asked for. Send this again to say it to ' + chat.person.name + '.');
+      return;
+    }
+    if (open !== chat) return;
+    if (chat.busy) { say(chat, 'Wait for the reply, and then ask for the photo.'); return; }
     chat.busy = true;
     const dots = waiting(chat);
     chat.log.appendChild(dots);
     toEnd(chat);
     say(chat, 'Making the photo. This can take half a minute.');
-    const got = await ZC.photos.ask(chat.person.uid, scene, chat.had);
+    // One that was asked for and never heard of may have been made and counted.
+    const sent = chat.lost && chat.lost.scene === scene ? chat.lost.sent : newId();
+    const got = await ZC.photos.ask(chat.person.uid, scene, chat.had, sent);
+    if (got.lost) chat.lost = { scene: scene, sent: sent };
+    else if (chat.lost && chat.lost.sent === sent) chat.lost = null;
     chat.busy = false;
     if (open !== chat) {
       const view = viewOf(chat.person.uid);
@@ -585,7 +601,7 @@
     dots.remove();
     say(chat, '');
     if (got.photo) {
-      add(chat, [{ who: 'them', kind: 'photo', body: got.photo.caption, meta: got.photo, at: new Date().toISOString() }]);
+      add(chat, [{ id: got.id, who: 'them', kind: 'photo', body: got.photo.caption, meta: got.photo, at: got.at || new Date().toISOString() }]);
     } else {
       chat.log.appendChild(el('div', { class: 'chat-note' }, [
         el('p', { text: got.problem }),
@@ -599,13 +615,15 @@
   function submit(chat) {
     const text = chat.input.value;
     if (!text.trim() || chat.busy) return;
-    const wants = chat.photos ? ZC.photos.wants(text, chat.had) : null;
+    const wants = chat.photos && text.trim() !== chat.meant ? ZC.photos.wants(text, chat.had, chat.person.name) : null;
+    if (wants && chat.choosing) return;
+    chat.meant = '';
     chat.input.value = '';
     grow(chat);
     if (!wants) { send(chat, text); return; }
     keep(chat.person.uid, null);
     if (wants.refuse) say(chat, wants.refuse);
-    else askPhoto(chat, wants.scene);
+    else askPhoto(chat, wants.scene, text);
   }
 
   /* ------------------------------------------------------------------------

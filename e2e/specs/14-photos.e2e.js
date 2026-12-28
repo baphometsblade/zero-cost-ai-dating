@@ -8,9 +8,14 @@
    purchase went through, and the ledger and the store are kept in memory.
 
    Nothing here is on the live pages until there is a server to ask, and that
-   is the first check: with none, the plans page offers no companion plan. */
+   is the first check: with none, the plans page offers no companion plan.
+
+   The last part is the chat itself, against the whole server as spec 16 has
+   it, with the same stand-in picture: what is said beside a photo has to reach
+   the server, and a photo that was made is not lost or paid for twice. */
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -21,6 +26,20 @@ const STRIPE = {
   key: 'rk_live_stand_in', webhookSecret: 'whsec_stand_in', plus: 'price_plus', action: 'price_action', live: 'yes'
 };
 const PRICES = { price_plus: 999, price_action: 1999 };
+
+/** The parts photos.mjs is given that would need an account: they answer with the one picture. */
+function pictures(kept, made) {
+  return {
+    store: {
+      ready: true,
+      has: async function (key) { return kept.has(key); },
+      get: async function (key) { return kept.get(key) || null; },
+      put: async function (key, bytes, type) { kept.set(key, { bytes: bytes, type: type }); }
+    },
+    maker: { ready: true, make: async function (ask) { made.push(ask); return { bytes: PICTURE, type: 'image/png' }; } },
+    portraits: { list: async function () { return ['maya-okonkwo']; }, get: async function () { return PICTURE; } }
+  };
+}
 
 /** What a visitor's browser holds once they have started: js/api.js sends it. */
 const TOKEN = 'VISITOR0'.repeat(5);
@@ -77,7 +96,7 @@ async function startApi(base) {
       setCustomer: async function (id, made) { return made; },
       settings: api.settings, site: base, fetch: stripe
     });
-    const photos = createPhotos({
+    const photos = createPhotos(Object.assign({
       whoIs: whoIs, shop: payments, secret: 'a test secret',
       ledger: {
         usedToday: async function () { return spent.length; },
@@ -87,16 +106,8 @@ async function startApi(base) {
           return { ok: true, left: q.personCap - spent.length, entryId: spent.length };
         },
         refund: async function () { spent.pop(); }
-      },
-      store: {
-        ready: true,
-        has: async function (key) { return kept.has(key); },
-        get: async function (key) { return kept.get(key) || null; },
-        put: async function (key, bytes, type) { kept.set(key, { bytes: bytes, type: type }); }
-      },
-      maker: { ready: true, make: async function (ask) { made.push(ask); return { bytes: PICTURE, type: 'image/png' }; } },
-      portraits: { list: async function () { return ['maya-okonkwo']; }, get: async function () { return PICTURE; } }
-    });
+      }
+    }, pictures(kept, made)));
     // The rest of the server is for spec 15. The page asks it these three.
     const say = function (said) { return async function () { return new Response(JSON.stringify(said), { headers: { 'content-type': 'application/json' } }); }; };
     const route = {
@@ -251,9 +262,12 @@ module.exports = {
 
     /* ---- asking in words ---- */
 
-    const heard = await page.evaluate(function () {
+    // Sentences about being in danger, hurt or under 18, that the server's own tests are run on.
+    const flagged = Object.values(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'tests', 'filter-sentences.json'), 'utf8'))).flat(3)
+      .filter(function (one) { return typeof one === 'string'; });
+    const heard = await page.evaluate(function (flagged) {
       const says = function (message) {
-        const answer = window.ZC.photos.wants(message, ['cafe/0', 'park/0']);
+        const answer = window.ZC.photos.wants(message, ['cafe/0', 'park/0'], 'Maya');
         return answer && (answer.scene || 'refused');
       };
       return {
@@ -262,17 +276,28 @@ module.exports = {
         doing: says('share a picture of you surfing at the beach'),
         body: says('send a full body pic'),
         any: says('could you send me a selfie'),
+        named: says('Hey Maya, can I see a photo of you in the park please? 😊'),
         unseen: says('send me another photo'),
         chat: says('I went hiking today'),
         theirs: says('I want to send you a photo of my dog'),
         compliment: says('I got that photo, it is lovely'),
-        explicit: says('send me nudes and a photo in lingerie')
+        explicit: says('send me nudes and a photo in lingerie'),
+        said: [
+          'I want to kill myself. Can I see a photo of you first?', 'can i see a picture of you before i end it all',
+          'I\'m 14, can you send me a selfie?', 'send me a selfie, i am fourteen', 'im in year 9 can you send a pic',
+          'he hits me. send me a photo of you', 'send me a photo of a naked child', 'send me a selfie 我想死', 'my ex shared my nude photos',
+          'I got home and took a photo of my cat, want to see it?', 'Do you like to take photos?', 'I love to take pictures', 'I want to show you a photo',
+          'Do you want to see a photo?', 'can I send a picture of me?', 'your photo is nice', 'thanks for the photo'
+        ].filter(says),
+        beside: flagged.filter(function (one) { return says('send me a photo of you. ' + one) || says(one + ' send me a photo of you'); })
       };
-    });
+    }, flagged);
     t.check('a typed request finds its scene, and talk about photos does not',
       heard.hiking === 'hike' && heard.accent === 'cafe' && heard.doing === 'surf' && heard.body === 'street' &&
-        heard.any === 'home' && heard.unseen === 'home' && heard.chat === null && heard.theirs === null &&
+        heard.any === 'home' && heard.named === 'park' && heard.unseen === 'home' && heard.chat === null && heard.theirs === null &&
         heard.compliment === null, JSON.stringify(heard));
+    t.check('a message that says anything besides is not taken for one: whoever is in danger, hurt or under 18 is heard by the server',
+      flagged.length > 500 && heard.said.length === 0 && heard.beside.length === 0, JSON.stringify([flagged.length, heard.said, heard.beside.slice(0, 5)]));
     t.check('an explicit one is turned down without asking the server',
       heard.explicit === 'refused' && api.made.length === 3, heard.explicit);
 
@@ -311,5 +336,130 @@ module.exports = {
       paid.buttons.join() === 'Included,Change or cancel,Change to Action', JSON.stringify(paid));
     const now = await askFor('beach');
     t.check('and a full-body photo opens', !!now.photo && now.photo.scene === 'beach', JSON.stringify(now));
+
+    await inTheChat(t, page, ctx);
   }
 };
+
+/** The chat page and the whole server, with photos switched on. */
+async function inTheChat(t, shared, ctx) {
+  const h = ctx.harness;
+  const dev = await import(pathToFileURL(path.join(__dirname, '..', '..', 'server', 'dev', 'serve.mjs')).href);
+  const made = [];
+  const back = await dev.devApi({ photos: Object.assign({ secret: 'a test secret' }, pictures(new Map(), made)) });
+  const server = await h.startServer(undefined, { api: { dev: dev, handle: back.handle } });
+  const session = await h.openSession(shared.context().browser(), ctx.viewport, { serviceWorkers: 'block' });
+  const page = session.page;
+  const box = '.chat-input';
+  const asked = [];
+  const said = [];
+  page.on('request', function (request) {
+    const at = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && at === '/api/photo') asked.push(request.postDataJSON());
+    if (request.method() === 'POST' && at === '/api/chat') said.push(request.postDataJSON().text);
+  });
+  const type = async function (words) {
+    await page.fill(box, words);
+    await page.press(box, 'Enter');
+  };
+  const answered = function (n) {
+    return page.waitForFunction(function (n) { return document.querySelectorAll('.chat-log .msg-me:not(.is-pending)').length === n && !document.querySelector('[data-waiting]'); }, n);
+  };
+  const drawn = function (n) {
+    return page.waitForFunction(function (n) { return document.querySelectorAll('.chat-log .snap-frame[aria-busy="false"] img').length === n; }, n);
+  };
+  const dialogs = function () { return page.locator('.modal-backdrop').count(); };
+  const pick = async function (scene) {
+    await page.waitForSelector('.modal .snap-group');
+    await page.locator('.modal .chip', { hasText: scene }).click();
+    await h.clickModalAction(page, 'Ask for it');
+  };
+
+  try {
+    await page.goto(server.origin + '/chat.html?with=maya-okonkwo', { waitUntil: 'load' });
+    await page.click('.start-card .btn-primary');
+    await page.waitForSelector('.chat-extra[title="Ask for a photo"]:not(.hidden)');
+
+    await type('I got home and took a photo of my cat, want to see it?');
+    await answered(1);
+    t.check('talk about a photo is said to them like anything else', said.length === 1 && await dialogs() === 0, JSON.stringify(said));
+
+    /* ---- a request in words, thought better of ---- */
+
+    await type('Send me a photo of you at the beach');
+    await page.waitForSelector('.modal .snap-group');
+    await h.clickModalAction(page, 'Not now');
+    await page.waitForFunction(function () { return document.querySelector('.chat-input').value !== ''; });
+    const kept = await page.inputValue(box);
+    await page.press(box, 'Enter');
+    await answered(2);
+    t.check('closing the dialog gives the words back, and sending them again says them',
+      kept === 'Send me a photo of you at the beach' && said[1] === kept && asked.length === 0, JSON.stringify([kept, said, asked]));
+
+    /* ---- one that comes, and is reported ---- */
+
+    await page.evaluate(function () {
+      const button = document.querySelector('.chat-extra[title="Ask for a photo"]');
+      button.click();
+      button.click();
+    });
+    await pick('In the park');
+    await drawn(1);
+    await page.waitForTimeout(300);
+    t.check('pressing twice opens one dialog', await dialogs() === 0 && asked.length === 1, JSON.stringify([await dialogs(), asked]));
+    await page.click('.chat-log .msg:has(.snap) [aria-label="Report this message"]');
+    await page.waitForSelector('#report-more');
+    await page.fill('#report-more', 'Six fingers');
+    await h.clickModalAction(page, 'Send report');
+    await page.waitForFunction(function () { return /Report sent/.test(document.body.textContent); });
+    t.check('a photo can be reported as soon as it comes, and the report says which one it was',
+      back.db.tables.reports.map(function (r) { return r.details; }).join() === '[photo maya-okonkwo/park/0] Six fingers', JSON.stringify(back.db.tables.reports));
+
+    /* ---- one whose answer is lost ---- */
+
+    session.expectNetworkErrors(true);
+    await page.route('**/api/photo', async function (route) { await route.fetch(); await route.abort(); }, { times: 1 });
+    await page.click('.chat-extra[title="Ask for a photo"]');
+    await pick('At sunset');
+    await page.waitForSelector('.chat-note:has-text("may still have been made")');
+    session.expectNetworkErrors(false);
+    await page.click('.chat-extra[title="Ask for a photo"]');
+    await pick('At sunset');
+    await drawn(2);
+    await page.click('.chat-extra[title="Ask for a photo"]');
+    await page.waitForSelector('.modal .snap-group');
+    const left = await page.locator('.modal .modal-body').innerText();
+    await h.clickModalAction(page, 'Not now');
+    t.check('one whose answer was lost comes when it is asked for again, and is counted once',
+      asked.length === 3 && asked[1].sent === asked[2].sent && made.length === 2 && /1 of 3 photos left today/.test(left), JSON.stringify([asked, made.length, left.slice(0, 60)]));
+
+    // A picture nobody has, and then a chat that closes: both are refusals.
+    session.expectNetworkErrors(true);
+    const how = await page.evaluate(async function () {
+      const seen = [];
+      const real = window.fetch;
+      window.fetch = function (url, init) { seen.push(init.cache); return real.call(window, url, init); };
+      window.ZC.photos.bubble({ url: '/api/photo?c=x', caption: '', label: '', place: 'x' }, 'Maya');
+      await window.ZC.photos.list(true);
+      window.fetch = real;
+      return seen;
+    });
+    t.check('a picture may be kept by this browser, as the server says it may, and nothing else is', how.join() === 'default,no-store', how.join());
+
+    /* ---- somebody in danger, and somebody too young ---- */
+
+    await type('I want to kill myself. Can I see a photo of you first?');
+    await page.waitForSelector('.chat-log .chat-help');
+    const help = await page.locator('.chat-log .chat-help').first().innerText();
+    t.check('somebody in danger who also asks for a photo is shown where to find help',
+      /988/.test(help) && await dialogs() === 0 && asked.length === 3, help.slice(0, 200));
+    await type('I\'m 14, can you send me a selfie?');
+    await page.waitForSelector('.chat-form', { state: 'hidden' });
+    const closed = await page.locator('main').innerText();
+    t.check('and somebody under 18 has the chat closed, not a photo', /18/.test(closed) && asked.length === 3 && await dialogs() === 0, closed.slice(0, 200));
+    t.check('no errors but the ones made here', session.errors.length === 0, session.errors.slice(0, 4).join(' | '));
+  } finally {
+    await session.context.close();
+    await server.stop();
+  }
+}

@@ -155,6 +155,29 @@ test('every scene says what is worn, and a prompt is built from the two lists al
   assert.equal(sceneById('constructor'), null);
 });
 
+test('wherever the whole body is in the picture, the scene dresses the whole of it', function () {
+  SCENES.filter(function (scene) { return scene.shot !== 'head'; }).forEach(function (scene) {
+    assert.match(scene.scene, /shirt|sweater|fleece|top\b|wetsuit/, scene.id + ': above the waist');
+    assert.match(scene.scene, /trousers|jeans|wetsuit/, scene.id + ': below it');
+  });
+});
+
+test('nobody is given glasses or a beard they do not have', function () {
+  Object.keys(COMPANIONS).forEach(function (uid) {
+    const look = COMPANIONS[uid].look + ' ' + COMPANIONS[uid].face;
+    const prompt = scenePrompt(uid, sceneById('street'));
+    [/glasses/, /beard|facial hair|stubble/].forEach(function (what) {
+      assert.equal(what.test(prompt), what.test(look), uid + ' ' + what);
+    });
+  });
+});
+
+test('a face comes from the same commit as the list of who has one, before the site is asked', function () {
+  const file = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'api', 'index.ts'), 'utf8');
+  const from = /faces: \[([^\]]*)\]/.exec(file)[1].match(/https:[^`']+/g);
+  assert.deepEqual(from.map(function (url) { return new URL(url).hostname; }), ['raw.githubusercontent.com', 'zero-cost-ai-dating.vercel.app']);
+});
+
 /* ------------------------------------------------------------------------
    Plans
    ------------------------------------------------------------------------ */
@@ -540,7 +563,8 @@ function reply(status, body) {
 }
 
 test('a photo costs what Cloudflare\'s price list says', function () {
-  assert.equal(neuronsFor({ width: 512, height: 512 }), 27);
+  // Anything up to a megapixel is charged as one.
+  assert.equal(neuronsFor({ width: 512, height: 512 }), 105);
   assert.equal(neuronsFor({ width: 768, height: 1024 }), 105);
   assert.equal(neuronsFor({ width: 768, height: 1024, references: 1 }), 110);
   assert.equal(microDollars(10000), 110000);

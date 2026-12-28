@@ -1433,9 +1433,88 @@ test('a photo sent in a chat is still there after a reload, and what is left of 
   const sent = { url: '/api/photo?k=1', companion: WITH, caption: 'At the lake', alt: 'Rin at the lake', left: 4 };
   const s = await site({ parts: { more: { 'POST /photo': async function () { return new Response(JSON.stringify(sent), { status: 200 }); } } } });
   await s.me.say('hello');
-  assert.deepEqual((await s.me.call('POST', '/photo', {})).body, sent);
+  const got = (await s.me.call('POST', '/photo', {})).body;
+  const chats = (await s.me.call('GET', '/chats')).body.chats;
+  assert.equal(chats[0].unread, 0, 'whoever asked for it is looking at it');
   const last = (await s.me.call('POST', '/open', { with: WITH })).body.thread.messages.pop();
   assert.deepEqual([last.who, last.kind, last.body, last.meta], ['them', 'photo', 'At the lake', { url: sent.url, companion: WITH, caption: 'At the lake', alt: sent.alt }]);
+  // The page is told which message it became, so it can be reported without a reload.
+  assert.deepEqual(got, Object.assign({}, sent, { id: last.id, at: last.at }));
+});
+
+/** What makes photos, standing in: one per request it hears, and `asked` says how many that was. */
+function photoMaker() {
+  const maker = { asked: 0, hold: null };
+  maker.more = {
+    'POST /photo': async function (request) {
+      const { companion, scene, n } = await request.json();
+      maker.asked += 1;
+      const take = maker.asked;
+      if (maker.hold) await maker.hold;
+      return new Response(JSON.stringify({ companion, scene, n, caption: 'Saved you the seat.', label: 'AI-generated', url: '/api/photo?take=' + take, left: 3 - take }));
+    }
+  };
+  return maker;
+}
+
+test('a photo whose answer was lost is the same one when it is asked for again, and is not paid for twice', async function () {
+  const maker = photoMaker();
+  const s = await site({ parts: { more: maker.more } });
+  const wanted = { companion: WITH, scene: 'cafe', n: 0, sent: 'photo000001' };
+  const photos = async function (who) {
+    return (await who.call('POST', '/open', { with: WITH })).body.thread.messages.filter(function (m) { return m.kind === 'photo'; });
+  };
+  const first = (await s.me.call('POST', '/photo', wanted)).body;
+  await s.me.say('hello');
+  const second = await s.me.call('POST', '/photo', wanted);
+  assert.equal(second.status, 200);
+  assert.deepEqual([second.body.id, second.body.url, second.body.scene, second.body.n], [first.id, first.url, 'cafe', 0]);
+  assert.equal(maker.asked, 1);
+  assert.equal((await photos(s.me)).length, 1);
+
+  // While the first is still being made, both are answered with it.
+  let go;
+  maker.hold = new Promise(function (resolve) { go = resolve; });
+  const both = [1, 2].map(function () { return s.me.call('POST', '/photo', Object.assign({}, wanted, { sent: 'photo000002' })); });
+  await new Promise(function (resolve) { setTimeout(resolve, 20); });
+  go();
+  const [one, two] = await Promise.all(both);
+  assert.deepEqual([one.status, two.status, one.body.id], [200, 200, two.body.id]);
+  assert.equal(maker.asked, 2);
+
+  // Another request is another photo, and so is the same name from somebody else.
+  await s.me.call('POST', '/photo', Object.assign({}, wanted, { sent: 'photo000003' }));
+  const other = s.visitor(); await other.start();
+  assert.notEqual((await other.call('POST', '/photo', wanted)).body.id, first.id);
+  assert.deepEqual([maker.asked, (await photos(s.me)).length, (await photos(other)).length], [4, 3, 1]);
+});
+
+test('a photo that could not be made is asked for again when they try again', async function () {
+  let down = true;
+  const maker = photoMaker();
+  const s = await site({ parts: { more: { 'POST /photo': function (request) { return down ? new Response('{"error":"failed"}', { status: 503 }) : maker.more['POST /photo'](request); } } } });
+  const wanted = { companion: WITH, scene: 'cafe', n: 0, sent: 'photo000001' };
+  const no = await s.me.call('POST', '/photo', wanted);
+  assert.deepEqual([no.status, no.body], [503, { error: 'failed' }]);
+  down = false;
+  assert.equal((await s.me.call('POST', '/photo', wanted)).status, 200);
+  assert.equal(maker.asked, 1);
+});
+
+test('a report about a photo says which photo, and one about words says nothing more than they wrote', async function () {
+  const s = await site({ parts: { more: photoMaker().more } });
+  const said = (await s.me.say('hello')).body.messages.pop();
+  const photo = (await s.me.call('POST', '/photo', { companion: WITH, scene: 'cafe', n: 2 })).body;
+  const details = 'x'.repeat(500);
+  for (const [message, words] of [[photo.id, 'Six fingers'], [photo.id, details], [said.id, 'Rude'], [null, 'All of it']]) {
+    assert.equal((await s.me.call('POST', '/report', { with: WITH, message, reason: 'other', details: words })).status, 200);
+  }
+  assert.deepEqual(s.db.tables.reports.map(function (r) { return r.details; }),
+    ['[photo rin-matsuda/cafe/2] Six fingers', ('[photo rin-matsuda/cafe/2] ' + details).slice(0, 500), 'Rude', 'All of it']);
+  // Looking at which one it was does not mark a chat as read.
+  await s.db.rpc('say', { p_person: s.db.tables.reports[0].p, p_companion: WITH, p_messages: [{ who: 'them', kind: 'daily', body: 'Morning' }] });
+  await s.me.call('POST', '/report', { with: WITH, message: photo.id, reason: 'other', details: '' });
+  assert.equal((await s.me.call('GET', '/chats')).body.chats[0].unread, 1);
 });
 
 test('one address has its own share of the day\'s photos, so nobody makes them all', async function () {

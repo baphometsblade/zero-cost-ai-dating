@@ -29,7 +29,8 @@ const TYPES = {
 
 /**
  * The server as it is deployed, with an empty database in memory.
- * @param {{now?: Function, random?: Function, parts?: Object}} [options] `parts` go to createApp
+ * @param {{now?: Function, random?: Function, parts?: Object, photos?: Object}} [options] `parts` go to
+ *   createApp, and `photos` to createPhotos: something to make them with, and somewhere to keep them
  * @returns {Promise<{handle: Function, db: Object, base: Object}>}
  */
 export async function devApi(options = {}) {
@@ -41,7 +42,7 @@ export async function devApi(options = {}) {
   };
   const shop = createPayments({ whoIs: base.whoIs, setPlan: base.setPlan, customer: base.customer, setCustomer: base.setCustomer, settings: {}, site: 'http://localhost', log: console.error });
   // No key, so no photos: the catalogue says so, and the chat hides its button.
-  const photos = createPhotos({ whoIs: base.whoIs, ledger: base, shop, store: { ready: false }, maker: { ready: false }, portraits: {}, secret: '' });
+  const photos = createPhotos(Object.assign({ whoIs: base.whoIs, ledger: base, shop, store: { ready: false }, maker: { ready: false }, portraits: {}, secret: '' }, options.photos));
   const handle = createApp(Object.assign({
     base, db, shop, brain: { ready: false }, voiceFile, now: options.now, random: options.random,
     more: { 'GET /photos': photos.catalogue, 'POST /photo': photos.ask, 'GET /photo': photos.picture, 'POST /checkout': shop.checkout, 'POST /billing': shop.billing }
