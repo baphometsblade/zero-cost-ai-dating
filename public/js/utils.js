@@ -1403,17 +1403,127 @@
   ]);
 
   /**
+   * Each portrait's version: a short hash of the file's bytes, keyed by its
+   * name without `.svg`. vercel.json lets the browser keep a picture whose
+   * address carries `?v=` for a year without asking again, so a portrait
+   * redrawn under the same name has to be asked for at a new address, or a
+   * visitor who saw the old one keeps that face for a year.
+   * scripts/build-companions.js writes this table from the files, and
+   * `npm run check:companions` fails when it is out of date.
+   */
+  // portrait versions: written by scripts/build-companions.js
+  const PORTRAIT_VERSIONS = Object.freeze({
+    'adaeze-nwosu-card': '839705a4',
+    'adaeze-nwosu-cut': 'dd823cce',
+    'adaeze-nwosu': '3785e436',
+    'amara-osei-card': 'c3b825b9',
+    'amara-osei-cut': 'd84f8797',
+    'amara-osei': 'eb9c691a',
+    'bea-ferreira-card': '6b74c226',
+    'bea-ferreira-cut': '6a0d7f0b',
+    'bea-ferreira': '4a1aabbe',
+    'bram-de-vries-card': 'f9feb6e7',
+    'bram-de-vries-cut': '91c7ba8a',
+    'bram-de-vries': 'c467e98c',
+    'camille-rousseau-card': '1dc0e66e',
+    'camille-rousseau-cut': 'a66cec2a',
+    'camille-rousseau': 'eed11b5b',
+    'devin-alvarez-card': 'bcbfed03',
+    'devin-alvarez-cut': '4e3f422e',
+    'devin-alvarez': 'f58fe3d3',
+    'diego-salcedo-card': '93212904',
+    'diego-salcedo-cut': 'ccc1f63c',
+    'diego-salcedo': 'ea8d4021',
+    'elliot-vance-card': 'b92f78af',
+    'elliot-vance-cut': '312e5567',
+    'elliot-vance': 'b8aa74ba',
+    'fatima-bennani-card': 'e928d0ac',
+    'fatima-bennani-cut': 'f14b37dd',
+    'fatima-bennani': '977cc79f',
+    'gil-abernathy-card': '0ccd42b8',
+    'gil-abernathy-cut': '3dfcf5e6',
+    'gil-abernathy': '0ee50d85',
+    'grace-tanaka-boyd-card': '4ac78e5b',
+    'grace-tanaka-boyd-cut': '509ed7e7',
+    'grace-tanaka-boyd': 'd4e80f35',
+    'hana-bergstrom-card': '4b676926',
+    'hana-bergstrom-cut': 'f5a542df',
+    'hana-bergstrom': '01b20016',
+    'isaiah-brooks-card': 'ff139746',
+    'isaiah-brooks-cut': '643395a8',
+    'isaiah-brooks': '98135dfb',
+    'jonah-kimball-card': '31c94459',
+    'jonah-kimball-cut': '5eb5e85e',
+    'jonah-kimball': '7b60033d',
+    'kofi-mensah-card': 'eb691494',
+    'kofi-mensah-cut': 'ffc4c287',
+    'kofi-mensah': '2ea1e385',
+    'lucia-moreno-card': 'df2b7978',
+    'lucia-moreno-cut': '48b20968',
+    'lucia-moreno': 'd78be523',
+    'marcus-deleon-card': 'e89087fc',
+    'marcus-deleon-cut': 'e67da9b1',
+    'marcus-deleon': '1bdcedeb',
+    'maya-okonkwo-card': 'd8357447',
+    'maya-okonkwo-cut': '07fb0481',
+    'maya-okonkwo': 'f840da5f',
+    'nadia-haddad-card': 'b0b51bb8',
+    'nadia-haddad-cut': '4cc56d09',
+    'nadia-haddad': '070925b6',
+    'noor-rahimi-card': '1326e1ae',
+    'noor-rahimi-cut': '8f6e7c0e',
+    'noor-rahimi': 'f244e682',
+    'oliver-nakamura-card': '5d8b8793',
+    'oliver-nakamura-cut': '136c1791',
+    'oliver-nakamura': '7782bb2d',
+    'priya-raghunathan-card': '1530a5cd',
+    'priya-raghunathan-cut': 'a5df3dd9',
+    'priya-raghunathan': 'fdc1c48c',
+    'rin-matsuda-card': 'f7edf496',
+    'rin-matsuda-cut': 'd81130f9',
+    'rin-matsuda': '9cf02d8a',
+    'sam-whitfield-card': '942b924f',
+    'sam-whitfield-cut': '5f3cdbe7',
+    'sam-whitfield': 'b04163f0',
+    'simone-beaulieu-card': '507a0ca3',
+    'simone-beaulieu-cut': '99810445',
+    'simone-beaulieu': 'c1388361',
+    'solveig-ramirez-card': '4f442bdb',
+    'solveig-ramirez-cut': 'a3d99671',
+    'solveig-ramirez': '27614128',
+    'terrence-wu-card': 'bbdb9edb',
+    'terrence-wu-cut': 'ed046b41',
+    'terrence-wu': '493f5ccd',
+    'tess-kowalczyk-card': 'dec336ff',
+    'tess-kowalczyk-cut': '167887d8',
+    'tess-kowalczyk': 'ada4f2c6',
+    'theo-lindqvist-card': '7f05aec2',
+    'theo-lindqvist-cut': 'e59710a6',
+    'theo-lindqvist': 'fe416e37',
+    'wren-alsop-card': '948e70a5',
+    'wren-alsop-cut': 'cd0fd1bc',
+    'wren-alsop': '6f5c4982',
+    'yuki-sorensen-card': '0f740c24',
+    'yuki-sorensen-cut': 'c3c1f7e7',
+    'yuki-sorensen': '0c377c93'
+  });
+  // /portrait versions
+
+  /**
    * The bundled portrait for a demo profile, or null when it has none. The
-   * path is relative, so it resolves under a subpath deployment too.
+   * path is relative, so it resolves under a subpath deployment too, and it
+   * carries the file's version (PORTRAIT_VERSIONS above).
    * @param {string} uid profile id
    * @param {string} [shape] 'card' for the tall swipe-card picture, 'cut' for
    *   the one with nothing behind them; anything else for the square one round
    *   avatars use
-   * @returns {string|null} e.g. 'img/people/maya-okonkwo.svg'
+   * @returns {string|null} e.g. 'img/people/maya-okonkwo.svg?v=1a2b3c4d'
    */
   function portraitOf(uid, shape) {
     if (typeof uid !== 'string' || PORTRAIT_UIDS.indexOf(uid) === -1) return null;
-    return 'img/people/' + uid + (shape === 'card' || shape === 'cut' ? '-' + shape : '') + '.svg';
+    const file = uid + (shape === 'card' || shape === 'cut' ? '-' + shape : '');
+    const v = Object.prototype.hasOwnProperty.call(PORTRAIT_VERSIONS, file) ? '?v=' + PORTRAIT_VERSIONS[file] : '';
+    return 'img/people/' + file + '.svg' + v;
   }
 
   // Photo links that have failed to load on this page (see photoFallback).

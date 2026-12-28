@@ -1318,3 +1318,118 @@ test('(i) robots.txt lets every page be crawled and names a sitemap listing the 
   assert.ok(wanted.length >= 40, 'only ' + wanted.length + ' pages to list');
   assert.deepEqual(locs.slice().sort(), wanted.sort(), 'the sitemap does not list the pages it should');
 });
+
+/* ------------------------------------------------------------------------
+   (j) A picture kept for a year has an address that changes with its bytes
+   ------------------------------------------------------------------------ */
+
+const crypto = require('node:crypto');
+const IMAGE_FILE = /\.(?:jpg|jpeg|gif|png|svg|webp|avif|ico)$/;
+
+/**
+ * Every Cache-Control vercel.json gives one request, as Vercel picks its
+ * header rules: the source matched against the path alone, then the rule's
+ * `has` and `missing` conditions against the query. More than one value means
+ * the answer hangs on which rule Vercel lets win, which the rules must not
+ * leave to it.
+ * @param {string} pathname e.g. '/img/people/maya-okonkwo-cut.svg'
+ * @param {URLSearchParams} query the request's query
+ * @returns {string[]} the distinct values
+ */
+function vercelCacheControl(pathname, query) {
+  const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+  const holds = function (c) {
+    return c.type === 'query' && query.has(c.key) &&
+      (c.value === undefined || new RegExp('^(?:' + c.value + ')$').test(query.get(c.key)));
+  };
+  const values = [];
+  config.headers.forEach(function (rule) {
+    if (!new RegExp('^' + rule.source + '$').test(pathname)) return;
+    if (rule.has && !rule.has.every(holds)) return;
+    if (rule.missing && rule.missing.some(holds)) return;
+    rule.headers.forEach(function (h) {
+      if (h.key.toLowerCase() === 'cache-control' && values.indexOf(h.value) === -1) values.push(h.value);
+    });
+  });
+  return values;
+}
+
+/** What scripts/build-companions.js puts in `?v=`: the first eight hex digits of the file's SHA-256. */
+function contentVersion(rel) {
+  return crypto.createHash('sha256').update(fs.readFileSync(path.join(PUBLIC_DIR, rel))).digest('hex').slice(0, 8);
+}
+
+test('(j) no picture is kept for a year unless its address carries the version of its bytes', function () {
+  // vercel.json sent every picture `immutable` for a year, and the companions'
+  // portraits were redrawn under the same names: a visitor who had seen one
+  // kept the old face for a year, the service worker's network-first fetch
+  // included, as it reads the same HTTP cache. A picture may be kept that long
+  // only at an address that changes when its bytes do.
+  const problems = [];
+  const site = canonicalUrl();
+  const check = function (where, url) {
+    const values = vercelCacheControl(url.pathname, url.searchParams);
+    const rel = decodeURIComponent(url.pathname.slice(1));
+    const v = url.searchParams.get('v');
+    if (values.length !== 1) {
+      problems.push(where + ': ' + url.pathname + url.search + ' is given ' + values.length + ' Cache-Control values: ' + values.join(' | '));
+      return;
+    }
+    if (/immutable/.test(values[0]) && v === null) {
+      problems.push(where + ': ' + url.pathname + ' is sent "' + values[0] + '" with no version in its address');
+    }
+    if (v !== null && fs.existsSync(path.join(PUBLIC_DIR, rel)) && v !== contentVersion(rel)) {
+      problems.push(where + ': ' + url.pathname + url.search + ' names version ' + v + ', but the file is ' + contentVersion(rel));
+    }
+  };
+
+  // Every picture as an address names it with no version: what a script
+  // builds at run time, the manifest's icons and the server's own requests.
+  let files = 0;
+  (function walk(dir) {
+    fs.readdirSync(path.join(PUBLIC_DIR, dir)).forEach(function (name) {
+      const rel = dir ? dir + '/' + name : name;
+      if (fs.statSync(path.join(PUBLIC_DIR, rel)).isDirectory()) { walk(rel); return; }
+      if (!IMAGE_FILE.test(name)) return;
+      files += 1;
+      check('public/' + rel + ' asked for by its name', new URL('/' + rel, 'https://example.test'));
+    });
+  })('');
+  assert.ok(files >= 93, 'the walk found only ' + files + ' pictures');
+
+  // Every picture a page names, by the address it names it at.
+  let named = 0;
+  PAGES.forEach(function (page) {
+    const re = /\s(?:src|href|content)\s*=\s*"([^"]*)"/gi;
+    let m;
+    while ((m = re.exec(page.html)) !== null) {
+      const value = m[1].trim();
+      if (!IMAGE_FILE.test(value.split('#')[0].split('?')[0])) continue;
+      if (EXTERNAL_RE.test(value) && value.indexOf(site.href) !== 0) continue;
+      const url = new URL(value, 'https://example.test/' + page.name);
+      const at = value.indexOf(site.href) === 0 ? new URL(value.slice(site.href.length), 'https://example.test/') : url;
+      named += 1;
+      check(page.rel + ':' + lineAt(page.html, m.index), at);
+    }
+  });
+  assert.ok(named >= 200, 'the pages name only ' + named + ' pictures');
+
+  // And every address utils.js builds while a page runs.
+  const utils = fs.readFileSync(path.join(PUBLIC_DIR, 'js', 'utils.js'), 'utf8');
+  const table = /const PORTRAIT_VERSIONS = Object\.freeze\(\{([\s\S]*?)\}\);/.exec(utils);
+  if (!table) {
+    problems.push('public/js/utils.js has no PORTRAIT_VERSIONS table, so the portraits it names at run time carry no version');
+  } else {
+    let rows = 0;
+    const row = /'([a-z0-9-]+)': '([0-9a-f]+)'/g;
+    let r;
+    while ((r = row.exec(table[1])) !== null) {
+      rows += 1;
+      check('public/js/utils.js PORTRAIT_VERSIONS', new URL('/img/people/' + r[1] + '.svg?v=' + r[2], 'https://example.test'));
+    }
+    if (rows !== fs.readdirSync(path.join(PUBLIC_DIR, 'img', 'people')).length) {
+      problems.push('PORTRAIT_VERSIONS has ' + rows + ' rows for ' + fs.readdirSync(path.join(PUBLIC_DIR, 'img', 'people')).length + ' portraits');
+    }
+  }
+  assert.equal(problems.length, 0, report('Pictures cached for a year at an address their bytes can change under:', problems));
+});

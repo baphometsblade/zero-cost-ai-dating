@@ -426,7 +426,11 @@ self.addEventListener('fetch', function (event) {
           return hit || caches.match('404.html');
         });
       }
-      return caches.match(request).then(function (hit) { return hit || kept(); });
+      // A picture is named with its version (`?v=`, scripts/build-companions.js)
+      // and CORE stores it under its bare name, so it is looked up without the
+      // query: the copy this worker stored is the deploy it installed with.
+      const loose = request.destination === 'image' ? { ignoreSearch: true } : undefined;
+      return caches.match(request, loose).then(function (hit) { return hit || kept(); });
     }).then(function (answer) {
       // Asking the server on Back was only half of it. The browser keeps the
       // scripts and stylesheets a page ran in memory, and a page loaded by
