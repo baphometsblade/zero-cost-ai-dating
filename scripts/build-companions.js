@@ -194,7 +194,7 @@ function page(one, all, csp) {
   const v = one.voice;
   const name = esc(v.name);
   const title = 'Chat with ' + v.name + ', an AI companion · Zero Cost AI Dating';
-  const about = v.name + ' is an AI character: ' + v.age + ', ' + v.job + ', ' + town(v.city) + '. ' + v.tagline + '. Free to chat, no sign-up.';
+  const about = v.name + ' is an AI character: ' + v.age + ', ' + v.job + ', ' + town(v.city) + '. ' + v.tagline + '. Chat free, no sign-up.';
   const address = SITE + 'companions/' + one.uid + '.html';
   const picture = SITE + 'img/share/' + one.uid + '.jpg';
   const alt = v.name + ', drawn, beside the words: ' + v.tagline + '. AI companion.';

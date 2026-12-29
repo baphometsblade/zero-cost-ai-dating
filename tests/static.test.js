@@ -1264,6 +1264,9 @@ test('(i) exactly the pages meant for one person ask search engines not to index
   // anyone else, whatever they are asked: a visitor's own chats, their own
   // account, and the owner's figures.
   const PERSONAL = ['account.html', 'chat.html', 'owner.html'];
+  // And the page that answers every address that does not exist: as a result
+  // it is no use to anybody, under whichever address it was found.
+  const NOWHERE = ['404.html'];
   // Behind sign-in means the page's own script runs one of the auth guards,
   // which send a visitor with no session to auth.html. The set is read from
   // the scripts so it cannot drift from them, and the check runs both ways:
@@ -1275,11 +1278,11 @@ test('(i) exactly the pages meant for one person ask search engines not to index
     const loadsOwn = pageScripts(page.html).indexOf('js/' + path.basename(own)) !== -1;
     const signedIn = loadsOwn && fs.existsSync(own) &&
       /ZC\.auth\.require(?:Auth|Profile)\(/.test(fs.readFileSync(own, 'utf8'));
-    const behind = signedIn || PERSONAL.indexOf(page.name) !== -1;
+    const behind = signedIn || PERSONAL.indexOf(page.name) !== -1 || NOWHERE.indexOf(page.name) !== -1;
     if (signedIn) guarded.push(page.name);
     const robots = metaTags(page.html).name.robots || '';
     const noindex = /(?:^|[\s,])noindex(?:$|[\s,])/i.test(robots);
-    if (behind && !noindex) problems.push(page.rel + ' is for one person only but has no <meta name="robots" content="noindex">');
+    if (behind && !noindex) problems.push(page.rel + ' is ' + (signedIn || PERSONAL.indexOf(page.name) !== -1 ? 'for one person only' : 'the not-found page') + ' but has no <meta name="robots" content="noindex">');
     if (!behind && noindex) problems.push(page.rel + ' is public but says "' + robots + '"');
   });
   // Five today; a pattern that stopped matching the guards would pass by checking nothing.
