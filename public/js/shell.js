@@ -169,7 +169,10 @@
   function chats(again) {
     if (!ZC.api.known()) return Promise.resolve({ ok: true, chats: [], me: null });
     if (!asked || again) {
-      asked = ZC.api.ask('/chats').then(function (said) {
+      // Asking may bring in today's daily message, and "today" is the
+      // visitor's: the same time zone a message is sent with (chat.js).
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      asked = ZC.api.ask('/chats' + (zone ? '?zone=' + encodeURIComponent(zone) : '')).then(function (said) {
         if (said.ok) unread(said.chats.reduce(function (sum, c) { return sum + c.unread; }, 0));
         return said;
       });

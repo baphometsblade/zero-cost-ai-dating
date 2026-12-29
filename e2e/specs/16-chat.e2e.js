@@ -31,10 +31,11 @@ module.exports = {
     // Every failure in here is made on purpose, and each says so in the console.
     session.expectNetworkErrors(true);
 
-    /** What the page sent to /api/chat and /api/date, in order. */
-    const sent = { chat: [], date: [] };
+    /** What the page sent to /api/chat and /api/date, in order, and the addresses it read the list from. */
+    const sent = { chat: [], date: [], lists: [] };
     page.on('request', function (request) {
       const at = new URL(request.url()).pathname;
+      if (at === '/api/chats') sent.lists.push(request.url());
       if (request.method() !== 'POST') return;
       if (at === '/api/chat') sent.chat.push(request.postDataJSON());
       if (at === '/api/date') sent.date.push(request.postDataJSON());
@@ -494,6 +495,13 @@ module.exports = {
       const nobody = await text(pane);
       t.check('nor is one of ours, and a name that is nobody\'s still says so',
         /could not be loaded/.test(unread) && !/Nobody/.test(unread) && name === 'Maya' && /Nobody here by that name/.test(nobody), JSON.stringify([unread, name, nobody]));
+
+      /* ---- the list asked for on the visitor's own day ---- */
+
+      const zone = await page.evaluate(function () { return Intl.DateTimeFormat().resolvedOptions().timeZone; });
+      const zones = sent.lists.map(function (address) { return new URL(address).searchParams.get('zone'); });
+      t.check('the list is asked for with the visitor\'s time zone, as a message is sent with it, so a daily message comes on their own day',
+        zone && zones.length > 3 && zones.every(function (z) { return z === zone; }), JSON.stringify({ zone: zone, sent: zones.length, last: zones.slice(-2) }));
 
       /* ---- a list that cannot be read again, and a connection that comes back ---- */
 
