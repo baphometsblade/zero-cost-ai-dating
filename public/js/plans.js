@@ -124,7 +124,7 @@
     const nameId = 'companion-plan-' + plan.id;
     return el('article', { class: 'plan' + (mine ? ' is-current' : ''), attrs: { 'aria-labelledby': nameId } }, [
       mine ? el('span', { class: 'plan-ribbon', text: 'Your plan' }) : null,
-      el('h3', { class: 'plan-name', text: plan.label, attrs: { id: nameId } }),
+      el('h2', { class: 'plan-name', text: plan.label, attrs: { id: nameId } }),
       price(plan, shop),
       el('ul', { class: 'plan-features' }, (limits[plan.id] ? ZC.shell.planLines(limits[plan.id]) : []).map(function (line) {
         return el('li', { class: 'plan-feature', text: line });

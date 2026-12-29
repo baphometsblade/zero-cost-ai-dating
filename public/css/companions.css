@@ -1420,3 +1420,9 @@
     grid-template-columns: 2fr 1fr;
   }
 }
+
+/* The plan names on plans.html are h2s, one level under the page's h1 as
+   headings have to be, and keep the size they had as h3s under .co h3. */
+.co .plan-name {
+  font-size: 1.2rem;
+}
