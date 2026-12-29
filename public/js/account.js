@@ -270,8 +270,14 @@
     const sure = await ZC.ui.confirm('Every chat, everything your companions remember, the ones you made, your plan and your code are deleted now, on every device. It cannot be undone.',
       { title: 'Delete everything?', confirmLabel: 'Delete everything', variant: 'danger' });
     if (!sure) return;
+    // Busy while it works, which can take a while when a payment has to be
+    // stopped first: otherwise nothing showed it was under way, and a second
+    // press asked the same question again.
+    const node = $('#data-delete');
+    ZC.ui.setBusy(node, true, 'Deleting…');
     const said = await ZC.api.ask('/delete', { sure: true });
     if (!said.ok) {
+      ZC.ui.setBusy(node, false);
       ZC.ui.toast(said.error === 'cancel' ? 'Cancel your plan first, so you are not charged again. It is one press, at the top of this page.'
         : said.error === 'payments' ? 'Nothing was deleted, because a payment could not be stopped. Try again in a minute.' : ZC.api.why(said), 'error');
       return;
