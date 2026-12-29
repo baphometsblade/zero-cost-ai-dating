@@ -959,7 +959,8 @@
     chat.status = el('p', { class: 'chat-status', attrs: { role: 'status' } });
     chat.left = el('span', {});
     chat.input = el('textarea', {
-      class: 'chat-input', attrs: { rows: 1, maxlength: 800, dir: 'auto', 'aria-label': 'Message ' + person.name, placeholder: 'Message ' + person.name },
+      // data-skip-to: where the link past the header goes (js/shell.js).
+      class: 'chat-input', dataset: { skipTo: '' }, attrs: { rows: 1, maxlength: 800, dir: 'auto', 'aria-label': 'Message ' + person.name, placeholder: 'Message ' + person.name },
       on: {
         input: function () {
           grow(chat);

@@ -1,10 +1,11 @@
 /* ==========================================================================
    Zero Cost AI Dating — what every companion page shares
 
-   The header, the tab bar on phones, the footer, and the few pieces more than
-   one page draws: a companion's face, the card that starts a visitor off, and
-   the offer of a bigger plan. The matching demo's pages have a shell of their
-   own (app.js), because their accounts live in the browser and these do not.
+   The link past the header, the header, the tab bar on phones, the footer,
+   and the few pieces more than one page draws: a companion's face, the card
+   that starts a visitor off, and the offer of a bigger plan. The matching
+   demo's pages have a shell of their own (app.js), because their accounts
+   live in the browser and these do not.
 
    ZC.shell:
      url(path)            a path that works from this page, in a folder or not
@@ -90,6 +91,10 @@
         el('nav', { class: 'nav-links', attrs: { 'aria-label': 'Primary' } }, NAV.map(function (item) { return navItem(item, 'nav-link', active); }))
       ])
     ]), document.body.firstChild);
+    // The first thing the keyboard reaches, out of sight until then: a way past
+    // the header's links to what the page is for (WCAG 2.4.1).
+    const main = document.getElementById('main');
+    if (main) document.body.insertBefore(el('a', { class: 'skip-link', text: 'Skip to content', attrs: { href: '#main' }, on: { click: skip } }), document.body.firstChild);
     document.body.appendChild(el('nav', { class: 'tabbar', dataset: { zcTabbar: '' }, attrs: { 'aria-label': 'Sections' } },
       NAV.map(function (item) { return navItem(item, 'tabbar-item', active); })));
     document.body.classList.add('has-tabbar');
@@ -103,6 +108,25 @@
         }))
       );
     }
+  }
+
+  /**
+   * Where the skip link goes: the first thing a page marked with data-skip-to
+   * that can be seen, such as the box a message is typed in, or else #main.
+   * Not by following #main, as moving to a fragment is a history step, and
+   * chat.html draws its conversation again on every one.
+   * @param {MouseEvent} event
+   */
+  function skip(event) {
+    event.preventDefault();
+    const main = document.getElementById('main');
+    const to = ZC.util.$$('[data-skip-to]').find(function (node) { return node.getClientRects().length > 0; }) || main;
+    // #main takes the focus only for as long as it has it.
+    if (to === main && !main.hasAttribute('tabindex')) {
+      main.setAttribute('tabindex', '-1');
+      main.addEventListener('blur', function () { main.removeAttribute('tabindex'); }, { once: true });
+    }
+    to.focus();
   }
 
   function unread(n) {

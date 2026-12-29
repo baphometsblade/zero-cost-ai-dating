@@ -1,12 +1,27 @@
 /* The chat from a keyboard and on a phone: where the focus goes when a
    conversation opens and when it is left, a phone's keyboard that stays up
-   from one message to the next, and the one main heading at either width.
+   from one message to the next, the link past the header on every page that
+   draws the companions' shell, and the one main heading at either width.
 
    Against the server's own code with its database in memory, as in 16-chat. */
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+
+const PUBLIC = path.join(__dirname, '..', '..', 'public');
+
+/** Every page that loads js/shell.js, read from the files, so a new one is checked too. */
+function shellPages() {
+  const inside = function (dir) {
+    return fs.readdirSync(path.join(PUBLIC, dir)).filter(function (name) { return /\.html$/.test(name); })
+      .map(function (name) { return dir ? dir + '/' + name : name; });
+  };
+  return inside('').concat(inside('companions')).filter(function (name) {
+    return /js\/shell\.js/.test(fs.readFileSync(path.join(PUBLIC, name), 'utf8'));
+  });
+}
 
 module.exports = {
   title: 'Chat: the focus, the keyboard and the headings',
@@ -132,6 +147,36 @@ module.exports = {
       });
       t.check('opening a chat from the list puts the focus on its name, and leaving it puts it back on that chat\'s row',
         /^H2#chat-name/.test(opened) && /^H2#chat-name/.test(stayed) && left.row === '?with=maya-okonkwo', JSON.stringify({ opened: opened, stayed: stayed, left: left }));
+
+      /* ---- a way past the header on every page that has one ---- */
+
+      const pages = shellPages();
+      const missing = [];
+      for (const name of pages) {
+        await page.goto(server.origin + '/' + name, { waitUntil: 'load' });
+        await page.waitForSelector('[data-zc-nav]', { state: 'attached' });
+        await page.keyboard.press('Tab');
+        const first = await page.evaluate(function () {
+          const a = document.activeElement;
+          const r = a.getBoundingClientRect();
+          return {
+            skip: a.matches('a.skip-link') && a.textContent === 'Skip to content' && a === document.body.firstElementChild,
+            seen: r.width > 40 && r.height > 20 && r.top >= 0 && r.left >= 0 && r.right <= window.innerWidth
+          };
+        });
+        // Enter on anything else, such as the header's first link, would go off to another page.
+        if (!first.skip) { missing.push(name + ' ' + JSON.stringify(first)); continue; }
+        const was = page.url();
+        await page.keyboard.press('Enter');
+        const landed = await page.evaluate(function () { const main = document.getElementById('main'); return Boolean(main) && main.contains(document.activeElement); });
+        if (!first.seen || !landed || page.url() !== was) missing.push(name + ' ' + JSON.stringify(Object.assign(first, { landed: landed, url: page.url().replace(server.origin, '') })));
+      }
+      await openChat('maya-okonkwo');
+      await page.evaluate(function () { document.activeElement.blur(); window.scrollTo(0, 0); });
+      await page.keyboard.press('Tab');
+      const toBox = /^A\.skip-link/.test(await focused()) ? await page.keyboard.press('Enter').then(focused) : 'no skip link';
+      t.check('every page with the companions\' header starts with a link past it, out of sight until it has the focus, and in a chat it goes to the box a message is typed in',
+        pages.length > 40 && missing.length === 0 && /^TEXTAREA\.chat-input/.test(toBox), JSON.stringify({ pages: pages.length, missing: missing.slice(0, 3), chat: toBox }));
 
       t.check('no errors on the way', session.errors.length === 0, session.errors.slice(0, 4).join(' | '));
     } finally {
