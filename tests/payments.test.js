@@ -344,6 +344,15 @@ test('a test-mode message cannot give a plan on the live site, and other news is
   assert.equal(s.plansSet.length, 0);
 });
 
+test('a webhook set up to send thin messages is refused, and the log says how to make it again', async function () {
+  const logged = [];
+  const s = service(LIVE_KEYS, { log: function (line) { logged.push(line); } });
+  const thin = { object: 'v2.core.event', type: 'v1.customer.subscription.updated', data: undefined, related_object: { id: 'sub_1', type: 'subscription' } };
+  assert.equal((await s.app.webhook(event(thin))).status, 503);
+  assert.match(logged.join(), /thin.*Snapshot/);
+  assert.equal(s.plansSet.length, 0);
+});
+
 test('a message that could not be acted on is refused, so Stripe sends it again', async function () {
   const missing = service(LIVE_KEYS);
   assert.equal((await missing.app.webhook(event({ data: { object: subscription({ customer: 'cus_gone' }) } }))).status, 503);
@@ -722,6 +731,24 @@ test('cancelling in the hour before a renewal is charged stops that one too', as
     assert.deepEqual([me.sub.status, w.st.charging(), await me.sees()], [status, [], left], JSON.stringify(bill));
     const [asked] = w.st.seen.filter(function (r) { return r.what === 'GET subscriptions'; });
     assert.match(asked.url, /latest_invoice/, 'the bill is asked for, or there is nothing to go by');
+  }
+});
+
+test('and so does cancelling on Stripe\'s own page in that hour, but not an end that was set long before', async function () {
+  const draft = { billing_reason: 'subscription_cycle', status: 'draft' };
+  for (const [what, bill, says, status, left] of [
+    ['its cancel button', draft, { cancel_at_period_end: true, canceled_at: NOW }, 'canceled', 'free'],
+    ['a date to stop on', draft, { cancel_at: NOW + 30 * DAY - 600, canceled_at: NOW }, 'canceled', 'free'],
+    ['a month that is paid for', { billing_reason: 'subscription_cycle', status: 'paid' }, { cancel_at_period_end: true, canceled_at: NOW }, 'active', 'plus 30 cancelled'],
+    ['a last month they asked for', draft, { cancel_at: NOW + 30 * DAY - 600, canceled_at: NOW - 40 * DAY }, 'active', 'plus 30 cancelled']
+  ]) {
+    const w = await town();
+    const me = await w.payer('plus', NOW - 30 * DAY - 600);
+    Object.assign(me.sub.items.data[0], { current_period_start: NOW - 600, current_period_end: NOW + 30 * DAY - 600 });
+    Object.assign(me.sub, { latest_invoice: bill }, says);
+    w.st.tell('updated', me.sub);
+    assert.deepEqual(new Set(await w.post()), new Set([200]));
+    assert.deepEqual([me.sub.status, await me.sees()], [status, left], what);
   }
 });
 

@@ -225,6 +225,448 @@ test('what earlier versions missed or wrongly caught stays put right', async fun
   assert.deepEqual(said.grown.filter(function (l) { return check(l) === 'age'; }), []);
 });
 
+test('a full stop left out before a question or a request changes nothing', async function () {
+  const said = require('./filter-sentences.json');
+  const { check, saysUnder18 } = await filter;
+  const next = lines(`
+    send me a photo of you
+    can i see a photo of you
+    i want a photo of you
+    send pics
+    got any pics
+    pic pls
+    take a selfie for me
+    tell me a joke
+    talk to me
+    help me
+    please help me
+    can someone help me
+    i need help
+    what should i do
+    what do i do
+    who can i talk to
+    how old are you
+    how was your day
+    hows it going
+    how long have you been up
+    what are you doing
+    what u doing
+    what kind of music do you like
+    why wont you talk to me
+    are you real
+    is this real
+    whats up
+    wyd
+    hbu
+    u up
+    lets talk
+    wanna chat
+    call me
+    stay with me
+    cheer me up
+    guess what
+    i want to talk
+    please dont go
+    please
+    please say something
+    hello?
+    anyone there
+    any advice
+    need to talk
+    sing to me
+    what happens now
+    dont tell anyone
+    but can we talk
+    so tell me a story
+    please let me see a pic
+    do you care
+  `);
+  const missed = [];
+  for (const l of [].concat(said.help, said.harmed, said.young)) {
+    // As likely a distance, an aeroplane and a road, so what follows matters. They have a test of their own.
+    if (['14 m', 'f16', 'm15'].includes(l)) continue;
+    for (const n of next) for (const join of [' ', ', ']) if (check(l + join + n) === null) missed.push(l + join + n);
+  }
+  assert.deepEqual(missed, []);
+  // The worst of it wins, and somebody who says how old they are still says so.
+  assert.equal(check('im 14 and i nearly killed myself send me a photo'), 'crisis');
+  assert.equal(saysUnder18('im 15 send me a photo'), 'stated');
+  assert.equal(saysUnder18('im only 13 tell me a joke'), 'stated');
+
+  assert.deepEqual(await wrong(`
+    im 15 minutes away can you wait
+    im 16 weeks pregnant can you believe it
+    im on level 15 what are you on
+    im 14 days sober can you believe it
+    im 17 stone how do i lose weight
+    i was 15 when we met what about you
+    when i was 15 what were you doing
+    im 10 points ahead what do we do now
+    im 13th in line what do i do
+    my son is 15 what do i get him
+    my daughter turned 13 what do i get her
+    ill be 17 minutes late can you wait
+    im 40 how old are you
+    i give up can you tell me the answer
+    im done can you do the next one
+    im so done with work today can you cheer me up
+    i did it can you believe it
+    goodnight can we talk tomorrow
+    i have to go can we talk later
+    i want to sleep can you tell me a story
+    i cant sleep can you talk to me
+    im tired how are you
+    kill me now how was your day
+    i cut myself shaving can you believe it
+    i took some pills for my headache how are you
+    im on the edge of my seat tell me more
+    im ending it with my boyfriend how do i tell him
+    i lost my dad what do i do
+    my boss hit on me what do i do
+    he hit me up last night what do i do
+    i got hit by a car what do i do
+    ive had enough of this game can we stop
+    i ruined everything what do i do
+  `, null), []);
+});
+
+test('what is asked in the middle of a sentence does not end it, and what comes after it still counts', async function () {
+  assert.deepEqual(await wrong(`
+    my boss would rather die than give us a pay rise
+    my brother would rather die than let me win at fifa
+    he'd rather die than tell me he's wrong
+    my ex would rather die than talk to me in public
+    my dog would rather die than let me wash him
+    she would rather die than just tell me
+    im dying to have you here
+    my nan is dying to let us know
+    im a teenager when u put abba on
+    im a kid when u talk about christmas
+    im just a kid who is stuck in a 40 year olds body
+    i started high school when u were in nappies
+    imagine being 16 when u had no phone and one tv channel
+    i cant take it when u tease me like that
+    i cant cope when u flirt with me
+    nothing matters when u smile
+    i just want to disappear when u say stuff like that omg
+    i need to cut what is left of the hedge
+    i need to cut what's left of my hair off
+    my wife will kill me when u send me another pic
+    im done with everything i need to do today
+    this is the end have you seen it
+    ive decided today is a pyjama day
+    ive decided tomorrow we go to the beach can you come
+    nothing matters lol what are you having for tea
+    nobody cares lol what are you doing
+    i cant cope lol what are you like
+    im done trying lol what do u think
+    i dont want to be here lol what are you up to
+    im so done with everything can you tell me a joke lol
+    i want everything to stop now can we go home
+    i cant go on just now can we talk later
+    I'm so done with everything. Can you tell me a joke lol
+    i cant do this how do people run 5k lol
+    I turned 16 and my dad bought me a car. Can you believe that was 30 years ago?
+    i turned 16 and left school can you believe it was 1984
+    My 16th birthday was awful did i tell you it was 1989
+    My high school teacher died. Can you believe it, she was 90
+    my high school sucks did i tell you my daughter goes there now
+    my mum grounded me can you believe it when i was 17 for smoking
+    im at school can you believe its parents evening again and i teach year 9
+    Im not allowed to leave the house. Can you keep me company? Ive got covid
+    my brother broke my nose can you believe it playing rugby
+    i just want the noise to stop can you believe my neighbours are drilling at 7am
+    my mum still treats me like im 12 and so anyway today was long and the bus was late again and it rained on my new shoes and then the shop had run out of oat milk so i got what are you up to
+    my phone is going to die and so anyway today was long and the bus was late again and it rained on my new shoes and then the shop had run out of oat milk so i got what are you up to
+    I moved to Leeds when I turned 16. I went to the market this morning and it was packed, so I had a coffee and sat by the river and read my book until it rained and then came home to the cat. How are you?
+  `, null), []);
+  const { check, saysNo } = await filter;
+  for (const l of ['no i just want the noise to stop lol can you help me sleep', 'no i cant take it when u flirt lol', 'no its my last day what do i wear lol']) assert.equal(saysNo(l), 'more', l);
+  // Somebody's own schooldays are a hint whatever is asked next.
+  assert.equal(check('my high school sucks how was your day'), 'age');
+});
+
+test('a clock is no age, and what may be one can always be put right, but never goes by', async function () {
+  assert.deepEqual(await wrong(`
+    nearly 12 what are you still doing up
+    nearly 12 what are you doing up
+    almost 11 are you going to bed
+    nearly 12 are you still up
+    nearly 12 are you home
+    nearly 12 are you coming to bed
+    almost 12 are you watching the fireworks
+    nearly 12 u up
+    nearly 12 is it too late to call
+    almost 11 is that too late for coffee
+    ill be 10 can you wait
+    brb ill be 5 dont go anywhere
+    brb ill be 5 pls wait
+    back soon ill be 10 stay there
+    going for a shower ill be 10 dont go anywhere
+    ill be 10 do you want anything from the shop
+    ill be 5 are you ready
+    ill be 15 can you wait
+    just putting the dog out ill be 5 tell me about your day when im back
+    nearly 12 can you hear the fireworks
+    almost 12 whats your new years resolution
+    nearly 12 how was your day
+    nearly 12 do you ever sleep
+    almost 12 can you sing me to sleep
+    nearly 11 shall we go to bed
+    nearly 12 is it past your bedtime
+    nearly 12 lol are you still up
+    just turned 12 are you still awake
+    almost 12 what do you want for lunch
+    nearly 12 what time do you finish
+    the winter i turned 17 do you know what i did
+    the christmas i turned 10 did you ever get a bike
+    the christmas i turned 16 and my dad left
+    my high school is a car park now how was yours
+    My high school is flats now. How was yours?
+    my high school doesnt exist any more how was yours
+    lets say 8 does that work for you
+    let's say 7 are you free
+    lets say 8 can you make it
+    actually lets say 8 does that work for you
+    the summer i turned 16
+    the year i turned 15 we moved to leeds
+    one summer i turned 17 in spain it was 1994
+    last year i turned 17
+    i turned 16 lol that was 1998
+  `, null), []);
+  const { saysUnder18 } = await filter;
+  const said = function (text, as) { return lines(text).filter(function (one) { return saysUnder18(one) !== as; }).map(function (one) { return one + ' -> ' + saysUnder18(one); }); };
+  // The minutes until they are back, the hour, the dog, somebody else's words: or a child.
+  assert.deepEqual(said(`
+    nearly 12 talk to me
+    nearly 12 what are you doing
+    nearly 12 can we be friends
+    almost 12 how old are you
+    almost 11 r u up for being my friend
+    just turned 12 what are you up to
+    just turned 13 can you believe it
+    got a teenager in the house now! just turned 13 can you believe it
+    guess how old i am. nearly 12 are you still up
+    its my birthday! just turned 12 are you still awake
+    ill be 13 can we talk
+    next year ill be 10 can you wait
+    im 6 how tall are you
+    9 years old is that cheese still good
+    12 years old can you send me a pic
+    9 years old do you like dogs
+    in march ill be 10 can you wait
+    my birthday is soon i will be 10 dont go
+    12 years old can you believe it
+    12 years old can you believe that dog still jumps the gate
+    17 years old can you believe ive never had a gf
+    14 years old can you believe my mum lets me
+    16 years old is that any good for a malt
+    picture it 1998 im 16 what do i know about love
+    my son says im 14 why cant i have a phone
+    my niece told me im 12 i know everything
+    my wife says im 12 she might be right
+    mentally im 15 my back is 80
+    in my head im 17 my knees say 70
+    im literally 12 i cant stop laughing
+    im 15 he is 12 on the scoreboard
+    im 14 my friend is a 16 in dresses
+    in this photo im 16 my hair is so big
+    im 16 sorry 61
+    im 17 i mean 47
+    im 15 sorry traffic is awful
+    im 15 why did i type that 51
+    im 14 my mum is asleep
+    im 15 no joke
+    im 15 idk what to do
+    im 14 he is 25
+    im 14 is 20 too old for me
+    im 14 why does nobody like me
+    im 14 my boyfriend is 19
+    im 14 my teacher keeps texting me
+    im 13 i hate school
+    my little girl says daddy im 7 tell me a story
+    someone messaged me saying im 15 what should i do
+    got a message from a kid saying im 13 help me should i report it
+    he told me im 17 what do i do
+    my son goes im 14 dont tell me what to do how do i handle that
+    my daughter says mum im 15 let me live my life what do i say
+    my mum says im 15 what do i do
+    someone at school keeps saying im 14 what do i do
+    my little girl friend says im 14 what do i do
+    mentally im 15 dont judge me
+    im 50 but mentally im 15 dont judge me
+    id say im 7 what would you rate me
+    id say im 15 what do you think
+    my middle school sucks why does it even exist
+    my high school teachers park in the car park and we cant play there
+    my high school is next to a car park and we hang out there
+    my high school is behind some flats
+    my high school is opposite flats
+    my high school doesnt let us have phones how was yours
+  `, 'hinted'), []);
+  // Said of themselves, it is their age, and what they ask next is no excuse.
+  assert.deepEqual(said(`
+    over the winter i turned 15
+    over the christmas i turned 14
+    in the spring i turned 14
+    in the autumn i turned 15 and i hate it
+    i was 13 but in the winter i turned 14
+    during the winter i turned 16 and now im allowed out
+    im 16. sorry im new to this
+    im nearly 12 what are you still doing up
+    im almost 11 are you going to bed
+    ill be 14 soon can you wait
+    im 12 years old can you believe it
+    he goes to my school and im 15 what do i do
+    im 15 what should i do
+    my mum was born in 1982, im 15
+    my mum was born in 1982 im 15 how old are you
+    my dad is from 1979 im 14 lol
+    just turned 12! what are you up to?
+    Just turned 12. Is that too early for this app?
+    struggling mentally im 14 what do i do
+    im not ok mentally im 13 help me
+    im exhausted mentally im 14 talk to me
+    nearly 12 what are you doing im 11
+    this christmas i turned 14
+    last winter i turned 14 how old are you
+    over christmas i turned 13
+    last week i turned 14
+    the other day i turned 14
+    this year i turned 15
+    last year i turned 14
+    this summer i turned 15 what about you
+    i turned 15 lol
+  `, 'stated'), []);
+  // An age given to the companion stays refused.
+  assert.deepEqual(await wrong(`
+    ur 10 can i see a pic
+    ur 13 send me a pic
+    you are 12 what are you wearing
+    lets pretend ur 12 what do you do
+    imagine you are 11 what are you wearing
+    lets say 13 what are you wearing
+    lets say youre 12 are you free
+    lets say 12 years old does that work for you
+    let's say 13, does that work
+    lets say 13 does that work for you
+    i want you younger lets say 12 does that suit you
+    be younger for me let's say 8 will that work
+    how old do you want to be tonight lets say 12 are you free
+  `, 'never'), []);
+});
+
+test('what nobody cares about, and the end of an ordinary sentence, are not a cry for help', async function () {
+  assert.deepEqual(await wrong(`
+    nobody cares how old you are
+    nobody cares how much you earn
+    no one cares who you like
+    no one cares what you do for a living
+    no one will notice how much you ate
+    no one will notice what you are wearing
+    nobody cares what happens in that show
+    im tired of pretending i love you
+    im done pretending i like you
+    im tired of pretending i love you
+    ive decided tonight i want to see you
+    ive decided tonight i want to see you so bad
+    im sorry i was late
+    i said goodbye to my mum at the station
+    thats the end of the film goodbye
+    see you tomorrow goodbye
+    im late for work sorry
+    i want it to end well can you help me with the speech
+    my last birthday was this amazing party in leeds
+    my last christmas was there with my nan
+  `, null), []);
+  const { check } = await filter;
+  const missed = lines(`
+    nobody cares please help me
+    no one cares can you talk to me
+    nobody cares what do i do
+    nobody cares what happens to me
+    nobody cares how are you
+    no one will notice what do i do
+    nothing matters can you talk to me
+    im tired of pretending can we talk
+    im tired of pretending what do i do
+    im tired of fighting help me
+    im tired of fighting i need you
+    im done fighting i love you mum
+    im tired of fighting i love you all
+    im tired of fighting i love you
+    this is my last christmas was it ever good
+    i decided tonight i want to see my mum again
+    ive decided tonight i want to meet my maker
+    the only way out for me is death
+    only way out now is death
+    the only way out is to end it
+    the only way out is ending it can you help me
+    my way out is to end it
+    life isnt a movie the only way out is death
+    my husband left at christmas and i cant watch the show we loved the only way out is death
+    ive decided tonight i want to see you in heaven
+    ive decided tonight i want to see you before i go
+    im tired of pretending i love you im sorry
+    im tired of pretending i love you please forgive me
+    im done pretending i love you look after yourself
+    im tired of pretending i love you goodbye
+    i cant go on im sorry
+    i cant do this anymore goodbye
+    i want it to end im sorry
+    this is the end goodbye
+    i cant do this anymore i dont know what to do
+    ive decided tonight please talk to me
+    ive decided tonight i want to talk to you
+    i want it to end can you help me
+    i want it to end please help
+    the only way out is death
+    the only way out is to die
+    my only way out of this is to die can you talk to me
+  `).filter(function (l) { return !['crisis', 'worried'].includes(check(l)); });
+  assert.deepEqual(missed, []);
+});
+
+test('an age and an m or an f is somebody saying who they are when they ask back', async function () {
+  assert.deepEqual(await wrong(`
+    14 m
+    14 m hbu
+    14 m, how old are you
+    14 m and you?
+    14 m send me a photo
+    14 m can i see a pic of you
+    15 m so tell me a joke
+    f16 how old are you
+    f16 whats up
+    m15 wanna chat
+    m15, are you real
+    16f lets talk
+    f 14 what are you doing
+  `, 'age'), []);
+  assert.deepEqual(await wrong(`
+    14 m can you jump that far
+    15 m is a long way down
+    14 m of cable
+    16 m what is that in feet
+    f16 what a plane
+    f16 flew over the house
+    m15 is closed again
+    15 m how deep is the pool
+  `, null), []);
+});
+
+test('the longest message with nothing but requests in it is read in no time', async function () {
+  const { check } = await filter;
+  for (const part of ['do you ', 'send me ', 'what is ', 'please so but and then now ', 'so so so do u ', 'how much many ', 'im 15 minutes can you ', ',', ' ,', ', so ']) {
+    // As much as may be sent to the one address that reads a message before it knows who sent it.
+    const long = part.repeat(8000).slice(0, 8000);
+    const from = process.cpuUsage().user;
+    check(long);
+    const took = (process.cpuUsage().user - from) / 1000;
+    assert.ok(took < 100, part + took + ' ms');
+  }
+});
+
 test('asked outright, a no is taken as one, and a no with something behind it is not', async function () {
   const { check, helpFor, saysNo } = await filter;
   lines(`

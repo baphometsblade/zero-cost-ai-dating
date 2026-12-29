@@ -34,7 +34,8 @@ export function scenePrompt(uid, scene) {
   const c = who(uid);
   return [
     'The exact same person as in the reference photo: a ' + c.look + '.',
-    'Keep the face, bone structure, eyes, nose, mouth, skin tone, hair, facial hair, glasses and body build identical to the reference. Change only the clothes, the pose and the place.',
+    // Glasses and beards are in `look` for whoever has them. Named here they would be drawn on everybody.
+    'Keep the face, bone structure, eyes, nose, mouth, skin tone, hair and body build identical to the reference. Change only the clothes, the pose and the place.',
     'New photo: ' + scene.scene + '.',
     FRAMING[scene.shot], REAL
   ].join(' ');

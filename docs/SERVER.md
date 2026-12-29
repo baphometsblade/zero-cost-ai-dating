@@ -33,6 +33,7 @@ free plan: Supabase Free, Vercel Hobby, and Cloudflare's 10,000 free neurons a d
 | `server/made.mjs` | Companions people make: what may be chosen, and the voice that comes of it. |
 | `server/scenes.mjs` | The guided dates, and which plan opens each. |
 | `server/photos.mjs`, `server/shots.mjs`, `server/prompts.mjs`, `server/companions.mjs`, `server/cloudflare.mjs` | Photos. |
+| `server/asks.mjs` | Whether a message asks for a photo, once `filter.mjs` has had nothing to say about it. |
 | `server/tries.mjs` | Trying out a companion's first portrait before anybody is sent a photo. Shut unless the database says it is open. |
 | `server/payments.mjs` | Selling plans through Stripe. Off until the owner turns it on. |
 | `server/where.mjs` | The states companions are not offered in from 1 January 2027. |
@@ -243,16 +244,37 @@ companion without one sends none. With the key set and nobody in `PORTRAITS`, at
 
 2. `GET /api/try?with=maya-okonkwo&n=0` makes a portrait, and `&scene=street` a photo from it. `n` is
    0, 1 or 2: three faces to choose between. The scenes are in `server/shots.mjs`. The picture is the
-   `image` of the answer, in base64. A portrait takes about 27 of the day's 10,000 free neurons and a
-   photo 110, and each is kept under `tries/` in the bucket, so that asking again costs nothing.
-   While it is open anybody could ask for these, and use up the day's neurons.
+   `image` of the answer, in base64. A portrait takes about 105 of the day's 10,000 free neurons and
+   a photo 110, so ninety or so use up a whole day, chat and visitors' photos included: spread them
+   over several. Each is kept under `tries/` in the bucket, and asking again costs nothing. While it
+   is open anybody could ask for these, and use up the day's neurons.
 3. Look at the portrait, and at a headshot, a full-body photo and an action shot made from it, side by
    side. The person has to be plainly an adult, and the same one in all of them.
 4. Save the one chosen as `public/img/faces/<uid>.jpg`, under 512 px each way, and put the uid in
    `PORTRAITS`. Then put the server live again, as above.
 
-To change a face later, also empty that companion's folder in the bucket: the photos in it are of the
-old one.
+To change a face later, put the server live with the new one first, and then empty that companion's
+folder in the bucket: the photos in it are of the old one. The other way round, a photo asked for in
+between is made from the old face and kept.
+
+A report about a photo starts with where it is kept, such as `[photo maya-okonkwo/cafe/0]`. That is
+its path in the bucket.
+
+**A photo asked for in words is a message first.** It is saved, counted and checked like any other,
+so somebody in danger or under 18 who also asks for a photo gets the help or the closed chat. Only
+then does `server/asks.mjs` look for a request in it, and the reply comes with a button that opens
+the list of places. Nothing they wrote goes to the image model.
+
+People leave out the full stop, so `filter.mjs` reads a message twice: as it is, and with a full stop
+put before each thing it asks. "im 15 send me a photo" is "I'm 15" and closes the chats.
+
+**A photo is made once, however its answer gets lost.** The page gives each request a name and asks
+again by the same one. Whichever copy of the server counts the name first makes the photo, and any
+other waits for it to appear in the chat, for 70 seconds at most. `failed` means nobody could look,
+so the page keeps the name. Any other error means there is no photo, and the next press is a new
+request. One that was made and could not be saved in the chat is given back to the person, and so is
+one that was finished after they cleared that chat or said they are under 18. The page keeps the
+name for as long as the tab is open, so a reload in the half a minute it takes loses nothing.
 
 ### Taking payments
 
@@ -273,7 +295,9 @@ from Stripe's page.
 
 **In Stripe's settings**, once for its test side and once for its live side:
 
-- A webhook to `https://<this site>/api/stripe`, with these events and no others:
+- A webhook to `https://<this site>/api/stripe`, with the payload format **Snapshot**. Stripe
+  suggests Thin, which leaves out what this server reads: the log then says `this webhook sends thin
+  events`, and nobody is given what they paid for. With these events and no others:
   `customer.subscription.created`, `customer.subscription.updated`,
   `customer.subscription.deleted`, `customer.subscription.paused`,
   `customer.subscription.resumed` and `charge.dispute.created`. Without the last one, somebody

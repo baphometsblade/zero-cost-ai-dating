@@ -2,7 +2,7 @@
    Zero Cost AI Dating — what a companion's photo can be of
 
    The whole list. A visitor picks a scene from it and never writes one: no
-   words of theirs reach the image model, or this server. That is the filter.
+   words of theirs reach the image model. That is the filter.
    A list of banned words can be talked round; a closed list of scenes, each
    written here with the clothes it is in, cannot be steered anywhere.
 
@@ -29,8 +29,8 @@ export const SHOTS = [
 ];
 
 /**
- * `words` are what somebody might type to ask for the scene; the app matches
- * them on the device. `scene` is the only text about it the model is given.
+ * `words` are what somebody might say to ask for the scene: asks.mjs opens the
+ * list on it. `scene` is the only text about it the model is given.
  */
 export const SCENES = [
   { id: 'cafe', shot: 'head', label: 'At a café', words: ['cafe', 'coffee', 'latte'], caption: 'Saved you the seat by the window.',
@@ -49,7 +49,7 @@ export const SCENES = [
   { id: 'beach', shot: 'full', label: 'Beach walk', words: ['beach', 'sea', 'seaside', 'ocean'], caption: 'Sand in my shoes. Worth it.',
     scene: 'walking along a wide sandy beach near the water, wearing rolled-up linen trousers and a loose linen shirt, holding a pair of sandals, soft late afternoon light' },
   { id: 'dinner', shot: 'full', label: 'Dressed for dinner', words: ['dinner', 'dressed', 'date', 'restaurant', 'fancy'], caption: 'Too much? I went with it.',
-    scene: 'standing on a restaurant terrace with string lights at dusk, dressed up for dinner in a smart tailored blazer, dark trousers and polished shoes' },
+    scene: 'standing on a restaurant terrace with string lights at dusk, dressed up for dinner in a smart tailored blazer over a buttoned shirt, dark trousers and polished shoes' },
 
   { id: 'hike', shot: 'action', label: 'Hiking', words: ['hike', 'hiking', 'trail', 'mountain', 'climb'], caption: 'The top was worth it.',
     scene: 'hiking up a rocky mountain trail mid-stride with one foot on a boulder, wearing hiking boots, hiking trousers, a fleece and a small backpack, wide mountain view behind' },
@@ -58,7 +58,7 @@ export const SCENES = [
   { id: 'dance', shot: 'action', label: 'Dancing', words: ['dance', 'dancing', 'salsa'], caption: 'Class ran late. No regrets.',
     scene: 'dancing mid-turn in a sunlit dance studio with a wooden floor, one arm raised, wearing loose trousers, dance shoes and a t-shirt, slight motion blur on the hands' },
   { id: 'cook', shot: 'action', label: 'Cooking', words: ['cook', 'cooking', 'kitchen', 'baking', 'bake'], caption: 'Dinner is nearly a success.',
-    scene: 'cooking at a home stove, tossing vegetables in a pan with steam rising, wearing an apron over a long-sleeved shirt with the sleeves pushed up' }
+    scene: 'cooking at a home stove, tossing vegetables in a pan with steam rising, wearing jeans, sneakers and an apron over a long-sleeved shirt with the sleeves pushed up' }
 ];
 
 /**

@@ -182,7 +182,7 @@ export function createPhotos(parts) {
       shots: SHOTS.map(function (s) {
         return { id: s.id, label: s.label, about: s.about, plan: tierFor(s.id), open: tierAllows(plan, s.id) };
       }),
-      scenes: SCENES.map(function (s) { return { id: s.id, shot: s.shot, label: s.label, words: s.words }; })
+      scenes: SCENES.map(function (s) { return { id: s.id, shot: s.shot, label: s.label }; })
     });
   }
 
@@ -277,7 +277,9 @@ export function createPhotos(parts) {
       url: '/api/photo?' + new URLSearchParams({
         c: companion, s: scene.id, n: String(take), t: await ticket(who.id, key)
       }),
-      left: entry.left
+      left: entry.left,
+      // For app.mjs, which gives it back if the photo cannot be put in the chat.
+      entry: entry.entryId
     });
   }
 

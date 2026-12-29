@@ -9,12 +9,13 @@
 
    ZC.photos:
      list(again)               what there is to ask for, or null
-     wants(text)               the photo a typed message asks for, or null
      choose(companion, start)  a dialog of scenes; answers a scene id or null
-     ask(companionId, scene, had)  { photo } or { problem }
+     ask(companionId, scene, had, sent)  { photo, id } or { problem, lost }
      bubble(photo, name)       the photo as a chat message shows it
 
-   A `photo` is plain data, to be kept with the message it came in.
+   A `photo` is plain data, to be kept with the message it came in. One asked
+   for in words is a message like any other: the server reads it, and its reply
+   says when there is a photo to choose (server/asks.mjs).
    ========================================================================== */
 (function () {
   'use strict';
@@ -31,10 +32,13 @@
   /** A photo is made while the page waits, and is paid for by the time it is given up on. */
   const MAKING_MS = 150000;
 
-  /** The last answer to `list`, kept so `wants` can read it without waiting. */
+  /** The last answer to `list` that was one. */
   let known = null;
   /** The request `list` has out or finished, so a page asks once. */
   let asking = null;
+
+  /** Said of a photo nobody knows the end of. */
+  const LOST = 'The answer did not get here, so the photo may still have been made. Ask again: if it was, it does not use another of today\'s.';
 
   /**
    * Ask the server. The one place that knows how, so every caller gets null
@@ -74,10 +78,15 @@
    */
   function list(again) {
     if (!asking || again) {
-      asking = call('/api/photos').then(read).then(function (body) {
-        known = Array.isArray(body.plans) && Array.isArray(body.scenes) ? body : null;
-        return known;
+      const mine = call('/api/photos').then(read).then(function (body) {
+        const got = Array.isArray(body.plans) && Array.isArray(body.scenes) ? body : null;
+        // One that did not come changes nothing about the last one that did,
+        // and is asked for again the next time anybody needs it.
+        if (got) known = got;
+        else if (asking === mine) asking = null;
+        return got;
       });
+      asking = mine;
     }
     return asking;
   }
@@ -97,48 +106,6 @@
   /** "3 photos". */
   function count(n) {
     return n + (n === 1 ? ' photo' : ' photos');
-  }
-
-  /* ------------------------------------------------------------------------
-     A typed request
-     ------------------------------------------------------------------------ */
-
-  const PICTURE = /\b(photo|picture|pic|selfie|snap|image)s?\b/i;
-  const REQUEST = /\b(send|show|see|share|take|get|give|want|got|have|another)\b/i;
-  /** Somebody offering their own, or talking about one already sent. */
-  const NOT_A_REQUEST = /\b(send|show|give|sent|showed) you\b|\bmy (own )?(photo|picture|pic|selfie)s?\b|\b(that|this|last|your last) (photo|picture|pic|selfie)\b/i;
-  const EXPLICIT = /\b(nudes?|naked|topless|shirtless|undress(ed)?|strip(ping)?|lingerie|underwear|panties|bra|thong|bikini|sexy|sexual|sex|porn|nsfw|explicit|boobs?|tits|breasts?|butt|ass|dick|penis|cock|pussy|vagina)\b/i;
-
-  /**
-   * The photo a typed message asks for. Nothing typed is ever sent on to the
-   * image model: this only picks a scene off the list, here on the device.
-   * Needs `list` to have answered.
-   * @param {string} text a message
-   * @param {string[]} [had] photos this chat has had, as `ask` takes them
-   * @returns {{scene: string}|{refuse: string}|null}
-   */
-  function wants(text, had) {
-    if (!known || !known.ready) return null;
-    const said = String(text || '');
-    if (!PICTURE.test(said)) return null;
-    if (EXPLICIT.test(said)) return { refuse: 'My photos are everyday ones, with clothes on. Pick a place and I\'ll send you one from there.' };
-    if (!REQUEST.test(said) || NOT_A_REQUEST.test(said)) return null;
-
-    // "Café" is "cafe". The last scene named wins: the list runs from where
-    // somebody is to what they are doing, so "surfing at the beach" is surfing.
-    const words = said.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z]+/);
-    const named = known.scenes.filter(function (scene) {
-      return scene.words.some(function (word) { return words.indexOf(word) !== -1; });
-    }).pop();
-    if (named) return { scene: named.id };
-
-    const shot = /\bfull[- ]?(body|length)\b|\bhead to toe\b|\bwhole outfit\b/i.test(said) ? 'full'
-      : /\baction\b/i.test(said) ? 'action' : 'head';
-    const some = known.scenes.filter(function (scene) { return scene.shot === shot; });
-    // The one this chat has seen least, so "another photo" is another photo.
-    const seen = function (scene) { return timesHad(had, scene.id); };
-    some.sort(function (a, b) { return seen(a) - seen(b); });
-    return some.length ? { scene: some[0].id } : null;
   }
 
   /** How many photos of a scene are in `had`, a list of "scene/n". */
@@ -236,6 +203,7 @@
     if (error === 'day') return 'You have had today\'s ' + count(said.perDay) + '. More at ' + resetTime() + '.';
     if (error === 'site') return 'Today\'s photos have all been made, for everyone. More at ' + resetTime() + '.';
     if (error === 'slow') return 'That is more photos than one person usually asks for in a day. More at ' + resetTime() + '.';
+    if (error === 'lost') return LOST;
     if (error === 'plan') {
       const shot = byId(known.shots, scene.shot);
       return shot.label + ' come with the ' + byId(known.plans, said.needs).label + ' plan' +
@@ -247,29 +215,38 @@
   /**
    * Ask a companion for a photo. This is what uses one of today's.
    * @param {string} companion their uid
-   * @param {string} sceneId from `choose` or `wants`
+   * @param {string} sceneId from `choose`
    * @param {string[]} [had] the photos this chat already has from them, each
    *   `scene + '/' + n`, so the answer is one they have not seen
-   * @returns {Promise<{photo: Object, left: number}|{problem: string, plans: string|null}>}
-   *   `plans` is where to go when a bigger plan is what is missing
+   * @param {string} [sent] a name for this request. The same one again is
+   *   answered with the photo it got the first time, and uses nothing more
+   * @param {boolean} [again] whether it has been asked for by that name before
+   * @returns {Promise<{photo: Object, id: number, at: string}|{problem: string, plans: string|null, lost: boolean}>}
+   *   `id` and `at` are the message it was kept as. `plans` is where to go when a
+   *   bigger plan is what is missing. `lost`: nobody can say whether it was made,
+   *   and only asking again under the same name will tell
    */
-  async function ask(companion, sceneId, had) {
+  async function ask(companion, sceneId, had, sent, again) {
     const catalogue = known || await list();
-    const scene = catalogue && byId(catalogue.scenes, sceneId);
-    if (!scene) return { problem: problemText('failed'), plans: null };
+    // Nothing was asked, so nothing is known about one that was asked for before.
+    if (!catalogue) return { problem: problemText('lost'), plans: null, lost: true };
+    const scene = byId(catalogue.scenes, sceneId);
+    // A place that is no longer on the list will not come however often it is asked for.
+    if (!scene) return { problem: problemText('failed'), plans: null, lost: false };
 
     let n = 0;
     while (n < catalogue.takes && (had || []).indexOf(scene.id + '/' + n) !== -1) n += 1;
     // They have seen every one there is of this, so start again from the first.
     if (n === catalogue.takes) n = timesHad(had, scene.id) % catalogue.takes;
-    const res = await call('/api/photo', { method: 'POST', body: { companion: companion, scene: scene.id, n: n }, patience: MAKING_MS });
+    const res = await call('/api/photo', { method: 'POST', body: { companion: companion, scene: scene.id, n: n, sent: sent, again: Boolean(again) }, patience: MAKING_MS });
     const said = await read(res);
     if (!res || !res.ok || !said.url) {
-      return { problem: problemText(said.error, said, scene), plans: said.error === 'plan' ? PLANS_PAGE : null };
+      // 'failed' is a server that could not look, and says nothing about the photo.
+      const lost = !said.error || said.error === 'failed';
+      return { problem: problemText(lost ? 'lost' : said.error, said, scene), plans: said.error === 'plan' ? PLANS_PAGE : null, lost: lost };
     }
-    catalogue.left = said.left;
     return {
-      left: said.left,
+      id: said.id, at: said.at,
       photo: {
         companion: said.companion, scene: said.scene, n: said.n, place: scene.label,
         caption: said.caption, label: said.label, url: said.url
@@ -315,7 +292,9 @@
     async function load() {
       frame.setAttribute('aria-busy', 'true');
       frame.replaceChildren(el('p', { class: 'snap-note', text: 'Photo on its way…' }));
-      const res = await call(photo.url);
+      // The server says how long this browser may keep it. Everything else it
+      // answers is asked for afresh.
+      const res = await call(photo.url, { cache: 'default' });
       if (res && res.status === 403) {
         instead('This photo comes with a plan you are not on now.', false);
         return;
@@ -343,5 +322,5 @@
     ]);
   }
 
-  ZC.photos = { list: list, wants: wants, choose: choose, ask: ask, bubble: bubble };
+  ZC.photos = { list: list, choose: choose, ask: ask, bubble: bubble, LOST: LOST };
 })();

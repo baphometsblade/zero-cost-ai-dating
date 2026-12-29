@@ -23,6 +23,8 @@
   const waiting = document.getElementById('companion-plans-wait');
   /** Looks for a new plan this many seconds after coming back from paying. */
   const LOOK_AGAIN = [2, 4, 8, 16];
+  /** Up to this many companions who send photos are named. More are counted. */
+  const NAMED = 6;
 
   /** The owner's code, while the shop is on Stripe's test keys. Kept for this page only. */
   let testCode = '';
@@ -152,6 +154,18 @@
     draw(shop);
   }
 
+  /** Which companions send photos, said before anybody pays for the sake of one that does not. */
+  async function sayWho(shop) {
+    const senders = shop.companions;
+    let all = [];
+    try { all = await ZC.shell.people(); } catch (err) { /* how many is still known */ }
+    const names = all.filter(function (one) { return senders.indexOf(one.uid) !== -1; }).map(function (one) { return one.name; });
+    const from = all.length && senders.length >= all.length ? 'Every companion here sends them'
+      : names.length && names.length <= NAMED ? 'They come from ' + names.join(', ').replace(/, ([^,]*)$/, ' and $1') + ' so far'
+        : 'They come from ' + senders.length + ' of ' + (all.length ? 'the ' + all.length : 'our') + ' companions so far';
+    document.getElementById('companion-plans-who').textContent = from + ', and companions you make do not send any.';
+  }
+
   function draw(shop) {
     cards.replaceChildren.apply(cards, shop.plans.map(function (plan) { return card(plan, shop); }));
     const line = shop.selling ? 'You pay on Stripe\'s own page, and can cancel there at any time.'
@@ -171,6 +185,7 @@
       }));
     }
     document.getElementById('companion-plans-photos').classList.toggle('hidden', !photosOn(shop));
+    if (photosOn(shop)) sayWho(shop);
     section.classList.remove('hidden');
     waiting.classList.add('hidden');
   }

@@ -386,6 +386,8 @@ export function createPayments(parts) {
     const event = JSON.parse(raw);
     if (event.livemode !== /_live_/.test(key)) return json(200, { ignored: 'mode' });
 
+    // Stripe offers two kinds of message and this reads the one that has the subscription in it.
+    if (!event.data) throw new Error('this webhook sends thin events. Make it again in Stripe with the payload format Snapshot');
     const about = event.data.object;
     if (event.type === 'charge.dispute.created') return disputed(about.charge);
     if (!/^customer\.subscription\./.test(event.type)) return json(200, { ignored: 'type' });
@@ -421,6 +423,15 @@ export function createPayments(parts) {
     let wrote = '';
     for (let i = 0; i < 4; i += 1) {
       const list = await subscriptions(of);
+      // Stripe's own page stops one at the period's end, and in the hour after a
+      // renewal the bill for that period is still to be taken. An end that was
+      // set before the period began was meant to have it.
+      for (let n = 0; n < list.length; n += 1) {
+        const sub = list[n];
+        if (belongs(sub, person) && RUNNING.includes(sub.status) && ending(sub) && renewing(sub) && sub.canceled_at >= itemOf(sub).current_period_start) {
+          list[n] = await end(sub, 'cancelled before its new month was paid for');
+        }
+      }
       const is = standing(list, person);
       if (JSON.stringify(is) === wrote) return;
       if (!wrote) list.forEach(function (sub) {

@@ -9,8 +9,9 @@
    below are its published ones for this model, worked out before a call so the
    ledger can say no first:
 
-     5.37 neurons for each reference picture (one 512 px tile each)
-     26.05 neurons for each 512 px tile of the photo that comes back
+     21.48 neurons for each megapixel of reference picture
+     104.20 neurons for each megapixel of the photo that comes back, and for
+     one megapixel at the least, so a small photo costs what a big one does
 
    https://developers.cloudflare.com/workers-ai/platform/pricing/
    ========================================================================== */
@@ -18,9 +19,11 @@
 export const MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
 const API = 'https://api.cloudflare.com/client/v4/accounts/';
 
-const TILE = 512;
-const NEURONS_IN = 5.37;
-const NEURONS_OUT = 26.05;
+const MEGAPIXEL = 1024 * 1024;
+const NEURONS_IN = 21.48;
+const NEURONS_OUT = 104.20;
+/** The model takes no reference picture larger than this each way. */
+const REFERENCE = 512;
 const DOLLARS_PER_NEURON = 0.011 / 1000;
 
 /** Cloudflare's own codes for "today's free allowance is gone" and "try later". */
@@ -43,8 +46,9 @@ export class PhotoError extends Error {
  * @returns {number} neurons one photo uses, rounded up
  */
 export function neuronsFor(size) {
-  const tiles = Math.ceil(size.width / TILE) * Math.ceil(size.height / TILE);
-  return Math.ceil(tiles * NEURONS_OUT + (size.references || 0) * NEURONS_IN);
+  const out = Math.max(1, size.width * size.height / MEGAPIXEL);
+  const taken = (size.references || 0) * REFERENCE * REFERENCE / MEGAPIXEL;
+  return Math.ceil(out * NEURONS_OUT + taken * NEURONS_IN);
 }
 
 /**

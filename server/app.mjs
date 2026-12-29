@@ -16,7 +16,8 @@
      POST /chat              { with, text, sent, zone } -> the reply. The same
                              `sent` again is answered with what was said the first
                              time. `zone` is their time zone, for "tomorrow".
-                             Somebody in danger is given the help lines, always
+                             Somebody in danger is given the help lines, always.
+                             A reply with `meta.photo` has a photo on offer
      POST /date              { with, date } starts one, { with, option, step } answers
      POST /memory            { with, id, fact } changes one, fact null forgets it
      POST /forget            { with } forgets the whole conversation
@@ -36,6 +37,7 @@
 
 import { sha256, randomCode, tokenOf, mayCorrect } from './base.mjs';
 import { typed, check, saysUnder18, saysNo, asksIfAi, helpFor, DECLINES } from './filter.mjs';
+import { photoAsked, DRESSED, OFFERS } from './asks.mjs';
 import { learn } from './remember.mjs';
 import { speak, opening, daily, asksIfThere } from './voice.mjs';
 import { messagesFor, estimate } from './brain.mjs';
@@ -79,6 +81,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const AGE_WAIT_MS = 3000;
 /** The longest somebody in danger waits, in all, for whatever else is done with their message. */
 const HELP_WAIT_MS = 3000;
+/** Between two looks for a photo that is being made, and how many before it is not coming. Making one takes a minute at most. */
+const LOOK_MS = 2000;
+const LOOKS = 35;
+/** The end of a chat, for a look at it that does not mark it as read, as asking for no end does. */
+const THE_END = Number.MAX_SAFE_INTEGER;
 const UID = /^[a-z0-9-]{2,60}$/;
 const REASONS = ['sexual', 'hurtful', 'underage', 'dangerous', 'wrong', 'other'];
 /** Steps the page may count. The rest are counted here, where they happen. */
@@ -175,6 +182,8 @@ class Stop extends Error {
  * @param {Function} [parts.random]
  * @param {Function} [parts.log]
  * @param {Function} [parts.later]  given work that goes on after the answer has gone out
+ * @param {Function} [parts.photosOf] (uid) -> Promise of whether photos of this companion can be made
+ * @param {Function} [parts.pause]  waits between two looks for a photo that is being made
  */
 export function createApp(parts) {
   const { base, db, brain, voiceFile } = parts;
@@ -185,6 +194,8 @@ export function createApp(parts) {
   const random = parts.random || Math.random;
   const log = parts.log || function (line) { console.error(line); };
   const later = parts.later || function () {};
+  const photosOf = parts.photosOf || async function () { return false; };
+  const pause = parts.pause || function () { return new Promise(function (go) { setTimeout(go, LOOK_MS); }); };
 
   const today = function () { return now().toISOString().slice(0, 10); };
   const dayNumber = function () { return Math.floor(now().getTime() / 86400000); };
@@ -406,10 +417,15 @@ export function createApp(parts) {
     return again(who, lines);
   }
 
-  /** Whether the last thing said to them was the question whether they are thinking of suicide. */
+  /** The card with help in it, if that was the last thing said to them. A photo, a date begun and the reminder say nothing to answer. */
+  function lastHelp(thread) {
+    const last = thread.messages.filter(function (m) { return m.who === 'them' && m.kind !== 'photo' && m.kind !== 'scene' && !(m.meta && m.meta.card === 'ai'); }).pop();
+    return last && last.meta && last.meta.card ? last.meta : null;
+  }
+  /** Whether that was the question whether they are thinking of suicide. */
   function askedOutright(thread) {
-    const last = thread.messages.filter(function (m) { return m.who === 'them'; }).pop();
-    return Boolean(last && last.meta && last.meta.ask);
+    const card = lastHelp(thread);
+    return Boolean(card && card.ask);
   }
 
   /**
@@ -615,9 +631,22 @@ export function createApp(parts) {
         return json(200, { messages: saved, left: entry.left + (thanked ? INVITE.messages : 0), mode: 'note', bonus: thanked ? INVITE : undefined });
       }
 
+      // A photo asked for in words. The page puts a button for it under the
+      // reply. Not to somebody who has just been asked that question.
+      const had = thread.messages.filter(function (m) { return m.kind === 'photo' && m.meta; }).map(function (m) { return m.meta.scene; });
+      const photo = asked || !(await photosOf(voice.uid)) ? null : photoAsked(text, { name: voice.name, had });
+      // Straight after the lines that help, they get a real reply above it.
+      if (photo && photo.only && (photo.dressed || !lastHelp(thread))) {
+        const entry = await take(who, 0, null);
+        const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'chat', body: photo.dressed ? DRESSED : OFFERS[Math.floor(random() * OFFERS.length)], meta: { photo: photo.scene } }]));
+        if (!saved) return second(who, voice.uid, yours, entry);
+        const thanked = await spoke(who, thread);
+        return json(200, { messages: saved, left: entry.left + (thanked ? INVITE.messages : 0), mode: 'note', bonus: thanked ? INVITE : undefined });
+      }
+
       const learned = learn(text, now(), { zone: sent.zone, memories: thread.memories, history: thread.messages });
       const memories = learned.facts.concat(thread.memories.filter(function (m) { return !learned.facts.some(function (f) { return f.slot === m.slot; }); }));
-      const given = { voice, text, history: thread.messages, name: learned.name || who.name, memories: thread.memories, learned, random, plan: who.plan, now: now(), zone: sent.zone };
+      const given = { voice, text, history: thread.messages, name: learned.name || who.name, memories: thread.memories, learned, random, plan: who.plan, now: now(), zone: sent.zone, photo: Boolean(photo) };
       let entry = null;
       // Whether it is a person, or could be met, is answered in words written for it, never by a model.
       const plainly = brain.ready && (fine === 'only' || asksIfAi(text) || asksIfThere(text));
@@ -669,7 +698,8 @@ export function createApp(parts) {
           } catch (err) { log('[memory] ' + err.message); }
         }
         if (learned.name && learned.name !== who.name) await db.rpc('set_name', { p_person: who.id, p_name: learned.name });
-        const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'chat', body: line, meta: plainly ? null : { mode } }]));
+        const meta = Object.assign(plainly ? {} : { mode }, photo ? { photo: photo.scene } : {});
+        const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'chat', body: line, meta: Object.keys(meta).length ? meta : null }]));
         if (!saved) return await second(who, voice.uid, yours, entry);
         const thanked = await spoke(who, thread);
         return json(200, {
@@ -756,9 +786,14 @@ export function createApp(parts) {
       if (typeof sent.with !== 'string' || !UID.test(sent.with)) throw new Stop(400, 'with');
       if (!REASONS.includes(sent.reason)) throw new Stop(400, 'reason');
       if (!(await base.addressOk(request, 'report', 20, 500))) throw new Stop(429, 'slow');
+      const about = Number.isSafeInteger(sent.message) ? sent.message : null;
+      // The words under a photo are the same whatever is wrong with it. Which
+      // one it was is where the bucket keeps it.
+      const m = about === null ? null : (await view(who, sent.with, about + 1, 1)).messages[0];
+      const which = m && m.id === about && m.kind === 'photo' && m.meta ? '[photo ' + [m.meta.companion, m.meta.scene, m.meta.n].join('/') + '] ' : '';
       const id = await db.rpc('file_report', {
-        p_person: who.id, p_companion: sent.with, p_message: Number.isSafeInteger(sent.message) ? sent.message : null,
-        p_reason: sent.reason, p_details: typeof sent.details === 'string' ? sent.details : ''
+        p_person: who.id, p_companion: sent.with, p_message: about,
+        p_reason: sent.reason, p_details: which + (typeof sent.details === 'string' ? sent.details : '')
       });
       if (id === null) throw new Stop(409, 'report');
       return json(200, { ok: true });
@@ -948,18 +983,97 @@ export function createApp(parts) {
    * A photo is asked for like anything else said in a chat, and stays in it.
    * photos.mjs decides whether there is one; this keeps under-18s out and
    * puts what came back into the conversation, so a reload still has it.
+   *
+   * Making one takes long enough for a connection to drop, and one that was
+   * made has been paid for. So a page names each request, as it does a message,
+   * and asks `again` by that name until it has the photo or is told that there
+   * is none. 'failed' tells it nothing: the photo may have been made. Any
+   * other error is the end of that name.
    */
   async function photo(request, ask) {
     const who = await adult(request.clone());
-    if (!(await share(request, who, 'photo'))) throw new Stop(429, 'slow');
-    const res = await ask(request);
-    if (res.status !== 200) return res;
-    const sent = await res.clone().json();
-    if (typeof sent.companion === 'string' && UID.test(sent.companion)) {
-      const { left, ...kept } = sent;
-      await db.rpc('say', { p_person: who.id, p_companion: sent.companion, p_messages: [{ who: 'them', kind: 'photo', body: String(sent.caption || 'A photo').slice(0, 300), meta: kept }] });
+    const wanted = await body(request.clone());
+    const name = typeof wanted.sent === 'string' && SENT.test(wanted.sent) && typeof wanted.companion === 'string' && UID.test(wanted.companion) ? wanted.sent : null;
+    if (name) {
+      // Each name is a row of its own below, so one person has only so many.
+      await within(who.id, 'names', 120);
+      // Before it is counted, so that a look which fails does not use it up.
+      const again = wanted.again === true;
+      const kept = await photoNamed(who, wanted.companion, name, again);
+      if (kept) return photoAgain(kept);
+      // Whoever counts it first makes it, whichever copy of the server that is.
+      if (!(await db.rpc('address_ok', { p_address: await sha256(['photo', who.id, wanted.companion, name].join(':')), p_what: 'asked', p_cap: 1 }))) {
+        await within(who.id, 'again', 60);
+        const older = again ? null : await photoNamed(who, wanted.companion, name, true);
+        return older ? photoAgain(older) : waitFor(who, wanted.companion, name);
+      }
     }
-    return res;
+    // It is made and saved even if they have gone by then.
+    const work = makePhoto(request, ask, who, wanted.companion, name);
+    later(work.catch(function () {}));
+    return work;
+  }
+
+  const photoAgain = function (m) { return json(200, Object.assign({}, m.meta, { id: m.id, at: m.at })); };
+
+  /** The photo a request of this name got, or null. Looks at the newest lines, or at every line kept. */
+  async function photoNamed(who, uid, name, all) {
+    let before = THE_END;
+    for (;;) {
+      const { messages } = await view(who, uid, before, 100);
+      const kept = messages.find(function (m) { return m.kind === 'photo' && m.meta && m.meta.sent === name; });
+      if (kept || !all || messages.length < 100) return kept || null;
+      before = messages[0].id;
+    }
+  }
+
+  /** Somebody else is making it, or was cut off doing so. */
+  async function waitFor(who, uid, name) {
+    for (let n = 0; n < LOOKS; n += 1) {
+      await pause();
+      const kept = await photoNamed(who, uid, name, false);
+      if (kept) return photoAgain(kept);
+    }
+    throw new Stop(409, 'gone');
+  }
+
+  /** Whatever goes wrong in here, the page is told that there is no photo, unless nobody can say. */
+  async function makePhoto(request, ask, who, uid, name) {
+    const note = function (err) { log('[photo] ' + err.message); };
+    let entry = null;
+    let saving = null;
+    try {
+      if (!(await share(request, who, 'photo'))) throw new Stop(429, 'slow');
+      const begun = async function () { return typeof uid === 'string' && UID.test(uid) ? (await view(who, uid, THE_END, 1)).startedAt : null; };
+      const started = await begun();
+      const res = await ask(request);
+      const { entry: spent, ...said } = await res.json();
+      if (res.status !== 200 || typeof said.companion !== 'string' || !UID.test(said.companion)) {
+        return json(res.status, said.error === 'failed' ? { error: 'unmade' } : said);
+      }
+      entry = spent;
+      const { left, ...meta } = said;
+      if (name) meta.sent = name;
+      // Long enough for them to have cleared this chat, or to have said in
+      // another that they are fourteen. Saving it would bring the chat back.
+      await adult(request);
+      if (started && (await begun()) !== started) throw new Stop(409, 'gone');
+      saving = said.companion;
+      const [row] = await db.rpc('say', { p_person: who.id, p_companion: said.companion, p_messages: [{ who: 'them', kind: 'photo', body: String(said.caption || 'A photo').slice(0, 300), meta }] });
+      // They asked for it, as they do for a reply, so it is not an unread one.
+      // It is saved by now, and a mark that cannot be put on it does not lose it.
+      await view(who, said.companion, null, 1).catch(note);
+      return json(200, Object.assign(said, { id: row.id, at: row.at }));
+    } catch (err) {
+      if (!(err instanceof Stop)) note(err);
+      // An answer that was lost on the way here says nothing about whether it
+      // was saved. A look that fails as well leaves the page to ask again.
+      const kept = saving && name ? await photoNamed(who, saving, name, false) : null;
+      if (kept) return photoAgain(kept);
+      // One they will never see is not one of today's. What it cost the site stays counted.
+      if (entry) await base.refund(entry, { keepCost: true }).catch(note);
+      throw err instanceof Stop ? err : new Stop(503, 'unmade');
+    }
   }
 
   /** Answer one request. Never throws. */

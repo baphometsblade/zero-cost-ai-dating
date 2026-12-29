@@ -8,6 +8,7 @@
    to say about them. */
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -537,11 +538,24 @@ module.exports = {
       await go('/plans.html');
       await page.waitForSelector('#companion-plans:not(.hidden)');
       const noPhotos = await text('main');
+      const everyone = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'data', 'companions.json'), 'utf8')).map(function (one) { return one.uid; });
       await change('**/api/photos', function (said) { said.ready = true; said.companions = ['maya-okonkwo']; });
       await go('/plans.html');
       await page.waitForSelector('#companion-plans:not(.hidden)');
       const photos = await text('main');
+      const who = [];
+      for (const some of [['maya-okonkwo'], everyone.slice(0, 9), everyone]) {
+        await page.unroute('**/api/photos');
+        await change('**/api/photos', function (said) { said.ready = true; said.companions = some; });
+        await go('/plans.html');
+        who.push(await page.waitForFunction(function () { return document.getElementById('companion-plans-who').textContent.trim(); }).then(function (got) { return got.jsonValue(); }));
+      }
       await page.unroute('**/api/photos');
+      t.check('they say which companions send them before anybody pays, and that the ones they make do not', who.join('|') === [
+        'They come from Maya so far, and companions you make do not send any.',
+        'They come from 9 of the ' + everyone.length + ' companions so far, and companions you make do not send any.',
+        'Every companion here sends them, and companions you make do not send any.'
+      ].join('|'), who.join(' | '));
       t.check('the plans list photos only where somebody can be sent one',
         !/photo|headshot/i.test(noPhotos) && /30 messages a day/.test(noPhotos) && /Headshots/.test(photos) && /3 photos a day/.test(photos) && /Photos are made by AI/.test(photos), noPhotos.slice(0, 200));
 

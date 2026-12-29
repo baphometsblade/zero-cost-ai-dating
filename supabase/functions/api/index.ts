@@ -21,8 +21,10 @@ Deno.serve(main({
     'https://zero-cost-ai-dating.vercel.app/data/voices/',
     `https://raw.githubusercontent.com/baphometsblade/zero-cost-ai-dating/${build}/public/data/voices/`
   ],
+  // From this commit first. The site changes a face the moment it is merged,
+  // and photos of the new one would be kept beside photos of the old.
   faces: [
-    'https://zero-cost-ai-dating.vercel.app/img/faces/',
-    `https://raw.githubusercontent.com/baphometsblade/zero-cost-ai-dating/${build}/public/img/faces/`
+    `https://raw.githubusercontent.com/baphometsblade/zero-cost-ai-dating/${build}/public/img/faces/`,
+    'https://zero-cost-ai-dating.vercel.app/img/faces/'
   ]
 }) as Deno.ServeHandler);

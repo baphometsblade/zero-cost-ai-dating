@@ -25,8 +25,6 @@
   const ALOUD_KEY = 'zc.companion.aloud';
   /** What the landing page hands over: { uid, text } typed before arriving. */
   const SAY_KEY = 'zc.companion.say';
-  /** Messages that did not go, by companion: { uid: { text, sent } }. */
-  const UNSENT_KEY = 'zc.companion.unsent';
   const PAGE = 60;
   const REASONS = [
     ['hurtful', 'Hurtful or insulting'], ['sexual', 'Sexual'], ['dangerous', 'Dangerous advice'],
@@ -289,8 +287,24 @@
       el('span', { class: 'sr-only', text: (mine ? 'You' : name) + ' said:' }),
       m.kind === 'daily' ? el('span', { class: 'msg-kind', text: 'Daily message, written by AI' }) : null,
       el('div', { class: 'msg-text', text: m.body, attrs: { dir: 'auto' } }),
+      // They asked for a photo in words. Shown while there are any (companions.css).
+      !mine && m.meta && m.meta.photo ? el('button', {
+        class: 'btn btn-secondary btn-sm msg-offer', text: 'Choose a photo', attrs: { type: 'button' },
+        on: { click: function () { askPhoto(chat, m.meta.photo); } }
+      }) : null,
       mine ? el('span', { class: 'msg-time', text: ZC.util.fmtTime(m.at) }) : tools(chat, m)
     ]);
+  }
+
+  /** Whether a message is not on the page yet. It is from here on, and a photo is one they have had. */
+  function unseen(chat, m) {
+    if (m.id && chat.drawn.has(m.id)) return false;
+    if (m.id) chat.drawn.add(m.id);
+    if (m.kind === 'photo' && m.meta) {
+      chat.had.push(m.meta.scene + '/' + m.meta.n);
+      settled(chat, m.meta.scene, m.meta.sent);
+    }
+    return true;
   }
 
   /**
@@ -300,15 +314,13 @@
    */
   function add(chat, messages) {
     messages.forEach(function (m) {
-      if (m.id && chat.drawn.has(m.id)) return;
-      if (m.id) chat.drawn.add(m.id);
+      if (!unseen(chat, m)) return;
       const day = new Date(m.at).toDateString();
       if (day !== chat.lastDay) {
         chat.log.appendChild(el('span', { class: 'chat-day', text: day === new Date().toDateString() ? 'Today' : shell.day(m.at) }));
         chat.lastDay = day;
       }
       chat.log.appendChild(bubble(chat, m));
-      if (m.kind === 'photo' && m.meta) chat.had.push(m.meta.scene + '/' + m.meta.n);
     });
     touchRow(messages);
     toEnd(chat);
@@ -323,14 +335,35 @@
     $('.match-row-time', row).textContent = when(last.at);
   }
 
-  /** Down to the newest thing. A card about where to find help is read from its top, where the numbers are. */
+  /**
+   * Down to the newest thing. A card about where to find help is read from its
+   * top, where the numbers are, and until they do something more, nothing that
+   * comes in under it, such as a photo asked for earlier, moves it.
+   */
   function toEnd(chat) {
-    const last = chat.log.lastElementChild;
+    const last = Array.from(chat.log.children).filter(function (node) { return node.matches('.msg-me, .chat-help:not([data-read])'); }).pop();
     chat.log.scrollTop = chat.log.scrollHeight;
     if (last && last.classList.contains('chat-help')) {
       const above = chat.log.getBoundingClientRect().top - last.getBoundingClientRect().top;
       if (above > 0) chat.log.scrollTop -= above;
     }
+  }
+
+  /** They go on from what is there, so the card can make way for what they asked for. */
+  function goOn(chat) {
+    ZC.util.$$('.chat-help', chat.log).forEach(function (card) { card.dataset.read = ''; });
+  }
+
+  /**
+   * And when what they went on to did not go. If numbers to call are still the
+   * last thing said, they are still what has to be on the screen.
+   * @returns {boolean} whether they are
+   */
+  function stillHelp(chat) {
+    const last = ZC.util.$$('.msg, .chat-help', chat.log).pop();
+    if (!last || !last.matches('.chat-help')) return false;
+    delete last.dataset.read;
+    return true;
   }
 
   /* ------------------------------------------------------------------------
@@ -382,6 +415,7 @@
   /** The day's messages are gone, or a plan does not have something. */
   function refused(chat, said) {
     if (said.error === 'age') { closeForAge(chat, said); return; }
+    stillHelp(chat);
     if (said.error === 'day') {
       drawLeft(chat, 0);
       // Every try after the last message says the same, so the note takes the
@@ -412,10 +446,12 @@
     }
     // The server is what notices somebody in danger, and this did not come
     // from it, or came from it failing.
-    if (!said.error || said.error === 'offline' || said.error === 'failed') {
-      chat.status.append(' If you might hurt yourself or are in danger, ', el('a', { text: 'these people can help now', attrs: { href: 'safety.html' } }), '.');
-    }
+    if (!said.error || said.error === 'offline' || said.error === 'failed') whereHelpIs(chat);
     toEnd(chat);
+  }
+
+  function whereHelpIs(chat) {
+    chat.status.append(' If you might hurt yourself or are in danger, ', el('a', { text: 'these people can help now', attrs: { href: 'safety.html' } }), '.');
   }
 
   /* ------------------------------------------------------------------------
@@ -428,15 +464,9 @@
     ]);
   }
 
-  /** Messages that did not go. In memory as well, for a browser that keeps nothing. */
-  let unsent = {};
-  try { unsent = JSON.parse(window.sessionStorage.getItem(UNSENT_KEY)) || {}; } catch (err) { /* none kept */ }
-
-  function keep(uid, back) {
-    if (back) unsent[uid] = back;
-    else delete unsent[uid];
-    try { window.sessionStorage.setItem(UNSENT_KEY, JSON.stringify(unsent)); } catch (err) { /* `unsent` has it for this page */ }
-  }
+  /** Messages that did not go: { text, sent } by uid. */
+  function unsent(uid) { return ZC.api.tab('unsent')[uid]; }
+  function keep(uid, back) { ZC.api.tab('unsent', uid, back); }
 
   /** The name the server knows one message by, so it can tell a second try from a second message. */
   function newId() {
@@ -452,7 +482,7 @@
   function giveBack(chat, words, id) {
     const uid = chat.person.uid;
     const view = viewOf(uid);
-    const had = view ? view.input.value : (unsent[uid] || { text: '' }).text;
+    const had = view ? view.input.value : (unsent(uid) || { text: '' }).text;
     const back = had.trim() ? { text: words + '\n' + had, sent: newId() } : { text: words, sent: id };
     keep(uid, back);
     if (view) {
@@ -481,7 +511,7 @@
     const words = text.trim();
     if (!words || chat.busy || chat.closed) return;
     const uid = chat.person.uid;
-    const back = unsent[uid];
+    const back = unsent(uid);
     const id = back && back.text.trim() === words ? back.sent : newId();
     // An opener pressed again is also what is waiting in the box.
     if (chat.input.value.trim() === words) {
@@ -490,6 +520,7 @@
     }
     if (!chat.input.value) keep(uid, null);
     chat.busy = true;
+    goOn(chat);
     say(chat, '');
     chips(chat, []);
     const pending = el('div', { class: 'msg msg-me is-pending' }, [el('div', { class: 'msg-text', text: words, attrs: { dir: 'auto' } })]);
@@ -502,6 +533,7 @@
     const both = await Promise.all([ZC.api.ask('/chat', { with: uid, text: words, sent: id, zone: Intl.DateTimeFormat().resolvedOptions().timeZone }), ZC.util.sleep(500)]);
     const said = both[0];
     chat.busy = false;
+    unsay(chat);
     if (!said.ok) {
       giveBack(chat, words, id);
       if (chat.next) { handed(); giveBack(chat, chat.next, newId()); chat.next = ''; }
@@ -559,10 +591,12 @@
   async function dateCall(chat, body) {
     if (chat.busy) return;
     chat.busy = true;
+    goOn(chat);
     say(chat, '');
     chips(chat, []);
     const said = await ZC.api.ask('/date', Object.assign({ with: chat.person.uid }, body));
     chat.busy = false;
+    unsay(chat);
     // 'option': the date has moved on, in another tab or by an answer that was
     // lost on the way here. What is on the page is out of date, and nothing is wrong.
     if (open !== chat || said.error === 'option') { landed(chat, said); return; }
@@ -612,47 +646,123 @@
      Photos (js/photos.js, server/photos.mjs)
      ------------------------------------------------------------------------ */
 
+  /**
+   * The name each photo was asked for by, until it comes or the server says it
+   * will not. One whose answer was lost may have been made and counted, and is
+   * the same photo only when it is asked for by the same name. Kept for the
+   * tab and not for a view: making one takes half a minute, and they may have
+   * left the chat or loaded the page again by then.
+   */
+  function awaited() { return ZC.api.tab('awaited'); }
+  /** The ones this page is still waiting for an answer about. */
+  const making = new Set();
+  const askedFor = function (chat, scene) { return chat.person.uid + '/' + scene; };
+  const MAKING = 'Making the photo. This can take half a minute.';
+  const NOT_YET = 'Something is still on its way. Ask for the photo when it is here.';
+
+  /** Keep the name a photo was asked for by, or forget it. */
+  function noteOwed(key, sent) { ZC.api.tab('awaited', key, sent); }
+
+  /** Nothing is on its way any more. Anything else said since stays, such as where to find help. */
+  function unsay(chat) { if ([MAKING, NOT_YET].includes(chat.status.textContent)) say(chat, ''); }
+
+  /** Nothing more is owed under this name: forget it, and the note that offers to ask again. */
+  function settled(chat, scene, sent) {
+    if (awaited()[askedFor(chat, scene)] === sent) noteOwed(askedFor(chat, scene), null);
+    dropNote(chat, sent);
+  }
+
+  /** A chat just opened: what is still owed to it, less what has come. */
+  function owed(chat, messages) {
+    if (!ZC.photos) return;
+    const mine = awaited();
+    Object.keys(mine).filter(function (key) { return key.indexOf(chat.person.uid + '/') === 0; }).forEach(function (key) {
+      const sent = mine[key];
+      if (messages.some(function (m) { return m.kind === 'photo' && m.meta && m.meta.sent === sent; })) noteOwed(key, null);
+      else if (making.has(sent)) { if (!chat.status.textContent) say(chat, MAKING); }
+      else lostNote(chat, key.split('/')[1], sent, ZC.photos.LOST);
+    });
+  }
+
+  /** Say that nobody knows whether a photo was made, with the button that finds out. */
+  function lostNote(chat, scene, sent, problem) {
+    chat.log.appendChild(el('div', { class: 'chat-note', dataset: { sent: sent } }, [
+      el('p', { text: problem }),
+      // Straight to the server and not by the list, which has nothing to offer
+      // somebody whose last photo of the day this was.
+      el('button', {
+        class: 'btn btn-secondary btn-sm', text: 'Ask again', attrs: { type: 'button' },
+        on: { click: function () { getPhoto(chat, scene); } }
+      })
+    ]));
+    toEnd(chat);
+  }
+
+  function dropNote(chat, sent) {
+    const note = $('[data-sent="' + sent + '"]', chat.log);
+    if (!note) return;
+    // The button pressed goes with it, and the focus must not.
+    if (note.contains(document.activeElement)) chat.log.focus({ preventScroll: true });
+    note.remove();
+  }
+
+  /** Pick one from the list, opened on `start`, and ask for it. */
   async function askPhoto(chat, start) {
-    if (chat.busy) return;
-    const scene = await ZC.photos.choose(chat.person, start);
-    if (!scene || open !== chat || chat.busy) return;
+    if (chat.busy || chat.choosing) return;
+    let scene = null;
+    chat.choosing = true;
+    try { scene = await ZC.photos.choose(chat.person, start); } finally { chat.choosing = false; }
+    // The chat may have been drawn again behind the list.
+    const view = viewOf(chat.person.uid);
+    if (scene && view && !view.closed) getPhoto(view, scene);
+  }
+
+  async function getPhoto(chat, scene) {
+    if (chat.busy) { say(chat, NOT_YET); return; }
+    const key = askedFor(chat, scene);
+    const again = Object.hasOwn(awaited(), key);
+    const sent = again ? awaited()[key] : newId();
+    noteOwed(key, sent);
+    making.add(sent);
+    dropNote(chat, sent);
     chat.busy = true;
+    goOn(chat);
     const dots = waiting(chat);
     chat.log.appendChild(dots);
     toEnd(chat);
-    say(chat, 'Making the photo. This can take half a minute.');
-    const got = await ZC.photos.ask(chat.person.uid, scene, chat.had);
+    say(chat, MAKING);
+    const got = await ZC.photos.ask(chat.person.uid, scene, chat.had, sent, again);
+    making.delete(sent);
+    // The chat may have been opened again meanwhile, with the photo in it, or been cleared.
+    const here = awaited()[key] !== sent;
     chat.busy = false;
-    if (open !== chat) {
-      const view = viewOf(chat.person.uid);
-      if (got.photo) landed(chat, { ok: true });
-      else if (view) say(view, got.problem);
+    dots.remove();
+    unsay(chat);
+    if (!got.lost) settled(chat, scene, sent);
+    if (got.photo) {
+      if (open === chat) add(chat, [{ id: got.id, who: 'them', kind: 'photo', body: got.photo.caption, meta: got.photo, at: got.at || new Date().toISOString() }]);
+      else landed(chat, { ok: true });
       return;
     }
-    dots.remove();
-    say(chat, '');
-    if (got.photo) {
-      add(chat, [{ who: 'them', kind: 'photo', body: got.photo.caption, meta: got.photo, at: new Date().toISOString() }]);
-    } else {
-      chat.log.appendChild(el('div', { class: 'chat-note' }, [
-        el('p', { text: got.problem }),
-        got.plans ? el('a', { class: 'btn btn-secondary btn-sm', text: 'See the plans', attrs: { href: got.plans } }) : null
-      ]));
-      toEnd(chat);
-    }
+    const view = viewOf(chat.person.uid);
+    if (!view || view.closed || here) return;
+    unsay(view);
+    // The note about it is under the numbers, and may be out of sight.
+    if (stillHelp(view)) say(view, got.problem);
+    if (got.lost) { lostNote(view, scene, sent, got.problem); return; }
+    view.log.appendChild(el('div', { class: 'chat-note' }, [
+      el('p', { text: got.problem }),
+      got.plans ? el('a', { class: 'btn btn-secondary btn-sm', text: 'See the plans', attrs: { href: got.plans } }) : null
+    ]));
+    toEnd(view);
   }
 
-  /** What was typed: a photo asked for in words, or something said. */
   function submit(chat) {
     const text = chat.input.value;
     if (!text.trim() || chat.busy) return;
-    const wants = chat.photos ? ZC.photos.wants(text, chat.had) : null;
     chat.input.value = '';
     grow(chat);
-    if (!wants) { send(chat, text); return; }
-    keep(chat.person.uid, null);
-    if (wants.refuse) say(chat, wants.refuse);
-    else askPhoto(chat, wants.scene);
+    send(chat, text);
   }
 
   /* ------------------------------------------------------------------------
@@ -739,7 +849,8 @@
     const pick = el('select', { class: 'select', attrs: { id: 'report-reason' } }, REASONS.map(function (r) {
       return el('option', { text: r[1], attrs: { value: r[0] } });
     }));
-    const more = el('textarea', { class: 'textarea', attrs: { id: 'report-more', maxlength: 500, rows: 3 } });
+    // 500 are kept, and a report about a photo opens with which photo it is.
+    const more = el('textarea', { class: 'textarea', attrs: { id: 'report-more', maxlength: m && m.kind === 'photo' ? 460 : 500, rows: 3 } });
     const problem = el('p', { class: 'field-error', attrs: { role: 'alert' } });
     const body = el('div', { class: 'stack' }, [
       problem,
@@ -771,6 +882,7 @@
     const said = await ZC.api.ask('/forget', { with: chat.person.uid });
     if (!said.ok) { ZC.ui.toast(ZC.api.why(said), 'error'); return; }
     keep(chat.person.uid, null);
+    Object.keys(awaited()).forEach(function (key) { if (key.indexOf(chat.person.uid + '/') === 0) noteOwed(key, null); });
     window.history.replaceState(null, '', 'chat.html');
     route(true);
   }
@@ -926,10 +1038,15 @@
    * @param {boolean} [look] the visitor moved here, so the focus goes to the name
    *   at the top, the next Tab is inside the conversation, and a screen reader
    *   says whose it is
+   * @param {Object} [read] what `/open` has just answered, so that it is not asked again
    */
-  async function show(uid, text, look) {
-    // The same chat drawn again keeps what is typed in it, and the caret.
-    const was = viewOf(uid);
+  async function show(uid, text, look, read) {
+    // The same chat drawn again keeps what is typed in it, and the caret, and
+    // where to find help if it said so. Not for somebody else, though, who a
+    // private code in another tab may have made of this browser: what this tab
+    // keeps for a visitor is a new object for the next.
+    const theirs = ZC.api.tab('unsent');
+    const was = viewOf(uid) && viewOf(uid).theirs === theirs ? open : null;
     const typing = Boolean(was) && document.activeElement === was.input;
     open = null;
     showing = uid;
@@ -953,10 +1070,11 @@
       return;
     }
 
-    const chat = { person: person, me: {}, had: [], drawn: new Set(), scenes: [], busy: false, next: '', closed: false, lastDay: '', turns: 0, scene: null, asked: null, step: null, dayNote: null };
+    const chat = { person: person, theirs: theirs, me: {}, had: was ? was.had.slice() : [], drawn: new Set(), scenes: [], busy: false, next: '', closed: false, lastDay: '', turns: 0, scene: null, asked: null, step: null, dayNote: null };
     chat.log = el('div', { class: 'chat-log', attrs: { role: 'log', 'aria-label': 'Conversation with ' + person.name, tabindex: 0 } });
     chat.chips = el('div', { class: 'chat-chips hidden' });
     chat.status = el('p', { class: 'chat-status', attrs: { role: 'status' } });
+    if (was && $('a[href="safety.html"]', was.status)) whereHelpIs(chat);
     chat.left = el('span', {});
     chat.input = el('textarea', {
       // data-skip-to: where the link past the header goes (js/shell.js).
@@ -991,10 +1109,12 @@
     chat.foot = el('p', { class: 'chat-foot' }, [chat.simple, chat.left]);
     shellFor(person, [head(person, chat), chat.log, chat.chips, chat.status, chat.form, chat.foot]);
     if (look) $('#chat-name', pane).focus();
+    // The photos it had are the ones to go by until it has been read.
+    const before = chat.had.length;
     const blank = el('div', {}, [ZC.ui.skeleton(3, 'skeleton-text')]);
     chat.log.appendChild(blank);
     open = chat;
-    chat.input.value = was ? was.input.value : (unsent[uid] || { text: '' }).text;
+    chat.input.value = (was && was.input.value) || (unsent(uid) || { text: '' }).text;
     if (chat.input.value) grow(chat);
     if (typing) {
       chat.input.focus();
@@ -1004,7 +1124,7 @@
     // Photos are an extra: they are asked for at the same time, and a chat
     // does not wait long for the list of them.
     const photos = ZC.photos ? ZC.photos.list().catch(function () { return null; }) : Promise.resolve(null);
-    const said = await ZC.api.ask('/open', { with: uid });
+    const said = read || await ZC.api.ask('/open', { with: uid });
     // Nobody has to wait for this to say something, and what they said can be
     // answered first. It stays on the page, under what was said before it.
     if (open !== chat || chat.closed) return;
@@ -1037,18 +1157,25 @@
       chat.scenes = catalogue.scenes;
       chat.photos = Boolean(catalogue.ready && (catalogue.companions || []).indexOf(uid) !== -1);
       chat.photo.classList.toggle('hidden', !chat.photos);
+      chat.log.classList.toggle('has-photos', chat.photos);
     };
     photos.then(album);
     await Promise.race([photos, ZC.util.sleep(3000)]);
     if (open !== chat || chat.closed) return;
 
     chat.date.disabled = false;
-    const since = Array.from(chat.log.childNodes).filter(function (node) { return node !== blank; });
+    // A photo that is owed is drawn below, once it is known not to have come.
+    const since = Array.from(chat.log.children).filter(function (node) { return node !== blank && !node.dataset.sent; });
     chat.log.replaceChildren();
+    chat.had.splice(0, before);
     chat.lastDay = '';
     earlier(chat, said.thread.messages);
     follow(chat, said.thread.messages, said.thread.scene);
     add(chat, said.thread.messages);
+    // A date begun after the numbers to call is what they went on to. Nothing
+    // in the thread is theirs until they answer it.
+    const newest = said.thread.messages[said.thread.messages.length - 1];
+    if (newest && newest.kind === 'scene') { goOn(chat); toEnd(chat); }
     if (since.length) {
       const today = new Date().toDateString();
       if (chat.lastDay === today && since[0].classList.contains('chat-day')) since.shift();
@@ -1056,6 +1183,7 @@
       chat.log.append.apply(chat.log, since);
       toEnd(chat);
     }
+    owed(chat, said.thread.messages);
     drawLeft(chat);
     if (!chat.busy) drawChips(chat);
     freshList();
@@ -1078,7 +1206,7 @@
         const first = button.nextSibling;
         const from = chat.log.scrollHeight - chat.log.scrollTop;
         const box = document.createDocumentFragment();
-        said.messages.forEach(function (m) { box.appendChild(bubble(chat, m)); });
+        said.messages.forEach(function (m) { if (unseen(chat, m)) box.appendChild(bubble(chat, m)); });
         chat.log.insertBefore(box, first);
         chat.log.scrollTop = chat.log.scrollHeight - from;
         if (said.messages.length < PAGE) button.remove();
@@ -1126,15 +1254,16 @@
    *   Back or Forward. The focus follows, as whatever had it may be gone: to the
    *   name of the chat that opens, or to the row of the one that was left, or
    *   to "Chats" when that row has gone too.
+   * @param {Object} [read] what `/open` has just answered for that chat
    */
-  async function route(moved) {
+  async function route(moved, read) {
     if (speech) speech.cancel();
     const uid = ZC.util.qs('with');
     const left = showing;
     const list = shell.chats(true);
     if (uid) {
       const text = await handedOver(uid);
-      await show(uid, text, moved);
+      await show(uid, text, moved, read);
     } else {
       open = null;
       showing = null;
@@ -1159,6 +1288,22 @@
 
   window.addEventListener('popstate', function () { route(true); });
   window.addEventListener('pagehide', function () { if (speech) speech.cancel(); });
+  // Gone back to, with the browser having kept it whole: the chat may have gone
+  // on in the pages after it, and what did not go there waits in its box here.
+  // What is on the page stays until it has been read again, because with no
+  // connection it is all there is, and it may be the numbers to call.
+  window.addEventListener('pageshow', async function (event) {
+    const chat = open;
+    if (!event.persisted || (chat && chat.busy)) return;
+    if (!showing) { againList(); return; }
+    if (!chat) return;
+    const waits = unsent(chat.person.uid);
+    if (waits && !chat.input.value) { chat.input.value = waits.text; grow(chat); }
+    const last = chat.log.lastChild;
+    const read = await ZC.api.ask('/open', { with: chat.person.uid });
+    if (open !== chat || chat.busy || chat.log.lastChild !== last) return;
+    if (read.ok || read.error === 'who' || read.error === 'with' || (read.error === 'age' && !chat.closed)) route(false, read);
+  });
   // A list that could not be read comes back with the connection, without
   // anybody having to find the button.
   window.addEventListener('online', againList);
