@@ -1421,6 +1421,12 @@
   }
 }
 
+/* The plan names on plans.html are h2s, one level under the page's h1 as
+   headings have to be, and keep the size they had as h3s under .co h3. */
+.co .plan-name {
+  font-size: 1.2rem;
+}
+
 /* --------------------------------------------------------------------------
    10. The link past the header (js/shell.js): out of sight until the keyboard
        reaches it, then over the header's corner. #main has the focus only
@@ -1453,4 +1459,18 @@
 
 #main[tabindex="-1"]:focus {
   outline: none;
+}
+
+/* --------------------------------------------------------------------------
+   11. Pages whose middle waits for the server
+   -------------------------------------------------------------------------- */
+
+/* The plans and the account are drawn from what the server answers, and the
+   footer under the short page before that was pushed down and off the screen
+   when it came: a layout shift of 0.21 on the plans page, and of 0.44 on the
+   account page for somebody known, at 390x844 with 300 ms on each request. A
+   page like that is at least as tall as the screen, so the footer starts
+   below it and has nowhere on the screen to move from. */
+.page-waits {
+  min-height: 100vh;
 }

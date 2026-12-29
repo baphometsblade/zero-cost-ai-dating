@@ -124,7 +124,7 @@
     const nameId = 'companion-plan-' + plan.id;
     return el('article', { class: 'plan' + (mine ? ' is-current' : ''), attrs: { 'aria-labelledby': nameId } }, [
       mine ? el('span', { class: 'plan-ribbon', text: 'Your plan' }) : null,
-      el('h3', { class: 'plan-name', text: plan.label, attrs: { id: nameId } }),
+      el('h2', { class: 'plan-name', text: plan.label, attrs: { id: nameId } }),
       price(plan, shop),
       el('ul', { class: 'plan-features' }, (limits[plan.id] ? ZC.shell.planLines(limits[plan.id]) : []).map(function (line) {
         return el('li', { class: 'plan-feature', text: line });
@@ -197,15 +197,40 @@
     }
   }
 
-  ZC.api.count('plans');
-  Promise.all([ZC.photos.list(), ZC.api.ask('/health')]).then(function (answers) {
+  /** What is said when the cards cannot be drawn, kept apart from the button so a second failure leaves the focus on it. */
+  const failed = document.createTextNode('');
+  const retry = el('button', { class: 'btn btn-secondary btn-sm', text: 'Try again', attrs: { type: 'button' }, on: { click: function () { load(true); } } });
+
+  /**
+   * Both answers the cards are drawn from. Without what each plan includes
+   * the cards said only "Price to be announced" and "Not on sale yet", so
+   * when the server does not say, nothing is drawn and it can be asked again.
+   * @param {boolean} [again] asked from Try again, so the catalogue is asked for again too
+   * @returns {Promise<void>}
+   */
+  async function load(again) {
+    if (again) ZC.ui.setBusy(retry, true, 'Asking…');
+    const answers = await Promise.all([ZC.photos.list(again), ZC.api.ask('/health')]);
+    ZC.ui.setBusy(retry, false);
     const shop = answers[0];
-    if (answers[1].ok && answers[1].plans) limits = answers[1].plans;
-    if (!shop) {
-      waiting.textContent = ZC.api.why({ error: 'offline' });
+    const health = answers[1];
+    if (!shop || !health.ok || !health.plans) {
+      failed.textContent = !shop || health.error === 'offline' ? ZC.api.why({ error: 'offline' }) : 'The server did not say what each plan includes.';
+      if (retry.parentNode !== waiting) waiting.replaceChildren(failed, ' ', retry);
       return;
     }
+    limits = health.plans;
+    const had = document.activeElement === retry;
     draw(shop);
+    // Try again is hidden with the notice it was in, so the focus goes to the first plan rather than the top of the page.
+    if (had) {
+      const first = cards.querySelector('.plan-name');
+      first.setAttribute('tabindex', '-1');
+      first.focus();
+    }
     if (new URLSearchParams(window.location.search).get('paid') === '1') confirmPaid(shop);
-  });
+  }
+
+  ZC.api.count('plans');
+  load();
 })();
