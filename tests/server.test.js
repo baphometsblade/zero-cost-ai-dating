@@ -1500,7 +1500,7 @@ test('an email given in a browser whose visitor has been deleted is still somebo
   const kept = new Map([['zc.companion.token', s.me.token]]);
   const storage = { getItem: function (k) { return kept.has(k) ? kept.get(k) : null; }, setItem: function (k, v) { kept.set(k, v); }, removeItem: function (k) { kept.delete(k); } };
   const open = function () {
-    const window = { localStorage: storage, sessionStorage: storage, location: { search: '' }, crypto };
+    const window = { localStorage: storage, sessionStorage: storage, location: { search: '' }, crypto, addEventListener: function () { /* nobody goes back here */ } };
     new Function('window', 'fetch', fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'api.js'), 'utf8'))(window, function (url, init) {
       return s.handle(new Request('https://site.test' + url, { method: init.method, headers: init.headers, body: init.body }));
     });

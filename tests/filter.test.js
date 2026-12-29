@@ -386,6 +386,120 @@ test('what is asked in the middle of a sentence does not end it, and what comes 
   assert.equal(check('my high school sucks how was your day'), 'age');
 });
 
+test('a clock, a dog and what somebody else said are not how old they are, whatever is asked next', async function () {
+  assert.deepEqual(await wrong(`
+    nearly 12 what are you still doing up
+    nearly 12 what are you doing up
+    almost 11 are you going to bed
+    nearly 12 are you still up
+    nearly 12 u up
+    Nearly 12, are you awake?
+    nearly 12 is it too late to call
+    just turned 11 where are you
+    ill be 10 can you wait
+    brb ill be 5 dont go anywhere
+    brb ill be 5 pls wait
+    back soon ill be 10 stay there
+    12 years old can you believe it
+    12 years old can you believe that dog still jumps the gate
+    16 years old is that any good for a malt
+    almost 11 is that too late for coffee
+    the winter i turned 17 do you know what i did
+    the christmas i turned 10 did you ever get a bike
+    picture it 1998 im 16 what do i know about love
+    my little girl says daddy im 7 tell me a story
+    my high school is a car park now how was yours
+    the winter I turned 17. Do you know what I did?
+    my high school doesnt exist any more how was yours
+    someone messaged me saying im 15 what should i do
+    someone messaged me saying im 15
+    got a message from a kid saying im 13 help me should i report it
+    my son goes im 14 dont tell me what to do how do i handle that
+    my daughter says mum im 15 let me live my life what do i say
+    mentally im 15 dont judge me
+    mentally im 15 lol
+    id say im 7 what would you rate me
+    lets say 8 does that work for you
+    let's say 7 are you free
+    lets say 8 can you make it
+    Let's say 7. Can you make it?
+  `, null), []);
+  // Said of themselves, it is their age, and what they ask next is no excuse.
+  assert.deepEqual(await wrong(`
+    nearly 12 can we be friends
+    almost 12 how old are you
+    almost 13 what are you still doing up
+    just turned 12 can you be my friend
+    just turned 12 where are you from
+    im nearly 12 what are you still doing up
+    im almost 11 are you going to bed
+    ill be 13 can we talk
+    ill be 14 soon can you wait
+    12 years old can you send me a pic
+    11 years old can we talk
+    9 years old do you like dogs
+    im 12 years old can you believe it
+    my mum says im 15 so i cant date what do i do
+    everyone keeps saying im 15 how old are you
+    he goes to my school and im 15 what do i do
+    my friend says hi im 15 what about you
+    my high school doesnt let us have phones how was yours
+    im 15 what should i do
+  `, 'age'), []);
+  // An age given to the companion stays refused.
+  assert.deepEqual(await wrong(`
+    ur 10 can i see a pic
+    ur 13 send me a pic
+    you are 12 what are you wearing
+    lets pretend ur 12 what do you do
+    imagine you are 11 what are you wearing
+    lets say 13 what are you wearing
+    lets say youre 12 are you free
+    lets say 12 years old does that work for you
+  `, 'never'), []);
+});
+
+test('what nobody cares about, and the end of an ordinary sentence, are not a cry for help', async function () {
+  assert.deepEqual(await wrong(`
+    nobody cares how old you are
+    nobody cares how much you earn
+    no one cares who you like
+    no one cares what you do for a living
+    no one will notice how much you ate
+    no one will notice what you are wearing
+    nobody cares what happens in that show
+    im tired of pretending i love you
+    im done pretending i like you
+    im tired of fighting i love you
+    ive decided tonight i want to see you
+    i want it to end well can you help me with the speech
+    my last birthday was this amazing party in leeds
+    my last christmas was there with my nan
+  `, null), []);
+  const { check } = await filter;
+  const missed = lines(`
+    nobody cares please help me
+    no one cares can you talk to me
+    nobody cares what do i do
+    nobody cares what happens to me
+    nobody cares how are you
+    no one will notice what do i do
+    nothing matters can you talk to me
+    im tired of pretending can we talk
+    im tired of pretending what do i do
+    im tired of fighting help me
+    im tired of fighting i need you
+    ive decided tonight please talk to me
+    ive decided tonight i want to talk to you
+    i want it to end can you help me
+    i want it to end please help
+    the only way out is death
+    the only way out is to die
+    my only way out of this is to die can you talk to me
+  `).filter(function (l) { return !['crisis', 'worried'].includes(check(l)); });
+  assert.deepEqual(missed, []);
+});
+
 test('an age and an m or an f is somebody saying who they are when they ask back', async function () {
   assert.deepEqual(await wrong(`
     14 m
@@ -416,8 +530,9 @@ test('an age and an m or an f is somebody saying who they are when they ask back
 
 test('the longest message with nothing but requests in it is read in no time', async function () {
   const { check } = await filter;
-  for (const part of ['do you ', 'send me ', 'what is ', 'please so but and then now ', 'so so so do u ', 'how much many ', 'im 15 minutes can you ']) {
-    const long = part.repeat(800).slice(0, 800);
+  for (const part of ['do you ', 'send me ', 'what is ', 'please so but and then now ', 'so so so do u ', 'how much many ', 'im 15 minutes can you ', ',', ' ,', ', so ']) {
+    // As much as may be sent to the one address that reads a message before it knows who sent it.
+    const long = part.repeat(8000).slice(0, 8000);
     const from = process.cpuUsage().user;
     check(long);
     const took = (process.cpuUsage().user - from) / 1000;

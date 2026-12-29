@@ -159,8 +159,8 @@
    * the photos still owed. It is marked with the start of their token and
    * looked at again each time, because another tab can delete everything or
    * take a private code while this one is open, and what one person wrote is
-   * not for the next. What was kept while this browser was nobody belongs to
-   * whoever starts from there.
+   * not for the next. What was kept while this browser was nobody goes to
+   * whoever starts here (`start`), and to nobody else.
    * @param {string} name which of them
    * @param {string} [key] with it, keep `value` under this, or nothing for null
    * @param {*} [value]
@@ -171,16 +171,25 @@
     if (!held || held.of !== of) {
       let last = held;
       if (!last) { try { last = JSON.parse(window.sessionStorage.getItem(TAB_KEY)); } catch (err) { /* none kept */ } }
-      if (last && last.of && last.of !== of) forget();
-      held = last && (last.of === of || last.of === '') ? Object.assign(last, { of: of }) : { of: of };
+      if (last && last.of !== of) forget();
+      held = last && last.of === of ? last : { of: of };
     }
     if (!held[name]) held[name] = {};
     if (key === undefined) return held[name];
     if (value === null) delete held[name][key];
     else held[name][key] = value;
-    try { window.sessionStorage.setItem(TAB_KEY, JSON.stringify(held)); } catch (err) { /* `held` has it for this page */ }
+    keepTab();
     return held[name];
   }
+  function keepTab() {
+    try { window.sessionStorage.setItem(TAB_KEY, JSON.stringify(held)); } catch (err) { /* `held` has it for this page */ }
+  }
+  // A page the browser had set aside whole, and gone back to: the pages after
+  // it may have kept more.
+  window.addEventListener('pageshow', function (event) {
+    if (!event.persisted) return;
+    try { held = JSON.parse(window.sessionStorage.getItem(TAB_KEY)); } catch (err) { /* `held` is all there is */ }
+  });
 
   /** This browser is about to be somebody else, or nobody. */
   function forget() {
@@ -197,6 +206,11 @@
     }
     const said = await ask('/start', { adult: true, invite: read(INVITE_KEY) || undefined });
     if (said.ok && TOKEN.test(said.token || '')) {
+      if (!token()) {
+        tab('unsent');
+        held.of = said.token.slice(0, 8);
+        keepTab();
+      }
       write(TOKEN_KEY, said.token);
       write(INVITE_KEY, null);
       claim();

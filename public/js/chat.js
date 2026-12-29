@@ -337,16 +337,21 @@
 
   /**
    * Down to the newest thing. A card about where to find help is read from its
-   * top, where the numbers are, and a note about a photo under it does not
-   * push it out of sight.
+   * top, where the numbers are, and until they do something more, nothing that
+   * comes in under it, such as a photo asked for earlier, moves it.
    */
   function toEnd(chat) {
-    const last = Array.from(chat.log.children).filter(function (node) { return !node.dataset.sent; }).pop();
+    const last = Array.from(chat.log.children).filter(function (node) { return node.matches('.msg-me, .chat-help:not([data-read])'); }).pop();
     chat.log.scrollTop = chat.log.scrollHeight;
     if (last && last.classList.contains('chat-help')) {
       const above = chat.log.getBoundingClientRect().top - last.getBoundingClientRect().top;
       if (above > 0) chat.log.scrollTop -= above;
     }
+  }
+
+  /** They go on from what is there, so the card can make way for what they asked for. */
+  function goOn(chat) {
+    ZC.util.$$('.chat-help', chat.log).forEach(function (card) { card.dataset.read = ''; });
   }
 
   /* ------------------------------------------------------------------------
@@ -428,10 +433,12 @@
     }
     // The server is what notices somebody in danger, and this did not come
     // from it, or came from it failing.
-    if (!said.error || said.error === 'offline' || said.error === 'failed') {
-      chat.status.append(' If you might hurt yourself or are in danger, ', el('a', { text: 'these people can help now', attrs: { href: 'safety.html' } }), '.');
-    }
+    if (!said.error || said.error === 'offline' || said.error === 'failed') whereHelpIs(chat);
     toEnd(chat);
+  }
+
+  function whereHelpIs(chat) {
+    chat.status.append(' If you might hurt yourself or are in danger, ', el('a', { text: 'these people can help now', attrs: { href: 'safety.html' } }), '.');
   }
 
   /* ------------------------------------------------------------------------
@@ -500,6 +507,7 @@
     }
     if (!chat.input.value) keep(uid, null);
     chat.busy = true;
+    goOn(chat);
     say(chat, '');
     chips(chat, []);
     const pending = el('div', { class: 'msg msg-me is-pending' }, [el('div', { class: 'msg-text', text: words, attrs: { dir: 'auto' } })]);
@@ -512,6 +520,7 @@
     const both = await Promise.all([ZC.api.ask('/chat', { with: uid, text: words, sent: id, zone: Intl.DateTimeFormat().resolvedOptions().timeZone }), ZC.util.sleep(500)]);
     const said = both[0];
     chat.busy = false;
+    unsay(chat);
     if (!said.ok) {
       giveBack(chat, words, id);
       if (chat.next) { handed(); giveBack(chat, chat.next, newId()); chat.next = ''; }
@@ -569,10 +578,12 @@
   async function dateCall(chat, body) {
     if (chat.busy) return;
     chat.busy = true;
+    goOn(chat);
     say(chat, '');
     chips(chat, []);
     const said = await ZC.api.ask('/date', Object.assign({ with: chat.person.uid }, body));
     chat.busy = false;
+    unsay(chat);
     // 'option': the date has moved on, in another tab or by an answer that was
     // lost on the way here. What is on the page is out of date, and nothing is wrong.
     if (open !== chat || said.error === 'option') { landed(chat, said); return; }
@@ -634,12 +645,13 @@
   const making = new Set();
   const askedFor = function (chat, scene) { return chat.person.uid + '/' + scene; };
   const MAKING = 'Making the photo. This can take half a minute.';
+  const NOT_YET = 'Something is still on its way. Ask for the photo when it is here.';
 
   /** Keep the name a photo was asked for by, or forget it. */
   function noteOwed(key, sent) { ZC.api.tab('awaited', key, sent); }
 
-  /** No longer making one. Anything else said since stays, such as where to find help. */
-  function unsay(chat) { if (chat.status.textContent === MAKING) say(chat, ''); }
+  /** Nothing is on its way any more. Anything else said since stays, such as where to find help. */
+  function unsay(chat) { if ([MAKING, NOT_YET].includes(chat.status.textContent)) say(chat, ''); }
 
   /** Nothing more is owed under this name: forget it, and the note that offers to ask again. */
   function settled(chat, scene, sent) {
@@ -693,7 +705,7 @@
   }
 
   async function getPhoto(chat, scene) {
-    if (chat.busy) { say(chat, 'Wait for the reply, and then ask for the photo.'); return; }
+    if (chat.busy) { say(chat, NOT_YET); return; }
     const key = askedFor(chat, scene);
     const again = Object.hasOwn(awaited(), key);
     const sent = again ? awaited()[key] : newId();
@@ -701,6 +713,7 @@
     making.add(sent);
     dropNote(chat, sent);
     chat.busy = true;
+    goOn(chat);
     const dots = waiting(chat);
     chat.log.appendChild(dots);
     toEnd(chat);
@@ -821,7 +834,8 @@
     const pick = el('select', { class: 'select', attrs: { id: 'report-reason' } }, REASONS.map(function (r) {
       return el('option', { text: r[1], attrs: { value: r[0] } });
     }));
-    const more = el('textarea', { class: 'textarea', attrs: { id: 'report-more', maxlength: 500, rows: 3 } });
+    // 500 are kept, and a report about a photo opens with which photo it is.
+    const more = el('textarea', { class: 'textarea', attrs: { id: 'report-more', maxlength: m && m.kind === 'photo' ? 460 : 500, rows: 3 } });
     const problem = el('p', { class: 'field-error', attrs: { role: 'alert' } });
     const body = el('div', { class: 'stack' }, [
       problem,
@@ -1012,8 +1026,11 @@
    */
   async function show(uid, text, look) {
     // The same chat drawn again keeps what is typed in it, and the caret, and
-    // what it last said, which may be where to find help.
-    const was = viewOf(uid);
+    // where to find help if it said so. Not for somebody else, though, who a
+    // private code in another tab may have made of this browser: what this tab
+    // keeps for a visitor is a new object for the next.
+    const theirs = ZC.api.tab('unsent');
+    const was = viewOf(uid) && viewOf(uid).theirs === theirs ? open : null;
     const typing = Boolean(was) && document.activeElement === was.input;
     open = null;
     showing = uid;
@@ -1037,14 +1054,11 @@
       return;
     }
 
-    const chat = { person: person, me: {}, had: was ? was.had.slice() : [], drawn: new Set(), scenes: [], busy: false, next: '', closed: false, lastDay: '', turns: 0, scene: null, asked: null, step: null, dayNote: null };
+    const chat = { person: person, theirs: theirs, me: {}, had: was ? was.had.slice() : [], drawn: new Set(), scenes: [], busy: false, next: '', closed: false, lastDay: '', turns: 0, scene: null, asked: null, step: null, dayNote: null };
     chat.log = el('div', { class: 'chat-log', attrs: { role: 'log', 'aria-label': 'Conversation with ' + person.name, tabindex: 0 } });
     chat.chips = el('div', { class: 'chat-chips hidden' });
     chat.status = el('p', { class: 'chat-status', attrs: { role: 'status' } });
-    if (was && was.status.textContent !== MAKING) {
-      chat.status.className = was.status.className;
-      chat.status.append.apply(chat.status, Array.from(was.status.childNodes));
-    }
+    if (was && $('a[href="safety.html"]', was.status)) whereHelpIs(chat);
     chat.left = el('span', {});
     chat.input = el('textarea', {
       // data-skip-to: where the link past the header goes (js/shell.js).

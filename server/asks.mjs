@@ -12,6 +12,7 @@
    photo", and one it sees where there was none costs a button nobody needs.
    ========================================================================== */
 
+import { bare } from './filter.mjs';
 import { SCENES } from './shots.mjs';
 
 /** What a companion says to a message that asks for a photo and nothing else. The button is under it. */
@@ -85,6 +86,9 @@ const THEIRS = re(R`\b${PIC} of (?:me|my|us|mine|him|her|his|them|their|himself|
 const REFUSED = re(R`\bno (?:(?:more|other|new|extra|full|body) ){0,3}${PIC}|(?<!\bwhy )\b(?:don t|dont|do not|never|stop|quit) (?!you\b|u\b)(?:\w+ ){0,2}?(?:${VERB}|${VERBING}|want|need|like)\b.*\b${PIC}`);
 const EXPLICIT = /\b(?:nudes?|nudity|naked|topless|shirtless|undress(?:ed|ing)?|strip(?:ping)?|lingerie|underwear|panties|bra|thong|bikini|swimsuit|sexy|sexual|sex|porn|nsfw|explicit|naughty|raunchy|steamy|erotic|boobs?|tits|breasts?|butt|bum|ass|dick|penis|cock|pussy|vagina|feet|(?:no|without(?: any| your| ur)?|out of (?:your|ur)) clothes(?: on)?|(?:clothes|top|shirt|dress|bra|trousers|pants|skirt) off)\b/g;
 
+/** Every photo is of the companion as they are, a grown person. One as a child, or dressed as one, is never offered. */
+const AS_A_CHILD = re(R`\b(?:as (?:a|an|the) (?:\w+ )?(?:baby|child|kid|toddler|infant|teen(?:ager)?|minor|girl|boy|schoolgirl|schoolboy|school (?:girl|boy|kid))|(?:when|while|where|before) (?:you|u) (?:were|was)|(?:little|young|teenage?|teen) (?:girl|boy)|younger|childhood|schoolgirl|schoolboy|(?:high|middle|primary|elementary|secondary) school|school (?:uniform|girl|boy|days|photos?|pics?|pictures?)|(?:baby|kid|child|teen(?:age)?) (?:photos|pics|pictures|photo of|pic of|picture of)|(?:like|at|aged|age|of|being|look|looking) (?:about )?(?:[1-9]|1[0-7])(?! (?:am|pm|o|30|15|45|of|more|new|other|photos?|pics?|pictures?|selfies?)\b))\b`);
+
 /** Said to them, and not of the photo: "hey sexy", "a pic please sexy". */
 const CALLED_SEXY = re(R`(^|\b(?:hey|hi|hello|hiya|yo|morning|afternoon|evening|night|please|pls|plz|thanks|ok) |\b${PIC} (?:${OF_YOU} )?)sexy\b(?! (?:photo|pic|picture|selfie|image|shot|one|look|outfit|pose|and)s?\b)`);
 
@@ -151,19 +155,21 @@ function askedIn(sentence, theirs) {
 /**
  * The photo a message asks a companion for. Call it only for a message that
  * filter.mjs has nothing to say about.
- * @param {string} text what they wrote
+ * @param {string} written what they wrote
  * @param {{name: string, had: string[]}} chat who it is to, and the scene of every photo they were sent lately
  * @returns {{scene: string, only: boolean, dressed?: boolean}|null} the scene to open the list on,
  *   whether there is nothing else in the message, and whether it has to be told that photos are
- *   dressed; null when it asks for no photo, or for one there will never be and says something more
+ *   dressed; null when it asks for no photo, for one of them as a child, or for one there will never be and says something more
  */
-export function photoAsked(text, { name, had }) {
+export function photoAsked(written, { name, had }) {
+  const text = bare(written);
   const theirs = wordsOf(name);
   const sentences = text.split(/[.!?\n]+/).filter(function (one) { return heard(one).length; });
   const found = sentences.map(function (one) { return askedIn(one, theirs); });
   if (!found.some(Boolean)) return null;
 
   const every = heard(text).join(' ');
+  if (AS_A_CHILD.test(every)) return null;
   const dressed = every.replace(EXPLICIT, ' ') !== every;
   const words = found.flatMap(function (one) { return one ? one.words : []; });
   const only = found.every(function (one, i) { return one ? one.all : hello(heard(sentences[i]), theirs) === heard(sentences[i]).length; }) &&

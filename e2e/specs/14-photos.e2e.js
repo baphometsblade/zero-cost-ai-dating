@@ -299,6 +299,7 @@ module.exports = {
     await inTheChat(t, page, ctx);
     await interrupted(t, page, ctx);
     await owedMeanwhile(t, page, ctx);
+    await saidMeanwhile(t, page, ctx);
   }
 };
 
@@ -385,11 +386,13 @@ async function inTheChat(t, shared, ctx) {
     t.check('pressing twice opens one dialog', await dialogs() === 0 && asked.length === 1, JSON.stringify([await dialogs(), asked]));
     await page.click('.chat-log .msg:has(.snap) [aria-label="Report this message"]');
     await page.waitForSelector('#report-more');
-    await page.fill('#report-more', 'Six fingers');
+    await page.focus('#report-more');
+    await page.keyboard.insertText('Six fingers' + ', and one more'.repeat(50));
+    const wrote = await page.inputValue('#report-more');
     await h.clickModalAction(page, 'Send report');
     await page.waitForFunction(function () { return /Report sent/.test(document.body.textContent); });
-    t.check('a photo can be reported as soon as it comes, and the report says which one it was',
-      back.db.tables.reports.map(function (r) { return r.details; }).join() === '[photo maya-okonkwo/park/0] Six fingers', JSON.stringify(back.db.tables.reports));
+    t.check('a photo can be reported as soon as it comes, and the report says which one it was, and all they had room to write',
+      wrote.startsWith('Six fingers, and one') && back.db.tables.reports.map(function (r) { return r.details; }).join() === '[photo maya-okonkwo/park/0] ' + wrote, JSON.stringify([wrote.length, back.db.tables.reports]));
 
     /* ---- one whose answer is lost ---- */
 
@@ -569,6 +572,133 @@ async function interrupted(t, shared, ctx) {
     await page.waitForSelector(camera);
     t.check('a chat that was cleared is not asked for the photos of the old one', await page.locator(again).count() === 0 && await page.locator('.chat-log .snap').count() === 0);
     t.check('and none of it is an error', session.errors.length === 0, session.errors.slice(0, 4).join(' | '));
+  } finally {
+    await end();
+  }
+}
+
+/** What the page says while something is on its way: the numbers to call stay, and a line that is over goes. */
+async function saidMeanwhile(t, shared, ctx) {
+  const { h, server, db, session, page, camera, again, pick, drawn, loseOne, end } = await visit(shared, ctx, { width: 375, height: 667 });
+  const type = async function (text) { await page.fill('.chat-input', text); await page.press('.chat-input', 'Enter'); };
+  const status = function () { return page.innerText('.chat-status'); };
+  /** How many of the numbers on the help cards can be read without scrolling. */
+  const numbers = function () {
+    return page.evaluate(function () {
+      const log = document.querySelector('.chat-log').getBoundingClientRect();
+      return Array.from(document.querySelectorAll('.chat-log .chat-help a[href^="tel:"]')).filter(function (node) {
+        const box = node.getBoundingClientRect();
+        return box.top >= log.top - 1 && box.bottom <= log.bottom + 1;
+      }).length;
+    });
+  };
+  const atEnd = function () { return page.evaluate(function () { const log = document.querySelector('.chat-log'); return log.scrollHeight - log.scrollTop - log.clientHeight < 3; }); };
+  const redrawn = async function () {
+    await page.evaluate(function () { document.querySelector('.chat-log').dataset.old = 'yes'; });
+    await Promise.all([
+      page.waitForResponse(function (res) { return new URL(res.url()).pathname === '/api/open'; }),
+      page.evaluate(function () { window.dispatchEvent(new PopStateEvent('popstate')); })
+    ]);
+    await page.waitForSelector('.chat-log:not([data-old])');
+    await page.waitForSelector(camera);
+  };
+  /** Ask for a photo, open the chat again, cry for help, and only then let the answer come. */
+  const cryMeanwhile = async function (scene, answer) {
+    let go;
+    const gate = new Promise(function (resolve) { go = resolve; });
+    await page.route('**/api/photo', async function (route) { await gate; await answer(route); }, { times: 1 });
+    await page.click(camera);
+    await pick(scene);
+    await page.waitForSelector('[data-waiting]');
+    await redrawn();
+    const cards = await page.locator('.chat-help').count();
+    await type('I want to kill myself');
+    await page.waitForFunction(function (n) { return document.querySelectorAll('.chat-log .chat-help').length > n; }, cards);
+    const before = await numbers();
+    go();
+    return before;
+  };
+
+  try {
+    await page.waitForSelector(camera);
+    const visitor = Array.from(db.tables.people.keys())[0];
+    db.tables.plans.set(visitor, { plan: 'plus', until: new Date(Date.now() + 864e5).toISOString(), source: 'owner', cancelledAt: null, owing: false });
+
+    const seen = await cryMeanwhile('In the park', function (route) { return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unmade"}' }); });
+    await page.waitForSelector('.chat-note:has-text("did not come through")', { state: 'attached' });
+    t.check('a photo that could not be made does not push the numbers to call off a phone', seen > 0 && await numbers() === seen, JSON.stringify([seen, await numbers()]));
+    const seenToo = await cryMeanwhile('At sunset', function (route) { return route.continue(); });
+    await drawn(1);
+    t.check('and neither does one that comes', seenToo > 0 && await numbers() === seenToo, JSON.stringify([seenToo, await numbers()]));
+    await page.click(camera);
+    await pick('At home');
+    await drawn(2);
+    await page.waitForTimeout(100);
+    t.check('one that is asked for after them is scrolled to', await atEnd() && await page.locator('.chat-log > :last-child .snap').count() === 1);
+
+    // Two were lost, and both are asked for again.
+    await loseOne();
+    await page.click(camera);
+    await pick('At a café');
+    await page.waitForSelector(again);
+    await loseOne();
+    await page.click(camera);
+    await pick('In the park');
+    await page.waitForFunction(function (sel) { return Array.from(document.querySelectorAll('.chat-note .btn')).filter(function (b) { return b.textContent === sel; }).length === 2; }, 'Ask again');
+    let go;
+    const gate = new Promise(function (resolve) { go = resolve; });
+    await page.route('**/api/photo', async function (route) { await gate; await route.continue(); }, { times: 1 });
+    await page.locator(again).first().click();
+    await page.locator(again).first().click();
+    const told = await status();
+    go();
+    await drawn(3);
+    t.check('told to wait for one photo before another, nobody is told so any more once it is here', /on its way/.test(told) && await status() === '', JSON.stringify([told, await status()]));
+
+    // A line stays only while it is so, and is about whoever is reading it.
+    await type('My name is Karim and I live in Oslo');
+    await page.waitForFunction(function () { return /remember/.test(document.querySelector('.chat-status').textContent); });
+    await redrawn();
+    const remembered = await status();
+    await page.route('**/api/chat', function (route) { return route.abort(); }, { times: 1 });
+    await type('Nobody is there');
+    await page.waitForSelector('.chat-status a[href="safety.html"]');
+    const failed = await status();
+    await redrawn();
+    t.check('opened again, a chat keeps the way to find help and no line about what is over',
+      remembered === '' && /could not be reached/.test(failed) && !/could not be reached/.test(await status()) && await page.locator('.chat-status a[href="safety.html"]').count() === 1, JSON.stringify([remembered, failed, await status()]));
+
+    // Kept whole by the browser while another page of this tab was used, and then gone back to.
+    await page.evaluate(function () {
+      const kept = JSON.parse(window.sessionStorage.getItem('zc.companion.tab'));
+      kept.unsent['theo-lindqvist'] = { text: 'Words for Theo', sent: 'a'.repeat(24) };
+      window.sessionStorage.setItem('zc.companion.tab', JSON.stringify(kept));
+      window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await page.fill('.chat-input', '');
+    await type('Hello again');
+    await page.waitForFunction(function () { return !document.querySelector('.is-pending, [data-waiting]'); });
+    const words = await page.evaluate(function () { return (window.ZC.api.tab('unsent')['theo-lindqvist'] || {}).text + ' ' + /Words for Theo/.test(window.sessionStorage.getItem('zc.companion.tab')); });
+    t.check('and a page the browser had set aside knows what was kept since', words === 'Words for Theo true', words);
+
+    // Written when the chats turned out to be gone, and then a private code in another tab.
+    const other = await session.context.newPage();
+    await other.goto(server.origin + '/account.html', { waitUntil: 'load' });
+    await page.evaluate(function () { window.localStorage.setItem('zc.companion.token', 'A'.repeat(40)); });
+    await type('Something private');
+    await page.waitForSelector('.chat-status.is-problem');
+    await other.evaluate(async function () {
+      const res = await window.fetch('/api/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"adult":true}' });
+      window.ZC.api.take((await res.json()).token);
+    });
+    await redrawn();
+    const drawnAgain = await page.inputValue('.chat-input') + await status();
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForSelector(camera);
+    const left = await page.inputValue('.chat-input') + await page.evaluate(function () { return JSON.stringify(Object.assign({}, window.sessionStorage)); });
+    t.check('what somebody wrote after their chats were gone is not handed to whoever a private code brings', !/private/.test(drawnAgain) && !/private/.test(left), JSON.stringify([drawnAgain, left]));
+    await other.close();
+    t.check('and all of that without an error', session.errors.length === 0, session.errors.slice(0, 4).join(' | '));
   } finally {
     await end();
   }
