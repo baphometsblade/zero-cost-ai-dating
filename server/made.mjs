@@ -13,7 +13,7 @@
    is also told all of this, whatever the description says (brain.mjs).
    ========================================================================== */
 
-import { typed, check, plain } from './filter.mjs';
+import { typed, check, plain, bare } from './filter.mjs';
 
 export const VIBES = ['calm', 'playful', 'witty', 'warm', 'adventurous', 'thoughtful', 'bold', 'nerdy', 'romantic', 'grounded'];
 export const PRONOUNS = ['she/her', 'he/him', 'they/them'];
@@ -100,23 +100,48 @@ const clean = function (value, max) {
 };
 
 /**
+ * Whether this is a name: letters, each with the marks written on it, and a
+ * space, an apostrophe or a hyphen between words. Hindi, Bengali, Tamil and
+ * Thai write most vowels as marks on a letter, and some scripts put a joiner
+ * between two letters, so "प्रिया" and "ปรียา" are names here as "Zoë" is.
+ * Read in pieces, so that no pattern repeats a group.
+ */
+const isName = function (s) {
+  const parts = s.match(/\p{L}\p{M}*|[\u200c\u200d]|[ '-]+/gu) || [];
+  const letter = function (i) { return /^\p{L}/u.test(parts[i] || ''); };
+  // A joiner and what is between words each go between two letters.
+  return parts.length > 0 && parts.join('') === s && parts.every(function (p, i) { return letter(i) || (letter(i - 1) && letter(i + 1)); });
+};
+/**
+ * Whether something is longer than `n`. Its letters and what is between them
+ * are counted, and the marks on a letter are not, or "प्रिया" would be six
+ * long. However many marks there are, it is never more than three times `n`.
+ */
+const tooLong = function (s, n) { return Array.from(s.replace(/[\p{M}\u200c\u200d]/gu, '')).length > n || Array.from(s).length > 3 * n; };
+
+/**
  * @param {Object} sent whatever arrived
  * @param {Date} [now]
- * @returns {{spec: Object}|{wrong: string}} `wrong` names the field
+ * @returns {{spec: Object}|{wrong: string, why: string}} `wrong` names the
+ *   field, and `why` is 'content' when what it says was refused, or 'format'
+ *   when it is not written as that field has to be
  */
 export function readSpec(sent, now = new Date()) {
   const from = sent && typeof sent === 'object' ? sent : {};
-  const name = clean(from.name, 20);
-  if (!/^[\p{L}][\p{L} '-]{0,19}$/u.test(name)) return { wrong: 'name' };
+  const format = function (field) { return { wrong: field, why: 'format' }; };
+  // Cut one past the most there may be, so that too long is refused and never cut to fit.
+  const name = clean(from.name, 61);
+  if (!isName(name) || tooLong(name, 20)) return format('name');
   const age = typeof from.age === 'object' ? NaN : Number(from.age);
-  if (!Number.isInteger(age) || age < 21 || age > 80) return { wrong: 'age' };
-  if (!PRONOUNS.includes(from.pronouns)) return { wrong: 'pronouns' };
+  if (!Number.isInteger(age) || age < 21 || age > 80) return format('age');
+  if (!PRONOUNS.includes(from.pronouns)) return format('pronouns');
   const vibe = Array.isArray(from.vibe) ? Array.from(new Set(from.vibe)).filter(function (v) { return VIBES.includes(v); }).slice(0, 2) : [];
-  if (!vibe.length) return { wrong: 'vibe' };
+  if (!vibe.length) return format('vibe');
   const job = clean(from.job, 50);
-  if (/^(?:my|our|your)\b/i.test(job)) return { wrong: 'job' };
-  const likes = (Array.isArray(from.likes) ? from.likes : []).map(function (l) { return clean(l, 30); }).filter(Boolean).slice(0, 5);
-  if (likes.length < 2) return { wrong: 'likes' };
+  // "My boss" is somebody real, which is what it says and not how it is written.
+  if (/^(?:my|our|your)\b/i.test(job)) return { wrong: 'job', why: 'content' };
+  const likes = (Array.isArray(from.likes) ? from.likes : []).map(function (l) { return clean(l, 91); }).filter(Boolean).slice(0, 5);
+  if (likes.length < 2 || likes.some(function (l) { return tooLong(l, 30); })) return format('likes');
   const about = clean(from.about, 300);
   const colour = COLOURS.includes(from.colour) ? from.colour : COLOURS[0];
   const fields = { name, job, about, likes: likes.join('. ') };
@@ -125,7 +150,7 @@ export function readSpec(sent, now = new Date()) {
     const any = function (list) { return list.some(function (one) { return one.test(said); }); };
     const found = check(said);
     // 'worried' is a question to ask in a chat. In a description it is nothing.
-    if ((found && found !== 'worried') || any(YOUNG) || bornTooLate(said, now) || any(REAL) || NAMED.test(fields[field]) || (field !== 'likes' && namesKnown(field, said)) || SEXUAL.test(said)) return { wrong: field };
+    if ((found && found !== 'worried') || any(YOUNG) || bornTooLate(said, now) || any(REAL) || NAMED.test(bare(fields[field])) || (field !== 'likes' && namesKnown(field, said)) || SEXUAL.test(said)) return { wrong: field, why: 'content' };
   }
   return { spec: { name, age, pronouns: from.pronouns, vibe, job, likes, about, colour } };
 }

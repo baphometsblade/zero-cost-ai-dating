@@ -499,8 +499,10 @@ export function opening(voice, random = Math.random) {
  * Today's message. Everybody gets the same one from a companion on a day, and
  * about one day in three it is about something they were told instead.
  * @param {number} dayNumber days since 1970
+ * @param {string} [zone] the name of the visitor's time zone, so that a plan
+ *   for Monday has been and gone on their Tuesday, whatever day it is in UTC
  */
-export function daily(voice, dayNumber, memories = [], name = null, now = new Date(dayNumber * 86400000)) {
+export function daily(voice, dayNumber, memories = [], name = null, now = new Date(dayNumber * 86400000), zone) {
   let offset = 0;
   for (const c of voice.uid || voice.name) offset += c.charCodeAt(0);
   const n = dayNumber + offset;
@@ -508,7 +510,7 @@ export function daily(voice, dayNumber, memories = [], name = null, now = new Da
   // A test on Tuesday first, and a job they have had for years after it.
   const moving = raised.some(isPlan) ? raised.filter(isPlan) : raised;
   if (moving.length && n % 3 === 1) {
-    return withName(withFact(voice.recall[n % voice.recall.length], asOf(moving[n % moving.length], now)), name, quiet(voice));
+    return withName(withFact(voice.recall[n % voice.recall.length], asOf(moving[n % moving.length], now, zone)), name, quiet(voice));
   }
   return withName(voice.daily[n % voice.daily.length], name, quiet(voice));
 }
