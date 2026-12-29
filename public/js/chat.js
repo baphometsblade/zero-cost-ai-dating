@@ -45,6 +45,8 @@
   let open = null;
   /** The ones this visitor made, by uid. */
   let made = null;
+  /** Whose chat, or whose card before the first tap, the pane has: the row to go back to. */
+  let showing = null;
 
   /* ------------------------------------------------------------------------
      Who is who
@@ -83,6 +85,23 @@
   /** What an empty box says when something could not be read. */
   function trouble(words, again) {
     return [el('p', { text: words }), el('button', { class: 'btn btn-primary', text: 'Try again', attrs: { type: 'button' }, on: { click: again } })];
+  }
+
+  /**
+   * A link to the list of chats, which is drawn here rather than loaded again.
+   * The focus goes to the row of the chat that was left (route).
+   * @param {{class?: string, text: string, attrs?: Object}} props for el()
+   */
+  function listLink(props) {
+    return el('a', Object.assign({}, props, {
+      attrs: Object.assign({ href: 'chat.html' }, props.attrs),
+      on: { click: function (event) {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.button) return;
+        event.preventDefault();
+        window.history.pushState(null, '', 'chat.html');
+        route(true);
+      } }
+    }));
   }
 
   /** The class that carries a companion's own two colours (css/people.css). */
@@ -132,7 +151,7 @@
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.button) return;
           event.preventDefault();
           window.history.pushState(null, '', '?with=' + encodeURIComponent(chat.with));
-          route();
+          route(true);
         } }
       }, [
         shell.face(person, { class: 'match-row-avatar' }),
@@ -147,10 +166,19 @@
       ]);
       rows.push(el('li', {}, [row]));
     }
+    // The rows are drawn again under whoever is on one of them, and the focus
+    // stays on that chat's new row.
+    const held = listBox.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
     listBox.replaceChildren.apply(listBox, rows);
+    if (held) (rowFor(held) || $('#chats-title')).focus();
     listEmpty.replaceChildren.apply(listEmpty, missing
       ? trouble('Not all of your chats are shown here. ' + missing, againList) : noChats);
     listEmpty.classList.toggle('hidden', rows.length > 0 && !missing);
+  }
+
+  /** The row in the list with this address, if there is one. */
+  function rowFor(href) {
+    return ZC.util.$$('.match-row', listBox).find(function (row) { return row.getAttribute('href') === href; }) || null;
   }
 
   /** Ask for the list again. One that cannot be had leaves the one on the page. */
@@ -737,7 +765,7 @@
     if (!said.ok) { ZC.ui.toast(ZC.api.why(said), 'error'); return; }
     keep(chat.person.uid, null);
     window.history.replaceState(null, '', 'chat.html');
-    route();
+    route(true);
   }
 
   async function menu(chat) {
@@ -777,16 +805,24 @@
      Drawing the conversation
      ------------------------------------------------------------------------ */
 
+  /* On a phone one pane shows at a time, so with a chat open the list and its
+     "Chats" heading are hidden, and the name of whoever the chat is with is
+     the page's main heading. A wide window shows both, and keeps "Chats" as
+     its only one. The width is the one in css/companions.css. */
+  const narrow = window.matchMedia('(max-width: 899px)');
+  narrow.addEventListener('change', function () {
+    const name = $('#chat-name', pane);
+    if (!name) return;
+    if (narrow.matches) name.setAttribute('aria-level', '1');
+    else name.removeAttribute('aria-level');
+  });
+
   function head(person, chat) {
     return el('div', { class: 'chat-head' }, [
-      el('a', { class: 'chat-back', text: '‹', attrs: { href: 'chat.html', 'aria-label': 'All chats' }, on: { click: function (event) {
-        event.preventDefault();
-        window.history.pushState(null, '', 'chat.html');
-        route();
-      } } }),
+      listLink({ class: 'chat-back', text: '‹', attrs: { 'aria-label': 'All chats' } }),
       el('div', { class: 'chat-peer' }, [
         shell.face(person),
-        el('div', { class: 'chat-who' }, [el('h2', { class: 'chat-name', text: person.name, attrs: { id: 'chat-name', tabindex: -1 } }), shell.label()])
+        el('div', { class: 'chat-who' }, [el('h2', { class: 'chat-name', text: person.name, attrs: { id: 'chat-name', tabindex: -1, 'aria-level': narrow.matches ? 1 : null } }), shell.label()])
       ]),
       chat ? el('button', { class: 'btn btn-ghost btn-sm chat-menu', text: 'More', attrs: { type: 'button', 'aria-haspopup': 'dialog' }, on: { click: function () { menu(chat); } } }) : null
     ]);
@@ -876,11 +912,20 @@
     ]);
   }
 
-  async function show(uid, text) {
+  /**
+   * Draw one conversation.
+   * @param {string} uid
+   * @param {string} [text] to say once it is open
+   * @param {boolean} [look] the visitor moved here, so the focus goes to the name
+   *   at the top, the next Tab is inside the conversation, and a screen reader
+   *   says whose it is
+   */
+  async function show(uid, text, look) {
     // The same chat drawn again keeps what is typed in it, and the caret.
     const was = viewOf(uid);
     const typing = Boolean(was) && document.activeElement === was.input;
     open = null;
+    showing = uid;
     main.dataset.open = 'yes';
     let person = null;
     let problem = '';
@@ -891,10 +936,15 @@
         el('h2', { text: 'Nobody here by that name' }),
         el('a', { class: 'btn btn-primary', text: 'See all the companions', attrs: { href: 'companions.html' } })
       ]));
+      if (look) $('.btn', pane).focus();
       return;
     }
     document.title = person.name + ' · Zero Cost AI Dating';
-    if (!ZC.api.known()) { meet(person, text); return; }
+    if (!ZC.api.known()) {
+      meet(person, text);
+      if (look) $('#chat-name', pane).focus();
+      return;
+    }
 
     const chat = { person: person, me: {}, had: [], drawn: new Set(), scenes: [], busy: false, next: '', closed: false, lastDay: '', turns: 0, scene: null, asked: null, step: null, dayNote: null };
     chat.log = el('div', { class: 'chat-log', attrs: { role: 'log', 'aria-label': 'Conversation with ' + person.name, tabindex: 0 } });
@@ -917,13 +967,22 @@
     });
     chat.photo = el('button', { class: 'chat-extra hidden', text: '📷', attrs: { type: 'button', title: 'Ask for a photo', 'aria-label': 'Ask ' + person.name + ' for a photo' }, on: { click: function () { askPhoto(chat); } } });
     chat.date = el('button', { class: 'chat-extra', text: '🌙', attrs: { type: 'button', disabled: true, title: 'Go on a date', 'aria-label': 'Go on a date with ' + person.name }, on: { click: function () { chooseDate(chat); } } });
+    // A press on Send with a finger or a mouse would take the focus from the
+    // box, and a phone puts its keyboard away when the box loses it, after
+    // every message. Cancelling the press keeps the focus where it is, and the
+    // click that follows still sends. Both kinds of press, for a browser that
+    // sends mousedown even so and moves the focus on that. Enter or Space on
+    // the button, and a screen reader's own press, are clicks with no press
+    // before them, so they work as they always did.
+    const stay = function (event) { if (document.activeElement === chat.input) event.preventDefault(); };
     chat.form = el('form', { class: 'chat-form', on: { submit: function (event) { event.preventDefault(); submit(chat); } } }, [
       chat.date, chat.photo, chat.input,
-      el('button', { class: 'chat-send', text: '➤', attrs: { type: 'submit', 'aria-label': 'Send' } })
+      el('button', { class: 'chat-send', text: '➤', attrs: { type: 'submit', 'aria-label': 'Send' }, on: { pointerdown: stay, mousedown: stay } })
     ]);
     chat.simple = el('span', { class: 'hidden', text: 'Simple scripted replies for now' });
     chat.foot = el('p', { class: 'chat-foot' }, [chat.simple, chat.left]);
     shellFor(person, [head(person, chat), chat.log, chat.chips, chat.status, chat.form, chat.foot]);
+    if (look) $('#chat-name', pane).focus();
     const blank = el('div', {}, [ZC.ui.skeleton(3, 'skeleton-text')]);
     chat.log.appendChild(blank);
     open = chat;
@@ -1048,15 +1107,24 @@
     try { window.sessionStorage.removeItem(SAY_KEY); } catch (err) { /* none kept */ }
   }
 
-  async function route() {
+  /**
+   * Draw what the address names.
+   * @param {boolean} [moved] the visitor went here: a row, a link to the list,
+   *   Back or Forward. The focus follows, as whatever had it may be gone: to the
+   *   name of the chat that opens, or to the row of the one that was left, or
+   *   to "Chats" when that row has gone too.
+   */
+  async function route(moved) {
     if (speech) speech.cancel();
     const uid = ZC.util.qs('with');
+    const left = showing;
     const list = shell.chats(true);
     if (uid) {
       const text = await handedOver(uid);
-      await show(uid, text);
+      await show(uid, text, moved);
     } else {
       open = null;
+      showing = null;
       document.title = 'Chats · Zero Cost AI Dating';
       delete main.dataset.open;
       pane.className = 'chat chat-none';
@@ -1072,10 +1140,11 @@
       pane.className = 'chat';
       pane.replaceChildren(ageCard(said));
     }
-    if (!open || !said.ok) drawList(said.error === 'age' ? { ok: true, chats: [] } : said);
+    if (!open || !said.ok) await drawList(said.error === 'age' ? { ok: true, chats: [] } : said);
+    if (moved && !uid) (rowFor('?with=' + encodeURIComponent(left)) || $('#chats-title')).focus();
   }
 
-  window.addEventListener('popstate', route);
+  window.addEventListener('popstate', function () { route(true); });
   window.addEventListener('pagehide', function () { if (speech) speech.cancel(); });
   // A list that could not be read comes back with the connection, without
   // anybody having to find the button.
