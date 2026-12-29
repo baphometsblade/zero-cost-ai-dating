@@ -265,8 +265,8 @@ so somebody in danger or under 18 who also asks for a photo gets the help or the
 then does `server/asks.mjs` look for a request in it, and the reply comes with a button that opens
 the list of places. Nothing they wrote goes to the image model.
 
-People leave out the full stop, so `filter.mjs` reads a message up to each place where something new
-is asked as well as whole: "im 15 send me a photo" is "I'm 15" and closes the chats.
+People leave out the full stop, so `filter.mjs` reads a message twice: as it is, and with a full stop
+put before each thing it asks. "im 15 send me a photo" is "I'm 15" and closes the chats.
 
 **A photo is made once, however its answer gets lost.** The page gives each request a name and asks
 again by the same one. Whichever copy of the server counts the name first makes the photo, and any

@@ -25,9 +25,6 @@
   const ALOUD_KEY = 'zc.companion.aloud';
   /** What the landing page hands over: { uid, text } typed before arriving. */
   const SAY_KEY = 'zc.companion.say';
-  /** Messages that did not go, by companion: { uid: { text, sent } }. */
-  const UNSENT_KEY = 'zc.companion.unsent';
-  const AWAITED_KEY = 'zc.companion.awaited';
   const PAGE = 60;
   const REASONS = [
     ['hurtful', 'Hurtful or insulting'], ['sexual', 'Sexual'], ['dangerous', 'Dangerous advice'],
@@ -299,6 +296,17 @@
     ]);
   }
 
+  /** Whether a message is not on the page yet. It is from here on, and a photo is one they have had. */
+  function unseen(chat, m) {
+    if (m.id && chat.drawn.has(m.id)) return false;
+    if (m.id) chat.drawn.add(m.id);
+    if (m.kind === 'photo' && m.meta) {
+      chat.had.push(m.meta.scene + '/' + m.meta.n);
+      settled(chat, m.meta.scene, m.meta.sent);
+    }
+    return true;
+  }
+
   /**
    * Put messages at the end, with a line where the day changes. One that is
    * there already is not drawn twice: a message sent again after its answer was
@@ -306,18 +314,13 @@
    */
   function add(chat, messages) {
     messages.forEach(function (m) {
-      if (m.id && chat.drawn.has(m.id)) return;
-      if (m.id) chat.drawn.add(m.id);
+      if (!unseen(chat, m)) return;
       const day = new Date(m.at).toDateString();
       if (day !== chat.lastDay) {
         chat.log.appendChild(el('span', { class: 'chat-day', text: day === new Date().toDateString() ? 'Today' : shell.day(m.at) }));
         chat.lastDay = day;
       }
       chat.log.appendChild(bubble(chat, m));
-      if (m.kind === 'photo' && m.meta) {
-        chat.had.push(m.meta.scene + '/' + m.meta.n);
-        settled(chat, m.meta.scene, m.meta.sent);
-      }
     });
     touchRow(messages);
     toEnd(chat);
@@ -332,9 +335,13 @@
     $('.match-row-time', row).textContent = when(last.at);
   }
 
-  /** Down to the newest thing. A card about where to find help is read from its top, where the numbers are. */
+  /**
+   * Down to the newest thing. A card about where to find help is read from its
+   * top, where the numbers are, and a note about a photo under it does not
+   * push it out of sight.
+   */
   function toEnd(chat) {
-    const last = chat.log.lastElementChild;
+    const last = Array.from(chat.log.children).filter(function (node) { return !node.dataset.sent; }).pop();
     chat.log.scrollTop = chat.log.scrollHeight;
     if (last && last.classList.contains('chat-help')) {
       const above = chat.log.getBoundingClientRect().top - last.getBoundingClientRect().top;
@@ -437,15 +444,9 @@
     ]);
   }
 
-  /** Messages that did not go. In memory as well, for a browser that keeps nothing. */
-  let unsent = {};
-  try { unsent = JSON.parse(window.sessionStorage.getItem(UNSENT_KEY)) || {}; } catch (err) { /* none kept */ }
-
-  function keep(uid, back) {
-    if (back) unsent[uid] = back;
-    else delete unsent[uid];
-    try { window.sessionStorage.setItem(UNSENT_KEY, JSON.stringify(unsent)); } catch (err) { /* `unsent` has it for this page */ }
-  }
+  /** Messages that did not go: { text, sent } by uid. */
+  function unsent(uid) { return ZC.api.tab('unsent')[uid]; }
+  function keep(uid, back) { ZC.api.tab('unsent', uid, back); }
 
   /** The name the server knows one message by, so it can tell a second try from a second message. */
   function newId() {
@@ -461,7 +462,7 @@
   function giveBack(chat, words, id) {
     const uid = chat.person.uid;
     const view = viewOf(uid);
-    const had = view ? view.input.value : (unsent[uid] || { text: '' }).text;
+    const had = view ? view.input.value : (unsent(uid) || { text: '' }).text;
     const back = had.trim() ? { text: words + '\n' + had, sent: newId() } : { text: words, sent: id };
     keep(uid, back);
     if (view) {
@@ -490,7 +491,7 @@
     const words = text.trim();
     if (!words || chat.busy || chat.closed) return;
     const uid = chat.person.uid;
-    const back = unsent[uid];
+    const back = unsent(uid);
     const id = back && back.text.trim() === words ? back.sent : newId();
     // An opener pressed again is also what is waiting in the box.
     if (chat.input.value.trim() === words) {
@@ -628,31 +629,32 @@
    * tab and not for a view: making one takes half a minute, and they may have
    * left the chat or loaded the page again by then.
    */
-  let awaited = {};
-  try { awaited = JSON.parse(window.sessionStorage.getItem(AWAITED_KEY)) || {}; } catch (err) { /* none kept */ }
+  function awaited() { return ZC.api.tab('awaited'); }
   /** The ones this page is still waiting for an answer about. */
   const making = new Set();
   const askedFor = function (chat, scene) { return chat.person.uid + '/' + scene; };
+  const MAKING = 'Making the photo. This can take half a minute.';
 
   /** Keep the name a photo was asked for by, or forget it. */
-  function noteOwed(key, sent) {
-    if (sent) awaited[key] = sent;
-    else delete awaited[key];
-    try { window.sessionStorage.setItem(AWAITED_KEY, JSON.stringify(awaited)); } catch (err) { /* `awaited` has it for this page */ }
-  }
+  function noteOwed(key, sent) { ZC.api.tab('awaited', key, sent); }
+
+  /** No longer making one. Anything else said since stays, such as where to find help. */
+  function unsay(chat) { if (chat.status.textContent === MAKING) say(chat, ''); }
 
   /** Nothing more is owed under this name: forget it, and the note that offers to ask again. */
   function settled(chat, scene, sent) {
-    if (awaited[askedFor(chat, scene)] === sent) noteOwed(askedFor(chat, scene), null);
+    if (awaited()[askedFor(chat, scene)] === sent) noteOwed(askedFor(chat, scene), null);
     dropNote(chat, sent);
   }
 
   /** A chat just opened: what is still owed to it, less what has come. */
   function owed(chat, messages) {
-    Object.keys(awaited).filter(function (key) { return key.indexOf(chat.person.uid + '/') === 0; }).forEach(function (key) {
-      const sent = awaited[key];
+    if (!ZC.photos) return;
+    const mine = awaited();
+    Object.keys(mine).filter(function (key) { return key.indexOf(chat.person.uid + '/') === 0; }).forEach(function (key) {
+      const sent = mine[key];
       if (messages.some(function (m) { return m.kind === 'photo' && m.meta && m.meta.sent === sent; })) noteOwed(key, null);
-      else if (making.has(sent)) say(chat, 'Making the photo. This can take half a minute.');
+      else if (making.has(sent)) { if (!chat.status.textContent) say(chat, MAKING); }
       else lostNote(chat, key.split('/')[1], sent, ZC.photos.LOST);
     });
   }
@@ -693,8 +695,8 @@
   async function getPhoto(chat, scene) {
     if (chat.busy) { say(chat, 'Wait for the reply, and then ask for the photo.'); return; }
     const key = askedFor(chat, scene);
-    const again = Object.hasOwn(awaited, key);
-    const sent = again ? awaited[key] : newId();
+    const again = Object.hasOwn(awaited(), key);
+    const sent = again ? awaited()[key] : newId();
     noteOwed(key, sent);
     making.add(sent);
     dropNote(chat, sent);
@@ -702,14 +704,14 @@
     const dots = waiting(chat);
     chat.log.appendChild(dots);
     toEnd(chat);
-    say(chat, 'Making the photo. This can take half a minute.');
+    say(chat, MAKING);
     const got = await ZC.photos.ask(chat.person.uid, scene, chat.had, sent, again);
     making.delete(sent);
     // The chat may have been opened again meanwhile, with the photo in it, or been cleared.
-    const here = awaited[key] !== sent;
+    const here = awaited()[key] !== sent;
     chat.busy = false;
     dots.remove();
-    if (open === chat) say(chat, '');
+    unsay(chat);
     if (!got.lost) settled(chat, scene, sent);
     if (got.photo) {
       if (open === chat) add(chat, [{ id: got.id, who: 'them', kind: 'photo', body: got.photo.caption, meta: got.photo, at: got.at || new Date().toISOString() }]);
@@ -718,7 +720,7 @@
     }
     const view = viewOf(chat.person.uid);
     if (!view || view.closed || here) return;
-    if (view !== chat) say(view, '');
+    unsay(view);
     if (got.lost) { lostNote(view, scene, sent, got.problem); return; }
     view.log.appendChild(el('div', { class: 'chat-note' }, [
       el('p', { text: got.problem }),
@@ -851,7 +853,7 @@
     const said = await ZC.api.ask('/forget', { with: chat.person.uid });
     if (!said.ok) { ZC.ui.toast(ZC.api.why(said), 'error'); return; }
     keep(chat.person.uid, null);
-    Object.keys(awaited).forEach(function (key) { if (key.indexOf(chat.person.uid + '/') === 0) noteOwed(key, null); });
+    Object.keys(awaited()).forEach(function (key) { if (key.indexOf(chat.person.uid + '/') === 0) noteOwed(key, null); });
     window.history.replaceState(null, '', 'chat.html');
     route(true);
   }
@@ -1009,7 +1011,8 @@
    *   says whose it is
    */
   async function show(uid, text, look) {
-    // The same chat drawn again keeps what is typed in it, and the caret.
+    // The same chat drawn again keeps what is typed in it, and the caret, and
+    // what it last said, which may be where to find help.
     const was = viewOf(uid);
     const typing = Boolean(was) && document.activeElement === was.input;
     open = null;
@@ -1034,10 +1037,14 @@
       return;
     }
 
-    const chat = { person: person, me: {}, had: [], drawn: new Set(), scenes: [], busy: false, next: '', closed: false, lastDay: '', turns: 0, scene: null, asked: null, step: null, dayNote: null };
+    const chat = { person: person, me: {}, had: was ? was.had.slice() : [], drawn: new Set(), scenes: [], busy: false, next: '', closed: false, lastDay: '', turns: 0, scene: null, asked: null, step: null, dayNote: null };
     chat.log = el('div', { class: 'chat-log', attrs: { role: 'log', 'aria-label': 'Conversation with ' + person.name, tabindex: 0 } });
     chat.chips = el('div', { class: 'chat-chips hidden' });
     chat.status = el('p', { class: 'chat-status', attrs: { role: 'status' } });
+    if (was && was.status.textContent !== MAKING) {
+      chat.status.className = was.status.className;
+      chat.status.append.apply(chat.status, Array.from(was.status.childNodes));
+    }
     chat.left = el('span', {});
     chat.input = el('textarea', {
       // data-skip-to: where the link past the header goes (js/shell.js).
@@ -1072,10 +1079,12 @@
     chat.foot = el('p', { class: 'chat-foot' }, [chat.simple, chat.left]);
     shellFor(person, [head(person, chat), chat.log, chat.chips, chat.status, chat.form, chat.foot]);
     if (look) $('#chat-name', pane).focus();
+    // The photos it had are the ones to go by until it has been read.
+    const before = chat.had.length;
     const blank = el('div', {}, [ZC.ui.skeleton(3, 'skeleton-text')]);
     chat.log.appendChild(blank);
     open = chat;
-    chat.input.value = was ? was.input.value : (unsent[uid] || { text: '' }).text;
+    chat.input.value = was ? was.input.value : (unsent(uid) || { text: '' }).text;
     if (chat.input.value) grow(chat);
     if (typing) {
       chat.input.focus();
@@ -1125,8 +1134,10 @@
     if (open !== chat || chat.closed) return;
 
     chat.date.disabled = false;
-    const since = Array.from(chat.log.childNodes).filter(function (node) { return node !== blank; });
+    // A photo that is owed is drawn below, once it is known not to have come.
+    const since = Array.from(chat.log.children).filter(function (node) { return node !== blank && !node.dataset.sent; });
     chat.log.replaceChildren();
+    chat.had.splice(0, before);
     chat.lastDay = '';
     earlier(chat, said.thread.messages);
     follow(chat, said.thread.messages, said.thread.scene);
@@ -1161,7 +1172,7 @@
         const first = button.nextSibling;
         const from = chat.log.scrollHeight - chat.log.scrollTop;
         const box = document.createDocumentFragment();
-        said.messages.forEach(function (m) { box.appendChild(bubble(chat, m)); });
+        said.messages.forEach(function (m) { if (unseen(chat, m)) box.appendChild(bubble(chat, m)); });
         chat.log.insertBefore(box, first);
         chat.log.scrollTop = chat.log.scrollHeight - from;
         if (said.messages.length < PAGE) button.remove();

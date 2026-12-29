@@ -228,9 +228,11 @@
    */
   async function ask(companion, sceneId, had, sent, again) {
     const catalogue = known || await list();
-    const scene = catalogue && byId(catalogue.scenes, sceneId);
     // Nothing was asked, so nothing is known about one that was asked for before.
-    if (!scene) return { problem: problemText('lost'), plans: null, lost: true };
+    if (!catalogue) return { problem: problemText('lost'), plans: null, lost: true };
+    const scene = byId(catalogue.scenes, sceneId);
+    // A place that is no longer on the list will not come however often it is asked for.
+    if (!scene) return { problem: problemText('failed'), plans: null, lost: false };
 
     let n = 0;
     while (n < catalogue.takes && (had || []).indexOf(scene.id + '/' + n) !== -1) n += 1;

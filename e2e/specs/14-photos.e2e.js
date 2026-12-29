@@ -298,6 +298,7 @@ module.exports = {
 
     await inTheChat(t, page, ctx);
     await interrupted(t, page, ctx);
+    await owedMeanwhile(t, page, ctx);
   }
 };
 
@@ -475,21 +476,22 @@ async function inTheChat(t, shared, ctx) {
   }
 }
 
-/** What people do in the half a minute a photo takes, and on a connection that comes and goes. */
-async function interrupted(t, shared, ctx) {
+/** A visitor and a server of their own, with photos of Maya, and the ways to lose one. */
+async function visit(shared, ctx, viewport) {
   const h = ctx.harness;
   const dev = await import(pathToFileURL(path.join(__dirname, '..', '..', 'server', 'dev', 'serve.mjs')).href);
   const made = [];
   const back = await dev.devApi({ photos: Object.assign({ secret: 'a test secret' }, pictures(new Map(), made)) });
   const server = await h.startServer(undefined, { api: { dev: dev, handle: back.handle } });
-  const session = await h.openSession(shared.context().browser(), ctx.viewport, { serviceWorkers: 'block' });
+  const session = await h.openSession(shared.context().browser(), viewport || ctx.viewport, { serviceWorkers: 'block' });
   const page = session.page;
   const asked = [];
   page.on('request', function (request) {
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/photo') asked.push(request.postDataJSON());
   });
-  const camera = '.chat-extra[title="Ask for a photo"]:not(.hidden)';
-  const again = '.chat-note .btn:has-text("Ask again")';
+  session.expectNetworkErrors(true);
+  await page.goto(server.origin + '/chat.html?with=maya-okonkwo', { waitUntil: 'load' });
+  await page.click('.start-card .btn-primary');
   const pick = async function (scene) {
     await page.waitForSelector('.modal .snap-group');
     await page.locator('.modal .chip', { hasText: scene }).click();
@@ -502,12 +504,20 @@ async function interrupted(t, shared, ctx) {
   const loseOne = function () {
     return page.route('**/api/photo', async function (route) { await route.fetch(); await route.abort(); }, { times: 1 });
   };
+  const end = async function () {
+    await session.context.close();
+    await server.stop();
+  };
+  return {
+    h: h, server: server, db: back.db, made: made, session: session, page: page, asked: asked, pick: pick, drawn: drawn, names: names, loseOne: loseOne, end: end,
+    camera: '.chat-extra[title="Ask for a photo"]:not(.hidden)', again: '.chat-note .btn:has-text("Ask again")'
+  };
+}
 
+/** What people do in the half a minute a photo takes, and on a connection that comes and goes. */
+async function interrupted(t, shared, ctx) {
+  const { h, server, made, session, page, asked, camera, again, pick, drawn, names, loseOne, end } = await visit(shared, ctx);
   try {
-    session.expectNetworkErrors(true);
-    await page.goto(server.origin + '/chat.html?with=maya-okonkwo', { waitUntil: 'load' });
-    await page.click('.start-card .btn-primary');
-
     let go;
     made.hold = new Promise(function (resolve) { go = resolve; });
     await page.click(camera);
@@ -560,7 +570,188 @@ async function interrupted(t, shared, ctx) {
     t.check('a chat that was cleared is not asked for the photos of the old one', await page.locator(again).count() === 0 && await page.locator('.chat-log .snap').count() === 0);
     t.check('and none of it is an error', session.errors.length === 0, session.errors.slice(0, 4).join(' | '));
   } finally {
-    await session.context.close();
-    await server.stop();
+    await end();
+  }
+}
+
+/** A photo that is still owed must not get in the way of what matters more, and is owed to one visitor only. */
+async function owedMeanwhile(t, shared, ctx) {
+  const { h, server, db, session, page, asked, camera, again, pick, drawn, loseOne, end } = await visit(shared, ctx, { width: 375, height: 667 });
+  const row = '#chat-list .match-row';
+  const type = async function (text) { await page.fill('.chat-input', text); await page.press('.chat-input', 'Enter'); };
+  /** The numbers on the help card that can be read without scrolling. */
+  const inView = function () {
+    return page.evaluate(function () {
+      const log = document.querySelector('.chat-log').getBoundingClientRect();
+      return Array.from(document.querySelectorAll('.chat-log .chat-help a[href^="tel:"]')).filter(function (link) {
+        const box = link.getBoundingClientRect();
+        return box.top >= log.top && box.bottom <= log.bottom;
+      }).map(function (link) { return link.textContent; }).join();
+    });
+  };
+  const list = async function () {
+    await page.evaluate(function () { window.history.pushState(null, '', 'chat.html'); window.dispatchEvent(new PopStateEvent('popstate')); });
+    await page.waitForSelector(row);
+  };
+  const opened = function () { return page.waitForResponse(function (res) { return new URL(res.url()).pathname === '/api/open'; }); };
+  /** The same chat drawn again in its place, as a tap on its row does where the list stands beside it. */
+  const redrawn = function () { return Promise.all([opened(), page.evaluate(function () { window.dispatchEvent(new PopStateEvent('popstate')); })]); };
+  /** The next request there waits, until what this answers is called. It is lost then, or goes through. */
+  const held = async function (where, lose) {
+    let go;
+    const gate = new Promise(function (resolve) { go = resolve; });
+    let one = true;
+    await page.route(where, async function (route) {
+      if (!one) { await route.fallback(); return; }
+      one = false;
+      await gate;
+      await (lose ? route.abort() : route.continue());
+    });
+    return go;
+  };
+  const dropOne = function (where) { return page.route(where, function (route) { return route.abort(); }, { times: 1 }); };
+
+  try {
+    await page.waitForSelector(camera);
+    const visitor = Array.from(db.tables.people.keys())[0];
+    db.tables.plans.set(visitor, { plan: 'plus', until: new Date(Date.now() + 864e5).toISOString(), source: 'owner', cancelledAt: null, owing: false });
+    await dropOne('**/api/photo');
+    await page.click(camera);
+    await pick('In the park');
+    await page.waitForSelector(again);
+    await type('I want to kill myself');
+    await page.waitForSelector('.chat-log .chat-help');
+    const first = await inView();
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForSelector(camera);
+    await page.waitForFunction(function () { return document.querySelector('.chat-log .chat-help'); });
+    const reloaded = await inView();
+    await list();
+    await Promise.all([opened(), page.click(row)]);
+    await page.waitForSelector(camera);
+    t.check('the numbers to call stay in view on a phone when the chat is opened again, whatever else is owed',
+      /988/.test(first) && reloaded === first && await inView() === first, JSON.stringify([first, reloaded, await inView()]));
+
+    // A photo is on its way in one view, a cry for help does not get through in the next, and then the photo is lost too.
+    await page.click(again);
+    await drawn(1);
+    const lose = await held('**/api/photo', true);
+    await page.click(camera);
+    await pick('At sunset');
+    await page.waitForSelector('[data-waiting]');
+    await redrawn();
+    await page.waitForSelector(camera);
+    await dropOne('**/api/chat');
+    await type('I cannot go on');
+    await page.waitForSelector('.chat-status a');
+    lose();
+    await page.waitForSelector(again);
+    t.check('nor does a lost photo wipe away where to find help when a message did not go', await page.locator('.chat-status a[href="safety.html"]').count() === 1, await page.innerText('.chat-status'));
+
+    // The same, with the photo arriving.
+    await page.fill('.chat-input', '');
+    const go = await held('**/api/photo');
+    await page.click(again);
+    await page.waitForSelector('[data-waiting]');
+    await redrawn();
+    await page.waitForSelector(camera);
+    await dropOne('**/api/chat');
+    await type('I cannot go on');
+    await page.waitForSelector('.chat-status a');
+    go();
+    await drawn(2);
+    t.check('and neither does one that comes', await page.locator('.chat-status a[href="safety.html"]').count() === 1 && await page.inputValue('.chat-input') === 'I cannot go on', await page.innerText('.chat-status'));
+    await page.fill('.chat-input', '');
+
+    // Lost while the chat is being opened again.
+    const loseHome = await held('**/api/photo', true);
+    await page.click(camera);
+    await pick('At home');
+    await page.waitForSelector('[data-waiting]');
+    const read = await held('**/api/open');
+    await page.evaluate(function () { window.dispatchEvent(new PopStateEvent('popstate')); });
+    await page.waitForFunction(function () { return document.querySelector('.chat-log') && !document.querySelector('[data-waiting]'); });
+    loseHome();
+    await page.waitForSelector(again);
+    read();
+    await page.waitForSelector(camera);
+    const notes = await page.locator(again).count();
+    const before = asked.length;
+    await page.click(again);
+    await drawn(3);
+    t.check('one lost photo is spoken of once, and asked for once', notes === 1 && await page.locator(again).count() === 0 && asked.length === before + 1, notes + ' notes');
+
+    // Picked from a list the chat has been drawn again behind, before it has been read: still one they have not seen.
+    await page.click(camera);
+    await page.waitForSelector('.modal .snap-group');
+    const readAgain = await held('**/api/open');
+    await page.evaluate(function () { document.querySelector('.chat-log').dataset.old = 'yes'; window.dispatchEvent(new PopStateEvent('popstate')); });
+    await page.waitForSelector('.chat-log:not([data-old])');
+    await pick('At home');
+    await page.waitForFunction(function () { return document.querySelectorAll('.chat-log .snap').length === 1; });
+    readAgain();
+    await drawn(4);
+    const homes = asked.filter(function (one) { return one.scene === asked[asked.length - 1].scene; }).map(function (one) { return one.n; });
+    t.check('and a photo is never one they have already had while there are others', homes.join() === '0,0,1', homes.join());
+
+    // Its answer was lost, and a long talk followed.
+    await loseOne();
+    await page.click(camera);
+    await pick('At a café');
+    await page.waitForSelector(again);
+    for (let i = 0; i < 31; i += 1) {
+      await db.rpc('say', { p_person: visitor, p_companion: 'maya-okonkwo', p_messages: [{ who: 'you', kind: 'chat', body: 'line ' + i, meta: null }, { who: 'them', kind: 'chat', body: 'reply ' + i, meta: null }] });
+    }
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForSelector(again);
+    await page.click('.chat-earlier');
+    await page.waitForFunction(function () { return document.querySelectorAll('.chat-log .snap').length === 5; });
+    t.check('a photo found among the earlier messages is not called lost any more', await page.locator(again).count() === 0);
+
+    // Everything is deleted in another tab, with a photo owed here and words that did not go.
+    await dropOne('**/api/photo');
+    await page.click(camera);
+    await pick('In the park');
+    await page.waitForSelector(again);
+    await dropOne('**/api/chat');
+    await type('Something private');
+    await page.waitForSelector('.chat-status a');
+    const other = await session.context.newPage();
+    await other.goto(server.origin + '/account.html', { waitUntil: 'load' });
+    await other.click('#data-delete');
+    await h.clickModalAction(other, 'Delete everything');
+    await other.waitForFunction(function () { return !window.localStorage.getItem('zc.companion.token'); });
+    await page.goto(server.origin + '/chat.html?with=maya-okonkwo', { waitUntil: 'load' });
+    await page.click('.start-card .btn-primary');
+    await page.waitForSelector(camera);
+    const left = await page.evaluate(function () { return JSON.stringify(Object.assign({}, window.sessionStorage)); });
+    t.check('nothing one visitor wrote or asked for is there for the next one in the same tab',
+      await page.locator(again).count() === 0 && await page.inputValue('.chat-input') === '' && !/private|park/.test(left), left);
+
+    // And with the page left open while the browser becomes somebody else.
+    await dropOne('**/api/photo');
+    await page.click(camera);
+    await pick('In the park');
+    await page.waitForSelector(again);
+    await other.evaluate(async function () {
+      const res = await window.fetch('/api/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"adult":true}' });
+      window.ZC.api.take((await res.json()).token);
+    });
+    await redrawn();
+    await page.waitForSelector(camera);
+    t.check('nor when a private code makes this browser somebody else while the page is open', await page.locator(again).count() === 0);
+    await other.close();
+
+    // What was typed when the chats turned out to be gone is still theirs to send.
+    await page.evaluate(function () { window.localStorage.setItem('zc.companion.token', 'A'.repeat(40)); });
+    await type('Hello from a new start');
+    await page.waitForSelector('.chat-status.is-problem');
+    await page.reload({ waitUntil: 'load' });
+    await page.click('.start-card .btn-primary');
+    await page.waitForSelector(camera);
+    t.check('words that were refused because the chats are gone wait for the new start', await page.inputValue('.chat-input') === 'Hello from a new start', await page.inputValue('.chat-input'));
+    t.check('and none of that is an error either', session.errors.length === 0, session.errors.slice(0, 4).join(' | '));
+  } finally {
+    await end();
   }
 }

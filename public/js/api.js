@@ -18,6 +18,8 @@
      leave()               forget the token on this browser
      known()               whether this browser has a token
      me()                  the last thing the server said about this visitor
+     tab(name, key, value) what this tab keeps for this visitor, until it is
+                           another one
      join(email, plan)     onto the waiting list. Answers as `ask` does
      count(name)           a step of the funnel, once a day from this browser
    ========================================================================== */
@@ -32,6 +34,7 @@
   const INVITE_KEY = 'zc.companion.invite';
   const COUNTED_KEY = 'zc.companion.counted';
   const WAITING_KEY = 'zc.companion.waiting';
+  const TAB_KEY = 'zc.companion.tab';
   const TOKEN = /^[A-Z0-9]{40}$/;
   const PATIENCE_MS = 60000;
   const INVITE = /^[A-Z0-9]{8}$/;
@@ -148,12 +151,41 @@
     return 'Something went wrong on our side, and nothing was lost. Try again in a moment.';
   }
 
-  /** Words chat.js kept because they did not go, and the photos it is owed. They were for the chats this browser had until now. */
+  /** What `tab` keeps, as it was last read or written: { of, and an object for each name }. */
+  let held = null;
+
+  /**
+   * What this tab keeps for whoever this browser is: words that did not go,
+   * the photos still owed. It is marked with the start of their token and
+   * looked at again each time, because another tab can delete everything or
+   * take a private code while this one is open, and what one person wrote is
+   * not for the next. What was kept while this browser was nobody belongs to
+   * whoever starts from there.
+   * @param {string} name which of them
+   * @param {string} [key] with it, keep `value` under this, or nothing for null
+   * @param {*} [value]
+   * @returns {Object} all that is kept by that name
+   */
+  function tab(name, key, value) {
+    const of = (token() || '').slice(0, 8);
+    if (!held || held.of !== of) {
+      let last = held;
+      if (!last) { try { last = JSON.parse(window.sessionStorage.getItem(TAB_KEY)); } catch (err) { /* none kept */ } }
+      if (last && last.of && last.of !== of) forget();
+      held = last && (last.of === of || last.of === '') ? Object.assign(last, { of: of }) : { of: of };
+    }
+    if (!held[name]) held[name] = {};
+    if (key === undefined) return held[name];
+    if (value === null) delete held[name][key];
+    else held[name][key] = value;
+    try { window.sessionStorage.setItem(TAB_KEY, JSON.stringify(held)); } catch (err) { /* `held` has it for this page */ }
+    return held[name];
+  }
+
+  /** This browser is about to be somebody else, or nobody. */
   function forget() {
-    try {
-      window.sessionStorage.removeItem('zc.companion.unsent');
-      window.sessionStorage.removeItem('zc.companion.awaited');
-    } catch (err) { /* none kept */ }
+    held = null;
+    try { window.sessionStorage.removeItem(TAB_KEY); } catch (err) { /* none kept */ }
   }
 
   async function start() {
@@ -245,9 +277,12 @@
     leave: function () { forget(); write(TOKEN_KEY, null); me = null; },
     known: function () { return token() !== null; },
     me: function () { return me; },
+    tab: tab,
     count: count
   };
 
   // Left from a page that was closed, or had no connection, before it was done.
   claim();
+  // And what this tab kept for somebody this browser no longer is.
+  tab('unsent');
 })();
