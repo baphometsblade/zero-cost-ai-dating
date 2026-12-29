@@ -15,14 +15,48 @@
   const form = $('#make-form');
   const go = $('#make-go');
 
+  /** What a field needs, when what was typed is not in that shape. */
   const WHY = {
     name: 'Use a first name: letters, up to 20 of them.',
     age: 'Pick an age from 21 to 80.',
     vibe: 'Pick at least one.',
-    likes: 'Add at least two things, with a comma between them.',
+    likes: 'Add at least two things, with a comma between them, each up to 30 characters.',
     job: 'That can\'t be used here.',
     about: 'That can\'t be used here. Keep it clean, and about somebody grown up and made up.'
   };
+  /**
+   * When the server's own check found what was typed unfit to keep, whatever
+   * its shape (`why: 'content'`). Told what shape a name needs, "Shota" read
+   * as a name that broke a rule it kept.
+   */
+  const UNFIT = {
+    name: 'That can\'t be used here. Pick another first name.',
+    likes: 'One of those can\'t be used here. Keep them clean, and right for somebody grown up and made up.',
+    job: WHY.job,
+    about: WHY.about
+  };
+  /** The most characters each thing they love may have, as the server counts them. */
+  const LIKE_MAX = 30;
+
+  /** Whether any of the things they love is longer than the server keeps. */
+  function tooLong(likes) {
+    return likes.some(function (like) { return Array.from(like.replace(/\s+/g, ' ')).length > LIKE_MAX; });
+  }
+
+  /**
+   * Whether a field the server refused was in the shape it asks for, so the
+   * refusal can only have been for what it says. The server that was live
+   * before `why` does not say which, and this works it out the same way, by
+   * the server's own rules for a name (server/made.mjs) and for the likes.
+   * @param {string} field what the server named
+   * @param {Object} now what was sent
+   * @returns {boolean}
+   */
+  function inShape(field, now) {
+    if (field === 'name') return /^\p{L}[\p{L} '-]{0,19}$/u.test(now.name.normalize('NFKC'));
+    if (field === 'likes') return now.likes.length >= 2 && !tooLong(now.likes);
+    return false;
+  }
 
   function picked(name) { return $$('input[name="' + name + '"]:checked', form).map(function (i) { return i.value; }); }
 
@@ -50,6 +84,14 @@
       const line = $('.field-error', box);
       if (line) line.textContent = mine ? text || WHY[field] : '';
       const input = $('input, textarea', box);
+      // The reason is read out with the field it belongs to, when the focus
+      // gets there, and not once the field is put right.
+      if (mine && line) {
+        line.id = line.id || 'make-' + field + '-error';
+        input.setAttribute('aria-describedby', line.id);
+      } else {
+        input.removeAttribute('aria-describedby');
+      }
       if (mine) { input.setAttribute('aria-invalid', 'true'); input.focus(); } else { input.removeAttribute('aria-invalid'); }
     });
   }
@@ -67,7 +109,7 @@
     event.preventDefault();
     const now = read();
     $('#make-problem').textContent = '';
-    const missing = !now.name ? 'name' : !(now.age >= 21 && now.age <= 80) ? 'age' : !now.vibe.length ? 'vibe' : now.likes.length < 2 ? 'likes' : '';
+    const missing = !now.name ? 'name' : !(now.age >= 21 && now.age <= 80) ? 'age' : !now.vibe.length ? 'vibe' : now.likes.length < 2 || tooLong(now.likes) ? 'likes' : '';
     wrong(missing);
     if (missing) return;
     ZC.ui.setBusy(go, true, 'Making them…');
@@ -76,7 +118,7 @@
     const said = known.ok ? await ZC.api.ask('/companions', now) : known;
     ZC.ui.setBusy(go, false);
     if (said.ok) { window.location.href = 'chat.html?with=' + said.made.uid; return; }
-    if (said.error === 'spec') wrong(said.field);
+    if (said.error === 'spec') wrong(said.field, (said.why ? said.why === 'content' : inShape(said.field, now)) ? UNFIT[said.field] : undefined);
     else if (said.error === 'plan') ZC.shell.offer({ title: 'You have made ' + (said.cap === 1 ? 'your one' : 'all ' + said.cap), text: 'Delete one below to make room, or look at what a bigger plan has.', needs: said.needs });
     else $('#make-problem').textContent = ZC.api.why(said);
   });
