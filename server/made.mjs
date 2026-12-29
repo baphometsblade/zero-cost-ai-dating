@@ -100,12 +100,18 @@ const clean = function (value, max) {
 };
 
 /**
- * A name: letters, each with the marks written on it, and a space, an
- * apostrophe or a hyphen between words. Hindi, Bengali, Tamil and Thai write
- * most vowels as marks on a letter, and some scripts put a joiner between two
- * letters, so "प्रिया" and "ปรียา" are names here as "Zoë" is.
+ * Whether this is a name: letters, each with the marks written on it, and a
+ * space, an apostrophe or a hyphen between words. Hindi, Bengali, Tamil and
+ * Thai write most vowels as marks on a letter, and some scripts put a joiner
+ * between two letters, so "प्रिया" and "ปรียา" are names here as "Zoë" is.
+ * Read in pieces, so that no pattern repeats a group.
  */
-const NAME = /^\p{L}\p{M}*(?:[\u200c\u200d]?\p{L}\p{M}*|[ '-]+\p{L}\p{M}*)*$/u;
+const isName = function (s) {
+  const parts = s.match(/\p{L}\p{M}*|[\u200c\u200d]|[ '-]+/gu) || [];
+  const letter = function (i) { return /^\p{L}/u.test(parts[i] || ''); };
+  // A joiner and what is between words each go between two letters.
+  return parts.length > 0 && parts.join('') === s && parts.every(function (p, i) { return letter(i) || (letter(i - 1) && letter(i + 1)); });
+};
 /**
  * Whether something is longer than `n`. Its letters and what is between them
  * are counted, and the marks on a letter are not, or "प्रिया" would be six
@@ -125,7 +131,7 @@ export function readSpec(sent, now = new Date()) {
   const format = function (field) { return { wrong: field, why: 'format' }; };
   // Cut one past the most there may be, so that too long is refused and never cut to fit.
   const name = clean(from.name, 61);
-  if (!NAME.test(name) || tooLong(name, 20)) return format('name');
+  if (!isName(name) || tooLong(name, 20)) return format('name');
   const age = typeof from.age === 'object' ? NaN : Number(from.age);
   if (!Number.isInteger(age) || age < 21 || age > 80) return format('age');
   if (!PRONOUNS.includes(from.pronouns)) return format('pronouns');
