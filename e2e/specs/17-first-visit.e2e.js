@@ -63,6 +63,30 @@ module.exports = {
           fits.every(function (f) { return f.page <= 0 && f.right <= 0 && f.below <= 0; }), JSON.stringify(fits));
       }
 
+      /* ---- picking somebody else on the front page ---- */
+
+      // The box to answer in is the only visible label it has, so it has to
+      // hold all of "Write back to <name>", for the longest name of the 31.
+      const room = [];
+      for (const w of phone ? [320, 360, 390] : [900, 1024, 1280]) {
+        await page.setViewportSize({ width: w, height: phone ? 640 : 800 });
+        await go('/');
+        room.push(await page.evaluate(async function () {
+          const box = document.getElementById('talk-text');
+          const style = getComputedStyle(box);
+          const pen = document.createElement('canvas').getContext('2d');
+          pen.font = style.font;
+          const have = box.getBoundingClientRect().width - ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce(function (sum, side) { return sum + parseFloat(style[side]); }, 0);
+          const now = document.getElementById('talk-name').textContent;
+          const need = (await ZC.shell.people()).map(function (p) { return { name: p.name, px: pen.measureText(box.placeholder.replace(now, p.name)).width }; })
+            .sort(function (a, b) { return b.px - a.px; })[0];
+          return { width: innerWidth, have: Math.floor(have), need: Math.ceil(need.px), longest: need.name };
+        }));
+      }
+      await page.setViewportSize(ctx.viewport.size || { width: ctx.viewport.width, height: ctx.viewport.height });
+      t.check('the box to answer in has room for "Write back to" and the longest name, at every width',
+        room.every(function (r) { return r.need <= r.have; }), JSON.stringify(room));
+
       /* ---- the list of all 31, a third of a second from the server ---- */
 
       // The search needs data/companions.json, so it is ready after the list
