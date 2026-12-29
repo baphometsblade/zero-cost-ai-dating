@@ -96,6 +96,27 @@
     });
   }
 
+  /**
+   * Said they were under 18 in a chat. When the server says that may still be
+   * put right, the chat's way of putting it right is offered here as well,
+   * and the companion is made once it is. Never when it may not.
+   * @returns {void}
+   */
+  function slip() {
+    const fix = el('button', { class: 'btn btn-secondary', text: 'I typed that wrong. I\'m 18 or over', attrs: { type: 'button' } });
+    const row = el('div', { class: 'row', attrs: { id: 'make-slip' } }, [fix]);
+    fix.addEventListener('click', async function () {
+      ZC.ui.setBusy(fix, true, 'Saving…');
+      const said = await ZC.api.ask('/adult', { adult: true });
+      ZC.ui.setBusy(fix, false);
+      if (!said.ok) { $('#make-problem').textContent = ZC.api.why(said); return; }
+      row.remove();
+      form.requestSubmit();
+    });
+    $('#make-problem').textContent = 'You said you are under 18 in a chat, so the chats are closed on this browser.';
+    $('#make-problem').after(row);
+  }
+
   form.addEventListener('input', draw);
   form.addEventListener('change', function (event) {
     // Two ways of talking at most: a third takes the place of the first.
@@ -109,6 +130,7 @@
     event.preventDefault();
     const now = read();
     $('#make-problem').textContent = '';
+    if ($('#make-slip')) $('#make-slip').remove();
     const missing = !now.name ? 'name' : !(now.age >= 21 && now.age <= 80) ? 'age' : !now.vibe.length ? 'vibe' : now.likes.length < 2 || tooLong(now.likes) ? 'likes' : '';
     wrong(missing);
     if (missing) return;
@@ -119,6 +141,7 @@
     ZC.ui.setBusy(go, false);
     if (said.ok) { window.location.href = 'chat.html?with=' + said.made.uid; return; }
     if (said.error === 'spec') wrong(said.field, (said.why ? said.why === 'content' : inShape(said.field, now)) ? UNFIT[said.field] : undefined);
+    else if (said.error === 'age' && said.mayCorrect === true) slip();
     else if (said.error === 'plan') ZC.shell.offer({ title: 'You have made ' + (said.cap === 1 ? 'your one' : 'all ' + said.cap), text: 'Delete one below to make room, or look at what a bigger plan has.', needs: said.needs });
     else $('#make-problem').textContent = ZC.api.why(said);
   });

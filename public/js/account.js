@@ -47,12 +47,41 @@
     return line;
   }
 
+  /**
+   * Somebody who said they were under 18 in a chat is refused here too. When
+   * the server says that may still be put right, the chat's way of putting it
+   * right is offered under what was pressed, and the press is made again once
+   * it is: nobody should have to go back to a closed chat to keep their plan.
+   * When it may not, nothing is offered.
+   * @param {HTMLElement} node the button that was refused
+   * @returns {void}
+   */
+  function slip(node) {
+    const row = node.closest('.row') || node;
+    if (row.nextElementSibling && row.nextElementSibling.hasAttribute('data-slip')) return;
+    const fix = el('button', { class: 'btn btn-secondary', text: 'I typed that wrong. I\'m 18 or over', attrs: { type: 'button' } });
+    const card = el('div', { class: 'stack stack-sm', attrs: { 'data-slip': '' } }, [
+      told(['You said you are under 18 in a chat, so the chats are closed on this browser and plans can\'t be kept or bought.']),
+      el('div', { class: 'row' }, [fix])
+    ]);
+    fix.addEventListener('click', async function () {
+      ZC.ui.setBusy(fix, true, 'Saving…');
+      const said = await ZC.api.ask('/adult', { adult: true });
+      ZC.ui.setBusy(fix, false);
+      if (!said.ok) { ZC.ui.toast(ZC.api.why(said), 'error'); return; }
+      card.remove();
+      if (node.isConnected) node.click();
+    });
+    row.after(card);
+  }
+
   /** Ask, with the button busy meanwhile, and say so if it was refused. */
   async function press(node, path, body, busy) {
     ZC.ui.setBusy(node, true, busy);
     const said = await ZC.api.ask(path, body);
     ZC.ui.setBusy(node, false);
-    if (!said.ok) ZC.ui.toast(because(said, path === '/cancel'), 'error');
+    if (said.error === 'age' && said.mayCorrect === true) slip(node);
+    else if (!said.ok) ZC.ui.toast(because(said, path === '/cancel'), 'error');
     return said;
   }
 
