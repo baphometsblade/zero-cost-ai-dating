@@ -185,10 +185,21 @@
     try { window.sessionStorage.setItem(TAB_KEY, JSON.stringify(held)); } catch (err) { /* `held` has it for this page */ }
   }
   // A page the browser had set aside whole, and gone back to: the pages after
-  // it may have kept more.
+  // it may have kept more, or sent what this one still holds. It goes into the
+  // same objects, because a chat tells by them that it is still with the same
+  // person (`show` in chat.js) and may keep what is half typed in it. For
+  // somebody else's, `tab` starts afresh.
   window.addEventListener('pageshow', function (event) {
-    if (!event.persisted) return;
-    try { held = JSON.parse(window.sessionStorage.getItem(TAB_KEY)); } catch (err) { /* `held` is all there is */ }
+    if (!event.persisted || !held) return;
+    let kept = null;
+    try { kept = JSON.parse(window.sessionStorage.getItem(TAB_KEY)) || { of: held.of }; } catch (err) { return; /* `held` is all there is */ }
+    if (kept.of !== held.of) { held = kept; return; }
+    Object.keys(Object.assign({}, held, kept)).forEach(function (name) {
+      if (name === 'of') return;
+      if (!held[name]) held[name] = {};
+      Object.keys(held[name]).forEach(function (key) { delete held[name][key]; });
+      Object.assign(held[name], kept[name]);
+    });
   });
 
   /** This browser is about to be somebody else, or nobody. */

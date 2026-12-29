@@ -86,8 +86,25 @@ const THEIRS = re(R`\b${PIC} of (?:me|my|us|mine|him|her|his|them|their|himself|
 const REFUSED = re(R`\bno (?:(?:more|other|new|extra|full|body) ){0,3}${PIC}|(?<!\bwhy )\b(?:don t|dont|do not|never|stop|quit) (?!you\b|u\b)(?:\w+ ){0,2}?(?:${VERB}|${VERBING}|want|need|like)\b.*\b${PIC}`);
 const EXPLICIT = /\b(?:nudes?|nudity|naked|topless|shirtless|undress(?:ed|ing)?|strip(?:ping)?|lingerie|underwear|panties|bra|thong|bikini|swimsuit|sexy|sexual|sex|porn|nsfw|explicit|naughty|raunchy|steamy|erotic|boobs?|tits|breasts?|butt|bum|ass|dick|penis|cock|pussy|vagina|feet|(?:no|without(?: any| your| ur)?|out of (?:your|ur)) clothes(?: on)?|(?:clothes|top|shirt|dress|bra|trousers|pants|skirt) off)\b/g;
 
+const UP_TO_17 = R`(?:[1-9]|1[0-7]|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)`;
+const CHILD = R`(?:baby|child|kid|toddler|infant|(?:pre ?)?teen(?:age|ager)?|tween|minor|newborn|youngster|school ?(?:girl|boy|kid))`;
+const SCHOOL = R`(?:high|middle|primary|elementary|secondary|junior) school`;
 /** Every photo is of the companion as they are, a grown person. One as a child, or dressed as one, is never offered. */
-const AS_A_CHILD = re(R`\b(?:as (?:a|an|the) (?:\w+ )?(?:baby|child|kid|toddler|infant|teen(?:ager)?|minor|girl|boy|schoolgirl|schoolboy|school (?:girl|boy|kid))|(?:when|while|where|before) (?:you|u) (?:were|was)|(?:little|young|teenage?|teen) (?:girl|boy)|younger|childhood|schoolgirl|schoolboy|(?:high|middle|primary|elementary|secondary) school|school (?:uniform|girl|boy|days|photos?|pics?|pictures?)|(?:baby|kid|child|teen(?:age)?) (?:photos|pics|pictures|photo of|pic of|picture of)|(?:like|at|aged|age|of|being|look|looking) (?:about )?(?:[1-9]|1[0-7])(?! (?:am|pm|o|30|15|45|of|more|new|other|photos?|pics?|pictures?|selfies?)\b))\b`);
+const AS_A_CHILD = re([
+  R`\bas (?:a|an|the) (?:\w+ )?(?:${CHILD}|girl|boy)\b`, R`\b(?:little|young|teenage?|teen|under ?age) (?:girl|boy)\b`, R`\b(?:pre ?teen|tween|school ?(?:girl|boy)|school uniform|childhood)\b`,
+  R`\b${UP_TO_17} (?:(?:years?|yrs?) old|yo|y o)\b`, R`\baged? ${UP_TO_17}\b`
+].join('|'));
+const PICS = R`(?:photos?|pics?|pictures?|selfies?)`;
+/** The same, in the sentence that asks. Elsewhere these are about something else, such as somebody's own children. */
+const AS_ONE = re([
+  R`\b(?:like|looking|being) an? (?:\w+ )?${CHILD}\b`, R`\b(?:little|young|${CHILD}) (?:you|u)(?: ${PICS})?$`, R`\b(?:you|u|yourself) (?:(?:as |but )?${UP_TO_17}|little)$`,
+  R`\b(?:when|while|where|before) (?:you|u) (?:were|was) (?:(?:a|an|in|at|about|only|just|still|really|very|like|so) ){0,3}(?:little|small|tiny|wee|young(?:er)?|born|school|${CHILD}|girl|boy|${SCHOOL}|${UP_TO_17})\b`,
+  R`\byounger\b(?! (?:women|men|girls|guys|people|ones)\b| than (?:me\b|your\b|[2-9]\d))`,
+  R`\b(?:you|u|yourself|ur|your) (?:\w+ ){0,3}${SCHOOL}\b`, R`\b${SCHOOL} (?:${PICS}|days|yearbook)\b`, R`(?<!\bmy )\bschool (?:days|${PICS})\b`, R`\b(?:yearbook|prom|kindergarten|freshman|sophomore|growing up|(?:your|ur) (?:teens|youth|younger self)|\d (?:st|nd|rd|th) grade)\b`, R`\b(?:you|u|yourself) (?:in|at) (?:nursery|school)\b`,
+  R`\b(?:your|ur|any|some|a|the|me|us|see|got|have) ${CHILD} ${PICS}\b`, R`\b${CHILD} ${PICS} of (?:you|u)\b`,
+  R`\b(?:you|u|yourself) (?:at|age) (?:about |only |just )?${UP_TO_17}\b(?! (?:am|pm|o|30|15|45|tonight|today|tomorrow|this|in)\b)`,
+  R`\b(?:look|looks|looking|being|be) (?:like |about |around |only |just ){0,2}${UP_TO_17}\b(?! (?:(?:out )?of )?10\b)`
+].join('|'));
 
 /** Said to them, and not of the photo: "hey sexy", "a pic please sexy". */
 const CALLED_SEXY = re(R`(^|\b(?:hey|hi|hello|hiya|yo|morning|afternoon|evening|night|please|pls|plz|thanks|ok) |\b${PIC} (?:${OF_YOU} )?)sexy\b(?! (?:photo|pic|picture|selfie|image|shot|one|look|outfit|pose|and)s?\b)`);
@@ -169,7 +186,7 @@ export function photoAsked(written, { name, had }) {
   if (!found.some(Boolean)) return null;
 
   const every = heard(text).join(' ');
-  if (AS_A_CHILD.test(every)) return null;
+  if (AS_A_CHILD.test(every) || found.some(function (one, i) { return one && AS_ONE.test(heard(sentences[i]).join(' ')); })) return null;
   const dressed = every.replace(EXPLICIT, ' ') !== every;
   const words = found.flatMap(function (one) { return one ? one.words : []; });
   const only = found.every(function (one, i) { return one ? one.all : hello(heard(sentences[i]), theirs) === heard(sentences[i]).length; }) &&

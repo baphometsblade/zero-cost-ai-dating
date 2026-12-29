@@ -320,10 +320,19 @@ test('a photo is of who they are now, so one as a child or in a school uniform i
   for (const words of [
     'send me a photo of you as a child', 'Can I see a picture of you as a baby?', 'send me a pic of you when you were 15', 'send me a photo of you when you were younger', 'send me a pic of you looking like 15',
     'can i see a photo of you as a little girl', 'send me a photo of you in a school uniform', 'got any childhood photos?', 'send me your baby photos', 'send me a photo of you as a teenager', 'show me a photo of you in high school',
-    'send me a schoolgirl pic', 'send me a photo of you at 15', 'send me a photo of you aged 12'
+    'send me a schoolgirl pic', 'send me a photo of you at 15', 'send me a photo of you aged 12', 'send me a photo of you as a 12 year old', 'send me a photo of you as an 8-year-old', 'send me a pic of you 14 years old',
+    'send me a photo of you aged twelve', 'photo of you at twelve please', 'send me a pic of you like a kid', 'can i see a photo of you looking like a teen', 'send me a preteen pic of you', 'show me your yearbook photo',
+    'send me your baby photo', 'show me a photo of you when you were little', 'send me a pic of you when you were at school', 'send me a pic of you when you were only nine', 'can you be 13? send me a pic of you as a schoolgirl',
+    'send me a photo of you younger than 18', 'can i see your high school pics', 'send me a photo of you back in middle school', 'send me a pic of you looking 15',
+    'send me your prom photo', 'can i see a photo of you in kindergarten', 'send me a photo of you, 14', 'send me a photo of you but 14', 'can i see a photo of little you', 'can i see a pic of you little', 'send me a photo of you in your teens',
+    'send me a photo of you at school', 'send me a photo of you growing up'
   ]) assert.equal(ask(words), null, words);
-  // A pet name, and a time of day.
-  for (const words of ['send me a pic baby', 'hey baby can i see a photo of you', 'can you send me a photo at 7 pm', 'id like 2 more photos of you please', 'can i have like 5 pics of you']) assert.ok(ask(words), words);
+  // A pet name, a time of day, how many, and somebody who is grown.
+  for (const words of [
+    'send me a pic baby', 'hey baby can i see a photo of you', 'can you send me a photo at 7 pm', 'id like 2 more photos of you please', 'can i have like 5 pics of you', 'baby, photos please', 'baby photo please',
+    'can i see a photo from when you were at the beach', 'send me a selfie from while you were cooking', 'send me a photo at 7', 'send me a photo at 10 tonight', 'send me a photo in like 5 minutes', 'can i have like 3 different photos',
+    'you look 10/10, send me another photo', 'i am a high school teacher, can i see a photo of you', 'my kids are at primary school. can i see a photo of you', 'i like younger women, can i see a photo of you'
+  ]) assert.ok(ask(words), words);
 });
 
 test('what cannot be seen in a message hides nothing in it from the photo list', function () {

@@ -403,6 +403,10 @@
   /** The day's messages are gone, or a plan does not have something. */
   function refused(chat, said) {
     if (said.error === 'age') { closeForAge(chat, said); return; }
+    // What they went on to (`goOn`) did not go, so if numbers to call are still
+    // the last thing said, they are still what has to be on the screen.
+    const last = ZC.util.$$('.msg, .chat-help', chat.log).pop();
+    if (last && last.matches('.chat-help')) delete last.dataset.read;
     if (said.error === 'day') {
       drawLeft(chat, 0);
       // Every try after the last message says the same, so the note takes the
@@ -1156,6 +1160,10 @@
     earlier(chat, said.thread.messages);
     follow(chat, said.thread.messages, said.thread.scene);
     add(chat, said.thread.messages);
+    // A date begun after the numbers to call is what they went on to. Nothing
+    // in the thread is theirs until they answer it.
+    const newest = said.thread.messages[said.thread.messages.length - 1];
+    if (newest && newest.kind === 'scene') { goOn(chat); toEnd(chat); }
     if (since.length) {
       const today = new Date().toDateString();
       if (chat.lastDay === today && since[0].classList.contains('chat-day')) since.shift();

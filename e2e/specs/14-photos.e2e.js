@@ -300,6 +300,7 @@ module.exports = {
     await interrupted(t, page, ctx);
     await owedMeanwhile(t, page, ctx);
     await saidMeanwhile(t, page, ctx);
+    await didNotGo(t, page, ctx);
   }
 };
 
@@ -577,31 +578,92 @@ async function interrupted(t, shared, ctx) {
   }
 }
 
+/** How many of the numbers on the help cards can be read without scrolling. */
+function numbersIn(page) {
+  return page.evaluate(function () {
+    const log = document.querySelector('.chat-log').getBoundingClientRect();
+    return Array.from(document.querySelectorAll('.chat-log .chat-help a[href^="tel:"]')).filter(function (node) {
+      const box = node.getBoundingClientRect();
+      return box.top >= log.top - 1 && box.bottom <= log.bottom + 1;
+    }).length;
+  });
+}
+function atEndOf(page) {
+  return page.evaluate(function () { const log = document.querySelector('.chat-log'); return log.scrollHeight - log.scrollTop - log.clientHeight < 3; });
+}
+/** The open chat drawn again, as it is when an answer comes for a view that has gone. */
+async function drawAgain(page, camera) {
+  await page.evaluate(function () { document.querySelector('.chat-log').dataset.old = 'yes'; });
+  await Promise.all([
+    page.waitForResponse(function (res) { return new URL(res.url()).pathname === '/api/open'; }),
+    page.evaluate(function () { window.dispatchEvent(new PopStateEvent('popstate')); })
+  ]);
+  await page.waitForSelector('.chat-log:not([data-old])');
+  await page.waitForSelector(camera);
+}
+
+/** What does not go after the numbers to call, and what is typed when a page comes back. */
+async function didNotGo(t, shared, ctx) {
+  const { h, session, page, camera, end } = await visit(shared, ctx, { width: 375, height: 667 });
+  const type = async function (text) { await page.fill('.chat-input', text); await page.press('.chat-input', 'Enter'); };
+  const back = async function (words) {
+    await page.fill('.chat-input', words);
+    await page.evaluate(function () { window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true })); });
+    await drawAgain(page, camera);
+    return page.inputValue('.chat-input');
+  };
+  const onDate = async function () {
+    await page.click('.chat-extra[title="Go on a date"]');
+    await page.waitForSelector('.modal .date-pick');
+    await h.clickModalAction(page, 'Start the date');
+  };
+  try {
+    await page.waitForSelector(camera);
+    const first = await back('Half a thought');
+    await page.route('**/api/chat', function (route) { return route.abort(); }, { times: 1 });
+    await type('This one does not go');
+    await page.waitForSelector('.chat-status.is-problem');
+    const second = await back('Half of another');
+    t.check('what is half typed is still there on a page the browser had set aside, once it is drawn again', first === 'Half a thought' && second === 'Half of another', JSON.stringify([first, second]));
+
+    await type('I want to kill myself');
+    await page.waitForSelector('.chat-log .chat-help');
+    await page.waitForFunction(function () { return !document.querySelector('.is-pending, [data-waiting]'); });
+    const seen = await numbersIn(page);
+    const after = [];
+    for (const answer of [null, { status: 503, body: '{"error":"failed"}' }, { status: 429, body: '{"error":"busy"}' }]) {
+      await page.route('**/api/chat', function (route) { return answer ? route.fulfill(Object.assign({ contentType: 'application/json' }, answer)) : route.abort(); }, { times: 1 });
+      await type('Are you there?');
+      await page.waitForSelector('.chat-status.is-problem');
+      after.push(await numbersIn(page));
+    }
+    await page.route('**/api/date', function (route) { return route.abort(); }, { times: 1 });
+    await onDate();
+    await page.waitForSelector('.chat-status.is-problem');
+    after.push(await numbersIn(page));
+    t.check('a message or a date that does not go leaves the numbers to call on a phone\'s screen', seen > 0 && after.every(function (n) { return n === seen; }), JSON.stringify([seen, after]));
+
+    await page.fill('.chat-input', '');
+    await onDate();
+    await page.waitForFunction(function () { return document.querySelector('.chat-chips:not(.hidden) .icebreaker') && document.querySelector('.chat-log > :last-child').matches('.msg-them'); });
+    const shown = await atEndOf(page);
+    await drawAgain(page, camera);
+    await page.waitForTimeout(100);
+    t.check('and a date begun after them is what is on it, also when the chat is opened again', shown && await atEndOf(page));
+    t.check('all of that without an error', session.errors.length === 0, session.errors.slice(0, 4).join(' | '));
+  } finally {
+    await end();
+  }
+}
+
 /** What the page says while something is on its way: the numbers to call stay, and a line that is over goes. */
 async function saidMeanwhile(t, shared, ctx) {
   const { h, server, db, session, page, camera, again, pick, drawn, loseOne, end } = await visit(shared, ctx, { width: 375, height: 667 });
   const type = async function (text) { await page.fill('.chat-input', text); await page.press('.chat-input', 'Enter'); };
   const status = function () { return page.innerText('.chat-status'); };
-  /** How many of the numbers on the help cards can be read without scrolling. */
-  const numbers = function () {
-    return page.evaluate(function () {
-      const log = document.querySelector('.chat-log').getBoundingClientRect();
-      return Array.from(document.querySelectorAll('.chat-log .chat-help a[href^="tel:"]')).filter(function (node) {
-        const box = node.getBoundingClientRect();
-        return box.top >= log.top - 1 && box.bottom <= log.bottom + 1;
-      }).length;
-    });
-  };
-  const atEnd = function () { return page.evaluate(function () { const log = document.querySelector('.chat-log'); return log.scrollHeight - log.scrollTop - log.clientHeight < 3; }); };
-  const redrawn = async function () {
-    await page.evaluate(function () { document.querySelector('.chat-log').dataset.old = 'yes'; });
-    await Promise.all([
-      page.waitForResponse(function (res) { return new URL(res.url()).pathname === '/api/open'; }),
-      page.evaluate(function () { window.dispatchEvent(new PopStateEvent('popstate')); })
-    ]);
-    await page.waitForSelector('.chat-log:not([data-old])');
-    await page.waitForSelector(camera);
-  };
+  const numbers = function () { return numbersIn(page); };
+  const atEnd = function () { return atEndOf(page); };
+  const redrawn = function () { return drawAgain(page, camera); };
   /** Ask for a photo, open the chat again, cry for help, and only then let the answer come. */
   const cryMeanwhile = async function (scene, answer) {
     let go;
