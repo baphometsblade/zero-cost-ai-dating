@@ -1737,3 +1737,32 @@ test('health, health and nothing about the person: what a memory may not hold', 
   ['I love my therapist', 'remember I have depression', 'remember my password is hunter2', 'I like going to church', 'remember my card is 4242424242424242',
     'I love you', 'do I like jazz?', 'I would like a coffee', "I'm tired", 'I love it when you say that'].forEach(function (t) { assert.deepEqual(facts(t), [], t); });
 });
+
+/* server/dev/serve.mjs is never deployed, but it is how the pages are tried by hand (npm run dev),
+   so a page it serves wrongly is a page somebody cannot look at. */
+test('the dev server sends its not-found page as a page, not as a file to download', async function () {
+  const { spawn } = require('node:child_process');
+  const port = 20000 + Math.floor(Math.random() * 30000);
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'dev', 'serve.mjs')], {
+    env: Object.assign({}, process.env, { PORT: String(port) }), stdio: ['ignore', 'pipe', 'inherit']
+  });
+  try {
+    await new Promise(function (resolve, reject) {
+      const timer = setTimeout(function () { reject(new Error('the dev server did not start')); }, 15000);
+      child.stdout.on('data', function (chunk) { if (String(chunk).indexOf(':' + port) !== -1) { clearTimeout(timer); resolve(); } });
+      child.on('exit', function (code) { clearTimeout(timer); reject(new Error('the dev server stopped with ' + code)); });
+    });
+    const origin = 'http://localhost:' + port;
+    const missing = await fetch(origin + '/no-such-page');
+    const body = await missing.text();
+    assert.equal(missing.status, 404);
+    assert.match(missing.headers.get('content-type') || '', /^text\/html/, 'a 404 was sent as ' + missing.headers.get('content-type'));
+    assert.match(body, /<html/i);
+    const found = await fetch(origin + '/');
+    await found.text();
+    assert.equal(found.status, 200);
+    assert.match(found.headers.get('content-type') || '', /^text\/html/);
+  } finally {
+    child.kill();
+  }
+});

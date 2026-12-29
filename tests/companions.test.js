@@ -82,6 +82,21 @@ test('each companion\'s page says it is an AI character and links to a chat with
   });
 });
 
+test('the companions\' pages describe themselves in no more than a search result shows', function () {
+  // Past about 160 characters a search engine cuts a description off, with
+  // whatever it ended on: for the companions' own pages that was "no sign-up."
+  const pages = ['index.html', 'companions.html', '404.html', 'safety.html', 'terms.html', 'privacy.html', 'refunds.html']
+    .concat(COMPANIONS.map(function (one) { return 'companions/' + one.uid + '.html'; }));
+  const unescape = function (text) {
+    return text.replace(/&quot;/g, '"').replace(/&#39;/g, '\'').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  };
+  const long = pages.map(function (page) {
+    const found = /<meta name="description" content="([^"]*)"/.exec(read('public/' + page));
+    return { page: page, length: found ? unescape(found[1]).length : 0 };
+  }).filter(function (one) { return one.length === 0 || one.length > 160; });
+  assert.deepEqual(long, [], 'descriptions missing or over 160 characters');
+});
+
 test('every number a page gives for a plan is the number the server keeps to', async function () {
   const { PLANS } = await import('../server/app.mjs');
   const { SCENES } = await import('../server/scenes.mjs');

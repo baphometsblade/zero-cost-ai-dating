@@ -6,12 +6,12 @@
   <!-- The firebase.json CSP header, repeated here minus frame-ancestors (ignored in meta delivery) because GitHub Pages cannot set headers. tests/csp-sync.test.js keeps the two copies in lockstep. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-hLOYNm57xAg2n/Z01Pi9qiT3MSokGFN3uN7cWS3V/AE=' https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://*.firebaseapp.com https://accounts.google.com; base-uri 'self'; form-action 'self'; object-src 'none'">
   <title>Meet all 31 AI companions · Zero Cost AI Dating</title>
-  <meta name="description" content="A bridge engineer scared of heights, a beekeeper with a spreadsheet, a blunt wine importer. Browse 31 AI companions by temperament and say hi for free, with no sign-up.">
+  <meta name="description" content="A bridge engineer scared of heights, a beekeeper with a spreadsheet, a blunt wine importer. Browse 31 AI companions by temperament and say hi. Free, no sign-up.">
   <link rel="canonical" href="https://zero-cost-ai-dating.vercel.app/companions.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Zero Cost AI Dating">
   <meta property="og:title" content="Meet all 31 AI companions · Zero Cost AI Dating">
-  <meta property="og:description" content="A bridge engineer scared of heights, a beekeeper with a spreadsheet, a blunt wine importer. Browse 31 AI companions by temperament and say hi for free, with no sign-up.">
+  <meta property="og:description" content="A bridge engineer scared of heights, a beekeeper with a spreadsheet, a blunt wine importer. Browse 31 AI companions by temperament and say hi. Free, no sign-up.">
   <meta property="og:url" content="https://zero-cost-ai-dating.vercel.app/companions.html">
   <meta property="og:image" content="https://zero-cost-ai-dating.vercel.app/img/share/companions.jpg">
   <meta property="og:image:type" content="image/jpeg">
@@ -20,7 +20,7 @@
   <meta property="og:image:alt" content="A row of drawn faces above the words: None of them are real. They'll still ask how your day went.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Meet all 31 AI companions · Zero Cost AI Dating">
-  <meta name="twitter:description" content="A bridge engineer scared of heights, a beekeeper with a spreadsheet, a blunt wine importer. Browse 31 AI companions by temperament and say hi for free, with no sign-up.">
+  <meta name="twitter:description" content="A bridge engineer scared of heights, a beekeeper with a spreadsheet, a blunt wine importer. Browse 31 AI companions by temperament and say hi. Free, no sign-up.">
   <meta name="twitter:image" content="https://zero-cost-ai-dating.vercel.app/img/share/companions.jpg">
   <meta name="twitter:image:alt" content="A row of drawn faces above the words: None of them are real. They'll still ask how your day went.">
   <meta name="color-scheme" content="light dark">
@@ -41,8 +41,9 @@
       <p>31 AI characters. None of them is a real person, and each of them will tell you so.</p>
     </header>
 
-    <!-- js/browse.js makes these work, and shows them once they do. -->
-    <form class="browse-tools hidden" id="browse-tools" role="search">
+    <!-- js/browse.js makes these work, and shows them once they do. Until then
+         they keep their place, so the list does not move down when they appear. -->
+    <form class="browse-tools is-waiting" id="browse-tools" role="search">
       <label class="sr-only" for="browse-find">Search the companions</label>
       <input class="input" id="browse-find" type="search" placeholder="Try &quot;bees&quot;, &quot;jazz&quot; or &quot;Portland&quot;" autocomplete="off">
       <div class="chip-group" role="group" aria-label="Temperament">
@@ -65,8 +66,12 @@
       <ul class="people" id="mine-list"></ul>
     </section>
 
-    <ul class="people" id="people">
-      <!-- companions: written by scripts/build-companions.js -->
+    <!-- The 31 have a heading of their own, drawn only while "Made by you" is
+         on the page above them, so they are not taken for part of it. -->
+    <section class="browse-all" id="people-all" aria-labelledby="people-title">
+      <h2 id="people-title">All 31 companions</h2>
+      <ul class="people" id="people">
+        <!-- companions: written by scripts/build-companions.js -->
         <li data-vibe="grounded witty adventurous" data-they="she/her">
           <a class="person of-maya-okonkwo" href="companions/maya-okonkwo.html">
             <img class="portrait" src="img/people/maya-okonkwo-cut.svg" alt="" width="480" height="560" loading="lazy" decoding="async">
@@ -284,8 +289,9 @@
             <span class="person-line">Photographs strangers' laundry lines and has theories about socks</span>
           </a>
         </li>
-      <!-- /companions -->
-    </ul>
+        <!-- /companions -->
+      </ul>
+    </section>
 
     <div class="empty hidden" id="browse-none">
       <h2>Nobody like that yet</h2>
