@@ -98,10 +98,19 @@
       : then.toLocaleDateString([], { day: 'numeric', month: 'short' });
   }
 
+  /** Read the list again and draw what comes back, whatever it is. Being under 18 closes the page, as it does on arrival. */
+  function againList() {
+    return shell.chats(true).then(function (said) { return said.error === 'age' ? route() : drawList(said); });
+  }
+
   async function drawList(said) {
     if (!said.ok) {
+      // One dropped connection should not empty a list that was read a moment
+      // ago, so the rows on the page stay. A browser that is nobody any more
+      // has none to keep: they were somebody else's chats.
+      if (listBox.children.length && said.error !== 'who') return;
       listBox.replaceChildren();
-      listEmpty.replaceChildren(el('p', { text: ZC.api.why(said) }));
+      listEmpty.replaceChildren.apply(listEmpty, said.error === 'who' ? [el('p', { text: ZC.api.why(said) })] : trouble(ZC.api.why(said), againList));
       listEmpty.classList.remove('hidden');
       return;
     }
@@ -140,7 +149,7 @@
     }
     listBox.replaceChildren.apply(listBox, rows);
     listEmpty.replaceChildren.apply(listEmpty, missing
-      ? trouble('Not all of your chats are shown here. ' + missing, function () { shell.chats(true).then(drawList); }) : noChats);
+      ? trouble('Not all of your chats are shown here. ' + missing, againList) : noChats);
     listEmpty.classList.toggle('hidden', rows.length > 0 && !missing);
   }
 
@@ -1065,5 +1074,8 @@
 
   window.addEventListener('popstate', route);
   window.addEventListener('pagehide', function () { if (speech) speech.cancel(); });
+  // A list that could not be read comes back with the connection, without
+  // anybody having to find the button.
+  window.addEventListener('online', againList);
   route();
 })();

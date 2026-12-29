@@ -485,6 +485,30 @@ module.exports = {
       t.check('nor is one of ours, and a name that is nobody\'s still says so',
         /could not be loaded/.test(unread) && !/Nobody/.test(unread) && name === 'Maya' && /Nobody here by that name/.test(nobody), JSON.stringify([unread, name, nobody]));
 
+      /* ---- a list that cannot be read again, and a connection that comes back ---- */
+
+      const lists = /\/api\/chats(\?|$)/;
+      await openChat('maya-okonkwo');
+      await page.waitForFunction(function () { return document.querySelectorAll('.match-row').length === 3; });
+      await page.route(lists, function (route) { return route.abort(); });
+      const dropped = page.waitForEvent('requestfailed', function (request) { return lists.test(request.url()); });
+      await leave();
+      await dropped;
+      if (!phone) await settled();
+      await page.waitForTimeout(300);
+      const blip = { rows: await page.locator('.match-row-name').allInnerTexts(), note: await page.locator('#chat-list-empty').isVisible() };
+      await page.goto(server.origin + '/chat.html', { waitUntil: 'load' });
+      await page.waitForSelector('#chat-list-empty:not(.hidden)');
+      const nothing = { says: await text('#chat-list-empty'), buttons: await page.locator('#chat-list-empty button').allInnerTexts() };
+      await session.context.setOffline(true);
+      await page.unroute(lists);
+      await session.context.setOffline(false);
+      const returned = await page.waitForFunction(function () { return document.querySelectorAll('.match-row').length === 3; }, null, { timeout: 5000 })
+        .then(function () { return true; }, function () { return false; });
+      t.check('a list that cannot be read keeps the chats already on it, offers Try again when it has none, and comes back by itself with the connection',
+        blip.rows.length === 3 && !blip.note && /could not be reached/.test(nothing.says) && nothing.buttons.join() === 'Try again' && returned,
+        JSON.stringify({ kept: blip, empty: nothing, returned: returned }));
+
       /* ---- where to find help ---- */
 
       const card = function (kind, words) { return { id: 900000 + words.length, who: 'them', kind: 'note', body: words, meta: { card: kind }, at: new Date().toISOString() }; };
