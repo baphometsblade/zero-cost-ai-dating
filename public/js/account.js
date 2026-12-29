@@ -246,7 +246,14 @@
     ZC.ui.setBusy(node, true, 'Opening…');
     const said = await ZC.api.ask('/restore', { code: typed });
     ZC.ui.setBusy(node, false);
-    if (!said.ok) { $('#code-wrong').textContent = said.error === 'code' ? 'That code does not open anything. Check it, or it may have been replaced by a newer one.' : ZC.api.why(said); return; }
+    // The server counts only the codes that open nothing, so past its limit a
+    // wrong one is refused unread and the right one still works.
+    if (!said.ok) {
+      $('#code-wrong').textContent = said.error === 'code' ? 'That code does not open anything. Check it, or it may have been replaced by a newer one.'
+        : said.error === 'slow' ? 'That code does not open anything. So many wrong codes have been tried from here today that wrong ones are paused until tomorrow, but the right code still works.'
+          : ZC.api.why(said);
+      return;
+    }
     ZC.api.take(said.token);
     window.location.href = 'chat.html';
   });
