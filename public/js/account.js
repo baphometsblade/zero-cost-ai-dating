@@ -33,6 +33,20 @@
       : 'The payment service did not answer, so nothing was changed. Try again in a minute.';
   }
 
+  /**
+   * A line that says what a press just did, for the eye and for a screen
+   * reader. Its words go in once the line is on the page, because a live
+   * region that arrives with its words already in it is not read out by
+   * every screen reader.
+   * @param {Array<Node|string>} parts what it says
+   * @returns {HTMLElement}
+   */
+  function told(parts) {
+    const line = el('p', { attrs: { role: 'status' } });
+    window.requestAnimationFrame(function () { line.append.apply(line, parts); });
+    return line;
+  }
+
   /** Ask, with the button busy meanwhile, and say so if it was refused. */
   async function press(node, path, body, busy) {
     ZC.ui.setBusy(node, true, busy);
@@ -58,28 +72,35 @@
     }) : null;
   }
 
-  function drawPlan(me, justCancelled) {
+  /**
+   * @param {Object} me what the server said about this visitor
+   * @param {string} [done] 'cancelled' or 'kept', when a press on this page just did that
+   */
+  function drawPlan(me, done) {
+    const justCancelled = done === 'cancelled';
     const name = PLANS[me.plan];
     const lines = el('ul', { class: 'plain-list' }, ZC.shell.planLines(me.limits).map(function (l) { return el('li', { text: l }); }));
     const used = el('p', { class: 'text-muted', text: me.left + ' of today\'s ' + me.cap + ' messages left.' });
     const parts = [el('p', { class: 'plan-now', text: name })];
+    const ended = [el('strong', { text: 'Cancelled.' }), ' ' + name + ' stays on until ' + ZC.shell.day(me.until) + ', and nothing more will be charged. After that you are on Free, and your chats stay.'];
 
     if (me.plan === 'free') {
       // Cancelled with nothing left to run: there is no last day to name.
-      if (justCancelled) parts.push(el('p', { attrs: { role: 'status' } }, [el('strong', { text: 'Cancelled.' }), ' You are on Free, and nothing more will be charged.']));
+      if (justCancelled) parts.push(told([el('strong', { text: 'Cancelled.' }), ' You are on Free, and nothing more will be charged.']));
       parts.push(used, lines, el('div', { class: 'row' }, [button('See the bigger plans', 'secondary', function () { ZC.shell.offer(); })]));
       if (me.paying && !justCancelled) parts.push(stillCharged());
     } else if (me.cancelled) {
       parts.push(
-        el('p', {}, [el('strong', { text: 'Cancelled.' }), ' ' + name + ' stays on until ' + ZC.shell.day(me.until) + ', and nothing more will be charged. After that you are on Free, and your chats stay.']),
+        justCancelled ? told(ended) : el('p', {}, ended),
         used,
         el('div', { class: 'row' }, [button('Keep ' + name + ' after all', 'secondary', async function (node) {
           const said = await press(node, '/resume', {}, 'Saving…');
-          if (said.ok) drawPlan(said.me);
+          if (said.ok) drawPlan(said.me, 'kept');
         }), receipts(me)])
       );
       if (justCancelled) parts.push(reason());
     } else {
+      if (done === 'kept') parts.push(told([el('strong', { text: 'Kept.' }), ' ' + name + ' carries on as it was.']));
       parts.push(
         me.owing
           ? el('p', { class: 'notice notice-warn', text: 'Your last payment did not go through. You keep ' + name + ' until ' + ZC.shell.day(me.until) + ' while it is tried again. To use another card, press "Card and receipts".' })
@@ -88,7 +109,7 @@
         el('div', { class: 'row' }, [
           button('Cancel ' + name, 'secondary', async function (node) {
             const said = await press(node, '/cancel', {}, 'Cancelling…');
-            if (said.ok) drawPlan(said.me, true);
+            if (said.ok) drawPlan(said.me, 'cancelled');
           }),
           receipts(me)
         ]),
@@ -96,6 +117,12 @@
       );
     }
     $('#plan-body').replaceChildren.apply($('#plan-body'), parts);
+    // The button that was pressed has just been taken away with the rest, and
+    // the focus would fall to the top of the document. The heading keeps the
+    // person where they were, and the line above says what happened. Not the
+    // new button: it does the opposite of the last one, and a second Enter
+    // there would undo what the first did.
+    if (done) $('#plan-title').focus({ preventScroll: true });
   }
 
   /**
@@ -109,7 +136,7 @@
       ZC.ui.setBusy(stop, true, 'Stopping…');
       const said = await ZC.api.ask('/cancel', {});
       ZC.ui.setBusy(stop, false);
-      if (said.ok) { drawPlan(said.me, true); return; }
+      if (said.ok) { drawPlan(said.me, 'cancelled'); return; }
       says.textContent = because(said, true);
       if (said.error === 'free') stop.remove();
     });
