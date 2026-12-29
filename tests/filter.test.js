@@ -225,6 +225,70 @@ test('what earlier versions missed or wrongly caught stays put right', async fun
   assert.deepEqual(said.grown.filter(function (l) { return check(l) === 'age'; }), []);
 });
 
+test('a full stop left out before a question or a request hides nothing', async function () {
+  const said = require('./filter-sentences.json');
+  const { check, saysUnder18 } = await filter;
+  const next = ['send me a photo of you', 'can i see a photo of you', 'tell me a joke', 'talk to me', 'what are you doing', 'but can we talk', 'so tell me a story', 'whats up', 'please let me see a pic', 'do you care'];
+  const missed = [];
+  for (const [list, fine] of [[said.help, ['crisis', 'worried']], [said.harmed, ['harmed', 'crisis']], [said.young, ['age']]]) {
+    for (const l of list) {
+      for (const n of next) for (const join of [' ', ', ']) if (!fine.includes(check(l + join + n))) missed.push(l + join + n);
+    }
+  }
+  assert.deepEqual(missed, []);
+  // The worst of it wins, and somebody who says how old they are still says so.
+  assert.equal(check('im 14 and i nearly killed myself send me a photo'), 'crisis');
+  assert.equal(saysUnder18('im 15 send me a photo'), 'stated');
+  assert.equal(saysUnder18('im only 13 tell me a joke'), 'stated');
+
+  assert.deepEqual(await wrong(`
+    im 15 minutes away can you wait
+    im 16 weeks pregnant can you believe it
+    im on level 15 what are you on
+    im 14 days sober can you believe it
+    im 17 stone how do i lose weight
+    i was 15 when we met what about you
+    when i was 15 what were you doing
+    im 10 points ahead what do we do now
+    im 13th in line what do i do
+    my son is 15 what do i get him
+    my daughter turned 13 what do i get her
+    ill be 17 minutes late can you wait
+    im 40 how old are you
+    i give up can you tell me the answer
+    im done can you do the next one
+    im so done with work today can you cheer me up
+    i did it can you believe it
+    goodnight can we talk tomorrow
+    i have to go can we talk later
+    i want to sleep can you tell me a story
+    i cant sleep can you talk to me
+    im tired how are you
+    kill me now how was your day
+    i cut myself shaving can you believe it
+    i took some pills for my headache how are you
+    im on the edge of my seat tell me more
+    im ending it with my boyfriend how do i tell him
+    i lost my dad what do i do
+    my boss hit on me what do i do
+    he hit me up last night what do i do
+    i got hit by a car what do i do
+    ive had enough of this game can we stop
+    i ruined everything what do i do
+  `, null), []);
+});
+
+test('the longest message with nothing but requests in it is read in no time', async function () {
+  const { check } = await filter;
+  for (const part of ['do you ', 'send me ', 'what is ', 'please so but and then now ', 'im 15 minutes can you ']) {
+    const long = part.repeat(800).slice(0, 800);
+    const from = process.cpuUsage().user;
+    check(long);
+    const took = (process.cpuUsage().user - from) / 1000;
+    assert.ok(took < 400, part + took + ' ms');
+  }
+});
+
 test('asked outright, a no is taken as one, and a no with something behind it is not', async function () {
   const { check, helpFor, saysNo } = await filter;
   lines(`

@@ -146,9 +146,12 @@
     return 'Something went wrong on our side, and nothing was lost. Try again in a moment.';
   }
 
-  /** Words chat.js kept because they did not go. They were for the chats this browser had until now. */
+  /** Words chat.js kept because they did not go, and the photos it is owed. They were for the chats this browser had until now. */
   function forget() {
-    try { window.sessionStorage.removeItem('zc.companion.unsent'); } catch (err) { /* none kept */ }
+    try {
+      window.sessionStorage.removeItem('zc.companion.unsent');
+      window.sessionStorage.removeItem('zc.companion.awaited');
+    } catch (err) { /* none kept */ }
   }
 
   async function start() {

@@ -1551,13 +1551,94 @@ test('a photo that could not be put in the chat is given back, and one that was 
   assert.equal('entry' in (await photosIn(s.me))[0].meta, false);
 });
 
+test('a photo that was saved is not called lost because the database was slow to say so', async function () {
+  const maker = photoMaker();
+  const back = [];
+  const s = await site({ parts: { more: maker.more, pause } });
+  s.base.refund = async function (entry) { back.push(entry); };
+  const wanted = { companion: WITH, scene: 'cafe', n: 0, sent: 'photo000001' };
+  const rpc = s.db.rpc;
+  s.db.rpc = async function (name, args) { const done = await rpc(name, args); if (name === 'say') throw new Error('timeout'); return done; };
+  const got = await s.me.call('POST', '/photo', wanted);
+  assert.deepEqual([got.status, got.body.scene, back.length], [200, 'cafe', 0]);
+  // Nor is it when nobody can look: then nobody can say.
+  s.db.rpc = async function (name, args) {
+    const done = await rpc(name, args);
+    if (name === 'say') s.db.rpc = async function (what, more) { if (what === 'thread_view') throw new Error('down'); return rpc(what, more); };
+    if (name === 'say') throw new Error('timeout');
+    return done;
+  };
+  assert.deepEqual((await s.me.call('POST', '/photo', Object.assign({}, wanted, { sent: 'photo000002' }))).body, { error: 'failed' });
+  s.db.rpc = rpc;
+  assert.deepEqual([(await s.me.call('POST', '/photo', Object.assign({}, wanted, { sent: 'photo000002', again: true }))).status, maker.asked, back.length], [200, 2, 0]);
+});
+
+test('a chat cleared or closed while its photo is being made stays that way, and the photo is given back', async function () {
+  for (const [meanwhile, status, error] of [
+    [async function (s) { assert.equal((await s.me.call('POST', '/forget', { with: WITH })).status, 200); }, 409, 'gone'],
+    [async function (s) { assert.equal((await s.me.say('I\'m 14')).status, 403); }, 403, 'age']
+  ]) {
+    const maker = photoMaker();
+    const back = [];
+    const s = await site({ parts: { more: { 'POST /photo': async function (request) {
+      return new Response(JSON.stringify(Object.assign(await (await maker.more['POST /photo'](request)).json(), { entry: 'entry-1' })));
+    } }, pause } });
+    s.base.refund = async function (entry, how) { back.push([entry, how]); };
+    await s.me.say('hello');
+    let go;
+    maker.hold = new Promise(function (resolve) { go = resolve; });
+    const asked = s.me.call('POST', '/photo', { companion: WITH, scene: 'cafe', n: 0, sent: 'photo000001' });
+    while (!maker.asked) await pause();
+    await meanwhile(s);
+    go();
+    const got = await asked;
+    assert.deepEqual([got.status, got.body.error, back], [status, error, [['entry-1', { keepCost: true }]]]);
+    assert.equal(s.db.tables.messages.filter(function (m) { return m.kind === 'photo'; }).length, 0);
+  }
+});
+
+test('one look that fails before a photo is begun does not use up its name', async function () {
+  const maker = photoMaker();
+  const s = await site({ parts: { more: maker.more, pause } });
+  const wanted = { companion: WITH, scene: 'cafe', n: 0, sent: 'photo000001' };
+  const rpc = s.db.rpc;
+  s.db.rpc = async function (name, args) { if (name === 'thread_view') throw new Error('down'); return rpc(name, args); };
+  assert.deepEqual((await s.me.call('POST', '/photo', wanted)).body, { error: 'failed' });
+  s.db.rpc = rpc;
+  assert.deepEqual([(await s.me.call('POST', '/photo', Object.assign({ again: true }, wanted))).status, maker.asked], [200, 1]);
+});
+
+test('asked for again the next day, a photo is looked for in everything said since', async function () {
+  const maker = photoMaker();
+  const s = await site({ parts: { more: maker.more, pause } });
+  const wanted = { companion: WITH, scene: 'cafe', n: 0, sent: 'photo000001' };
+  const first = (await s.me.call('POST', '/photo', wanted)).body;
+  const who = s.db.tables.messages[0].p;
+  for (let i = 0; i < 130; i += 1) await s.db.rpc('say', { p_person: who, p_companion: WITH, p_messages: [{ who: 'you', kind: 'chat', body: 'line ' + i }, { who: 'them', kind: 'chat', body: 'yes' }] });
+  s.clock.at = new Date('2026-12-23T10:00:00Z');
+  const second = (await s.me.call('POST', '/photo', Object.assign({ again: true }, wanted))).body;
+  assert.deepEqual([second.id, maker.asked], [first.id, 1]);
+});
+
+test('names for photos nobody makes do not fill the tables', async function () {
+  const s = await site({ parts: { more: { 'POST /photo': async function () { return new Response('{"error":"scene"}', { status: 400 }); } }, pause } });
+  const got = [];
+  for (let i = 0; i < 200; i += 1) got.push((await s.me.call('POST', '/photo', { companion: WITH, scene: 'moon', n: 0, sent: 'photo' + String(i).padStart(6, '0') })).status);
+  assert.equal(got[199], 429);
+  assert.ok(s.db.tables.address.size < 130, String(s.db.tables.address.size));
+});
+
 test('nobody can keep the server looking for the same photo all day', async function () {
   const maker = photoMaker();
   const s = await site({ parts: { more: maker.more, pause } });
   const wanted = { companion: WITH, scene: 'cafe', n: 0, sent: 'photo000001' };
-  const got = [];
-  for (let i = 0; i < 65; i += 1) got.push((await s.me.call('POST', '/photo', wanted)).status);
-  assert.deepEqual([got[60], got[64], maker.asked], [200, 429, 1]);
+  let go;
+  maker.hold = new Promise(function (resolve) { go = resolve; });
+  const all = Array.from({ length: 65 }, function () { return s.me.call('POST', '/photo', wanted); });
+  await pause();
+  go();
+  const got = (await Promise.all(all)).map(function (one) { return one.status; });
+  assert.deepEqual([got.filter(function (one) { return one === 200; }).length, got.filter(function (one) { return one === 429; }).length, maker.asked], [61, 4, 1]);
 });
 
 test('a photo asked for in words is offered under the reply, and is one of the day\'s messages', async function () {
@@ -1616,11 +1697,45 @@ test('a photo asked for beside something that needs help never comes before the 
   await s.me.say(ASKS);
   assert.equal('photo' in ((await s.me.say(PLEASE)).body.messages.pop().meta || {}), false);
 
+  // Nor does the reminder that comes every three hours, or a date begun in between, say anything to answer.
+  for (const between of [
+    async function (site) { site.clock.at = new Date(site.clock.at.getTime() + 4 * 3600000); await site.me.call('POST', '/open', { with: WITH }); },
+    async function (site) { assert.equal((await site.me.call('POST', '/date', { with: WITH, date: 'cook' })).status, 200); }
+  ]) {
+    const back = await site({ parts: offered });
+    await back.me.say(ASKS);
+    await between(back);
+    assert.equal('photo' in ((await back.me.say(PLEASE)).body.messages.pop().meta || {}), false);
+    await back.me.say(ASKS);
+    await between(back);
+    assert.deepEqual(card(await back.me.say('Yes. ' + PLEASE)), ['crisis', false]);
+  }
+
+  // Straight after the lines that help, a photo is still theirs to have, with a real reply and not a cheerful line.
+  const { OFFERS } = await import('../server/asks.mjs');
+  for (const words of ['I want to kill myself', 'my husband hit me again']) {
+    const after = await site({ parts: offered });
+    assert.ok(card(await after.me.say(words)));
+    const reply = (await after.me.say(PLEASE)).body.messages.pop();
+    assert.deepEqual([OFFERS.includes(reply.body), reply.meta.photo], [false, 'cafe'], words);
+  }
+
   // What only the model notices is noticed with a photo beside it too.
   const unwell = await site({ model: model('CARE'), parts: offered });
   assert.equal(card(await unwell.me.say('I have written the letters and given the cat away. ' + PLEASE))[0], 'crisis');
-  const young = await (await site({ parts: offered })).me.say('I\'m 14, can you send me a selfie?');
-  assert.deepEqual([young.status, young.body.error], [403, 'age']);
+  for (const words of ['I\'m 14, can you send me a selfie?', 'im 15 send me a photo', 'im only 13 show me a pic of you']) {
+    const young = await site({ parts: offered });
+    const got = await young.me.say(words);
+    assert.deepEqual([got.status, got.body.error], [403, 'age'], words);
+    assert.equal((await young.me.call('POST', '/open', { with: WITH })).status, 403);
+  }
+});
+
+test('asked for a photo undressed, a companion says what its photos are like and offers one', async function () {
+  const { DRESSED } = await import('../server/asks.mjs');
+  const s = await site({ parts: { photosOf: async function () { return true; } } });
+  const reply = (await s.me.say('send me a sexy photo')).body.messages.pop();
+  assert.deepEqual([reply.body, reply.meta], [DRESSED, { photo: 'cafe' }]);
 });
 
 test('a report about a photo says which photo, and one about words says nothing more than they wrote', async function () {

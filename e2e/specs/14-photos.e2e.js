@@ -36,7 +36,7 @@ function pictures(kept, made) {
       get: async function (key) { return kept.get(key) || null; },
       put: async function (key, bytes, type) { kept.set(key, { bytes: bytes, type: type }); }
     },
-    maker: { ready: true, make: async function (ask) { made.push(ask); return { bytes: PICTURE, type: 'image/png' }; } },
+    maker: { ready: true, make: async function (ask) { made.push(ask); if (made.hold) await made.hold; return { bytes: PICTURE, type: 'image/png' }; } },
     portraits: { list: async function () { return ['maya-okonkwo']; }, get: async function () { return PICTURE; } }
   };
 }
@@ -297,6 +297,7 @@ module.exports = {
     t.check('and a full-body photo opens', !!now.photo && now.photo.scene === 'beach', JSON.stringify(now));
 
     await inTheChat(t, page, ctx);
+    await interrupted(t, page, ctx);
   }
 };
 
@@ -468,6 +469,96 @@ async function inTheChat(t, shared, ctx) {
     const closed = await page.locator('main').innerText();
     t.check('and somebody under 18 has the chat closed, not a photo', /18/.test(closed) && asked.length === 7 && await dialogs() === 0, closed.slice(0, 200));
     t.check('no errors but the ones made here', session.errors.length === 0, session.errors.slice(0, 4).join(' | '));
+  } finally {
+    await session.context.close();
+    await server.stop();
+  }
+}
+
+/** What people do in the half a minute a photo takes, and on a connection that comes and goes. */
+async function interrupted(t, shared, ctx) {
+  const h = ctx.harness;
+  const dev = await import(pathToFileURL(path.join(__dirname, '..', '..', 'server', 'dev', 'serve.mjs')).href);
+  const made = [];
+  const back = await dev.devApi({ photos: Object.assign({ secret: 'a test secret' }, pictures(new Map(), made)) });
+  const server = await h.startServer(undefined, { api: { dev: dev, handle: back.handle } });
+  const session = await h.openSession(shared.context().browser(), ctx.viewport, { serviceWorkers: 'block' });
+  const page = session.page;
+  const asked = [];
+  page.on('request', function (request) {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/photo') asked.push(request.postDataJSON());
+  });
+  const camera = '.chat-extra[title="Ask for a photo"]:not(.hidden)';
+  const again = '.chat-note .btn:has-text("Ask again")';
+  const pick = async function (scene) {
+    await page.waitForSelector('.modal .snap-group');
+    await page.locator('.modal .chip', { hasText: scene }).click();
+    await h.clickModalAction(page, 'Ask for it');
+  };
+  const drawn = function (n) {
+    return page.waitForFunction(function (n) { return document.querySelectorAll('.chat-log .snap-frame[aria-busy="false"] img').length === n; }, n);
+  };
+  const names = function () { return asked.map(function (one) { return one.scene + ' ' + one.sent; }); };
+  const loseOne = function () {
+    return page.route('**/api/photo', async function (route) { await route.fetch(); await route.abort(); }, { times: 1 });
+  };
+
+  try {
+    session.expectNetworkErrors(true);
+    await page.goto(server.origin + '/chat.html?with=maya-okonkwo', { waitUntil: 'load' });
+    await page.click('.start-card .btn-primary');
+
+    let go;
+    made.hold = new Promise(function (resolve) { go = resolve; });
+    await page.click(camera);
+    await pick('In the park');
+    await page.waitForFunction(function () { return document.querySelector('[data-waiting]'); });
+    while (!made.length) await page.waitForTimeout(20);
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForSelector(again);
+    go();
+    made.hold = null;
+    await page.click(again);
+    await drawn(1);
+    t.check('a page reloaded while its photo is being made still gets that one, and it is counted once',
+      asked.length === 2 && new Set(names()).size === 1 && made.length === 1 && await page.locator(again).count() === 0, JSON.stringify([names(), made.length]));
+    await page.reload({ waitUntil: 'load' });
+    await drawn(1);
+    t.check('and once it is there, nothing asks for it again', await page.locator(again).count() === 0 && asked.length === 2);
+
+    // The chat is drawn again behind the open list: what is picked there is still asked for.
+    await loseOne();
+    await page.click(camera);
+    await page.waitForSelector('.modal .snap-group');
+    await page.evaluate(function () {
+      document.querySelector('.chat-log').dataset.old = 'yes';
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await page.waitForSelector('.chat-log:not([data-old]) .snap');
+    await pick('At sunset');
+    await page.waitForSelector(again);
+    // The connection is not back yet, and they press the camera.
+    await page.route('**/api/photos', function (route) { return route.abort(); }, { times: 1 });
+    await page.click(camera);
+    await h.clickModalAction(page, 'OK');
+    await page.click(again);
+    await drawn(2);
+    t.check('nor does a list of places that would not load lose one',
+      asked.length === 4 && asked[2].sent === asked[3].sent && made.length === 2, JSON.stringify([names(), made.length]));
+
+    // Cleared, with one still owed.
+    await loseOne();
+    await page.click(camera);
+    await pick('At home');
+    await page.waitForSelector(again);
+    await page.click('.chat-head .btn:has-text("More")');
+    await page.click('[data-pick="clear"]');
+    await h.clickModalAction(page, 'Clear it');
+    await page.waitForFunction(function () { return !document.querySelector('.chat-log'); });
+    await page.goto(server.origin + '/chat.html?with=maya-okonkwo', { waitUntil: 'load' });
+    await page.waitForSelector(camera);
+    t.check('a chat that was cleared is not asked for the photos of the old one', await page.locator(again).count() === 0 && await page.locator('.chat-log .snap').count() === 0);
+    t.check('and none of it is an error', session.errors.length === 0, session.errors.slice(0, 4).join(' | '));
   } finally {
     await session.context.close();
     await server.stop();

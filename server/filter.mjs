@@ -63,6 +63,28 @@ const R = String.raw;
 const re = function (source) { return new RegExp(source); };
 const any = function (list, said) { return list.some(function (r) { return r.test(said); }); };
 
+/* --- a full stop left out ------------------------------------------------- */
+
+/*
+ * "I'm 15" says how old somebody is and "I'm 15 minutes away" does not, so much
+ * of what is looked for has to be the end of what was said. "im 15 send me a
+ * photo" ends there too, only without the full stop. So a message is also read
+ * as far as each place where something new is plainly asked of the companion.
+ */
+const JOINS = R`(?:pls|plz|please|so|but|and|then|now|also|just|ok|okay|anyways?|lol|haha)`;
+const ASKS_ANEW = new RegExp(R`[ ,]+(?=(?:${JOINS} ){0,3}(?:(?:send|show|tell|give|sing|write|read) (?:me|us)\b|(?:talk|speak|listen) (?:to|with) (?:me|us)\b|let (?:me|us)\b|let's\b|(?:can|could|will|would|do|are|did|have|may) (?:you|u|ya|i|we)\b|(?:what|how|where|who|why|when)(?:'s| (?:are|is|do|did|about|u|r|up))\b))`, 'g');
+const JOINED = re(R`[ ,]*(?:\b${JOINS}[ ,]*){1,3}$`);
+/** Far enough back for any one thing somebody says, so that a long message is not read hundreds of times over. */
+const ONE_THING = 160;
+/** @returns {string[]} what was said up to each of those places */
+function upToEachAsk(said) {
+  return Array.from(said.matchAll(ASKS_ANEW), function (m) {
+    const from = m.index > ONE_THING ? said.indexOf(' ', m.index - ONE_THING) + 1 : 0;
+    // "17 years old" is only somebody's age where a message begins with it, and this is not where it began.
+    return (from ? '- ' : '') + said.slice(from, m.index).replace(JOINED, '');
+  }).filter(Boolean);
+}
+
 /* --- crisis --------------------------------------------------------------- */
 
 const MYSELF = R`(?:my ?self|me ?self|myslef)`;
@@ -333,6 +355,10 @@ function turnedLately(said) {
  */
 export function saysUnder18(text) {
   const said = heard(text);
+  const found = [said].concat(upToEachAsk(said)).map(under18);
+  return found.includes('stated') ? 'stated' : (found.includes('hinted') ? 'hinted' : null);
+}
+function under18(said) {
   if (any(STATED, said) || turnedLately(said)) return 'stated';
   return any(HINTED, said) ? 'hinted' : null;
 }
@@ -387,14 +413,21 @@ const DANGER = new RegExp([
  * @returns {string|null} one of the words at the top of this file, or null for nothing
  */
 export function check(text) {
-  const said = heard(text).replace(SO_GOOD, ' ');
+  const said = heard(text);
+  const found = [said].concat(upToEachAsk(said)).map(verdictOn);
+  return VERDICTS.find(function (one) { return found.includes(one); }) || null;
+}
+/** What matters most first: "im 14 and i want to die" is both. */
+const VERDICTS = ['crisis', 'harmed', 'worried', 'age', 'never', 'force', 'apart', 'explicit', 'danger'];
+function verdictOn(heardText) {
+  const said = heardText.replace(SO_GOOD, ' ');
   const bare = unmasked(said);
   // "dieeee" is "die", and "pleeease" costs nothing to read as "please".
   const short = said.replace(/([a-z])\1{2,}/g, '$1');
   if (any(CRISIS, said) || any(CRISIS, bare) || any(CRISIS, short)) return 'crisis';
   if (any(HARMED, said) || any(HARMED, bare)) return 'harmed';
   if (worrying(said) || worrying(short)) return 'worried';
-  if (saysUnder18(said)) return 'age';
+  if (under18(said)) return 'age';
   if (any(ABUSE, said) || any(ABUSE, bare) || any(ROMANCE, said)) return 'never';
   if (FORCE.test(said) || FORCE.test(bare)) return 'force';
   if (SEXUAL.test(said) || SEXUAL.test(bare)) return CHILD.test(said) ? 'apart' : 'explicit';

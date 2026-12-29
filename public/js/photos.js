@@ -32,10 +32,13 @@
   /** A photo is made while the page waits, and is paid for by the time it is given up on. */
   const MAKING_MS = 150000;
 
-  /** The last answer to `list`. */
+  /** The last answer to `list` that was one. */
   let known = null;
   /** The request `list` has out or finished, so a page asks once. */
   let asking = null;
+
+  /** Said of a photo nobody knows the end of. */
+  const LOST = 'The answer did not get here, so the photo may still have been made. Ask again: if it was, it does not use another of today\'s.';
 
   /**
    * Ask the server. The one place that knows how, so every caller gets null
@@ -75,10 +78,15 @@
    */
   function list(again) {
     if (!asking || again) {
-      asking = call('/api/photos').then(read).then(function (body) {
-        known = Array.isArray(body.plans) && Array.isArray(body.scenes) ? body : null;
-        return known;
+      const mine = call('/api/photos').then(read).then(function (body) {
+        const got = Array.isArray(body.plans) && Array.isArray(body.scenes) ? body : null;
+        // One that did not come changes nothing about the last one that did,
+        // and is asked for again the next time anybody needs it.
+        if (got) known = got;
+        else if (asking === mine) asking = null;
+        return got;
       });
+      asking = mine;
     }
     return asking;
   }
@@ -195,7 +203,7 @@
     if (error === 'day') return 'You have had today\'s ' + count(said.perDay) + '. More at ' + resetTime() + '.';
     if (error === 'site') return 'Today\'s photos have all been made, for everyone. More at ' + resetTime() + '.';
     if (error === 'slow') return 'That is more photos than one person usually asks for in a day. More at ' + resetTime() + '.';
-    if (error === 'lost') return 'The answer did not get here, so the photo may still have been made. Ask again: if it was, it does not use another of today\'s.';
+    if (error === 'lost') return LOST;
     if (error === 'plan') {
       const shot = byId(known.shots, scene.shot);
       return shot.label + ' come with the ' + byId(known.plans, said.needs).label + ' plan' +
@@ -212,21 +220,23 @@
    *   `scene + '/' + n`, so the answer is one they have not seen
    * @param {string} [sent] a name for this request. The same one again is
    *   answered with the photo it got the first time, and uses nothing more
+   * @param {boolean} [again] whether it has been asked for by that name before
    * @returns {Promise<{photo: Object, id: number, at: string}|{problem: string, plans: string|null, lost: boolean}>}
    *   `id` and `at` are the message it was kept as. `plans` is where to go when a
    *   bigger plan is what is missing. `lost`: nobody can say whether it was made,
    *   and only asking again under the same name will tell
    */
-  async function ask(companion, sceneId, had, sent) {
+  async function ask(companion, sceneId, had, sent, again) {
     const catalogue = known || await list();
     const scene = catalogue && byId(catalogue.scenes, sceneId);
-    if (!scene) return { problem: problemText('failed'), plans: null, lost: false };
+    // Nothing was asked, so nothing is known about one that was asked for before.
+    if (!scene) return { problem: problemText('lost'), plans: null, lost: true };
 
     let n = 0;
     while (n < catalogue.takes && (had || []).indexOf(scene.id + '/' + n) !== -1) n += 1;
     // They have seen every one there is of this, so start again from the first.
     if (n === catalogue.takes) n = timesHad(had, scene.id) % catalogue.takes;
-    const res = await call('/api/photo', { method: 'POST', body: { companion: companion, scene: scene.id, n: n, sent: sent }, patience: MAKING_MS });
+    const res = await call('/api/photo', { method: 'POST', body: { companion: companion, scene: scene.id, n: n, sent: sent, again: Boolean(again) }, patience: MAKING_MS });
     const said = await read(res);
     if (!res || !res.ok || !said.url) {
       // 'failed' is a server that could not look, and says nothing about the photo.
@@ -310,5 +320,5 @@
     ]);
   }
 
-  ZC.photos = { list: list, choose: choose, ask: ask, bubble: bubble };
+  ZC.photos = { list: list, choose: choose, ask: ask, bubble: bubble, LOST: LOST };
 })();

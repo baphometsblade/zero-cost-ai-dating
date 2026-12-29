@@ -261,11 +261,16 @@ so somebody in danger or under 18 who also asks for a photo gets the help or the
 then does `server/asks.mjs` look for a request in it, and the reply comes with a button that opens
 the list of places. Nothing they wrote goes to the image model.
 
+People leave out the full stop, so `filter.mjs` reads a message up to each place where something new
+is asked as well as whole: "im 15 send me a photo" is "I'm 15" and closes the chats.
+
 **A photo is made once, however its answer gets lost.** The page gives each request a name and asks
 again by the same one. Whichever copy of the server counts the name first makes the photo, and any
 other waits for it to appear in the chat, for 70 seconds at most. `failed` means nobody could look,
 so the page keeps the name. Any other error means there is no photo, and the next press is a new
-request. One that was made and could not be saved in the chat is given back to the person.
+request. One that was made and could not be saved in the chat is given back to the person, and so is
+one that was finished after they cleared that chat or said they are under 18. The page keeps the
+name for as long as the tab is open, so a reload in the half a minute it takes loses nothing.
 
 ### Taking payments
 

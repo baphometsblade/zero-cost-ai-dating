@@ -27,6 +27,7 @@
   const SAY_KEY = 'zc.companion.say';
   /** Messages that did not go, by companion: { uid: { text, sent } }. */
   const UNSENT_KEY = 'zc.companion.unsent';
+  const AWAITED_KEY = 'zc.companion.awaited';
   const PAGE = 60;
   const REASONS = [
     ['hurtful', 'Hurtful or insulting'], ['sexual', 'Sexual'], ['dangerous', 'Dangerous advice'],
@@ -577,15 +578,50 @@
    * The name each photo was asked for by, until it comes or the server says it
    * will not. One whose answer was lost may have been made and counted, and is
    * the same photo only when it is asked for by the same name. Kept for the
-   * page and not for a view: they may have left the chat and come back.
+   * tab and not for a view: making one takes half a minute, and they may have
+   * left the chat or loaded the page again by then.
    */
-  const awaited = new Map();
+  let awaited = {};
+  try { awaited = JSON.parse(window.sessionStorage.getItem(AWAITED_KEY)) || {}; } catch (err) { /* none kept */ }
+  /** The ones this page is still waiting for an answer about. */
+  const making = new Set();
   const askedFor = function (chat, scene) { return chat.person.uid + '/' + scene; };
+
+  /** Keep the name a photo was asked for by, or forget it. */
+  function noteOwed(key, sent) {
+    if (sent) awaited[key] = sent;
+    else delete awaited[key];
+    try { window.sessionStorage.setItem(AWAITED_KEY, JSON.stringify(awaited)); } catch (err) { /* `awaited` has it for this page */ }
+  }
 
   /** Nothing more is owed under this name: forget it, and the note that offers to ask again. */
   function settled(chat, scene, sent) {
-    if (awaited.get(askedFor(chat, scene)) === sent) awaited.delete(askedFor(chat, scene));
+    if (awaited[askedFor(chat, scene)] === sent) noteOwed(askedFor(chat, scene), null);
     dropNote(chat, sent);
+  }
+
+  /** A chat just opened: what is still owed to it, less what has come. */
+  function owed(chat, messages) {
+    Object.keys(awaited).filter(function (key) { return key.indexOf(chat.person.uid + '/') === 0; }).forEach(function (key) {
+      const sent = awaited[key];
+      if (messages.some(function (m) { return m.kind === 'photo' && m.meta && m.meta.sent === sent; })) noteOwed(key, null);
+      else if (making.has(sent)) say(chat, 'Making the photo. This can take half a minute.');
+      else lostNote(chat, key.split('/')[1], sent, ZC.photos.LOST);
+    });
+  }
+
+  /** Say that nobody knows whether a photo was made, with the button that finds out. */
+  function lostNote(chat, scene, sent, problem) {
+    chat.log.appendChild(el('div', { class: 'chat-note', dataset: { sent: sent } }, [
+      el('p', { text: problem }),
+      // Straight to the server and not by the list, which has nothing to offer
+      // somebody whose last photo of the day this was.
+      el('button', {
+        class: 'btn btn-secondary btn-sm', text: 'Ask again', attrs: { type: 'button' },
+        on: { click: function () { getPhoto(chat, scene); } }
+      })
+    ]));
+    toEnd(chat);
   }
 
   function dropNote(chat, sent) {
@@ -602,22 +638,28 @@
     let scene = null;
     chat.choosing = true;
     try { scene = await ZC.photos.choose(chat.person, start); } finally { chat.choosing = false; }
-    if (scene && open === chat) getPhoto(chat, scene);
+    // The chat may have been drawn again behind the list.
+    const view = viewOf(chat.person.uid);
+    if (scene && view && !view.closed) getPhoto(view, scene);
   }
 
   async function getPhoto(chat, scene) {
     if (chat.busy) { say(chat, 'Wait for the reply, and then ask for the photo.'); return; }
-    const sent = awaited.get(askedFor(chat, scene)) || newId();
-    awaited.set(askedFor(chat, scene), sent);
+    const key = askedFor(chat, scene);
+    const again = Object.hasOwn(awaited, key);
+    const sent = again ? awaited[key] : newId();
+    noteOwed(key, sent);
+    making.add(sent);
     dropNote(chat, sent);
     chat.busy = true;
     const dots = waiting(chat);
     chat.log.appendChild(dots);
     toEnd(chat);
     say(chat, 'Making the photo. This can take half a minute.');
-    const got = await ZC.photos.ask(chat.person.uid, scene, chat.had, sent);
-    // The chat may have been opened again meanwhile, with the photo in it.
-    const here = awaited.get(askedFor(chat, scene)) !== sent;
+    const got = await ZC.photos.ask(chat.person.uid, scene, chat.had, sent, again);
+    making.delete(sent);
+    // The chat may have been opened again meanwhile, with the photo in it, or been cleared.
+    const here = awaited[key] !== sent;
     chat.busy = false;
     dots.remove();
     if (open === chat) say(chat, '');
@@ -628,16 +670,12 @@
       return;
     }
     const view = viewOf(chat.person.uid);
-    if (!view || here) return;
-    view.log.appendChild(el('div', { class: 'chat-note', dataset: got.lost ? { sent: sent } : {} }, [
+    if (!view || view.closed || here) return;
+    if (view !== chat) say(view, '');
+    if (got.lost) { lostNote(view, scene, sent, got.problem); return; }
+    view.log.appendChild(el('div', { class: 'chat-note' }, [
       el('p', { text: got.problem }),
-      got.plans ? el('a', { class: 'btn btn-secondary btn-sm', text: 'See the plans', attrs: { href: got.plans } }) : null,
-      // Straight to the server and not by the list, which has nothing to offer
-      // somebody whose last photo of the day this was.
-      got.lost ? el('button', {
-        class: 'btn btn-secondary btn-sm', text: 'Ask again', attrs: { type: 'button' },
-        on: { click: function () { getPhoto(view, scene); } }
-      }) : null
+      got.plans ? el('a', { class: 'btn btn-secondary btn-sm', text: 'See the plans', attrs: { href: got.plans } }) : null
     ]));
     toEnd(view);
   }
@@ -766,6 +804,7 @@
     const said = await ZC.api.ask('/forget', { with: chat.person.uid });
     if (!said.ok) { ZC.ui.toast(ZC.api.why(said), 'error'); return; }
     keep(chat.person.uid, null);
+    Object.keys(awaited).forEach(function (key) { if (key.indexOf(chat.person.uid + '/') === 0) noteOwed(key, null); });
     window.history.replaceState(null, '', 'chat.html');
     route();
   }
@@ -1015,6 +1054,7 @@
       chat.log.append.apply(chat.log, since);
       toEnd(chat);
     }
+    owed(chat, said.thread.messages);
     drawLeft(chat);
     if (!chat.busy) drawChips(chat);
     freshList();
