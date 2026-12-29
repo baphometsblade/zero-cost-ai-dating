@@ -1038,8 +1038,9 @@
    * @param {boolean} [look] the visitor moved here, so the focus goes to the name
    *   at the top, the next Tab is inside the conversation, and a screen reader
    *   says whose it is
+   * @param {Object} [read] what `/open` has just answered, so that it is not asked again
    */
-  async function show(uid, text, look) {
+  async function show(uid, text, look, read) {
     // The same chat drawn again keeps what is typed in it, and the caret, and
     // where to find help if it said so. Not for somebody else, though, who a
     // private code in another tab may have made of this browser: what this tab
@@ -1123,7 +1124,7 @@
     // Photos are an extra: they are asked for at the same time, and a chat
     // does not wait long for the list of them.
     const photos = ZC.photos ? ZC.photos.list().catch(function () { return null; }) : Promise.resolve(null);
-    const said = await ZC.api.ask('/open', { with: uid });
+    const said = read || await ZC.api.ask('/open', { with: uid });
     // Nobody has to wait for this to say something, and what they said can be
     // answered first. It stays on the page, under what was said before it.
     if (open !== chat || chat.closed) return;
@@ -1253,15 +1254,16 @@
    *   Back or Forward. The focus follows, as whatever had it may be gone: to the
    *   name of the chat that opens, or to the row of the one that was left, or
    *   to "Chats" when that row has gone too.
+   * @param {Object} [read] what `/open` has just answered for that chat
    */
-  async function route(moved) {
+  async function route(moved, read) {
     if (speech) speech.cancel();
     const uid = ZC.util.qs('with');
     const left = showing;
     const list = shell.chats(true);
     if (uid) {
       const text = await handedOver(uid);
-      await show(uid, text, moved);
+      await show(uid, text, moved, read);
     } else {
       open = null;
       showing = null;
@@ -1288,8 +1290,19 @@
   window.addEventListener('pagehide', function () { if (speech) speech.cancel(); });
   // Gone back to, with the browser having kept it whole: the chat may have gone
   // on in the pages after it, and what did not go there waits in its box here.
-  window.addEventListener('pageshow', function (event) {
-    if (event.persisted && !(open && open.busy)) route();
+  // What is on the page stays until it has been read again, because with no
+  // connection it is all there is, and it may be the numbers to call.
+  window.addEventListener('pageshow', async function (event) {
+    const chat = open;
+    if (!event.persisted || (chat && chat.busy)) return;
+    if (!showing) { againList(); return; }
+    if (!chat) return;
+    const waits = unsent(chat.person.uid);
+    if (waits && !chat.input.value) { chat.input.value = waits.text; grow(chat); }
+    const last = chat.log.lastChild;
+    const read = await ZC.api.ask('/open', { with: chat.person.uid });
+    if (open !== chat || chat.busy || chat.log.lastChild !== last) return;
+    if (read.ok || read.error === 'who' || read.error === 'with' || (read.error === 'age' && !chat.closed)) route(false, read);
   });
   // A list that could not be read comes back with the connection, without
   // anybody having to find the button.

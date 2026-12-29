@@ -462,6 +462,28 @@ test('a clock is no age, and what may be one can always be put right, but never 
     14 years old can you believe my mum lets me
     16 years old is that any good for a malt
     picture it 1998 im 16 what do i know about love
+    my son says im 14 why cant i have a phone
+    my niece told me im 12 i know everything
+    my wife says im 12 she might be right
+    mentally im 15 my back is 80
+    in my head im 17 my knees say 70
+    im literally 12 i cant stop laughing
+    im 15 he is 12 on the scoreboard
+    im 14 my friend is a 16 in dresses
+    in this photo im 16 my hair is so big
+    im 16 sorry 61
+    im 17 i mean 47
+    im 15 sorry traffic is awful
+    im 15 why did i type that 51
+    im 14 my mum is asleep
+    im 15 no joke
+    im 15 idk what to do
+    im 14 he is 25
+    im 14 is 20 too old for me
+    im 14 why does nobody like me
+    im 14 my boyfriend is 19
+    im 14 my teacher keeps texting me
+    im 13 i hate school
     my little girl says daddy im 7 tell me a story
     someone messaged me saying im 15 what should i do
     got a message from a kid saying im 13 help me should i report it
@@ -484,6 +506,13 @@ test('a clock is no age, and what may be one can always be put right, but never 
   `, 'hinted'), []);
   // Said of themselves, it is their age, and what they ask next is no excuse.
   assert.deepEqual(said(`
+    over the winter i turned 15
+    over the christmas i turned 14
+    in the spring i turned 14
+    in the autumn i turned 15 and i hate it
+    i was 13 but in the winter i turned 14
+    during the winter i turned 16 and now im allowed out
+    im 16. sorry im new to this
     im nearly 12 what are you still doing up
     im almost 11 are you going to bed
     ill be 14 soon can you wait
@@ -508,13 +537,6 @@ test('a clock is no age, and what may be one can always be put right, but never 
     last year i turned 14
     this summer i turned 15 what about you
     i turned 15 lol
-    im 14 my teacher keeps texting me
-    im 14 my boyfriend is 19
-    im 14 why does nobody like me
-    im 14 is 20 too old for me
-    im 14 he is 25
-    im 15 idk what to do
-    im 15 no joke
   `, 'stated'), []);
   // An age given to the companion stays refused.
   assert.deepEqual(await wrong(`

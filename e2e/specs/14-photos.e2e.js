@@ -666,6 +666,33 @@ async function didNotGo(t, shared, ctx) {
       await page.waitForFunction(function (n) { return document.querySelectorAll('.chat-log .chat-note').length > n && !document.querySelector('[data-waiting]'); }, tried.length);
       tried.push([await numbersIn(page), await page.innerText('.chat-status')]);
     }
+    // Back with no connection, and then with one that takes its time: the page
+    // the browser kept is all there is, until the server has answered.
+    const backThen = [];
+    await page.fill('.chat-input', 'Half typed under them');
+    for (const wait of [0, 1500]) {
+      const asked = [];
+      await page.route('**/api/open', async function (route) {
+        asked.push(route);
+        if (!wait) return route.abort();
+        await new Promise(function (done) { setTimeout(done, wait); });
+        return route.continue();
+      }, { times: 1 });
+      const least = await page.evaluate(async function (long) {
+        const inView = function () {
+          const box = document.querySelector('.chat-log').getBoundingClientRect();
+          return Array.from(document.querySelectorAll('.chat-help a[href^="tel:"]')).filter(function (a) { const at = a.getBoundingClientRect(); return at.top >= box.top - 1 && at.bottom <= box.bottom + 1; }).length;
+        };
+        window.dispatchEvent(new window.PageTransitionEvent('pagehide', { persisted: true }));
+        window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }));
+        let fewest = Infinity;
+        const until = Date.now() + long;
+        while (Date.now() < until) { fewest = Math.min(fewest, inView()); await new Promise(function (done) { setTimeout(done, 30); }); }
+        return fewest;
+      }, wait + 700);
+      backThen.push([asked.length, least, await numbersIn(page), await page.inputValue('.chat-input'), await page.isVisible('.chat-input')]);
+    }
+    t.check('nor does going Back with no connection, or with a slow one, and what is half typed stays', backThen.every(function (one) { return one[0] === 1 && one[1] === seen && one[2] === seen && one[3] === 'Half typed under them' && one[4]; }), JSON.stringify([seen, backThen]));
     t.check('nor does a photo that fails, which is said where it can be read', tried.every(function (one) { return one[0] === seen && one[1].length > 10; }), JSON.stringify([seen, tried]));
 
     await page.fill('.chat-input', '');

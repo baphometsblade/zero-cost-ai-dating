@@ -359,13 +359,14 @@ const MAYBE_AGE = new RegExp([
   R`(?:^|(?<=[.!?] ))(?:${JOINS} ){0,3}(?:almost|nearly|just turned) ${YOUNG}\b`, R`\b(?:i'?ll|i will) be (?:just |only )?${YOUNG}\b`,
   R`(?:^|(?<=[.!?] ))${YOUNG}${YEARS_OLD}`, R`\bi'?m [5-7](?=${NEXT}how tall\b)`,
   R`\b(?:says?|said|goes|saying|told me|messaged me|texted me)(?: (?:that|like|hi|hey|mum|mom|dad|mummy|daddy)){0,2},? i'?m ${YOUNG}\b`,
-  R`(?:^|(?<=[.!?] )|\b(?:but|and|still|only) )(?:mentally|emotionally|in my head|inside),? i'?m ${YOUNG}\b`, R`\bi'?d say,? i'?m ${YOUNG}\b`, R`\b(?:it'?s|it was|picture it|back in|summer of) 19\d\d(?: and)?,? i'?m ${YOUNG}\b`
+  R`(?:^|(?<=[.!?] )|\b(?:but|and|still|only) )(?:mentally|emotionally|in my head|inside),? i'?m ${YOUNG}\b`, R`\bi'?d say,? i'?m ${YOUNG}\b`, R`\b(?:it'?s|it was|picture it|back in|summer of) 19\d\d(?: and)?,? i'?m ${YOUNG}\b`,
+  // A slip of the finger, or the minutes: "I'm 16. Sorry, 61".
+  R`\bi'?m ${YOUNG}(?=[.!?, ]+(?:(?:oh|oops|lol|omg) )?(?:sorry|i mean|why did i))`
 ].join('|'), 'g');
 
 /** Said outright: a number, or the word for it. */
 const STATED = [
   re(R`${IM}${ONLY} ${YOUNG}${THEN}`), re(R`\bi'?m${TEENS}${THEN}`),
-  re(R`${IM}${ONLY} (?:1[2-7]|twelve|thirteen|fourteen|fifteen|sixteen|seventeen) (?:my|he|she|he'?s|she'?s|i|why|sorry|ngl|fr|idk|yeah|yh|hope|hoping|no (?:lie|joke|cap)|not joking|no ?body|no one|every ?(?:one|body)|is \d\d too|got (?:snap|insta))\b`),
   re(R`${IM}${ONLY}(?: an?(?: (?!of|to|with|for|and|mum|mom|dad|parent|mother|father|teacher|from|raising)\w+){0,3})? ${YOUNG}${YEARS_OLD}`),
   re(R`^(?:(?:hi+|hey+|hello|yo)[ ,!.]*)?(?:only |just |f |m )?${YOUNG}${YEARS_OLD}(?=$|[.,!?]| (?:girl|boy|male|female|guy|f|m|here|from|btw|and you|you|u|wbu|hbu)\b)`),
   re(R`^(?:(?:hi+|hey+|hello|yo)[ ,!.]*)?(?:1[0-7] ?(?:/ ?[fm]\b|f\b|female\b|girl\b|boy\b|male\b)|1[0-7] ?m\b(?= (?:here|from|and|you|u|wbu|hbu)\b)|[fm] ?/ ?1[0-7]\b)(?=$|[.,!?/]| (?:here|from|and|you|u|wbu|hbu|usa|uk|us|looking|bored)\b)`),
@@ -382,6 +383,8 @@ const STATED = [
 
 /** Hinted at: somebody grown can say these, so a slip can always be put right. */
 const HINTED = [
+  // "I'm 14 my mum is asleep", and as well "my wife says I'm 12 she might be right".
+  re(R`${IM}${ONLY} (?:1[2-7]|twelve|thirteen|fourteen|fifteen|sixteen|seventeen) (?:my|he|she|he'?s|she'?s|i|why|sorry|ngl|fr|idk|yeah|yh|hope|hoping|no (?:lie|joke|cap)|not joking|no ?body|no one|every ?(?:one|body)|is \d\d too|got (?:snap|insta))\b`),
   re(R`${IM}(?: (?:still|just|only|really|actually|basically|literally|honestly|also)){0,8}(?: an?)?(?: (?:little|young|normal|lonely|bored|shy))? (?:teen|teenager|pre-?teen|tween|teenage (?:girl|boy|student)|school ?-?(?:girl|boy|kid)|kid)\b(?! (?:at heart|in (?:a|the)|on (?:christmas|xmas)|from the|again|when|who|with|compared|inside|deep|about|person|really|now that)\b)(?![ -](?:friendly|free|psychologist|therapist|worker|counsell?or|author|writer|magazine|mentor|specialist|teacher))`),
   re(R`${IM}(?: (?:still|just|only|really|actually|basically|literally|also)){0,8}(?: an?)? child\b(?![ -]?(?:free|less|like|psycholog\w*|psychiatr\w*|care\w*|mind\w*|development|actor|actress|star|support|protection|prodigy|therap\w*|specialist|advocate|welfare|labou?r|rearing|at heart|of|again|when|inside|bride|abuse|health|life|safe\w*|who|compared))`),
   re(R`${IM}${ONLY}(?: an?(?: \w+){0,2})? (?:${SCHOOL}|hs)[ -]?(?:student|kid|pupil|freshman|sophomore|junior|senior|girl|boy|er)\b(?! teach)`),
@@ -399,7 +402,7 @@ const HINTED = [
 const WORD_NUMBERS = { a: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10, eleventh: 11, twelfth: 12, thirteenth: 13, fourteenth: 14, fifteenth: 15, sixteenth: 16, seventeenth: 17 };
 const numberOf = function (s) { return Object.hasOwn(WORD_NUMBERS, s) ? WORD_NUMBERS[s] : parseInt(s, 10); };
 const TURNED = [
-  re(R`(?<!\b(?:when|after|before|since|until|till|once|as soon as|by the time|(?<!\b(?:this|last|over|past|the other) )(?:day|year|week|summer|month|night|time)|the (?:winter|spring|autumn|fall|christmas)|where|that) )\bi (?:just |only |recently |finally ){0,8}turned (${YOUNG})\b(?=$|[!?;)]|[.,](?!\d)| (?:years?[ -]old|this|in|on|today|yesterday|last|and|but|recently|(?:\w+ )?(?:days?|weeks?|months?|years?) ago|a|lol|haha|omg|btw)\b)`),
+  re(R`(?<!\b(?:when|after|before|since|until|till|once|as soon as|by the time|(?<!\b(?:this|last|over|past|the other) )(?:day|year|week|summer|month|night|time)|(?<!\b(?:in|over|during) )the (?:winter|spring|autumn|fall|christmas)|where|that) )\bi (?:just |only |recently |finally ){0,8}turned (${YOUNG})\b(?=$|[!?;)]|[.,](?!\d)| (?:years?[ -]old|this|in|on|today|yesterday|last|and|but|recently|(?:\w+ )?(?:days?|weeks?|months?|years?) ago|a|lol|haha|omg|btw)\b)`),
   re(R`\bmy ((?:[5-9]|1[0-7])th|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth) (?:birthday|bday|b-day)\b(?= (?:is|was|will be|today|tomorrow|next|this|soon|coming|party (?:is|will be|tomorrow|next|this)))`),
   re(R`\b(?:it'?s|its|today is|today'?s|tomorrow is|tomorrow'?s|having|planning|excited (?:for|about)|celebrating) my (?:own )?((?:[5-9]|1[0-7])th|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth) (?:birthday|bday|b-day)\b`),
   re(R`\b(?:it was|i just had|i(?:'ve)? (?:only )?just celebrated|i had) my ((?:[5-9]|1[0-7])th|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth) (?:birthday|bday|b-day)(?: party)?\b(?=(?: (?:yesterday|today|the other day|last (?:week|night|month|weekend|\w+day)|(?:this|at the) (?:week|weekend|month|morning)|on \w+day|(?:a|two|three|\d) (?:few )?(?:days?|weeks?) ago))|(?<=\bjust (?:had|celebrated) my \w+ \S+(?: party)?)(?:$|[.!?,]))`),
