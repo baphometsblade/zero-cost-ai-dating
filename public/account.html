@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="css/people.css">
 </head>
 <body class="app-shell co">
-  <main class="container page-col" id="main">
+  <main class="container page-col page-waits" id="main">
     <header class="browse-head">
       <h1>Your account</h1>
       <p id="acc-lead">There's no email or password here. This browser is your account, and a private code brings it to another one.</p>
@@ -54,7 +54,9 @@
       </section>
     </div>
 
-    <section class="acc-part" id="code" aria-labelledby="code-title">
+    <!-- Shown by js/account.js with whatever goes above it, so that it does
+         not jump down the page when that arrives. -->
+    <section class="acc-part hidden" id="code" aria-labelledby="code-title">
       <h2 id="code-title">Private code</h2>
       <div class="stack hidden" id="code-make">
         <p>A code opens these chats, your plan and what your companions remember on another phone or computer. It's also the only way back in if this browser's data is cleared.</p>

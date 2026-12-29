@@ -298,6 +298,19 @@
      Who is here
      ------------------------------------------------------------------------ */
 
+  /**
+   * The private code's part, shown in the same step as what goes above it.
+   * Shown from the start, it was pushed down the page when the rest arrived:
+   * 307px by the card for somebody new, a layout shift of 0.15 at 390x844,
+   * and further by the plan for somebody known.
+   */
+  function showCode() {
+    $('#code').classList.remove('hidden');
+    // The part named in the address was not there when the browser looked.
+    const part = window.location.hash && document.getElementById(window.location.hash.slice(1));
+    if (part) part.scrollIntoView();
+  }
+
   function draw(me) {
     $('#acc-start').replaceChildren();
     ['#acc', '#acc-data', '#code-make'].forEach(function (id) { $(id).classList.remove('hidden'); });
@@ -306,9 +319,7 @@
     drawPlan(me);
     drawInvite(me);
     drawCode(me.account);
-    // The part named in the address was not there when the browser looked.
-    const part = window.location.hash && document.getElementById(window.location.hash.slice(1));
-    if (part) part.scrollIntoView();
+    showCode();
   }
 
   async function open() {
@@ -317,12 +328,16 @@
         title: 'Nothing here yet', text: 'Your account starts with your first chat. Every companion is an AI character. You need to be 18 or over.',
         done: function () { window.location.href = 'companions.html'; }
       }));
+      showCode();
       return;
     }
     const said = await ZC.api.ask('/me');
     if (said.ok) draw(said.me);
     else if (said.error === 'who') open();
-    else $('#acc-start').replaceChildren(el('div', { class: 'empty' }, [el('p', { text: ZC.api.why(said) }), button('Try again', 'primary', open)]));
+    else {
+      $('#acc-start').replaceChildren(el('div', { class: 'empty' }, [el('p', { text: ZC.api.why(said) }), button('Try again', 'primary', open)]));
+      showCode();
+    }
   }
   open();
 })();

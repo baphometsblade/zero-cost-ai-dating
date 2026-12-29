@@ -1426,3 +1426,17 @@
 .co .plan-name {
   font-size: 1.2rem;
 }
+
+/* --------------------------------------------------------------------------
+   10. Pages whose middle waits for the server
+   -------------------------------------------------------------------------- */
+
+/* The plans and the account are drawn from what the server answers, and the
+   footer under the short page before that was pushed down and off the screen
+   when it came: a layout shift of 0.21 on the plans page, and of 0.44 on the
+   account page for somebody known, at 390x844 with 300 ms on each request. A
+   page like that is at least as tall as the screen, so the footer starts
+   below it and has nowhere on the screen to move from. */
+.page-waits {
+  min-height: 100vh;
+}
