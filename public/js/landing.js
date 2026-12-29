@@ -35,7 +35,9 @@
     if (!person) { window.location.href = link.href; return; }
     talk.className = 'talk of-' + uid;
     talk.dataset.with = uid;
-    $('#talk-face').src = 'img/people/' + uid + '-cut.svg';
+    // portraitOf carries the file's version, so a redrawn face is fetched
+    // again rather than taken from a year-long cache (vercel.json).
+    $('#talk-face').src = ZC.util.portraitOf(uid, 'cut') || 'img/people/' + uid + '-cut.svg';
     $('#talk-name').textContent = person.name;
     $('#talk-line').textContent = person.tagline;
     $('#talk-hello').textContent = person.hello;

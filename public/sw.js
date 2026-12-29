@@ -48,7 +48,7 @@ const BASE = new URL('./', self.location).pathname;
 // GitHub Pages every project site a user publishes shares one: two copies of
 // this app there — a fork beside the original — would otherwise share a prefix,
 // and each one's `activate` would delete the other's shell.
-const PRECACHE_VERSION = 'ff4efbd4936a';
+const PRECACHE_VERSION = 'f588b49d49a3';
 const CACHE_PREFIX = 'zc-static:' + BASE + ':';
 const CACHE = CACHE_PREFIX + 'v7-' + PRECACHE_VERSION;
 
