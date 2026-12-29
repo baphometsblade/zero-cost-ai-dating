@@ -12,6 +12,15 @@
      public/companions.html         the list between its two markers
      public/index.html              the opening chat, the faces and three answers
      public/sitemap.xml             every page a search engine should know
+     public/js/utils.js             each portrait's version, between two markers
+
+   Every portrait is named with a version, `?v=` and a short hash of the
+   file's bytes, wherever these pages name one. vercel.json lets the browser
+   keep a picture whose address carries one for a year without asking again,
+   which is only safe because a redrawn portrait gets a new address: the
+   portraits were once redrawn under the same names, and a visitor who had seen
+   them kept the old face for a year. A picture named without a version is
+   asked about again on every load instead.
 
      node scripts/build-companions.js           write them
      node scripts/build-companions.js --check   fail if any is out of date
@@ -21,6 +30,7 @@
    ========================================================================== */
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -126,7 +136,21 @@ function colours(all) {
     Object.keys(MADE).map(function (name) { return rule(name, MADE[name]); }).join('\n');
 }
 
-const portrait = function (uid, up) { return up + 'img/people/' + uid + '-cut.svg'; };
+/**
+ * A short hash of a file's bytes: what a picture's address carries as `?v=`,
+ * so that new bytes are a new address. tests/static.test.js works it out the
+ * same way and holds every address on these pages to it.
+ * @param {string} rel a path under public/
+ * @returns {string} eight hex digits
+ */
+function version(rel) {
+  return crypto.createHash('sha256').update(fs.readFileSync(path.join(PUBLIC, rel))).digest('hex').slice(0, 8);
+}
+
+/** A path under public/ with its version. */
+const versioned = function (rel) { return rel + '?v=' + version(rel); };
+
+const portrait = function (uid, up) { return up + versioned('img/people/' + uid + '-cut.svg'); };
 
 /** One card of the list. It is a link and nothing else, so the whole of it is one press. */
 function card(one) {
@@ -143,7 +167,7 @@ function card(one) {
 /** One face of the landing page's row. A link that works before any script has. */
 function facePick(one, i) {
   return '          <li><a class="pick of-' + one.uid + '" href="companions/' + one.uid + '.html" data-pick="' + one.uid + '"' + (i ? '' : ' aria-current="true"') + '>' +
-    '<img src="img/people/' + one.uid + '.svg" alt="' + esc(one.voice.name) + '" width="96" height="96"' + (i < 12 ? '' : ' loading="lazy"') + ' decoding="async"></a></li>';
+    '<img src="' + versioned('img/people/' + one.uid + '.svg') + '" alt="' + esc(one.voice.name) + '" width="96" height="96"' + (i < 12 ? '' : ' loading="lazy"') + ' decoding="async"></a></li>';
 }
 
 /** Whoever the landing page opens on: said hello already, with a box to answer in. */
@@ -172,14 +196,14 @@ function badDay(all) {
     const one = all.find(function (c) { return c.uid === pick[0]; });
     return '          <li class="of-' + one.uid + '">\n' +
       '            <p class="three-said">' + esc(one.voice.moods.bad[pick[1]]) + '</p>\n' +
-      '            <a class="three-who" href="companions/' + one.uid + '.html"><img class="avatar" src="img/people/' + one.uid + '.svg" alt="" width="96" height="96" loading="lazy" decoding="async"><span><strong>' +
+      '            <a class="three-who" href="companions/' + one.uid + '.html"><img class="avatar" src="' + versioned('img/people/' + one.uid + '.svg') + '" alt="" width="96" height="96" loading="lazy" decoding="async"><span><strong>' +
       esc(one.voice.name) + '</strong>, ' + esc(one.voice.job) + '</span></a>\n          </li>';
   }).join('\n') + '\n        </ul>';
 }
 
-function between(html, name, inside, file) {
-  const from = '<!-- ' + name + ': written by scripts/build-companions.js -->';
-  const to = '<!-- /' + name + ' -->';
+function between(html, name, inside, file, js) {
+  const from = js ? '// ' + name + ': written by scripts/build-companions.js' : '<!-- ' + name + ': written by scripts/build-companions.js -->';
+  const to = js ? '// /' + name : '<!-- /' + name + ' -->';
   const a = html.indexOf(from);
   const b = html.indexOf(to);
   if (a === -1 || b < a) throw new Error(file + ' has lost its "' + name + '" markers');
@@ -194,7 +218,7 @@ function page(one, all, csp) {
   const v = one.voice;
   const name = esc(v.name);
   const title = 'Chat with ' + v.name + ', an AI companion · Zero Cost AI Dating';
-  const about = v.name + ' is an AI character: ' + v.age + ', ' + v.job + ', ' + town(v.city) + '. ' + v.tagline + '. Free to chat, no sign-up.';
+  const about = v.name + ' is an AI character: ' + v.age + ', ' + v.job + ', ' + town(v.city) + '. ' + v.tagline + '. Chat free, no sign-up.';
   const address = SITE + 'companions/' + one.uid + '.html';
   const picture = SITE + 'img/share/' + one.uid + '.jpg';
   const alt = v.name + ', drawn, beside the words: ' + v.tagline + '. AI companion.';
@@ -232,7 +256,6 @@ function page(one, all, csp) {
     '  <meta name="theme-color" content="#' + one.bg[1] + '">\n' +
     '  <script src="../js/theme-boot.js"></script>\n' +
     '  <link rel="stylesheet" href="../css/style.css">\n' +
-    '  <link rel="stylesheet" href="../css/components.css">\n' +
     '  <link rel="stylesheet" href="../css/companions.css">\n' +
     '  <link rel="stylesheet" href="../css/people.css">\n' +
     '</head>\n<body class="app-shell co of-' + one.uid + '">\n' +
@@ -275,6 +298,18 @@ function page(one, all, csp) {
     '</body>\n</html>\n';
 }
 
+/**
+ * The version of every portrait in img/people/, for the addresses utils.js
+ * makes while a page runs (ZC.util.portraitOf), keyed by the file's name
+ * without `.svg`. Every shape is there, as the demo draws the others.
+ */
+function portraitVersions() {
+  const names = fs.readdirSync(path.join(PUBLIC, 'img', 'people')).filter(function (f) { return /\.svg$/.test(f); }).sort();
+  return '  const PORTRAIT_VERSIONS = Object.freeze({\n' + names.map(function (f) {
+    return "    '" + f.replace(/\.svg$/, '') + "': '" + version('img/people/' + f) + "'";
+  }).join(',\n') + '\n  });';
+}
+
 function sitemap(all) {
   return '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
     PAGES.concat(all.map(function (one) { return 'companions/' + one.uid + '.html'; })).map(function (p) {
@@ -295,13 +330,14 @@ function build() {
     'public/index.html': [['faces', all.map(facePick).join('\n')], ['window', talkWindow(all[0])], ['three', badDay(all)]].reduce(function (html, part) {
       return between(html, part[0], part[1], 'public/index.html');
     }, read('public/index.html')),
-    'public/sitemap.xml': sitemap(all)
+    'public/sitemap.xml': sitemap(all),
+    'public/js/utils.js': between(read('public/js/utils.js'), 'portrait versions', portraitVersions(), 'public/js/utils.js', true)
   };
   all.forEach(function (one) { out['public/companions/' + one.uid + '.html'] = page(one, all, csp[0]); });
   return out;
 }
 
-module.exports = { ORDER: ORDER, MADE: MADE, build: build, companions: companions, inkFor: inkFor };
+module.exports = { ORDER: ORDER, MADE: MADE, build: build, companions: companions, inkFor: inkFor, version: version };
 
 if (require.main === module) {
   const check = process.argv.indexOf('--check') !== -1;

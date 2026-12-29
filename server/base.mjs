@@ -146,8 +146,24 @@ export function makeBase({ db }) {
     });
   }
 
+  /**
+   * Count one act by one visitor at their address, against a cap for them
+   * alone: nobody else's acts use any of it up, whoever connected, and a
+   * visitor who starts again as somebody new starts a new count (which is
+   * itself capped by address, at 'start').
+   */
+  async function visitorOk(request, personId, what, cap) {
+    const { visitor, near } = addressesOf(request);
+    const day = new Date().toISOString().slice(0, 10);
+    return db.rpc('share_ok', {
+      p_visitor: await sha256('p:' + day + ':' + near + ' ' + visitor + ' ' + personId),
+      p_near: null, p_what: what, p_cap: cap, p_near_cap: cap
+    });
+  }
+
   return {
     addressOk,
+    visitorOk,
 
     /**
      * Who is asking: { id, plan, until, account, owner, … }, or null when there

@@ -67,6 +67,9 @@ part to play:
 | Any request that answers `403 { error: 'age', mayCorrect }` | They have said they are under 18. `mayCorrect` is whether `POST /api/adult` would still take "that was a slip". When saying it stopped a plan, `charge` says how that went: `stopped` (it will not renew), `ended` (it is over already) or `unsure` (Stripe could not be told yet, so nobody may be told they will not be charged). Buying a plan, keeping one after all and Stripe's own page answer this too. Cancelling and deleting never do. |
 | `POST /api/date` `{ with, option, step }` | `step` is the `meta.step` of the line whose answers are on the page. If the date has moved on, in another tab or because an answer was lost, this is `409 { error: 'option', scene }`: open the conversation again, and keep what is typed. |
 | `GET /api/me`, and `me` in any answer | `owing`: a card was declined, the payment service is still trying it, and the plan is kept until `until` meanwhile. `paying`: they have gone to pay at some time, which is not to say that they did, or do now. `given`: the owner gave them the plan, so it ends on `until` and nothing renews. `account`: they have a private code. |
+| `GET /api/chats?zone=` | `zone` is the visitor's time zone, as for `POST /api/chat`, and is read the same way: without one, or with one that does not exist, it is UTC. The day's messages arrive with this answer, and one about a plan says it is over once its day has gone by in that zone. |
+| `POST /api/me` `{ name }` | What the companions call them. Letters and digits, each with the marks written on it, and spaces, full stops, apostrophes and hyphens: anything else is left out, and what is left is cut to 40 characters between letters. `''` asks for no name. `400 { error: 'name' }` when something was typed and nothing of it can be a name, such as an emoji, or when what is left is refused, and then the name they had is kept. |
+| `POST /api/companions` | `400 { error: 'spec', field, why }` when one field will not do. `field` is `name`, `age`, `pronouns`, `vibe`, `job`, `likes` or `about`. `why` is `content` when what it says was refused, by the checks on a message or the lists for a made companion, and `format` when it is not written as that field has to be: a name is letters, each with its marks, with a space, an apostrophe or a hyphen between words, and up to 20 letters however many marks are on them; there are two to five likes, each up to 30 characters, and a longer one is refused, not cut. |
 | `POST /api/cancel` | Works on Free too for somebody with `paying`, and stops any payment still running. `409 free` when there is nothing to stop. `503 payments` when the payment service could not be told, and then nothing was cancelled. `until` in the answer is the payment service's own date. Stripe writes the bill for a renewal about an hour before it charges it, and stopping at the end of the month does not stop that one: in that hour, and when a card was declined, the plan ends straight away. |
 | `POST /api/reason` `{ reason }` | Why they cancelled, if they want to say. It is only words, and changes nothing about the plan. `409 free` unless a plan is cancelled and still running. |
 | `POST /api/resume` | `409 free` when there is nothing to carry on with. `503 payments` when the payment service did not say it carries on, and then it still ends. |
@@ -96,8 +99,9 @@ with one word, the first of these that fits:
 The first two are looked for before anything else about the request: `help()` in `server/app.mjs`.
 Somebody in danger gets those lines when their chats are closed for their age, where companions
 are not offered, past every limit, and when the voice files or the database cannot be reached.
-Only a request over 8 KB is refused unread. The message and the lines are saved when they can be,
-and not in a chat that is closed.
+Only a request over 8 KB is refused unread: one that says it is longer is answered before any of it
+is read, and one that does not say is stopped where it passes 8 KB. The message and the lines are
+saved when they can be, and not in a chat that is closed.
 
 None of these messages reaches a language model, then or later as part of the conversation. The
 words for each are in the same file, `CRISIS_NOTE`, `ASKING_NOTE`, `LOST_NOTE`, `HARMED_NOTE` and `DECLINES`,
@@ -372,6 +376,17 @@ insert into public.settings (key, value)
 values ('owner_code', jsonb_build_object('hash', encode(sha256(convert_to('owner:' || 'THE20CHARACTERCODE00', 'utf8')), 'hex')));
 ```
 
+Make the code at random, never from words or a pattern: it is only as hard to guess as it was made.
+This prints one:
+
+```sh
+node -e "const a='ABCDEFGHJKMNPQRSTVWXYZ0123456789';console.log(Array.from(require('crypto').randomBytes(20),b=>a[b&31]).join(''))"
+```
+
+Each visitor has ten tries at it a day, the right one included, so it cannot be found by trying.
+Somebody else's tries use up none of the owner's. If the owner's own ten are gone, the page opens
+from the next day, or at once from another browser.
+
 ---
 
 ## When something runs out
@@ -405,8 +420,10 @@ machine.
 | Reports | 20 | 500 |
 | Joining the waiting list | 10 | 1,000 |
 | Wrong private codes | 20 | 2,000 |
-| Tries at the owner's code | 10 | 200 |
 | Steps counted for the owner's page | 300 | 20,000 |
+
+Tries at the owner's code are counted for each visitor alone, ten a day, the right one too, and
+not for the machine: see the owner's page above.
 
 Messages, model replies and photos are not counted this way on a paid plan, which has its own
 numbers. Past the model replies the written ones carry on. 16,000 is what 500,000 function calls a

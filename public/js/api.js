@@ -143,6 +143,8 @@
     if (said.error === 'who') return 'This browser is not signed in to any chats. Start one, or use your private code on the account page.';
     if (said.error === 'age') return 'Companions are for people aged 18 and over.';
     if (said.error === 'gone') return 'This chat was cleared while the reply was being written, so nothing from it was kept. Send it again to start over.';
+    // A companion somebody made and then deleted, in another tab or on another device.
+    if (said.error === 'with') return 'This companion no longer exists. It may have been deleted in another tab or on another device.';
     return 'Something went wrong on our side, and nothing was lost. Try again in a moment.';
   }
 

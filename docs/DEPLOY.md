@@ -353,7 +353,7 @@ firebase use --add          # pick your project, alias it "default"
 Then:
 
 ```bash
-npm test                    # 21 suites, 660 checks, no install required
+npm test                    # 21 suites, 682 checks, no install required
 npm run deploy              # firebase deploy --only hosting,firestore
 ```
 
@@ -385,10 +385,15 @@ this header still meets copies cached under the old one, which keep their hour â
 file names carry no version, so a cache lifetime of any length on them reopens that window;
 `e2e/specs/07-offline.e2e.js` deploys a changed script under a returning visitor, with
 Hosting's headers, and fails if a reload runs the old one, with a service worker or without.
-Images and fonts keep their year-long `immutable` lifetime: in `public/` that is
-`favicon.svg`, the portraits in `public/img/people/`, and the share image and install icons
-`scripts/build-og-image.js` draws into `public/img/`. No code depends on how any of them
-looks, but a changed one reaches someone who has the old one only under a new file name.
+On Vercel a picture is kept for a year, `immutable`, only when its address carries a version
+(`?v=` and the first eight hex digits of the file's SHA-256), and asked about again on every
+load (`max-age=0, must-revalidate`) when it does not. The portraits were redrawn once under the
+same names, and a visitor who had seen them kept the old faces for that year.
+`npm run build:companions` writes the version into every portrait address the pages and
+`ZC.util.portraitOf` name; `tests/static.test.js` (j) fails when a picture is kept for a year at
+an address without one, or when a version is not the file's. Firebase Hosting cannot match on a
+query, so `firebase.json` asks about every picture again on every load. Fonts keep their year on
+both hosts, and a changed font has to ship under a new file name.
 
 Useful narrower commands while iterating:
 
@@ -571,7 +576,7 @@ can contact*, in the same file, holds every source in that directive to a list o
 sources the shipped code actually connects to, each with its reason, and names both
 loopback origins as sources nothing in this app connects to. Be clear about what that does
 **not** catch â€” add them to that list as well, copy the relaxed header into `vercel.json`
-(which the same file holds to `firebase.json`), and the suite goes quiet again, all 660
+(which the same file holds to `firebase.json`), and the suite goes quiet again, all 682
 checks passing, and the weakened policy deploys to everyone: on Vercel, at the next push to
 `main`. Change the meta copy only, and change it back.
 

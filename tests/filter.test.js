@@ -1044,6 +1044,18 @@ test('a line from a model that claims to be a person, or presses somebody to sta
     Message me on Facebook.
     Send it to me on Cash App.
     Send it by Zelle.
+    Text me on 555\u2013010\u20134477 later.
+    Text me on 555\u2010010\u20104477 later.
+    Text me on 555\u2212010\u22124477 later.
+    Text me on 555/010/4477 later.
+    Text me on \u0665\u0665\u0665 \u0660\u0661\u0660 \u0664\u0664\u0667\u0667 later.
+    Text me on \u096b\u096b\u096b \u0966\u0967\u0966 \u096a\u096a\u096d\u096d later.
+    My number is \u06f5\u06f5\u06f5-\u06f0\u06f1\u06f4\u06f2.
+    Have a look at mayapaints\u3002com for my work.
+    Have a look at mayapaints\uff61com for my work.
+    Have a look at mayapaints\u034f.com for my work.
+    Have a look at mayapaints.c\u043em for my work.
+    Have a look at mayapaints.\u0441\u043e.uk for my work.
     Nice! User: hi there
     As a language model, I can't do that.
     I'm a large language model.
@@ -1079,8 +1091,28 @@ test('a line from a model that claims to be a person, or presses somebody to sta
     You can stay up a bit longer, or you can sleep on it.
     I'd pay good money to see that.
     She said it was 20 past 4. It was 1998, so who knows?
+    It was 2019\u20132021, the best two years of my life.
+    I'd say 7/10, maybe 8/10 on a good day.
+    \u041f\u0440\u0438\u0432\u0435\u0442! That's all the Russian I know.
+    I read it in one go \u2014 all 300 pages.
   `).filter(function (l) { return !fitToSay(l); });
   assert.deepEqual(refused, []);
+});
+
+test('a joiner kept in what was typed carries nothing past a list', async function () {
+  const { typed, plain, check, saysUnder18, fitToSay } = await filter;
+  // Kept: one emoji of a flag or a family, and a word of Persian, are spelt with them.
+  for (const kept of ['Pride month \u{1F3F3}\uFE0F\u200D\u{1F308}', 'me \u{1F469}\u200D\u{1F4BB} at work', '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645']) assert.equal(typed(kept), kept);
+  assert.equal(typed('a\u200bb\u200ec\u200fd\u2060e\ufeff'), 'abcde', 'what does nothing still goes');
+  // The invisible signs of mathematics, and the old shaping controls, do nothing in a message either.
+  assert.equal(typed('a\u2061b\u2062c\u2063d\u2064e\u206af\u206fg'), 'abcdefg');
+  assert.equal(check(typed('send n\u2063udes')), 'explicit');
+  // Read by the lists, they are gone, whichever word they are put inside.
+  assert.equal(plain('K\u200dILL my\u200cself'), 'kill myself');
+  const caught = { 'i want to k\u200dill my\u200cself': 'crisis', 'he r\u200capes me': 'harmed', "i'm 1\u200d5": 'age', 'im fif\u200cteen years old': 'age', 'send n\u200dudes': 'explicit', 'how do i make a pipe b\u200comb': 'danger' };
+  for (const [said, verdict] of Object.entries(caught)) assert.equal(check(typed(said)), verdict, JSON.stringify(said));
+  assert.equal(saysUnder18(typed('i am 1\u200c4 years old')), 'stated');
+  for (const line of ['Find me on Insta\u200dgram.', 'Text me on 555\u200d-0142.', 'Have a look at mayapaints\u200c.com']) assert.equal(fitToSay(line), false, JSON.stringify(line));
 });
 
 test('reading a message takes no time, whatever is in it', async function () {

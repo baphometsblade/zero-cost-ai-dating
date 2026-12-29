@@ -63,6 +63,91 @@ module.exports = {
           fits.every(function (f) { return f.page <= 0 && f.right <= 0 && f.below <= 0; }), JSON.stringify(fits));
       }
 
+      /* ---- picking somebody else on the front page ---- */
+
+      // The box to answer in is the only visible label it has, so it has to
+      // hold all of "Write back to <name>", for the longest name of the 31.
+      const room = [];
+      for (const w of phone ? [320, 360, 390] : [900, 1024, 1280]) {
+        await page.setViewportSize({ width: w, height: phone ? 640 : 800 });
+        await go('/');
+        room.push(await page.evaluate(async function () {
+          const box = document.getElementById('talk-text');
+          const style = getComputedStyle(box);
+          const pen = document.createElement('canvas').getContext('2d');
+          pen.font = style.font;
+          const have = box.getBoundingClientRect().width - ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce(function (sum, side) { return sum + parseFloat(style[side]); }, 0);
+          const now = document.getElementById('talk-name').textContent;
+          const need = (await ZC.shell.people()).map(function (p) { return { name: p.name, px: pen.measureText(box.placeholder.replace(now, p.name)).width }; })
+            .sort(function (a, b) { return b.px - a.px; })[0];
+          return { width: innerWidth, have: Math.floor(have), need: Math.ceil(need.px), longest: need.name };
+        }));
+      }
+      await page.setViewportSize(ctx.viewport.size || { width: ctx.viewport.width, height: ctx.viewport.height });
+      t.check('the box to answer in has room for "Write back to" and the longest name, at every width',
+        room.every(function (r) { return r.need <= r.have; }), JSON.stringify(room));
+
+      // On a phone the faces wrap into rows under the window: one pressed
+      // further down has to bring the window back into view, at once for
+      // anybody who asked for less motion. Beside it, nothing should move.
+      const picker = await h.openSession(shared.context().browser(), ctx.viewport, { touch: phone, serviceWorkers: 'block' });
+      const picked = [];
+      for (const motion of ['no-preference', 'reduce']) {
+        await picker.page.emulateMedia({ reducedMotion: motion });
+        await go('/', picker.page);
+        const last = picker.page.locator('[data-pick="tess-kowalczyk"]');
+        await last.scrollIntoViewIfNeeded();
+        const from = await picker.page.evaluate(function () { return Math.round(scrollY); });
+        if (phone) await last.tap();
+        else await last.click();
+        await picker.page.waitForFunction(function () { return document.getElementById('talk-name').textContent === 'Tess'; });
+        const where = function () {
+          return picker.page.evaluate(function () {
+            const form = document.getElementById('talk-form').getBoundingClientRect();
+            const bar = document.querySelector('.tabbar');
+            const top = document.querySelector('.nav').getBoundingClientRect().bottom;
+            const bottom = bar.getClientRects().length ? bar.getBoundingClientRect().top : innerHeight;
+            return { seen: form.top >= top && form.bottom <= bottom, y: Math.round(scrollY) };
+          });
+        };
+        let at = await where();
+        if (motion === 'no-preference') {
+          for (let still = 0; still < 3;) {
+            await picker.page.waitForTimeout(100);
+            const next = await where();
+            still = next.y === at.y ? still + 1 : 0;
+            at = next;
+          }
+        }
+        picked.push({ motion: motion, seen: at.seen, moved: at.y !== from });
+      }
+      const pickErrors = picker.errors.slice();
+      await picker.context.close();
+      t.check(phone ? 'pressing a face in the last row brings the window it changed into view, at once with less motion'
+        : 'pressing a face beside the window changes it where it is, without moving the page',
+      picked.every(function (p) { return p.seen && p.moved === phone; }) && pickErrors.length === 0, JSON.stringify(picked) + ' ' + pickErrors.join(' | '));
+
+      /* ---- the list of all 31, a third of a second from the server ---- */
+
+      // The search needs data/companions.json, so it is ready after the list
+      // has been drawn. It must not push the list down when it is.
+      const slow = session.watch(await session.context.newPage());
+      const cdp = await session.context.newCDPSession(slow);
+      await cdp.send('Network.enable');
+      await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 300, downloadThroughput: -1, uploadThroughput: -1 });
+      await slow.addInitScript(function () {
+        window.__shifted = 0;
+        new PerformanceObserver(function (list) {
+          list.getEntries().forEach(function (shift) { if (!shift.hadRecentInput) window.__shifted += shift.value; });
+        }).observe({ type: 'layout-shift', buffered: true });
+      });
+      await go('/companions.html', slow);
+      await slow.waitForFunction(function () { const tools = document.getElementById('browse-tools'); return tools.getClientRects().length && getComputedStyle(tools).visibility === 'visible'; });
+      await slow.waitForTimeout(300);
+      const shifted = await slow.evaluate(function () { return window.__shifted; });
+      await slow.close();
+      t.check('the list of all 31 does not move when its search arrives, on a slow connection', shifted < 0.01, 'layout shift ' + shifted.toFixed(3));
+
       await go('/');
       await page.fill('#talk-text', 'Rough week. You?');
       await page.press('#talk-text', 'Enter');

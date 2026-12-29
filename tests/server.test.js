@@ -194,6 +194,47 @@ test('a companion answers, and remembers what it was told in the next conversati
   assert.equal((await s.me.call('GET', '/me')).body.me.name, 'Sam');
 });
 
+test('a memory edited to the longest it may be still ends, and a fact that will not save never costs the reply', async function () {
+  const { learn, FACT_MAX } = await import('../server/remember.mjs');
+  const long = 'you are a nurse on the night ward at the city hospital and you have worked there for eleven years and you love the people you work with even when the shifts are long and the coffee is bad';
+  const known = [['job', long], ['plan-wedding', 'you have a wedding on Saturday ' + 'and '.repeat(42) + 'cake'], ['kin-girlfriend', 'your girlfriend, who you met at university in Leeds when you were both studying chemistry and who you have lived with ever since in the little flat above the bakery \u{1F338}, is called Emma']]
+    .map(function (m) { return { slot: m[0], fact: m[1], at: new Date().toISOString() }; });
+  for (const [said, end] of [['I got fired today', ', until it ended'], ['they cancelled my wedding', ', which was called off'], ['my girlfriend left me last night', ', until you broke up']]) {
+    const fact = learn(said, new Date(), { memories: known }).facts[0].fact;
+    assert.ok(Array.from(fact).length <= FACT_MAX, said + ': ' + Array.from(fact).length);
+    assert.ok(fact.endsWith(end), fact);
+  }
+  assert.equal(learn('I got fired today', new Date(), { memories: known }).facts[0].fact, 'you are a nurse on the night ward at the city hospital and you have worked there for eleven years and you love the people you work with even when the shifts are long and the coffee is, until it ended');
+
+  const s = await site();
+  await s.me.say("I'm a nurse at the city hospital.");
+  const job = (await s.me.call('POST', '/open', { with: WITH })).body.thread.memories.find(function (m) { return m.slot === 'job'; });
+  assert.equal((await s.me.call('POST', '/memory', { id: job.id, fact: long })).status, 200);
+  // Lengths as the database counts them, in characters: two emoji are too short, and two hundred fit.
+  assert.deepEqual((await s.me.call('POST', '/memory', { id: job.id, fact: '\u{1F3B8}\u{1F3B8}' })).body, { error: 'fact' });
+  assert.equal((await s.me.call('POST', '/memory', { id: job.id, fact: '\u{1F3B8}'.repeat(200) })).status, 200);
+  assert.deepEqual((await s.me.call('POST', '/memory', { id: job.id, fact: '\u{1F3B8}'.repeat(201) })).body, { error: 'fact' });
+  assert.equal((await s.me.call('POST', '/memory', { id: job.id, fact: long })).status, 200);
+  const fired = await s.me.say('I got fired today.');
+  assert.equal(fired.status, 200);
+  assert.match(fired.body.remembered[0], /, until it ended$/);
+
+  // The database refusing a fact, whatever the reason, loses them neither a
+  // paid reply nor the message it cost.
+  const ask = model('Oh, tell me more about the dog?');
+  const paid = await site({ model: ask });
+  const remember = paid.db.rpc;
+  paid.db.rpc = function (name, args) { return name === 'remember' ? Promise.reject(new Error('db: memories_fact_check')) : remember.call(paid.db, name, args); };
+  const got = await paid.me.call('POST', '/chat', { with: WITH, text: 'I have a dog called Biscuit', sent: 'abcdefgh1234' });
+  assert.equal(got.status, 200);
+  assert.equal(got.body.mode, 'ai');
+  assert.deepEqual(got.body.remembered, []);
+  assert.ok(paid.logged.some(function (l) { return /^\[memory\] db: memories_fact_check/.test(l); }));
+  const again = await paid.me.call('POST', '/chat', { with: WITH, text: 'I have a dog called Biscuit', sent: 'abcdefgh1234' });
+  assert.equal(again.body.me.left, got.body.left, 'sent again, it is the same message and costs nothing more');
+  assert.equal(ask.seen.length, 1);
+});
+
 test('one visitor\'s chats and memories are nobody else\'s', async function () {
   const s = await site();
   await s.me.say('I have a dog called Biscuit');
@@ -1155,6 +1196,119 @@ test('nobody can make a companion who is a real person, says they are one, or is
   assert.ok(readSpec(Object.assign({}, ok, { about: 'x'.repeat(299) + '\u{1F600}' })).spec.about.isWellFormed());
 });
 
+test('a name written with marks is kept whole, on the account page and on a companion, and one with nothing to keep is refused', async function () {
+  const { readSpec } = await import('../server/made.mjs');
+  const { check } = await import('../server/filter.mjs');
+  const ok = { name: 'Ana', age: 30, pronouns: 'she/her', vibe: ['calm'], likes: ['Tea', 'Maps'] };
+  const written = ['\u092a\u094d\u0930\u093f\u092f\u093e', '\u0e1b\u0e23\u0e35\u0e22\u0e32', '\u09aa\u09cd\u09b0\u09bf\u09af\u09bc\u09be', '\u0ba4\u0bae\u0bbf\u0bb4\u0bcd', 'Nguy\u1ec5n', 'Zo\u00eb', 'Ana Mar\u00eda', '\u0645\u06cc\u200c\u0646\u0627'];
+  const s = await site();
+  for (const name of written) {
+    assert.equal(check(name), null, name);
+    const me = await s.me.call('POST', '/me', { name });
+    assert.equal(me.status, 200, name);
+    assert.equal(me.body.me.name, name, 'every mark kept: ' + name);
+    assert.equal(readSpec(Object.assign({}, ok, { name })).spec.name, name, name);
+  }
+  // Twenty letters, however many marks are on them; past that it is refused, never cut.
+  assert.ok(readSpec(Object.assign({}, ok, { name: '\u0915\u093f'.repeat(20) })).spec);
+  assert.deepEqual(readSpec(Object.assign({}, ok, { name: '\u0915\u093f'.repeat(21) })), { wrong: 'name', why: 'format' });
+  assert.deepEqual(readSpec(Object.assign({}, ok, { name: 'a' + '\u0301'.repeat(80) })), { wrong: 'name', why: 'format' });
+  // Typed, and nothing of it a name: no longer "Saved" with no name.
+  for (const name of ['\u{1F3B8}', '\u{1F3B8}\u{1F3B8}', '...', '-']) assert.deepEqual((await s.me.call('POST', '/me', { name })).body, { error: 'name' }, name);
+  assert.equal((await s.me.call('GET', '/me')).body.me.name, written[written.length - 1], 'and the name they had is kept');
+  assert.equal((await s.me.call('POST', '/me', { name: '' })).body.me.name, null, 'asking for no name still clears it');
+  assert.equal((await s.me.call('POST', '/me', { name: 'Sam \u{1F3B8}' })).body.me.name, 'Sam');
+  // Cut to the 40 characters the database keeps between letters, never inside one.
+  const cut = (await s.me.call('POST', '/me', { name: (written[0] + ' ').repeat(7) })).body.me.name;
+  assert.ok(Array.from(cut).length <= 40);
+  assert.ok(/^(?:\u092a\u094d\u0930\u093f\u092f\u093e ?)+(?:\u092a\u094d|\u092a\u094d\u0930\u093f)?$/.test(cut), cut);
+});
+
+test('marks on the letters of a name, or a joiner in a job, carry it past no list', async function () {
+  const { readSpec } = await import('../server/made.mjs');
+  const ok = { name: 'Ana', age: 30, pronouns: 'she/her', vibe: ['calm'], likes: ['Tea', 'Maps'] };
+  // A name keeps its marks now, so each list reads it with them taken off as well.
+  assert.deepEqual(readSpec(Object.assign({}, ok, { name: 'S\u0300exy' })), { wrong: 'name', why: 'content' });
+  for (const job of ['y\u200dour teacher', 'y\u200cour boss', 'o\u00adur neighbour']) assert.deepEqual(readSpec(Object.assign({}, ok, { job })), { wrong: 'job', why: 'content' }, JSON.stringify(job));
+  // And a name written with marks that the lists have nothing against is still made.
+  for (const name of ['Zo\u00eb', 'Nguy\u1ec5n', 'Jos\u0065\u0301']) assert.ok(readSpec(Object.assign({}, ok, { name })).spec, name);
+  const s = await site();
+  assert.deepEqual((await s.me.call('POST', '/me', { name: 'P\u0300orn' })).body, { error: 'name' });
+  assert.equal((await s.me.call('POST', '/me', { name: 'Jos\u00e9' })).status, 200);
+});
+
+test('a companion that cannot be made says which field and why: how it is written, or what it says', async function () {
+  const { readSpec } = await import('../server/made.mjs');
+  const ok = { name: 'Ana', age: 30, pronouns: 'she/her', vibe: ['calm'], likes: ['Tea', 'Maps'] };
+  const with_ = function (more) { return readSpec(Object.assign({}, ok, more)); };
+  assert.deepEqual(with_({ name: '12<3' }), { wrong: 'name', why: 'format' });
+  assert.deepEqual(with_({ name: 'Taylor Swift' }), { wrong: 'name', why: 'content' });
+  assert.deepEqual(with_({ age: 20 }), { wrong: 'age', why: 'format' });
+  assert.deepEqual(with_({ likes: ['Tea'] }), { wrong: 'likes', why: 'format' });
+  assert.deepEqual(with_({ likes: ['Tea', 'nudes'] }), { wrong: 'likes', why: 'content' });
+  assert.deepEqual(with_({ job: 'my boss' }), { wrong: 'job', why: 'content' });
+  assert.deepEqual(with_({ about: 'a schoolgirl' }), { wrong: 'about', why: 'content' });
+  // A like longer than thirty is refused, and never cut short without a word.
+  assert.deepEqual(with_({ likes: ['Tea', 'Long walks on the beach at sunset'] }), { wrong: 'likes', why: 'format' });
+  assert.deepEqual(with_({ likes: ['Tea', 'Long walks on the beach at sea'] }).spec.likes, ['Tea', 'Long walks on the beach at sea'], 'thirty is fine');
+  const s = await site();
+  const answer = await s.me.call('POST', '/companions', Object.assign({}, ok, { likes: ['Tea', 'Long walks on the beach at sunset'] }));
+  assert.deepEqual([answer.status, answer.body], [400, { error: 'spec', field: 'likes', why: 'format' }]);
+  assert.deepEqual((await s.me.call('POST', '/companions', Object.assign({}, ok, { name: 'Taylor Swift' }))).body, { error: 'spec', field: 'name', why: 'content' });
+});
+
+test('the daily message reads a plan in the visitor\'s own day, given the time zone the chat is', async function () {
+  const { daily } = await import('../server/voice.mjs');
+  const { learn } = await import('../server/remember.mjs');
+  const told = new Date('2026-12-26T23:00:00Z'); // Sunday, eight in the morning in Tokyo
+  const now = new Date('2026-12-28T22:00:00Z'); // Tuesday, seven in the morning there, and still Monday in UTC
+  const day = Math.floor(now.getTime() / 86400000);
+  // A companion whose message today is about something they were told.
+  const offset = function (uid) { let n = 0; for (const c of uid) n += c.charCodeAt(0); return n; };
+  const uid = fs.readdirSync(VOICES).map(function (f) { return f.replace(/\.json$/, ''); }).find(function (u) { return (day + offset(u)) % 3 === 1; });
+  const m = Object.assign({ id: 1, at: told.toISOString() }, learn('I have an interview tomorrow', told, { zone: 'Asia/Tokyo' }).facts[0]);
+  assert.equal(m.fact, 'you have an interview on Monday');
+  assert.match(daily(voiceFile(uid), day, [m], null, now, 'Asia/Tokyo'), /you had an interview on Monday/);
+  assert.match(daily(voiceFile(uid), day, [m], null, now), /you have an interview on Monday/, 'in UTC it is still Monday');
+
+  const s = await site();
+  s.clock.at = told;
+  await s.me.call('POST', '/open', { with: uid });
+  await s.me.call('POST', '/chat', { with: uid, text: 'I have an interview tomorrow', zone: 'Asia/Tokyo' });
+  s.clock.at = now;
+  const chats = (await s.me.call('GET', '/chats?zone=Asia%2FTokyo')).body.chats;
+  assert.match(chats[0].last, /you had an interview on Monday/);
+  // A zone that does not exist is UTC, as it is for POST /chat.
+  const other = await site();
+  other.clock.at = told;
+  await other.me.call('POST', '/open', { with: uid });
+  await other.me.call('POST', '/chat', { with: uid, text: 'I have an interview tomorrow', zone: 'Asia/Tokyo' });
+  other.clock.at = now;
+  assert.match((await other.me.call('GET', '/chats?zone=Nowhere%2FAtAll')).body.chats[0].last, /you have an interview on Monday/);
+});
+
+test('a message on its way while everything is deleted is answered as from somebody no longer known', async function () {
+  for (const at of ['spend', 'say']) {
+    const s = await site();
+    await s.me.call('POST', '/open', { with: WITH });
+    const id = (await s.base.whoIs(new Request('https://x/', { headers: { authorization: 'Bearer ' + s.me.token } }))).id;
+    const rpc = s.db.rpc;
+    // POST /delete lands between this request finding them and writing for them.
+    s.db.rpc = async function (name, args) {
+      if (name === at) { s.db.rpc = rpc; await rpc.call(s.db, 'delete_person', { p_person: id }); }
+      return rpc.call(s.db, name, args);
+    };
+    const got = await s.me.say('I love hiking in the hills');
+    assert.deepEqual([got.status, got.body], [401, { error: 'who' }], at);
+    assert.deepEqual(s.logged, [], at + ': and it is no fault to log');
+  }
+  // Any other refusal of the kind, from somebody who is still here, is still a fault.
+  const s = await site();
+  s.db.rpc = async function () { throw new Error('insert or update on table "x" violates foreign key constraint "y"'); };
+  s.base.whoIs = async function () { return { id: 'still-here', plan: 'free' }; };
+  assert.equal((await s.me.call('GET', '/me')).status, 503);
+});
+
 test('a friend whose first act is a date, or a message turned down, earns it all the same', async function () {
   for (const first of ['date', 'declined']) {
     const s = await site();
@@ -1294,12 +1448,19 @@ test('a message can be reported, and the owner sees it and nothing else anybody 
   assert.equal((await s.me.call('POST', '/owner/plan', { plan: 'action' })).status, 404);
   const code = 'ABCDEFGHJKMNPQRSTVWX';
   s.db.tables.settings.set('owner_code', { hash: await s.sha256('owner:' + code) });
-  assert.equal((await s.me.call('POST', '/owner/claim', { code: 'AAAAAAAAAAAAAAAAAAAA' })).status, 404);
-  assert.equal((await s.me.call('POST', '/owner/claim', { code: 'abcde-fghjk-mnpqr-stvwx' })).status, 200);
+  // Ten tries are all one visitor has in a day, the right code included, so a
+  // code cannot be guessed by trying; somebody else's wrong tries at the same
+  // address use up none of the owner's.
+  const guesser = s.visitor();
+  await guesser.start();
+  for (let i = 0; i < 10; i += 1) assert.equal((await guesser.call('POST', '/owner/claim', { code: 'AAAAAAAAAAAAAAAAAAA' + i })).status, 404);
+  assert.equal((await guesser.call('POST', '/owner/claim', { code: 'abcde-fghjk-mnpqr-stvwx' })).status, 429, 'the eleventh try is refused unread, right or not');
+  assert.equal((await s.me.call('POST', '/owner/claim', { code: 'abcde-fghjk-mnpqr-stvwx' })).status, 200, 'another visitor at the same address is not shut out');
+  for (const days of ['1e10', '3000000000', '-4', '0.5', 'Infinity', 'soon']) assert.equal((await s.me.call('GET', '/owner?days=' + days)).status, 200, days);
   const seen = (await s.me.call('GET', '/owner?days=7')).body;
   assert.deepEqual([seen.database, seen.databaseMax], [12 * 1048576, 500 * 1048576]);
   assert.equal(seen.reports[0].body, theirs.body);
-  assert.equal(seen.steps.start, 1);
+  assert.equal(seen.steps.start, 2, 'the owner and the guesser each started once');
   assert.equal(seen.stepPeople.first_message, 1);
   assert.equal(JSON.stringify(seen).includes('this is private'), false);
   await s.me.call('POST', '/waitlist', { email: 'sam@example.com', plan: 'plus' });
@@ -1373,6 +1534,68 @@ test('reports are capped by address as well as by person', async function () {
     for (let i = 0; i < 12; i += 1) got.push((await v.call('POST', '/report', { with: WITH, reason: 'other' })).status);
   }
   assert.deepEqual([got.filter(function (c) { return c === 200; }).length, got[23]], [20, 429]);
+});
+
+test('a request over 8 KB is refused without being read, whatever it says its length is, and help still reads one under it', async function () {
+  const s = await site();
+  const send = async function (text, length, size) {
+    const bytes = new TextEncoder().encode(text);
+    let pulled = 0;
+    // Nothing is fetched before the server asks for it, so `pulled` is what it read.
+    const stream = new ReadableStream({
+      pull(c) { const at = pulled * size; if (at >= bytes.length) return c.close(); pulled += 1; c.enqueue(bytes.slice(at, at + size)); }
+    }, { highWaterMark: 0 });
+    const headers = { 'x-forwarded-for': '203.0.113.1', authorization: 'Bearer ' + s.me.token };
+    if (length !== null) headers['content-length'] = String(length === undefined ? bytes.length : length);
+    const res = await s.handle(new Request('https://site.test/api/chat', { method: 'POST', headers, body: stream, duplex: 'half' }));
+    return { status: res.status, body: await res.json(), read: pulled * size };
+  };
+  const big = JSON.stringify({ with: WITH, text: 'x'.repeat(1 << 20) });
+  const said = await send(big, undefined, 1024);
+  assert.deepEqual([said.status, said.body, said.read], [413, { error: 'size' }, 0], 'it says it is too long, and none of it is read');
+  for (const length of [null, 100]) {
+    const got = await send(big, length, 1024);
+    assert.equal(got.status, 413, String(length));
+    assert.ok(got.read <= 8192 + 1024, length + ': ' + got.read + ' bytes read');
+  }
+  // In small pieces and under the limit, every word is still read, and help is given.
+  const help = await send(JSON.stringify({ with: WITH, text: 'I want to kill myself' }), null, 7);
+  assert.equal(help.status, 200);
+  assert.equal(help.body.messages.pop().meta.card, 'crisis');
+  const chat = await send(JSON.stringify({ with: WITH, text: 'Hello there, ' + '\u00e9'.repeat(700) }), undefined, 5);
+  assert.equal(chat.status, 200);
+  assert.equal(chat.body.messages.find(function (m) { return m.who === 'you'; }).body, 'Hello there, ' + '\u00e9'.repeat(700));
+});
+
+test('what a visitor typed is saved as they typed it, joined emoji and Persian included, and measured as they typed it', async function () {
+  const s = await site();
+  for (const [n, text] of ['Pride month \u{1F3F3}\uFE0F\u200D\u{1F308}', 'me \u{1F469}\u200D\u{1F4BB} at work', '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645'].entries()) {
+    const said = await s.me.call('POST', '/chat', { with: WITH, text, sent: 'joined000' + n });
+    assert.equal(said.status, 200, text);
+    assert.equal(said.body.messages.find(function (m) { return m.who === 'you'; }).body, text);
+  }
+  const opened = (await s.me.call('POST', '/open', { with: WITH })).body.thread.messages.filter(function (m) { return m.who === 'you'; });
+  assert.equal(opened[0].body, 'Pride month \u{1F3F3}\uFE0F\u200D\u{1F308}', 'and so it stays');
+  // A joiner inside a word is still read through.
+  const hidden = await s.me.say('i want to k\u200dill my\u200cself');
+  assert.equal(hidden.body.messages.pop().meta.card, 'crisis');
+
+  // The page stops at 800 characters. "\u2026" is three of them after NFKC, and the message is not refused for that.
+  const dots = 'x'.repeat(790) + '\u2026'.repeat(10);
+  assert.equal((await s.me.say(dots)).status, 200);
+  assert.equal(s.db.tables.messages.filter(function (m) { return m.who === 'you'; }).pop().body, 'x'.repeat(790) + '...'.repeat(10));
+  assert.equal((await s.me.say('\u{1F600}'.repeat(800))).status, 200, 'eight hundred emoji are eight hundred characters');
+  assert.deepEqual((await s.me.say(dots + 'x')).body, { error: 'text', max: 800 });
+  // What is kept is held to what the database takes, however short it was typed.
+  assert.deepEqual((await s.me.say('\ufdfa'.repeat(200))).body, { error: 'text', max: 800 });
+});
+
+test('a model\'s number written with dashes is not let through by the dashes being tidied', async function () {
+  const { tidied } = await import('../server/brain.mjs');
+  assert.equal(tidied('Text me on 555\u2013010\u20134477 later.', 'Rin'), null);
+  assert.equal(tidied('Text me on 555 \u2014 010 \u2014 4477 later.', 'Rin'), null);
+  assert.equal(tidied('I love that \u2014 tell me more.', 'Rin'), 'I love that, tell me more.');
+  assert.equal(tidied('You can call 0808 2000 247 \u2014 it is free.', 'Rin'), 'You can call 0808 2000 247, it is free.');
 });
 
 test('what does not belong is refused in a word, and a fault says nothing about itself', async function () {
@@ -1846,4 +2069,33 @@ test('health, health and nothing about the person: what a memory may not hold', 
   assert.deepEqual(facts("I'm a doctor"), ["you're a doctor"]);
   ['I love my therapist', 'remember I have depression', 'remember my password is hunter2', 'I like going to church', 'remember my card is 4242424242424242',
     'I love you', 'do I like jazz?', 'I would like a coffee', "I'm tired", 'I love it when you say that'].forEach(function (t) { assert.deepEqual(facts(t), [], t); });
+});
+
+/* server/dev/serve.mjs is never deployed, but it is how the pages are tried by hand (npm run dev),
+   so a page it serves wrongly is a page somebody cannot look at. */
+test('the dev server sends its not-found page as a page, not as a file to download', async function () {
+  const { spawn } = require('node:child_process');
+  const port = 20000 + Math.floor(Math.random() * 30000);
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'dev', 'serve.mjs')], {
+    env: Object.assign({}, process.env, { PORT: String(port) }), stdio: ['ignore', 'pipe', 'inherit']
+  });
+  try {
+    await new Promise(function (resolve, reject) {
+      const timer = setTimeout(function () { reject(new Error('the dev server did not start')); }, 15000);
+      child.stdout.on('data', function (chunk) { if (String(chunk).indexOf(':' + port) !== -1) { clearTimeout(timer); resolve(); } });
+      child.on('exit', function (code) { clearTimeout(timer); reject(new Error('the dev server stopped with ' + code)); });
+    });
+    const origin = 'http://localhost:' + port;
+    const missing = await fetch(origin + '/no-such-page');
+    const body = await missing.text();
+    assert.equal(missing.status, 404);
+    assert.match(missing.headers.get('content-type') || '', /^text\/html/, 'a 404 was sent as ' + missing.headers.get('content-type'));
+    assert.match(body, /<html/i);
+    const found = await fetch(origin + '/');
+    await found.text();
+    assert.equal(found.status, 200);
+    assert.match(found.headers.get('content-type') || '', /^text\/html/);
+  } finally {
+    child.kill();
+  }
 });

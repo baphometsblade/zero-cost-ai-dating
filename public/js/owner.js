@@ -68,9 +68,14 @@
       r.details ? el('p', { text: 'They wrote: ' + r.details }) : null,
       el('div', { class: 'row' }, [el('button', {
         class: 'btn btn-secondary btn-sm', text: 'Mark as dealt with', attrs: { type: 'button' },
-        on: { click: async function () {
+        on: { click: async function (event) {
+          // Busy, so a double click asks once. A report that is not open any
+          // more was dealt with in another tab, which is as good as here.
+          const node = event.currentTarget;
+          ZC.ui.setBusy(node, true, 'Saving…');
           const said = await ZC.api.ask('/owner/report', { id: r.id });
-          if (said.ok) { row.remove(); done(); } else ZC.ui.toast(ZC.api.why(said), 'error');
+          ZC.ui.setBusy(node, false);
+          if (said.ok || (said.status === 404 && said.error === 'id')) { row.remove(); done(); } else ZC.ui.toast(ZC.api.why(said), 'error');
         } }
       })])
     ]);
@@ -90,7 +95,11 @@
     });
   }
 
-  async function draw(days) {
+  /**
+   * @param {number} days how far back
+   * @param {boolean} [menu] the days menu was changed, and has the focus back once the page is drawn again
+   */
+  async function draw(days, menu) {
     const said = await ZC.api.ask('/owner?days=' + days);
     if (said.status === 404 || said.status === 401) { $('#own-form').classList.remove('hidden'); body.replaceChildren(); return; }
     if (!said.ok) { body.replaceChildren(el('p', { text: ZC.api.why(said) })); return; }
@@ -110,7 +119,7 @@
 
     body.replaceChildren(
       el('div', { class: 'stack-lg' }, [
-        el('label', { class: 'row' }, ['Show the last ', el('select', { class: 'select', attrs: { id: 'own-days' }, on: { change: function (e) { draw(Number(e.target.value)); } } }, [7, 30, 90].map(function (d) {
+        el('label', { class: 'row' }, ['Show the last ', el('select', { class: 'select', attrs: { id: 'own-days' }, on: { change: function (e) { draw(Number(e.target.value), true); } } }, [7, 30, 90].map(function (d) {
           return el('option', { text: d + ' days', attrs: { value: d, selected: d === days } });
         }))]),
         el('dl', { class: 'own-nums' }, nums.map(function (n) { return el('div', {}, [el('dt', { text: n[0] }), el('dd', { text: n[1] })]); })),
@@ -139,6 +148,10 @@
         ])
       ])
     );
+    // The arrow keys change a closed menu as they go, and the menu they were
+    // pressed in has just been drawn again: without the focus back on the new
+    // one the next arrow went to the page.
+    if (menu) $('#own-days').focus();
   }
 
   $('#own-form').addEventListener('submit', async function (event) {
