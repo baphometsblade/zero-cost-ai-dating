@@ -43,6 +43,12 @@ export function memoryDb({ now = () => new Date() } = {}) {
     return { email, plan: rows.reduce((a, b) => (b.at > a.at || (b.at === a.at && b.n > a.n) ? b : a)).plan, at: rows.map((w) => w.at).sort()[0] };
   });
   const fail = (why) => { throw new Error('db: ' + why); };
+  /** The CHECKs on memories in the tables' migration. char_length counts characters, as Array.from does. */
+  const factFits = (slot, fact) => {
+    const n = (s) => (typeof s === 'string' ? Array.from(s).length : 0);
+    if (n(slot) < 1 || n(slot) > 80) fail('new row for relation "memories" violates check constraint "memories_slot_check"');
+    if (n(fact) < 3 || n(fact) > 200) fail('new row for relation "memories" violates check constraint "memories_fact_check"');
+  };
 
   const fn = {
     address_ok({ p_address, p_what, p_cap }) {
@@ -92,7 +98,8 @@ export function memoryDb({ now = () => new Date() } = {}) {
       if (!(p_units >= 1)) fail('units must be at least 1');
       if (!(p_cost >= 0)) fail('cost cannot be negative');
       if (p_per !== 'day' && p_per !== 'month') fail('per must be day or month');
-      if (!t.people.has(p_person)) fail('no such person');
+      // As Postgres words it when somebody is deleted while this is on its way.
+      if (!t.people.has(p_person)) fail('insert or update on table "usage_days" violates foreign key constraint "usage_days_person_id_fkey"');
       const used = fn.used_today({ p_person, p_kind, p_per });
       const site = at(t.site, key(p_kind, today()), () => ({ units: 0, cost: 0 }));
       const left = (n) => (p_person_cap === null ? null : Math.max(p_person_cap - n, 0));
@@ -185,12 +192,12 @@ export function memoryDb({ now = () => new Date() } = {}) {
       return { plan: l.plan, until: l.until, source: l.source };
     },
     say({ p_person, p_companion, p_messages }) {
-      if (!t.people.has(p_person)) fail('no such person');
+      if (!t.people.has(p_person)) fail('insert or update on table "threads" violates foreign key constraint "threads_person_id_fkey"');
       if (p_messages.some((m) => m.who === 'you' && m.meta && m.meta.sent && named(p_person, p_companion, m.meta.sent))) return null;
       const batch = (tick += 1);
       const row = at(t.threads, key(p_person, p_companion), () => ({ p: p_person, c: p_companion, startedAt: iso(), lastAt: iso(), turns: 0, summary: '', dailyOn: null, readTo: 0, scene: null }));
       const saved = p_messages.map((m) => {
-        if (!['you', 'them'].includes(m.who) || !m.body || m.body.length > 2000) fail('bad message');
+        if (!['you', 'them'].includes(m.who) || !m.body || Array.from(m.body).length > 2000) fail('bad message');
         const put = { id: nextId++, p: p_person, c: p_companion, who: m.who, kind: m.kind || 'chat', body: m.body, meta: copy(m.meta), at: iso(), batch };
         t.messages.push(put);
         return put;
@@ -207,6 +214,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
       return copy(first ? threadMessages(p_person, p_companion).filter((m) => m.batch === first.batch && m.id >= first.id).map(shown) : []);
     },
     remember({ p_person, p_companion, p_slot, p_fact, p_cap }) {
+      factFits(p_slot, p_fact);
       let row = t.memories.find((m) => m.p === p_person && m.c === p_companion && m.slot === p_slot);
       const fresh = !row;
       if (row) { row.fact = p_fact; row.n = (tick += 1); row.at = iso(); } else {
@@ -270,6 +278,7 @@ export function memoryDb({ now = () => new Date() } = {}) {
     edit_memory({ p_person, p_id, p_fact }) {
       const m = t.memories.find((x) => x.id === p_id && x.p === p_person);
       if (!m) return null;
+      factFits(m.slot, p_fact);
       m.fact = p_fact; m.n = (tick += 1); m.at = iso();
       return { id: m.id, slot: m.slot, fact: m.fact };
     },
@@ -386,6 +395,8 @@ export function memoryDb({ now = () => new Date() } = {}) {
       return true;
     },
     owner_view({ p_days = 30 }) {
+      // Its argument is an integer: Postgres has no owner_view for a bigger number, or for a fraction.
+      if (!Number.isInteger(p_days) || Math.abs(p_days) > 2147483647) fail('function public.owner_view(bigint) does not exist');
       const from = new Date(now().getTime() - (Math.min(Math.max(p_days, 1), 90) - 1) * 86400000).toISOString().slice(0, 10);
       const tally = (list) => list.reduce((out, k) => { out[k] = (out[k] || 0) + 1; return out; }, {});
       const plans = [...t.plans.values()].filter((l) => inForce(l) && l.source !== 'owner');

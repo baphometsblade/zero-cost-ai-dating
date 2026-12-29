@@ -514,7 +514,7 @@ module.exports = {
           (earlyAsked.length ? '; asked for ' + earlyAsked.map(function (url) { return url.replace(ctx.base, ''); }).join(' ') : ''));
 
       // Every page of the demo that asks search engines to stay out (noindex)
-      // does so because it is behind sign-in. tests/static.test.js pairs the two by
+      // does so because it is behind sign-in, the not-found page aside. tests/static.test.js pairs the two by
       // reading each page's script for its guard call, which a call left in a
       // comment would still pass. So each is visited here, signed out, and has
       // to end on the sign-in page.
@@ -522,8 +522,10 @@ module.exports = {
       const behind = fs.readdirSync(publicDir).filter(function (name) {
         return /\.html$/.test(name) &&
           /<meta name="robots" content="noindex">/.test(fs.readFileSync(path.join(publicDir, name), 'utf8')) &&
-          // The companion pages have no sign-in; spec 15 is theirs.
-          !/js\/shell\.js/.test(fs.readFileSync(path.join(publicDir, name), 'utf8'));
+          // The companion pages have no sign-in; spec 15 is theirs. And the
+          // not-found page is kept out of search because it is nobody's page
+          // under any address, not because it is behind anything.
+          !/js\/shell\.js/.test(fs.readFileSync(path.join(publicDir, name), 'utf8')) && name !== '404.html';
       }).sort();
       const stayed = [];
       for (const name of behind) {

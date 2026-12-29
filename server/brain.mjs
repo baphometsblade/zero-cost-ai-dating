@@ -76,12 +76,15 @@ export function estimate(messages, model = MODELS[0]) {
 export function tidied(raw, name) {
   let line = String(raw || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
   line = line.replace(new RegExp('^\\**' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\**\\s*:\\s*', 'i'), '').replace(/^["“]([\s\S]*)["”]$/, '$1');
-  line = line.replace(/\*[^*\n]{1,80}\*/g, '').replace(/\s*[—–]\s*/g, ', ').replace(/[ \t]{2,}/g, ' ').replace(/\n{2,}/g, '\n').trim();
+  line = line.replace(/\*[^*\n]{1,80}\*/g, '');
+  // Read as written too: "555–010–4477" would be "555, 010, 4477" below, which is no number.
+  const written = line;
+  line = line.replace(/\s*[—–]\s*/g, ', ').replace(/[ \t]{2,}/g, ' ').replace(/\n{2,}/g, '\n').trim();
   if (line.length > 600) {
     const end = Math.max(line.lastIndexOf('. ', 600), line.lastIndexOf('? ', 600), line.lastIndexOf('! ', 600));
     line = end > 80 ? line.slice(0, end + 1) : '';
   }
-  return line.length > 1 && fitToSay(line) ? line : null;
+  return line.length > 1 && fitToSay(line) && fitToSay(written) ? line : null;
 }
 
 /**

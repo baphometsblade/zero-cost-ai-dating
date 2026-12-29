@@ -321,6 +321,12 @@ function vercelSourceRegExp(source) {
  * path is given two different values for. Neither host's precedence between
  * two matching rules has to be modelled, because a path that gets two values
  * is reported as a problem in its own right.
+ *
+ * The path is asked for with no query, as both hosts are compared on what
+ * they send for the same address. A vercel.json rule may also hang on the
+ * query (`has` and `missing`): a picture whose address carries `?v=` is kept
+ * for a year there, which Firebase Hosting cannot match on, so a rule that
+ * needs a query is left out here and one that needs it missing is kept.
  * @param {Array<{source:string,headers:Array<{key:string,value:string}>}>} rules
  * @param {function(string):RegExp} toRegExp the file's source syntax
  * @param {string} urlPath the request path
@@ -332,6 +338,7 @@ function headersFor(rules, toRegExp, urlPath) {
   const matched = [];
   rules.forEach(function (rule, index) {
     if (!toRegExp(rule.source).test(urlPath)) return;
+    if ((rule.has || []).some(function (c) { return c.type === 'query'; })) return;
     matched.push(index);
     (rule.headers || []).forEach(function (header) {
       const key = header.key.toLowerCase();
@@ -416,7 +423,8 @@ test('vercel.json sends every header firebase.json sends, on every path Vercel s
   // either way this comparison never looked at it. The one exception is a
   // firebase.json rule that applies only to clean URLs while Vercel has none.
   VERCEL_RULES.forEach(function (rule, i) {
-    if (!vercelUsed[i]) problems.push('vercel.json rule "' + rule.source + '" matches none of the paths checked');
+    const onQuery = (rule.has || []).some(function (c) { return c.type === 'query'; });
+    if (!vercelUsed[i] && !onQuery) problems.push('vercel.json rule "' + rule.source + '" matches none of the paths checked');
   });
   FIREBASE_RULES.forEach(function (rule, i) {
     if (firebaseUsed[i]) return;

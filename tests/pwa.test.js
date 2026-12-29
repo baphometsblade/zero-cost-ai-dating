@@ -313,8 +313,9 @@ function fakeResponse(body, opts) {
  * @param {Object} opts `fetch(path, init, request)` to answer requests, given
  *   the init the worker passed (null for none) and the request as it was
  *   handed over; `putFails` to make every cache write reject; `existing`
- *   cache names already on the origin; `scope` the directory the worker is
- *   served from, '/' unless given
+ *   cache names already on the origin, and `seed` caches with what they hold
+ *   (name -> [[url, body]]); `clients` the tabs open on the origin ([{url}]);
+ *   `scope` the directory the worker is served from, '/' unless given
  * @returns {Object} the caches it left, the names it deleted, and `fire(type, event)`
  */
 function runWorker(opts) {
@@ -322,6 +323,10 @@ function runWorker(opts) {
   const listeners = {};
   const stores = new Map();
   (o.existing || []).forEach(function (name) { stores.set(name, new Map()); });
+  // Caches an earlier worker left, with what they hold: name -> [[url, body]].
+  Object.keys(o.seed || {}).forEach(function (name) {
+    stores.set(name, new Map(o.seed[name].map(function (pair) { return [pair[0], fakeResponse(pair[1])]; })));
+  });
   const deleted = [];
   const fetched = [];
   const origin = 'https://example.test';
@@ -336,19 +341,29 @@ function runWorker(opts) {
       if (!stores.has(name)) stores.set(name, new Map());
       const store = stores.get(name);
       return Promise.resolve({
+        // As Cache.put does, an entry written again goes to the end.
         put: function (req, res) {
           if (o.putFails) return Promise.reject(new Error('QuotaExceededError'));
+          store.delete(keyOf(req));
           store.set(keyOf(req), res);
           return Promise.resolve();
         },
-        match: function (req) { return Promise.resolve(store.get(keyOf(req))); }
+        match: function (req) { return Promise.resolve(store.get(keyOf(req))); },
+        keys: function () { return Promise.resolve(Array.from(store.keys()).map(function (url) { return { url: url }; })); },
+        delete: function (req) { return Promise.resolve(store.delete(keyOf(req))); }
       });
     },
     keys: function () { return Promise.resolve(Array.from(stores.keys())); },
     delete: function (name) { deleted.push(name); return Promise.resolve(stores.delete(name)); },
-    match: function (req) {
+    match: function (req, options) {
       const key = keyOf(req);
-      for (const store of stores.values()) if (store.has(key)) return Promise.resolve(store.get(key));
+      const bare = function (url) { const u = new URL(url); u.search = ''; return u.href; };
+      for (const store of stores.values()) {
+        if (store.has(key)) return Promise.resolve(store.get(key));
+        if (options && options.ignoreSearch) {
+          for (const [url, res] of store) if (bare(url) === bare(key)) return Promise.resolve(res);
+        }
+      }
       return Promise.resolve(undefined);
     }
   };
@@ -356,7 +371,11 @@ function runWorker(opts) {
     location: location,
     addEventListener: function (type, fn) { listeners[type] = fn; },
     skipWaiting: function () { return Promise.resolve(); },
-    clients: { claim: function () { return Promise.resolve(); } }
+    // The tabs open on this origin, which `clients` stand for: [{url}].
+    clients: {
+      claim: function () { return Promise.resolve(); },
+      matchAll: function () { return Promise.resolve(o.clients || []); }
+    }
   };
   const context = vm.createContext({
     self: self, caches: caches, Response: Response, URL: URL, Blob: Blob, Headers: Headers,
@@ -373,6 +392,7 @@ function runWorker(opts) {
     fetched: fetched,
     cacheName: vm.runInContext('CACHE', context),
     core: vm.runInContext('CORE', context),
+    demo: vm.runInContext('typeof DEMO === "undefined" ? [] : DEMO', context),
     fire: function (type, extra) {
       let pending = null;
       const event = Object.assign({
@@ -439,12 +459,12 @@ test('an install that fails leaves the cache it found exactly as it was', async 
   // the shell it went on serving offline was half this deploy, half the last.
   const worker = runWorker({
     fetch: function (url) {
-      return /matches\.html$/.test(url) ? fakeResponse('gone', { ok: false, status: 404 }) : fakeResponse('new ' + url);
+      return /chat\.html$/.test(url) ? fakeResponse('gone', { ok: false, status: 404 }) : fakeResponse('new ' + url);
     }
   });
   const before = new Map([['https://example.test/index.html', fakeResponse('old index.html')]]);
   worker.stores.set(worker.cacheName, new Map(before));
-  await assert.rejects(worker.fire('install'), /matches\.html answered 404/);
+  await assert.rejects(worker.fire('install'), /chat\.html answered 404/);
   // The assets that did arrive settle after the rejection; let them.
   for (let i = 0; i < 10; i += 1) await new Promise(function (resolve) { setImmediate(resolve); });
   const after = worker.stores.get(worker.cacheName);
@@ -498,10 +518,10 @@ test('install still fails as a whole when any shell asset is not a success', asy
   // not activate and then delete the old, working one.
   const worker = runWorker({
     fetch: function (url) {
-      return /matches\.html$/.test(url) ? fakeResponse('gone', { ok: false, status: 404 }) : fakeResponse('ok');
+      return /chat\.html$/.test(url) ? fakeResponse('gone', { ok: false, status: 404 }) : fakeResponse('ok');
     }
   });
-  await assert.rejects(worker.fire('install'), /matches\.html answered 404/);
+  await assert.rejects(worker.fire('install'), /chat\.html answered 404/);
 });
 
 test('activate retires only this deployment\'s older shells, never another project\'s or another copy\'s', async function () {
@@ -520,7 +540,7 @@ test('activate retires only this deployment\'s older shells, never another proje
   await worker.fire('install');
   await worker.fire('activate');
 
-  assert.ok(/^zc-static:\/:v\d+$/.test(worker.cacheName), 'the cache name is not scoped to BASE: ' + worker.cacheName);
+  assert.ok(/^zc-static:\/:v7-[0-9a-f]{12}$/.test(worker.cacheName), 'the cache name is not scoped to BASE: ' + worker.cacheName);
   assert.deepEqual(worker.deleted.slice().sort(), ['zc-static-v1', 'zc-static-v3', 'zc-static:/:v3'],
     'activate deleted ' + JSON.stringify(worker.deleted));
   assert.ok(worker.stores.has('zc-static:/a-fork/:v3'), 'another deployment of this app lost its shell');
@@ -580,12 +600,12 @@ test('offline, a page is the copy its last visit stored, whatever URL it was vis
   // makes both the write and the lookup, and a wrong name in it would agree
   // with itself.
   const visits = [
-    { scope: '/', path: 'matches', page: 'matches.html' },
+    { scope: '/', path: 'plans', page: 'plans.html' },
     { scope: '/', path: '', page: 'index.html' },
-    { scope: '/', path: 'auth?mode=signup', page: 'auth.html' },
-    { scope: '/zero-cost-ai-dating/', path: 'matches.html', page: 'matches.html' },
+    { scope: '/', path: 'chat?with=maya-okonkwo', page: 'chat.html' },
+    { scope: '/zero-cost-ai-dating/', path: 'plans.html', page: 'plans.html' },
     { scope: '/zero-cost-ai-dating/', path: '', page: 'index.html' },
-    { scope: '/zero-cost-ai-dating/', path: 'auth.html?mode=signup', page: 'auth.html' }
+    { scope: '/zero-cost-ai-dating/', path: 'chat.html?with=maya-okonkwo', page: 'chat.html' }
   ];
   const problems = [];
   for (const visit of visits) {
@@ -639,7 +659,7 @@ test('a visit stores what it fetched the way the install does: no redirect, no h
   // "gzip, 3238 bytes" over 10,014, and matches.js "gzip, 24842" over 83,947.
   const HTML = 'text/html; charset=utf-8';
   const visits = [
-    { why: 'a page at its clean URL, as Hosting answers it', url: 'matches', mode: 'navigate', key: 'matches.html', type: HTML },
+    { why: 'a page at its clean URL, as Hosting answers it', url: 'plans', mode: 'navigate', key: 'plans.html', type: HTML },
     { why: 'a script', url: 'js/matches.js', mode: 'no-cors', key: 'js/matches.js', type: 'text/javascript; charset=utf-8' },
     { why: 'a page asked for by its file name, which Hosting redirects', url: 'settings.html', mode: 'cors',
       key: 'settings.html', type: HTML, redirected: true }
@@ -687,13 +707,13 @@ test('Back and Forward ask the server for a page, a script or a stylesheet, not 
   // has any other load ask for them. An image keeps the year its headers give
   // it, and every load that is not Back or Forward is passed on as it came.
   const loads = [
-    { why: 'a page loaded by Back', url: 'dashboard', mode: 'navigate', destination: 'document', cache: 'force-cache', want: 'no-cache' },
+    { why: 'a page loaded by Back', url: 'plans', mode: 'navigate', destination: 'document', cache: 'force-cache', want: 'no-cache' },
     { why: 'a script it loads', url: 'js/dashboard.js', mode: 'no-cors', destination: 'script', cache: 'force-cache', want: 'no-cache' },
     { why: 'a stylesheet it loads', url: 'css/style.css', mode: 'no-cors', destination: 'style', cache: 'force-cache', want: 'no-cache' },
     { why: 'an image it loads', url: 'img/people/maya-okonkwo-card.svg', mode: 'no-cors', destination: 'image', cache: 'force-cache', want: null },
-    { why: 'a page loaded by a link', url: 'dashboard', mode: 'navigate', destination: 'document', cache: 'default', want: null },
+    { why: 'a page loaded by a link', url: 'plans', mode: 'navigate', destination: 'document', cache: 'default', want: null },
     { why: 'a script that page loads', url: 'js/dashboard.js', mode: 'no-cors', destination: 'script', cache: 'default', want: null },
-    { why: 'a page loaded by Reload', url: 'dashboard', mode: 'navigate', destination: 'document', cache: 'no-cache', want: null }
+    { why: 'a page loaded by Reload', url: 'plans', mode: 'navigate', destination: 'document', cache: 'no-cache', want: null }
   ];
   const problems = [];
   for (const load of loads) {
@@ -765,7 +785,7 @@ test('a script or stylesheet is handed to the page `no-store`, online and offlin
   assert.equal(problems.length, 0, report('A page\'s copy is not marked as it should be:', problems));
 });
 
-test('offline, Back and Forward take what the browser kept when this worker has no copy, before the 404 page', async function () {
+test('offline, Back and Forward take what the browser kept when this worker has no copy, before the offline page', async function () {
   // Asked of the server `no-cache`, a page loaded by Back offline no longer
   // reached the HTTP cache that the `force-cache` it came with had asked while
   // it was passed on. So Back offline to a page this worker was never handed,
@@ -811,13 +831,208 @@ test('offline, Back and Forward take what the browser kept when this worker has 
     }
     // A clone, because the stand-in cache hands back the response it holds.
     const body = await answered.clone().text();
-    if (body !== want) problems.push(why + ' was answered "' + body + '", not "' + want + '"');
+    const fits = want instanceof RegExp ? want.test(body) : body === want;
+    if (!fits) problems.push(why + ' was answered "' + body.slice(0, 80) + '", not "' + want + '"');
     const said = answered.headers.get('cache-control');
     if (said !== mark) problems.push(why + ' was handed over `cache-control: ' + said + '`, not `' + mark + '`');
   };
   await back('Back to a page this worker was never handed', 'companions/maya-okonkwo', 'document', 'kept page', 'no-cache');
   await back('a script that page loads, which this worker has no copy of', 'js/shell.js', 'script', 'kept script', 'no-store');
-  await back('Back to a page this worker has', 'dashboard', 'document', 'deploy 1 dashboard.html', 'no-cache');
-  await back('Back to a page neither holds', 'companions/noor-rahimi', 'document', 'deploy 1 404.html', 'no-cache');
+  await back('Back to a page this worker has', 'plans', 'document', 'deploy 1 plans.html', 'no-cache');
+  await back('Back to a page neither holds', 'companions/noor-rahimi', 'document', /<h1>You are offline<\/h1>/, 'no-store');
   assert.equal(problems.length, 0, report('Offline, Back does not take what the browser kept:', problems));
+});
+
+/* ------------------------------------------------------------------------
+   What a deploy's worker keeps, and how much a first visit downloads
+   ------------------------------------------------------------------------ */
+
+const crypto = require('node:crypto');
+
+/** The paths a list in sw.js names, read by their quotes as tests/static.test.js reads them. */
+function swList(name) {
+  const m = new RegExp('const ' + name + ' = \\[([\\s\\S]*?)\\];').exec(fs.readFileSync(SW_PATH, 'utf8'));
+  return m ? (m[1].replace(/^\s*\/\/.*$/gm, '').match(/'[^']+'/g) || []).map(function (q) { return q.slice(1, -1); }) : [];
+}
+
+/** Let every settled step of a write the worker left running land. */
+async function settle() {
+  for (let i = 0; i < 20; i += 1) await new Promise(function (resolve) { setImmediate(resolve); });
+}
+
+test('sw.js carries a hash of every file it precaches, so a deploy that changes one installs a new worker', function () {
+  // A browser installs a new worker only when the bytes of sw.js change. 38
+  // commits changed precached files without touching it, and after each one a
+  // returning visitor's offline copy stayed the one their worker installed
+  // with. Worked out here on its own, not by scripts/build-sw.js, which writes it.
+  const sw = fs.readFileSync(SW_PATH, 'utf8');
+  const line = /^const PRECACHE_VERSION = '([0-9a-f]*)';$/m.exec(sw);
+  assert.ok(line, 'public/sw.js has no "const PRECACHE_VERSION = \'…\';" line');
+  const hash = crypto.createHash('sha256');
+  const files = swList('CORE').concat(swList('DEMO'));
+  assert.ok(files.length >= 60, 'found only ' + files.length + ' precached files');
+  files.forEach(function (rel) {
+    hash.update(rel + '\0');
+    hash.update(fs.readFileSync(path.join(PUBLIC_DIR, rel)));
+    hash.update('\0');
+  });
+  assert.equal(line[1], hash.digest('hex').slice(0, 12),
+    'PRECACHE_VERSION in public/sw.js is out of date with the files it precaches. Run: node scripts/build-sw.js');
+  // And it names the cache, so each deploy fills one of its own.
+  const worker = runWorker({ fetch: function () { return fakeResponse('ok'); } });
+  assert.ok(worker.cacheName.indexOf(line[1]) !== -1, 'the cache name ' + worker.cacheName + ' does not carry the version');
+});
+
+test('a first install downloads the companions\' site alone, under 250 KB compressed', async function () {
+  // It downloaded 119 files, 688 KB compressed, for every visitor: a first
+  // visit to the landing page made 120 worker requests, 2.6 to 5.5 times the
+  // page itself, and 48 of the files, 378 KB, were the old matching demo's.
+  // Brotli at its highest setting stands for what the host sends.
+  const zlibBr = require('node:zlib');
+  let total = 0;
+  swList('CORE').forEach(function (rel) {
+    const bytes = fs.readFileSync(path.join(PUBLIC_DIR, rel));
+    total += /\.(?:png|woff2|jpg)$/.test(rel) ? bytes.length
+      : zlibBr.brotliCompressSync(bytes, { params: { [zlibBr.constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
+  });
+  assert.ok(total < 250 * 1024, 'CORE is ' + (total / 1024).toFixed(1) + ' KB compressed, past the 250 KB budget');
+
+  const worker = runWorker({ clients: [{ url: 'https://example.test/' }], fetch: function (url) { return fakeResponse('ok ' + url); } });
+  await worker.fire('install');
+  const demoAsked = worker.fetched.filter(function (call) { return worker.demo.indexOf(call.url) !== -1; });
+  assert.deepEqual(demoAsked.map(function (call) { return call.url; }), [], 'a first visit to the landing page downloaded the demo');
+});
+
+test('opening a page of the demo keeps the whole demo, and the next deploy\'s install keeps it too', async function () {
+  // The demo opened offline once its first visit had installed the worker,
+  // every page of it, as its data is all on the device. It is no longer in
+  // every visitor's install, so a visitor to it gets all of it once they open
+  // a page of it, and keeps it through later deploys.
+  let online = true;
+  const worker = runWorker({
+    fetch: function (url) {
+      if (!online) return Promise.reject(new TypeError('Failed to fetch'));
+      return fakeResponse('deploy 1 ' + url);
+    }
+  });
+  await worker.fire('install');
+  await worker.fire('fetch', { request: { method: 'GET', url: 'https://example.test/swipe', mode: 'navigate' } });
+  await settle();
+  const shell = worker.stores.get(worker.cacheName);
+  const missing = Array.from(worker.demo).filter(function (rel) { return !shell.has('https://example.test/' + rel); });
+  assert.deepEqual(missing, [], 'opening the deck left these of the demo uncached: ' + missing.join(', '));
+  online = false;
+  const offline = await worker.fire('fetch', { request: { method: 'GET', url: 'https://example.test/matches', mode: 'navigate' } });
+  assert.equal(await offline.clone().text(), 'deploy 1 matches.html', 'offline, the matches page did not open');
+
+  // A new deploy: its install finds the demo in the cache the last one left.
+  const next = runWorker({
+    seed: { 'zc-static:/:v7-000000000000': [['https://example.test/swipe.html', 'deploy 1 swipe.html']] },
+    fetch: function (url) { return fakeResponse('deploy 2 ' + url); }
+  });
+  await next.fire('install');
+  const kept = next.stores.get(next.cacheName);
+  const lost = Array.from(next.demo).filter(function (rel) { return !kept.has('https://example.test/' + rel); });
+  assert.deepEqual(lost, [], 'the next deploy\'s install dropped these of the demo');
+
+  // And a tab on a demo page while the worker installs is reason enough.
+  const opened = runWorker({ clients: [{ url: 'https://example.test/auth?mode=signup' }], fetch: function (url) { return fakeResponse('ok ' + url); } });
+  await opened.fire('install');
+  assert.ok(opened.stores.get(opened.cacheName).has('https://example.test/dashboard.html'),
+    'an install with a tab on the sign-in page did not keep the demo');
+});
+
+test('install keeps the page each open tab arrived on, and the pictures it shows, which the worker never saw', async function () {
+  // The page a visit begins on is fetched before any worker has the tab, and
+  // CORE lists no companion's own page: offline, the page somebody arrived on
+  // from a shared link showed the 404 page, reloaded or opened again.
+  const page = '<!DOCTYPE html><h1>Maya</h1>' +
+    '<img class="meet-face" src="../img/people/maya-okonkwo-cut.svg?v=07fb0481" alt="">' +
+    '<img class="portrait" src="../img/people/fatima-bennani.svg?v=abcdef12" alt="">' +
+    '<img src="https://elsewhere.example/x.png" alt=""><img src="../api/photo?c=maya-okonkwo.png" alt="">';
+  let online = true;
+  const worker = runWorker({
+    clients: [{ url: 'https://example.test/companions/maya-okonkwo#top' }],
+    fetch: function (url) {
+      if (!online) return Promise.reject(new TypeError('Failed to fetch'));
+      return fakeResponse(/companions\/maya-okonkwo$/.test(url) ? page : 'file ' + url);
+    }
+  });
+  await worker.fire('install');
+  const shell = worker.stores.get(worker.cacheName);
+  assert.ok(shell.has('https://example.test/companions/maya-okonkwo.html'), 'the page the visit began on was not stored');
+  assert.ok(shell.has('https://example.test/img/people/fatima-bennani.svg?v=abcdef12'), 'a picture on that page was not stored');
+  const strays = Array.from(shell.keys()).filter(function (key) { return /elsewhere|api\//.test(key); });
+  assert.deepEqual(strays, [], 'stored something from another origin or from the server');
+
+  online = false;
+  const again = await worker.fire('fetch', { request: { method: 'GET', url: 'https://example.test/companions/maya-okonkwo', mode: 'navigate' } });
+  assert.match(await again.clone().text(), /<h1>Maya<\/h1>/, 'offline, the page the visit began on did not open');
+  const face = await worker.fire('fetch', {
+    request: { method: 'GET', url: 'https://example.test/img/people/fatima-bennani.svg?v=abcdef12', mode: 'no-cors', destination: 'image' }
+  });
+  assert.ok(face, 'offline, a picture on that page was not answered');
+});
+
+test('offline, a page this worker has no copy of opens a page saying so, not the 404 page', async function () {
+  // The 404 page said "that page slipped away" and "Nothing is broken on your
+  // side", neither of which is true of a page that exists, offline.
+  let online = true;
+  const worker = runWorker({
+    fetch: function (url) {
+      if (!online) return Promise.reject(new TypeError('Failed to fetch'));
+      return fakeResponse('ok ' + url);
+    }
+  });
+  await worker.fire('install');
+  online = false;
+  for (const scope of ['/']) {
+    const answered = await worker.fire('fetch', { request: { method: 'GET', url: 'https://example.test' + scope + 'companions/kofi-mensah', mode: 'navigate' } });
+    assert.ok(answered, 'nothing was answered');
+    assert.equal(answered.status, 503);
+    const html = await answered.text();
+    assert.match(html, /<h1>You are offline<\/h1>/);
+    assert.doesNotMatch(html, /404|slipped away|Nothing is broken/);
+    assert.match(html, /href="\/companions\.html"/, 'it does not point at what opens offline');
+  }
+});
+
+test('what visits store is kept to a bound, oldest first, and never at the cost of the lists', async function () {
+  const worker = runWorker({ fetch: function (url) { return fakeResponse('ok ' + url, { headers: { 'content-type': 'image/svg+xml' } }); } });
+  await worker.fire('install');
+  const bound = Number(/const MOST_VISITED = (\d+);/.exec(fs.readFileSync(SW_PATH, 'utf8'))[1]);
+  for (let i = 0; i < bound + 15; i += 1) {
+    await worker.fire('fetch', {
+      request: { method: 'GET', url: 'https://example.test/img/people/visit-' + i + '.svg?v=1', mode: 'no-cors', destination: 'image' }
+    });
+    await settle();
+  }
+  const shell = worker.stores.get(worker.cacheName);
+  const visited = Array.from(shell.keys()).filter(function (key) { return /visit-/.test(key); });
+  assert.equal(visited.length, bound, 'kept ' + visited.length + ' visited copies, not ' + bound);
+  assert.ok(!shell.has('https://example.test/img/people/visit-0.svg?v=1'), 'the oldest copy was kept');
+  assert.ok(shell.has('https://example.test/img/people/visit-' + (bound + 14) + '.svg?v=1'), 'the newest copy was dropped');
+  const lost = Array.from(worker.core).filter(function (rel) { return !shell.has('https://example.test/' + rel); });
+  assert.deepEqual(lost, [], 'the bound dropped part of CORE');
+});
+
+test('a deploy\'s install fetches again what the last worker kept of a visit, so it still opens offline, from this deploy', async function () {
+  let online = true;
+  const worker = runWorker({
+    seed: { 'zc-static:/:v7-000000000000': [
+      ['https://example.test/companions/kofi-mensah.html', 'deploy 1 kofi'],
+      ['https://example.test/index.html', 'deploy 1 index']
+    ] },
+    fetch: function (url) {
+      if (!online) return Promise.reject(new TypeError('Failed to fetch'));
+      return fakeResponse('deploy 2 ' + url);
+    }
+  });
+  await worker.fire('install');
+  await worker.fire('activate');
+  assert.ok(worker.deleted.indexOf('zc-static:/:v7-000000000000') !== -1, 'the last deploy\'s cache was kept');
+  online = false;
+  const page = await worker.fire('fetch', { request: { method: 'GET', url: 'https://example.test/companions/kofi-mensah', mode: 'navigate' } });
+  assert.equal(await page.clone().text(), 'deploy 2 https://example.test/companions/kofi-mensah.html',
+    'offline, a companion opened before the deploy is not that deploy\'s copy');
 });

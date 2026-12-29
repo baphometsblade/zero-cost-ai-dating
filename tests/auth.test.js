@@ -100,6 +100,7 @@ globalThis.dispatchEvent = function (event) {
 // Load order mirrors the page: utils → seed data → config → store. auth.js
 // itself is loaded per test by loadAuth().
 require('../public/js/utils.js');
+require('../public/js/text-direction.js');
 require('../public/js/seed-data.js');
 window.ZC.config = {
   mode: 'demo',

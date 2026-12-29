@@ -53,6 +53,7 @@ const FIREBASE_SDK = [
 // every page but 404's ends with, LOADER, which runs them in this order.
 const CORE_SCRIPTS = [
   'js/utils.js',
+  'js/text-direction.js',
   'js/seed-data.js',
   'js/data-store.js',
   'js/matching-engine.js',
@@ -817,42 +818,70 @@ const CRAWLER_ONLY = {
   'sitemap.xml': 'read by crawlers only'
 };
 
-// Whole groups of files the shell does without, a megabyte and a half between
-// them: what crawlers and the server read, and a companion's own page and
-// large portrait, which are kept once somebody has opened them.
+// Whole groups of files the worker does not precache, a megabyte and a half
+// between them: what crawlers and the server read, a companion's own page,
+// which is kept once somebody has opened it, the install icons, which the
+// browser fetches itself when somebody installs the app, and the 404 page,
+// which the host answers a wrong address with; offline the worker answers a
+// page it has no copy of with a page of its own instead.
 const LEFT_OUT = [
   { re: /^img\/share\/[a-z0-9-]+\.jpg$/, why: 'a link-preview image, read by crawlers' },
   { re: /^data\/voices\/[a-z0-9-]+\.json$/, why: 'what the server knows a companion by' },
   { re: COMPANION_PAGE, why: 'one companion\'s page, kept once it is opened' },
-  { re: /^img\/people\/[a-z0-9-]+-cut\.svg$/, why: 'a large portrait, kept once it is seen' }
+  { re: /^img\/icons\/[a-z0-9-]+\.png$/, why: 'an install icon, fetched by the browser when somebody installs the app' },
+  { re: /^404\.html$/, why: 'the page the host answers a wrong address with, online' }
 ];
 
-test('(f) sw.js CORE precache list matches the shipped assets', function () {
-  const swPath = path.join(PUBLIC_DIR, 'sw.js');
-  assert.ok(fs.existsSync(swPath), 'public/sw.js is missing');
-  const sw = fs.readFileSync(swPath, 'utf8');
-
-  // Pull the CORE array out with plain string work, same as everything else.
-  const coreMatch = /const CORE = \[([\s\S]*?)\];/.exec(sw);
-  assert.ok(coreMatch, 'Could not find "const CORE = [...]" in public/sw.js');
-  const listed = [];
+/**
+ * The paths a list in sw.js names, read by their quotes.
+ * @param {string} sw the worker's source
+ * @param {string} name 'CORE' or 'DEMO'
+ * @returns {string[]|null} null when there is no such list
+ */
+function swList(sw, name) {
+  const m = new RegExp('const ' + name + ' = \\[([\\s\\S]*?)\\];').exec(sw);
+  if (!m) return null;
+  const out = [];
   const entryRe = /'([^']+)'/g;
   let e;
   // Its comments hold apostrophes of their own, so they go first.
-  const entries = coreMatch[1].replace(/^\s*\/\/.*$/gm, '');
-  while ((e = entryRe.exec(entries)) !== null) listed.push(e[1]);
+  const entries = m[1].replace(/^\s*\/\/.*$/gm, '');
+  while ((e = entryRe.exec(entries)) !== null) out.push(e[1]);
+  return out;
+}
+
+// Files only the old demo uses, which the companions' first visit must not download.
+const DEMO_ONLY = [
+  'swipe.html', 'auth.html', 'dashboard.html', 'profile.html', 'matches.html', 'settings.html', 'subscription.html',
+  'js/firebase-config.js', 'js/auth-boot.js', 'js/text-direction.js', 'js/seed-data.js', 'js/data-store.js',
+  'js/matching-engine.js', 'js/auth.js', 'js/app.js', 'js/dashboard.js', 'js/profile.js', 'js/matches.js',
+  'js/settings.js', 'js/subscription.js'
+];
+
+test('(f) sw.js precaches the companions\' site, keeps the demo apart, and lists every shipped asset once', function () {
+  const swPath = path.join(PUBLIC_DIR, 'sw.js');
+  assert.ok(fs.existsSync(swPath), 'public/sw.js is missing');
+  const sw = fs.readFileSync(swPath, 'utf8');
+  const core = swList(sw, 'CORE');
+  assert.ok(core, 'Could not find "const CORE = [...]" in public/sw.js');
+  // The old matching demo is cached once somebody opens a page of it, not by
+  // every visitor's first install: 48 of the 119 files the install downloaded,
+  // 378 KB of its 688, were the demo's, for every visitor to the companions.
+  const demo = swList(sw, 'DEMO');
+  assert.ok(demo, 'Could not find "const DEMO = [...]" in public/sw.js');
+  const listed = core.concat(demo);
 
   const problems = [];
 
-  // Every listed asset must exist — a typo here caches nothing and breaks
-  // cache.addAll() for the whole shell.
+  // Every listed asset must exist — a typo here caches nothing and fails the
+  // install for the whole shell.
   listed.forEach(function (rel) {
     if (!fs.existsSync(path.join(PUBLIC_DIR, rel))) {
-      problems.push('sw.js CORE lists "' + rel + '" which does not exist in public/');
+      problems.push('sw.js lists "' + rel + '" which does not exist in public/');
     }
   });
 
-  // And every shell asset must be listed — an app shell that silently skips a
+  // And every shipped asset must be listed — a site that silently skips a
   // page or script is not usable offline. The worker itself is excluded (the
   // browser manages its lifecycle; caching it would pin old versions).
   //
@@ -875,7 +904,7 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
       if (group !== -1) {
         left[group] += 1;
         if (listed.indexOf(rel) !== -1) {
-          problems.push('sw.js CORE lists "' + rel + '" (' + LEFT_OUT[group].why + '): every install would download it');
+          problems.push('sw.js lists "' + rel + '" (' + LEFT_OUT[group].why + '): an install would download it');
         }
         return;
       }
@@ -888,10 +917,10 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
   });
   // A walk that stopped finding things would pass by checking nothing.
   assert.ok(expected.length >= listed.length,
-    'the walk of public/ found ' + expected.length + ' files, fewer than the ' + listed.length + ' CORE lists');
+    'the walk of public/ found ' + expected.length + ' files, fewer than the ' + listed.length + ' sw.js lists');
   expected.forEach(function (rel) {
     if (listed.indexOf(rel) === -1) {
-      problems.push('public/' + rel + ' is not in sw.js CORE — it will not be available offline');
+      problems.push('public/' + rel + ' is in neither CORE nor DEMO in sw.js — it will not be available offline');
     }
   });
   Object.keys(CRAWLER_ONLY).forEach(function (rel) {
@@ -899,12 +928,39 @@ test('(f) sw.js CORE precache list matches the shipped assets', function () {
       problems.push('CRAWLER_ONLY names "' + rel + '", which is not in public/ any more: drop it from the list');
     }
     if (listed.indexOf(rel) !== -1) {
-      problems.push('sw.js CORE lists "' + rel + '" (' + CRAWLER_ONLY[rel] + '): every install would download it for nothing');
+      problems.push('sw.js lists "' + rel + '" (' + CRAWLER_ONLY[rel] + '): an install would download it for nothing');
     }
+  });
+
+  // Every script and stylesheet a companion page loads is in CORE, so a first
+  // visit opens any of them offline; and nothing of the demo's is, so a first
+  // visit downloads none of it. A demo page's are in one list or the other.
+  PAGES.forEach(function (page) {
+    if (page.name === '404.html') return;
+    const companion = COMPANION_PAGE.test(page.name) || Object.prototype.hasOwnProperty.call(SHELL_PAGES, page.name);
+    const used = [];
+    parseScripts(page.html).forEach(function (tag) {
+      if (tag.attrs.src && !EXTERNAL_RE.test(tag.attrs.src)) used.push(tag.attrs.src.replace(/^(\.\.\/)+/, ''));
+      if (tag.attrs['data-scripts']) loaderScripts(tag).forEach(function (src) { used.push(src); });
+    });
+    const re = /<link\b[^>]*rel="stylesheet"[^>]*>/gi;
+    let m;
+    while ((m = re.exec(page.html)) !== null) used.push(parseAttrs(m[0]).href.replace(/^(\.\.\/)+/, ''));
+    used.forEach(function (rel) {
+      if (companion && core.indexOf(rel) === -1) problems.push(page.rel + ' loads ' + rel + ', which CORE does not list');
+      if (!companion && listed.indexOf(rel) === -1) problems.push(page.rel + ' loads ' + rel + ', which neither list names');
+    });
+  });
+  core.forEach(function (rel) {
+    if (demo.indexOf(rel) !== -1) problems.push('sw.js lists "' + rel + '" in CORE and in DEMO');
+  });
+  DEMO_ONLY.forEach(function (rel) {
+    if (core.indexOf(rel) !== -1) problems.push('CORE lists the demo\'s ' + rel + ': every visitor\'s first install would download it');
   });
 
   assert.equal(problems.length, 0, report('Service worker precache problems:', problems));
 });
+
 
 test('(g) every glyph the stylesheets generate has alternative text', function () {
   // Generated content is read aloud, so a decorative glyph is noise and a
@@ -1264,6 +1320,9 @@ test('(i) exactly the pages meant for one person ask search engines not to index
   // anyone else, whatever they are asked: a visitor's own chats, their own
   // account, and the owner's figures.
   const PERSONAL = ['account.html', 'chat.html', 'owner.html'];
+  // And the page that answers every address that does not exist: as a result
+  // it is no use to anybody, under whichever address it was found.
+  const NOWHERE = ['404.html'];
   // Behind sign-in means the page's own script runs one of the auth guards,
   // which send a visitor with no session to auth.html. The set is read from
   // the scripts so it cannot drift from them, and the check runs both ways:
@@ -1275,11 +1334,11 @@ test('(i) exactly the pages meant for one person ask search engines not to index
     const loadsOwn = pageScripts(page.html).indexOf('js/' + path.basename(own)) !== -1;
     const signedIn = loadsOwn && fs.existsSync(own) &&
       /ZC\.auth\.require(?:Auth|Profile)\(/.test(fs.readFileSync(own, 'utf8'));
-    const behind = signedIn || PERSONAL.indexOf(page.name) !== -1;
+    const behind = signedIn || PERSONAL.indexOf(page.name) !== -1 || NOWHERE.indexOf(page.name) !== -1;
     if (signedIn) guarded.push(page.name);
     const robots = metaTags(page.html).name.robots || '';
     const noindex = /(?:^|[\s,])noindex(?:$|[\s,])/i.test(robots);
-    if (behind && !noindex) problems.push(page.rel + ' is for one person only but has no <meta name="robots" content="noindex">');
+    if (behind && !noindex) problems.push(page.rel + ' is ' + (signedIn || PERSONAL.indexOf(page.name) !== -1 ? 'for one person only' : 'the not-found page') + ' but has no <meta name="robots" content="noindex">');
     if (!behind && noindex) problems.push(page.rel + ' is public but says "' + robots + '"');
   });
   // Five today; a pattern that stopped matching the guards would pass by checking nothing.
@@ -1317,4 +1376,170 @@ test('(i) robots.txt lets every page be crawled and names a sitemap listing the 
   }).map(function (page) { return site.href + (page === LANDING ? '' : page.name); });
   assert.ok(wanted.length >= 40, 'only ' + wanted.length + ' pages to list');
   assert.deepEqual(locs.slice().sort(), wanted.sort(), 'the sitemap does not list the pages it should');
+});
+
+/* ------------------------------------------------------------------------
+   (j) A picture kept for a year has an address that changes with its bytes
+   ------------------------------------------------------------------------ */
+
+const crypto = require('node:crypto');
+const IMAGE_FILE = /\.(?:jpg|jpeg|gif|png|svg|webp|avif|ico)$/;
+
+/**
+ * Every Cache-Control vercel.json gives one request, as Vercel picks its
+ * header rules: the source matched against the path alone, then the rule's
+ * `has` and `missing` conditions against the query. More than one value means
+ * the answer hangs on which rule Vercel lets win, which the rules must not
+ * leave to it.
+ * @param {string} pathname e.g. '/img/people/maya-okonkwo-cut.svg'
+ * @param {URLSearchParams} query the request's query
+ * @returns {string[]} the distinct values
+ */
+function vercelCacheControl(pathname, query) {
+  const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+  const holds = function (c) {
+    return c.type === 'query' && query.has(c.key) &&
+      (c.value === undefined || new RegExp('^(?:' + c.value + ')$').test(query.get(c.key)));
+  };
+  const values = [];
+  config.headers.forEach(function (rule) {
+    if (!new RegExp('^' + rule.source + '$').test(pathname)) return;
+    if (rule.has && !rule.has.every(holds)) return;
+    if (rule.missing && rule.missing.some(holds)) return;
+    rule.headers.forEach(function (h) {
+      if (h.key.toLowerCase() === 'cache-control' && values.indexOf(h.value) === -1) values.push(h.value);
+    });
+  });
+  return values;
+}
+
+/** What scripts/build-companions.js puts in `?v=`: the first eight hex digits of the file's SHA-256. */
+function contentVersion(rel) {
+  return crypto.createHash('sha256').update(fs.readFileSync(path.join(PUBLIC_DIR, rel))).digest('hex').slice(0, 8);
+}
+
+test('(j) no picture is kept for a year unless its address carries the version of its bytes', function () {
+  // vercel.json sent every picture `immutable` for a year, and the companions'
+  // portraits were redrawn under the same names: a visitor who had seen one
+  // kept the old face for a year, the service worker's network-first fetch
+  // included, as it reads the same HTTP cache. A picture may be kept that long
+  // only at an address that changes when its bytes do.
+  const problems = [];
+  const site = canonicalUrl();
+  const check = function (where, url) {
+    const values = vercelCacheControl(url.pathname, url.searchParams);
+    const rel = decodeURIComponent(url.pathname.slice(1));
+    const v = url.searchParams.get('v');
+    if (values.length !== 1) {
+      problems.push(where + ': ' + url.pathname + url.search + ' is given ' + values.length + ' Cache-Control values: ' + values.join(' | '));
+      return;
+    }
+    if (/immutable/.test(values[0]) && v === null) {
+      problems.push(where + ': ' + url.pathname + ' is sent "' + values[0] + '" with no version in its address');
+    }
+    if (v !== null && fs.existsSync(path.join(PUBLIC_DIR, rel)) && v !== contentVersion(rel)) {
+      problems.push(where + ': ' + url.pathname + url.search + ' names version ' + v + ', but the file is ' + contentVersion(rel));
+    }
+  };
+
+  // Every picture as an address names it with no version: what a script
+  // builds at run time, the manifest's icons and the server's own requests.
+  let files = 0;
+  (function walk(dir) {
+    fs.readdirSync(path.join(PUBLIC_DIR, dir)).forEach(function (name) {
+      const rel = dir ? dir + '/' + name : name;
+      if (fs.statSync(path.join(PUBLIC_DIR, rel)).isDirectory()) { walk(rel); return; }
+      if (!IMAGE_FILE.test(name)) return;
+      files += 1;
+      check('public/' + rel + ' asked for by its name', new URL('/' + rel, 'https://example.test'));
+    });
+  })('');
+  assert.ok(files >= 93, 'the walk found only ' + files + ' pictures');
+
+  // Every picture a page names, by the address it names it at.
+  let named = 0;
+  PAGES.forEach(function (page) {
+    const re = /\s(?:src|href|content)\s*=\s*"([^"]*)"/gi;
+    let m;
+    while ((m = re.exec(page.html)) !== null) {
+      const value = m[1].trim();
+      if (!IMAGE_FILE.test(value.split('#')[0].split('?')[0])) continue;
+      if (EXTERNAL_RE.test(value) && value.indexOf(site.href) !== 0) continue;
+      const url = new URL(value, 'https://example.test/' + page.name);
+      const at = value.indexOf(site.href) === 0 ? new URL(value.slice(site.href.length), 'https://example.test/') : url;
+      named += 1;
+      check(page.rel + ':' + lineAt(page.html, m.index), at);
+    }
+  });
+  assert.ok(named >= 200, 'the pages name only ' + named + ' pictures');
+
+  // And every address utils.js builds while a page runs.
+  const utils = fs.readFileSync(path.join(PUBLIC_DIR, 'js', 'utils.js'), 'utf8');
+  const table = /const PORTRAIT_VERSIONS = Object\.freeze\(\{([\s\S]*?)\}\);/.exec(utils);
+  if (!table) {
+    problems.push('public/js/utils.js has no PORTRAIT_VERSIONS table, so the portraits it names at run time carry no version');
+  } else {
+    let rows = 0;
+    const row = /'([a-z0-9-]+)': '([0-9a-f]+)'/g;
+    let r;
+    while ((r = row.exec(table[1])) !== null) {
+      rows += 1;
+      check('public/js/utils.js PORTRAIT_VERSIONS', new URL('/img/people/' + r[1] + '.svg?v=' + r[2], 'https://example.test'));
+    }
+    if (rows !== fs.readdirSync(path.join(PUBLIC_DIR, 'img', 'people')).length) {
+      problems.push('PORTRAIT_VERSIONS has ' + rows + ' rows for ' + fs.readdirSync(path.join(PUBLIC_DIR, 'img', 'people')).length + ' portraits');
+    }
+  }
+  assert.equal(problems.length, 0, report('Pictures cached for a year at an address their bytes can change under:', problems));
+});
+
+/* ------------------------------------------------------------------------
+   (k) Each companion page loads only the stylesheets it draws with
+   ------------------------------------------------------------------------ */
+
+// A stylesheet in <head> holds the first paint until it has arrived, so a
+// page that uses none of one waits for it for nothing. components.css is the
+// demo's (46.8 KB, 10.1 KB compressed), and a coverage run used none of it on
+// the landing page, the browse page, a companion's page, the account, owner
+// and legal pages, light or dark: taking it off measured 56 to 72 ms sooner
+// to the first paint on each page tried. The chat draws its conversation with
+// it, the plans page its plan cards, and create.js the list of companions
+// somebody has made (.match-row), so those three keep it.
+const COMPANION_STYLES = ['css/style.css', 'css/companions.css', 'css/people.css'];
+const SHELL_STYLES = {
+  'account.html': COMPANION_STYLES,
+  'chat.html': ['css/style.css', 'css/components.css', 'css/companions.css', 'css/people.css'],
+  'companions.html': COMPANION_STYLES,
+  'create.html': ['css/style.css', 'css/components.css', 'css/companions.css', 'css/people.css'],
+  'index.html': COMPANION_STYLES,
+  'owner.html': COMPANION_STYLES,
+  'plans.html': ['css/style.css', 'css/components.css', 'css/companions.css'],
+  'privacy.html': ['css/style.css', 'css/companions.css'],
+  'refunds.html': ['css/style.css', 'css/companions.css'],
+  'safety.html': ['css/style.css', 'css/companions.css'],
+  'terms.html': ['css/style.css', 'css/companions.css']
+};
+
+test('(k) each companion page loads only the stylesheets it draws with', function () {
+  const problems = [];
+  let checked = 0;
+  PAGES.forEach(function (page) {
+    const want = COMPANION_PAGE.test(page.name) ? COMPANION_STYLES : SHELL_STYLES[page.name];
+    if (!want) return;
+    checked += 1;
+    const head = page.html.slice(0, page.html.indexOf('</head>'));
+    const loaded = [];
+    const re = /<link\b[^>]*>/gi;
+    let m;
+    while ((m = re.exec(head)) !== null) {
+      const attrs = parseAttrs(m[0]);
+      if (String(attrs.rel || '').toLowerCase() !== 'stylesheet') continue;
+      loaded.push(path.relative(PUBLIC_DIR, path.resolve(path.dirname(page.file), attrs.href)).split(path.sep).join('/'));
+    }
+    if (loaded.join(' ') !== want.join(' ')) {
+      problems.push(page.rel + ' loads ' + (loaded.join(', ') || 'no stylesheet') + ', not ' + want.join(', '));
+    }
+  });
+  assert.equal(checked, Object.keys(SHELL_STYLES).length + 31, 'checked ' + checked + ' companion pages');
+  assert.equal(problems.length, 0, report('A companion page loads a stylesheet it does not draw with, or misses one:', problems));
 });

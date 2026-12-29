@@ -31,10 +31,11 @@ module.exports = {
     // Every failure in here is made on purpose, and each says so in the console.
     session.expectNetworkErrors(true);
 
-    /** What the page sent to /api/chat and /api/date, in order. */
-    const sent = { chat: [], date: [] };
+    /** What the page sent to /api/chat and /api/date, in order, and the addresses it read the list from. */
+    const sent = { chat: [], date: [], lists: [] };
     page.on('request', function (request) {
       const at = new URL(request.url()).pathname;
+      if (at === '/api/chats') sent.lists.push(request.url());
       if (request.method() !== 'POST') return;
       if (at === '/api/chat') sent.chat.push(request.postDataJSON());
       if (at === '/api/date') sent.date.push(request.postDataJSON());
@@ -294,10 +295,20 @@ module.exports = {
       spent.go();
       await page.waitForFunction(function () { return /That was today's 30 messages/.test(document.querySelector('.chat-log').innerText); });
       const limit = await page.inputValue(box);
+      // Each try after that is turned down the same way, and the page says so once.
+      for (let i = 0; i < 2; i += 1) {
+        const tries = sent.chat.length;
+        await page.press(box, 'Enter');
+        while (sent.chat.length === tries) await page.waitForTimeout(20);
+        await page.waitForFunction(function () { return !document.querySelector('[data-waiting]') && !document.querySelector('.msg-me.is-pending'); });
+      }
+      const notes = await page.locator('.chat-log .chat-note', { hasText: 'That was today\'s 30 messages' }).count();
+      const unsent = await page.inputValue(box);
       usage.forEach(function (u, i) { u.units = used[i]; });
       await openChat('maya-okonkwo');
       await page.fill(box, '');
       t.check('the same when the day\'s messages have run out', limit === 'One too many\nand one more', limit);
+      t.check('and trying again once they have says so once, not once more for every try', notes === 1 && unsent === limit, JSON.stringify({ notes: notes, box: unsent }));
 
       /* ---- a reply that lands after its chat was left ---- */
 
@@ -484,6 +495,54 @@ module.exports = {
       const nobody = await text(pane);
       t.check('nor is one of ours, and a name that is nobody\'s still says so',
         /could not be loaded/.test(unread) && !/Nobody/.test(unread) && name === 'Maya' && /Nobody here by that name/.test(nobody), JSON.stringify([unread, name, nobody]));
+
+      /* ---- the list asked for on the visitor's own day ---- */
+
+      const zone = await page.evaluate(function () { return Intl.DateTimeFormat().resolvedOptions().timeZone; });
+      const zones = sent.lists.map(function (address) { return new URL(address).searchParams.get('zone'); });
+      t.check('the list is asked for with the visitor\'s time zone, as a message is sent with it, so a daily message comes on their own day',
+        zone && zones.length > 3 && zones.every(function (z) { return z === zone; }), JSON.stringify({ zone: zone, sent: zones.length, last: zones.slice(-2) }));
+
+      /* ---- a list that cannot be read again, and a connection that comes back ---- */
+
+      const lists = /\/api\/chats(\?|$)/;
+      await openChat('maya-okonkwo');
+      await page.waitForFunction(function () { return document.querySelectorAll('.match-row').length === 3; });
+      await page.route(lists, function (route) { return route.abort(); });
+      const dropped = page.waitForEvent('requestfailed', function (request) { return lists.test(request.url()); });
+      await leave();
+      await dropped;
+      if (!phone) await settled();
+      await page.waitForTimeout(300);
+      const blip = { rows: await page.locator('.match-row-name').allInnerTexts(), note: await page.locator('#chat-list-empty').isVisible() };
+      await page.goto(server.origin + '/chat.html', { waitUntil: 'load' });
+      await page.waitForSelector('#chat-list-empty:not(.hidden)');
+      const nothing = { says: await text('#chat-list-empty'), buttons: await page.locator('#chat-list-empty button').allInnerTexts() };
+      await session.context.setOffline(true);
+      await page.unroute(lists);
+      await session.context.setOffline(false);
+      const returned = await page.waitForFunction(function () { return document.querySelectorAll('.match-row').length === 3; }, null, { timeout: 5000 })
+        .then(function () { return true; }, function () { return false; });
+      t.check('a list that cannot be read keeps the chats already on it, offers Try again when it has none, and comes back by itself with the connection',
+        blip.rows.length === 3 && !blip.note && /could not be reached/.test(nothing.says) && nothing.buttons.join() === 'Try again' && returned,
+        JSON.stringify({ kept: blip, empty: nothing, returned: returned }));
+
+      /* ---- a companion deleted while their chat is open ---- */
+
+      await openChat('made-abcdefghijkl');
+      await db.rpc('drop_companion', { p_person: person, p_uid: 'made-abcdefghijkl' });
+      await type('Are you still there?');
+      await problem();
+      const gone = { says: await text('.chat-status'), box: await page.inputValue(box), links: await page.locator('.chat-status a').allInnerTexts() };
+      let remaining = null;
+      if (gone.links.length) {
+        await page.click('.chat-status a');
+        await page.waitForFunction(function () { return !window.location.search && document.querySelectorAll('.match-row').length === 2; });
+        remaining = await page.locator('.match-row-name').allInnerTexts();
+      }
+      t.check('a chat whose companion was deleted somewhere else says so plainly, keeps what was typed, and leads back to the list, where it has gone',
+        /no longer exists/.test(gone.says) && !/Something went wrong|Try again/.test(gone.says) && gone.box === 'Are you still there?' && gone.links.length === 1 && Boolean(remaining) && !remaining.includes('Robin'),
+        JSON.stringify({ gone: gone, list: remaining }));
 
       /* ---- where to find help ---- */
 

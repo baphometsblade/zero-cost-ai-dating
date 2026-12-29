@@ -351,6 +351,21 @@ function checks(label, open) {
     assert.equal(await db.rpc('drop_memory', { p_person: p.id, p_id: facts[0].id }), true);
   });
 
+  on('a fact and its slot are held to the lengths the table allows, counted in characters', async function (db) {
+    const p = await newcomer(db);
+    const keep = function (slot, fact) { return db.rpc('remember', { p_person: p.id, p_companion: 'a-b', p_slot: slot, p_fact: fact, p_cap: 5 }); };
+    // Two hundred guitars are four hundred places in a JavaScript string, and two hundred characters.
+    const id = (await keep('s'.repeat(80), '\u{1F3B8}'.repeat(200))).id;
+    await assert.rejects(keep('job', '\u{1F3B8}'.repeat(201)), /memories_fact_check/);
+    await assert.rejects(keep('job', 'x'.repeat(201)), /memories_fact_check/);
+    await assert.rejects(keep('job', '\u{1F3B8}\u{1F3B8}'), /memories_fact_check/);
+    await assert.rejects(keep('s'.repeat(81), 'you said so'), /memories_slot_check/);
+    await assert.rejects(keep('', 'you said so'), /memories_slot_check/);
+    await assert.rejects(db.rpc('edit_memory', { p_person: p.id, p_id: id, p_fact: 'x'.repeat(201) }), /memories_fact_check/);
+    await assert.rejects(db.rpc('edit_memory', { p_person: p.id, p_id: id, p_fact: '\u{1F3B8}\u{1F3B8}' }), /memories_fact_check/);
+    assert.equal((await db.rpc('edit_memory', { p_person: p.id, p_id: id, p_fact: '\u{1F3B8}\u{1F3B8}\u{1F3B8}' })).fact, '\u{1F3B8}\u{1F3B8}\u{1F3B8}');
+  });
+
   on('a daily message is claimed by one caller a day', async function (db) {
     const p = await newcomer(db);
     assert.equal(await db.rpc('claim_daily', { p_person: p.id, p_companion: 'a-b', p_day: '2026-12-22' }), false);

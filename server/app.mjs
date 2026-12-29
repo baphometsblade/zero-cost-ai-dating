@@ -9,7 +9,8 @@
      POST /start             { adult, invite } -> a token: one tap, no sign-up
      GET  /me                plan, allowance, invite code
      POST /me                { name }
-     GET  /chats             every conversation; today's messages arrive here
+     GET  /chats             ?zone= -> every conversation; today's messages
+                             arrive here, with a plan's day in their time zone
      POST /open              { with } -> the conversation, started if it is new
      GET  /chat              ?with=&before= -> older messages
      POST /chat              { with, text, sent, zone } -> the reply. The same
@@ -38,7 +39,7 @@ import { typed, check, saysUnder18, saysNo, asksIfAi, helpFor, DECLINES } from '
 import { learn } from './remember.mjs';
 import { speak, opening, daily, asksIfThere } from './voice.mjs';
 import { messagesFor, estimate } from './brain.mjs';
-import { readSpec, voiceOf } from './made.mjs';
+import { readSpec, voiceOf, unmarked } from './made.mjs';
 import { dates, begin, choose } from './scenes.mjs';
 import { closedHere, refuseHere, saysWhere } from './where.mjs';
 
@@ -66,7 +67,11 @@ const SHARES = { say: [600, 16000], ai: [60, 2000], photo: [12, 400] };
 /** What the free plan's database holds, in bytes. */
 const DATABASE_MAX = 500 * 1048576;
 
+/** The most a message may be, in characters, as the page counts them while they are typed. */
 const TEXT_MAX = 800;
+/** The most a saved line may be, in characters: the CHECK on messages.body. */
+const LINE_MAX = 2000;
+/** The most a request may hold, in bytes. Anything a page sends is far less. */
 const BODY_MAX = 8192;
 const REMIND_MS = 3 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -80,12 +85,76 @@ const REASONS = ['sexual', 'hurtful', 'underage', 'dangerous', 'wrong', 'other']
 const SENT = /^[A-Za-z0-9]{8,40}$/;
 const PAGE_EVENTS = ['landing', 'browse', 'profile', 'plans', 'offer'];
 
+/**
+ * Whether a message is short enough to keep. What they typed is measured as
+ * they typed it: NFKC makes "…" three characters, and an 800-character message
+ * the page let through must not be refused for that. What is kept is held to
+ * what the database takes, which a few characters that come apart under NFKC
+ * could pass.
+ * @param {*} raw as it arrived
+ * @param {string} text as typed() made it
+ */
+const fits = function (raw, text) {
+  return typeof raw === 'string' && Array.from(raw).length <= TEXT_MAX && Array.from(text).length <= LINE_MAX;
+};
+
 const json = function (status, body) {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
   });
 };
+
+/**
+ * The words of a request, or null when it is over `max` bytes. What is too
+ * long is never read whole: a request that says it is longer is answered
+ * without reading any of it, and one that does not say, or says less than it
+ * sends, is stopped where it passes the limit.
+ * @returns {Promise<string|null>}
+ */
+async function readUpTo(request, max) {
+  if (Number(request.headers.get('content-length')) > max) return null;
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) { reader.cancel().catch(function () {}); return null; }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) { all.set(chunk, at); at += chunk.byteLength; }
+  // As request.text() would: UTF-8, a byte order mark dropped, anything broken replaced.
+  return new TextDecoder().decode(all);
+}
+
+/**
+ * What somebody asked to be called, fit to keep: letters and digits, each with
+ * the marks written on it, and spaces, full stops, apostrophes and hyphens
+ * between them. The marks stay: Hindi, Bengali, Tamil and Thai write most
+ * vowels with them, and without them "प्रिया" is "परय". It is cut to the 40
+ * characters the database keeps between letters, never inside one.
+ * @returns {string|null} '' when no name was asked for, and null when
+ *   something was typed and nothing of it can be a name, such as an emoji
+ */
+function nameOf(value) {
+  const asked = typed(value);
+  // A letter keeps four marks at most: more is decoration piled on it, not spelling.
+  const parts = (asked.match(/[\p{L}\p{N}][\p{M}\u200c\u200d]{0,4}|[ '.-]|\s+/gu) || []).map(function (p) { return /^\s+$/.test(p) ? ' ' : p; });
+  let name = '';
+  for (const part of parts) {
+    if (part === ' ' && (!name || name.endsWith(' '))) continue;
+    if (Array.from(name + part).length > 40) break;
+    name += part;
+  }
+  name = name.trim();
+  if (/[\p{L}\p{N}]/u.test(name)) return name;
+  return asked ? null : '';
+}
 
 /** Thrown to answer straight away from anywhere inside a handler. */
 class Stop extends Error {
@@ -121,9 +190,13 @@ export function createApp(parts) {
   const dayNumber = function () { return Math.floor(now().getTime() / 86400000); };
   const count = function (name, id) { return db.rpc('note_event', { p_name: name, p_person: id || null }).catch(function (err) { log('[event] ' + err.message); }); };
 
+  /** Each request's words, read once: POST /chat is read by help() and then by its route. */
+  const bodies = new WeakMap();
+
   async function body(request) {
-    const sent = await request.text();
-    if (sent.length > BODY_MAX) throw new Stop(413, 'size');
+    if (!bodies.has(request)) bodies.set(request, readUpTo(request, BODY_MAX));
+    const sent = await bodies.get(request);
+    if (sent === null) throw new Stop(413, 'size');
     try {
       // Half a character, or the one Postgres cannot hold, is legal JSON and
       // would fail much later, when a reply had been paid for.
@@ -266,10 +339,11 @@ export function createApp(parts) {
     return Boolean(card) && (card === messages[messages.length - 1] || now().getTime() - new Date(card.at).getTime() < DAY_MS);
   }
 
-  async function dailyFor(who, voice, thread) {
+  /** @param {string} [zone] the name of their time zone, as POST /chat is given it */
+  async function dailyFor(who, voice, thread, zone) {
     if (hushed(thread.messages)) return false;
     if (!(await db.rpc('claim_daily', { p_person: who.id, p_companion: voice.uid, p_day: today() }))) return false;
-    const line = daily(voice, dayNumber(), thread.memories || [], who.name, now());
+    const line = daily(voice, dayNumber(), thread.memories || [], who.name, now(), zone);
     await say(who, voice, [{ who: 'them', kind: 'daily', body: line, meta: null }]);
     return true;
   }
@@ -348,7 +422,7 @@ export function createApp(parts) {
   async function help(request) {
     let sent;
     // Too long, or not an object: the route says so.
-    try { sent = await body(request.clone()); } catch (err) { return null; }
+    try { sent = await body(request); } catch (err) { return null; }
     const text = typed(sent.text);
     // "No, I'm not suicidal" may be an answer, and only the chat it is in can say.
     if (saysNo(text)) return null;
@@ -392,7 +466,7 @@ export function createApp(parts) {
     const who = await quietly(function () { return asked; });
     const before = who && await quietly(function () { return saidBefore(who, String(sent.with), mine); });
     // Nothing is added to a chat that is closed.
-    const open = who && !before && !who.ageStop && !closedHere(request, now().getTime()) && text.length <= TEXT_MAX;
+    const open = who && !before && !who.ageStop && !closedHere(request, now().getTime()) && fits(sent.text, text);
     const voice = open && await quietly(function () { return companion(who, sent.with); });
     const thread = voice && await quietly(function () { return view(who, voice.uid); });
     const what = helpFor(verdict, text, Boolean(thread) && askedOutright(thread));
@@ -456,23 +530,26 @@ export function createApp(parts) {
     'POST /me': async function (request) {
       const who = await person(request);
       const sent = await body(request);
-      const clean = typeof sent.name === 'string' ? sent.name.normalize('NFKC').replace(/[^\p{L}\p{N} '.-]/gu, '').replace(/\s+/g, ' ').trim() : '';
-      // Cut between characters: some are two places long, and half of one cannot be saved.
-      const name = Array.from(clean).slice(0, 40).join('').trim();
-      if (name && !harmless(check(name))) throw new Stop(400, 'name');
+      const name = nameOf(sent.name);
+      // Typed, and nothing of it left to keep: saying "Saved" over no name at all would not be true.
+      // Checked with the marks off as well: a name keeps its marks, and
+      // "P\u0300orn" must not pass where "Porn" would not.
+      if (name === null || (name && (!harmless(check(name)) || !harmless(check(unmarked(name)))))) throw new Stop(400, 'name');
       await db.rpc('set_name', { p_person: who.id, p_name: name });
       return json(200, { me: await meOf(Object.assign({}, who, { name: name || null })) });
     },
 
     'GET /chats': async function (request) {
       const who = await adult(request);
+      // Their time zone, read as POST /chat reads it: one that does not exist is UTC.
+      const zone = new URL(request.url).searchParams.get('zone') || undefined;
       let chats = await db.rpc('chats_view', { p_person: who.id });
       const had = chats.filter(function (c) { return c.dailyOn === today(); }).length;
       const due = closedHere(request, now().getTime()) ? [] : chats.filter(function (c) { return c.dailyOn !== today() && String(c.at).slice(0, 10) < today(); }).slice(0, Math.max(0, PLANS[who.plan].daily - had));
       for (const c of due) {
         try {
           const voice = await companion(who, c.with);
-          await dailyFor(who, voice, await view(who, c.with));
+          await dailyFor(who, voice, await view(who, c.with), zone);
         } catch (err) { if (!(err instanceof Stop)) throw err; }
       }
       if (due.length) chats = await db.rpc('chats_view', { p_person: who.id });
@@ -510,7 +587,7 @@ export function createApp(parts) {
       const who = await adult(request);
       const sent = await body(request);
       const text = typed(sent.text);
-      if (!text || text.length > TEXT_MAX) throw new Stop(400, 'text', { max: TEXT_MAX });
+      if (!text || !fits(sent.text, text)) throw new Stop(400, 'text', { max: TEXT_MAX });
       const voice = await companion(who, sent.with);
       let verdict = check(text);
       if (verdict === 'age') throw new Stop(403, 'age', await closeForAge(who, saysUnder18(text)));
@@ -580,14 +657,24 @@ export function createApp(parts) {
         const mode = line ? 'ai' : (plainly ? 'note' : 'simple');
         if (!line) { const spoken = speak(given); line = spoken.body; intent = spoken.intent; }
         const cap = PLANS[who.plan].memories;
-        for (const f of learned.facts) await db.rpc('remember', { p_person: who.id, p_companion: voice.uid, p_slot: f.slot, p_fact: f.fact, p_cap: cap });
+        // What is remembered is kept when it can be. A fact the database will
+        // not take is left out and not claimed, and never costs them the reply:
+        // one that was paid for is not given back, so it would be a message
+        // lost each time they sent the same thing again.
+        const kept = [];
+        for (const f of learned.facts) {
+          try {
+            await db.rpc('remember', { p_person: who.id, p_companion: voice.uid, p_slot: f.slot, p_fact: f.fact, p_cap: cap });
+            kept.push(f.fact);
+          } catch (err) { log('[memory] ' + err.message); }
+        }
         if (learned.name && learned.name !== who.name) await db.rpc('set_name', { p_person: who.id, p_name: learned.name });
         const saved = await say(who, voice, first.concat([yours, { who: 'them', kind: 'chat', body: line, meta: plainly ? null : { mode } }]));
         if (!saved) return await second(who, voice.uid, yours, entry);
         const thanked = await spoke(who, thread);
         return json(200, {
           messages: saved, left: entry.left + (thanked ? INVITE.messages : 0), mode, intent, bonus: thanked ? INVITE : undefined,
-          remembered: learned.facts.map(function (f) { return f.fact; }).concat(learned.name && learned.name !== who.name ? ['you go by ' + learned.name] : [])
+          remembered: kept.concat(learned.name && learned.name !== who.name ? ['you go by ' + learned.name] : [])
         });
       } catch (err) {
         // A reply that was paid for is a message used, or something that never
@@ -647,7 +734,9 @@ export function createApp(parts) {
         return json(200, { gone: sent.id });
       }
       const fact = typeof sent.fact === 'string' ? sent.fact.normalize('NFKC').replace(/[\u0000-\u001f<>{}]/g, ' ').replace(/\s+/g, ' ').trim() : '';
-      if (fact.length < 3 || fact.length > 200 || check(fact)) throw new Stop(400, 'fact');
+      // Counted as the database counts it: an emoji is one character here, and two in fact.length.
+      const size = Array.from(fact).length;
+      if (size < 3 || size > 200 || check(fact)) throw new Stop(400, 'fact');
       const memory = await db.rpc('edit_memory', { p_person: who.id, p_id: sent.id, p_fact: fact });
       if (!memory) throw new Stop(404, 'id');
       return json(200, { memory });
@@ -691,7 +780,7 @@ export function createApp(parts) {
       const who = await adult(request);
       await within(who.id, 'make', 40);
       const read = readSpec(await body(request), now());
-      if (read.wrong) throw new Stop(400, 'spec', { field: read.wrong });
+      if (read.wrong) throw new Stop(400, 'spec', { field: read.wrong, why: read.why });
       const made = await db.rpc('make_companion', { p_person: who.id, p_uid: 'made-' + randomCode(12).toLowerCase(), p_spec: read.spec, p_cap: PLANS[who.plan].made });
       if (!made) { await count('limit', who.id); throw new Stop(403, 'plan', { needs: who.plan === 'free' ? 'plus' : 'action', cap: PLANS[who.plan].made, plan: who.plan, selling }); }
       await count('made', who.id);
@@ -764,7 +853,7 @@ export function createApp(parts) {
     'POST /waitlist': async function (request) {
       const sent = await body(request);
       const email = typeof sent.email === 'string' ? sent.email.trim().toLowerCase() : '';
-      if (email.length > 200 || !/^[^\s@<>"',;]+@[^\s@<>"',;]+\.[a-z\u00a1-\uffff]{2,}$/.test(email)) throw new Stop(400, 'email');
+      if (Array.from(email).length > 200 || !/^[^\s@<>"',;]+@[^\s@<>"',;]+\.[a-z\u00a1-\uffff]{2,}$/.test(email)) throw new Stop(400, 'email');
       if (sent.plan !== 'plus' && sent.plan !== 'action') throw new Stop(400, 'plan');
       const who = await base.whoIs(request);
       // Somebody who has been deleted since. Saved now, it would be nobody's to delete.
@@ -805,8 +894,10 @@ export function createApp(parts) {
     'GET /owner': async function (request) {
       const who = await person(request);
       if (!who.owner) throw new Stop(404, 'path');
-      const days = Number(new URL(request.url).searchParams.get('days')) || 30;
-      return json(200, Object.assign(await db.rpc('owner_view', { p_days: Math.trunc(days) }), { chat: brain.ready ? 'ai' : 'simple', neurons: CHAT_NEURONS_PER_DAY, databaseMax: DATABASE_MAX, selling, plan: who.plan }));
+      // The page offers 7, 30 and 90, and the database takes no more than 90.
+      // Kept to that here, a number past a Postgres integer is never sent.
+      const days = Math.min(Math.max(Math.trunc(Number(new URL(request.url).searchParams.get('days')) || 30), 1), 90);
+      return json(200, Object.assign(await db.rpc('owner_view', { p_days: days }), { chat: brain.ready ? 'ai' : 'simple', neurons: CHAT_NEURONS_PER_DAY, databaseMax: DATABASE_MAX, selling, plan: who.plan }));
     },
 
     'GET /owner/waitlist': async function (request) {
@@ -818,9 +909,18 @@ export function createApp(parts) {
       const who = await person(request);
       const sent = await body(request);
       const code = (typeof sent.code === 'string' ? sent.code : '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (!(await base.addressOk(request, 'claim', 10, 200))) throw new Stop(429, 'slow');
-      if (code.length !== 20 || !(await db.rpc('claim_owner', { p_person: who.id, p_code_hash: await sha256('owner:' + code) }))) throw new Stop(404, 'code');
-      return json(200, { ok: true });
+      // Every try is counted, the right one too, so that a code is never
+      // tried more than ten times a day by one visitor: the owner types it in
+      // by hand, and it is only as hard to guess as it was made (docs/SERVER.md
+      // says to make it at random). Ten for each visitor at their address, and
+      // nothing for whoever connected: counted by address, other people's
+      // wrong tries shut the right code out too, and two hundred behind one of
+      // Vercel's machines shut it out for everybody. Starting again as
+      // somebody new is capped by address, so one address has at most twenty
+      // visitors' worth of tries in a day.
+      if (!(await base.visitorOk(request, who.id, 'claim', 10))) throw new Stop(429, 'slow');
+      if (code.length === 20 && await db.rpc('claim_owner', { p_person: who.id, p_code_hash: await sha256('owner:' + code) })) return json(200, { ok: true });
+      throw new Stop(404, 'code');
     },
 
     'POST /owner/report': async function (request) {
@@ -878,6 +978,10 @@ export function createApp(parts) {
       return key === 'POST /photo' ? await photo(request, own) : await own(request);
     } catch (err) {
       if (err instanceof Stop) return json(err.answer[0], err.answer[1]);
+      // Everything was deleted while this was on its way, so the database had
+      // nobody to write it for. That is somebody we no longer know, as it
+      // would have been a moment later, and not a fault.
+      if (/violates foreign key constraint/.test(err && err.message) && tokenOf(request) && !(await base.whoIs(request).catch(function () { return true; }))) return json(401, { error: 'who' });
       log('[' + key + '] ' + (err && err.message));
       return json(503, { error: 'failed' });
     }
