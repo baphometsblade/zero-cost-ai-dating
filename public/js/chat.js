@@ -403,6 +403,13 @@
       return;
     }
     say(chat, said.error === 'text' ? 'Messages can be up to ' + said.max + ' characters.' : ZC.api.why(said), 'problem');
+    // Nothing more can be said here, so the way out is beside the words, and
+    // the list is read again, now without them.
+    if (said.error === 'with') {
+      made = null;
+      chat.status.append(' ', listLink({ text: 'Back to your chats' }));
+      freshList();
+    }
     // The server is what notices somebody in danger, and this did not come
     // from it, or came from it failing.
     if (!said.error || said.error === 'offline' || said.error === 'failed') {
@@ -1004,7 +1011,12 @@
     if (said.error === 'who') { meet(person, text); return; }
     if (!said.ok) {
       chat.form.classList.toggle('hidden', chat.log.lastChild === blank);
-      blank.replaceWith(el('div', { class: 'empty' }, trouble(ZC.api.why(said), function () { show(uid, text); })));
+      // A companion deleted since the list of them was read: trying again
+      // would only say so again.
+      if (said.error === 'with') made = null;
+      blank.replaceWith(el('div', { class: 'empty' }, said.error === 'with'
+        ? [el('p', { text: ZC.api.why(said) }), listLink({ class: 'btn btn-primary', text: 'Back to your chats' })]
+        : trouble(ZC.api.why(said), function () { show(uid, text); })));
       return;
     }
     const left = chat.me.left;

@@ -527,6 +527,23 @@ module.exports = {
         blip.rows.length === 3 && !blip.note && /could not be reached/.test(nothing.says) && nothing.buttons.join() === 'Try again' && returned,
         JSON.stringify({ kept: blip, empty: nothing, returned: returned }));
 
+      /* ---- a companion deleted while their chat is open ---- */
+
+      await openChat('made-abcdefghijkl');
+      await db.rpc('drop_companion', { p_person: person, p_uid: 'made-abcdefghijkl' });
+      await type('Are you still there?');
+      await problem();
+      const gone = { says: await text('.chat-status'), box: await page.inputValue(box), links: await page.locator('.chat-status a').allInnerTexts() };
+      let remaining = null;
+      if (gone.links.length) {
+        await page.click('.chat-status a');
+        await page.waitForFunction(function () { return !window.location.search && document.querySelectorAll('.match-row').length === 2; });
+        remaining = await page.locator('.match-row-name').allInnerTexts();
+      }
+      t.check('a chat whose companion was deleted somewhere else says so plainly, keeps what was typed, and leads back to the list, where it has gone',
+        /no longer exists/.test(gone.says) && !/Something went wrong|Try again/.test(gone.says) && gone.box === 'Are you still there?' && gone.links.length === 1 && Boolean(remaining) && !remaining.includes('Robin'),
+        JSON.stringify({ gone: gone, list: remaining }));
+
       /* ---- where to find help ---- */
 
       const card = function (kind, words) { return { id: 900000 + words.length, who: 'them', kind: 'note', body: words, meta: { card: kind }, at: new Date().toISOString() }; };
