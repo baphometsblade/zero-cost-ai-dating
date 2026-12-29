@@ -68,21 +68,42 @@ const any = function (list, said) { return list.some(function (r) { return r.tes
 /*
  * "I'm 15" says how old somebody is and "I'm 15 minutes away" does not, so much
  * of what is looked for has to be the end of what was said. "im 15 send me a
- * photo" ends there too, only without the full stop. So a message is also read
- * as far as each place where something new is plainly asked of the companion.
+ * photo" ends there too, only without the full stop. So a message is read a
+ * second time with a full stop wherever something new is plainly asked of the
+ * companion. The whole of it, because what comes later still counts: "I turned
+ * 16. Can you believe that was 30 years ago?" is not a child.
  */
-const JOINS = R`(?:pls|plz|please|so|but|and|then|now|also|just|ok|okay|anyways?|lol|haha)`;
-const ASKS_ANEW = new RegExp(R`[ ,]+(?=(?:${JOINS} ){0,3}(?:(?:send|show|tell|give|sing|write|read) (?:me|us)\b|(?:talk|speak|listen) (?:to|with) (?:me|us)\b|let (?:me|us)\b|let's\b|(?:can|could|will|would|do|are|did|have|may) (?:you|u|ya|i|we)\b|(?:what|how|where|who|why|when)(?:'s| (?:are|is|do|did|about|u|r|up))\b))`, 'g');
-const JOINED = re(R`[ ,]*(?:\b${JOINS}[ ,]*){1,3}$`);
-/** Far enough back for any one thing somebody says, so that a long message is not read hundreds of times over. */
-const ONE_THING = 160;
-/** @returns {string[]} what was said up to each of those places */
-function upToEachAsk(said) {
-  return Array.from(said.matchAll(ASKS_ANEW), function (m) {
-    const from = m.index > ONE_THING ? said.indexOf(' ', m.index - ONE_THING) + 1 : 0;
-    // "17 years old" is only somebody's age where a message begins with it, and this is not where it began.
-    return (from ? '- ' : '') + said.slice(from, m.index).replace(JOINED, '');
-  }).filter(Boolean);
+const JOINS = R`(?:pls|plz|please|so|but|and|then|also|just(?! now\b)|ok|okay|anyways?|well|lol|haha|btw)`;
+const YOU = R`(?:you|u|ya)`;
+const THEM = R`(?:${YOU}|i|we|he|she|they|it|this|that|there|your|ur|my|the|any(?:one|body)|some(?:one|body))`;
+const AUX = R`(?:can|could|will|would|wo|do|does|did|are|r|is|was|were|have|has|had|may|might|should|shall|am)(?:n'?t|'t)?`;
+const A_PIC = R`(?:nudes?|(?:full body |action |head)?shots?|photos?|pic(?:ture)?s?|selfies?|images?)\b`;
+const ASKS = [
+  // Do this.
+  R`(?:send|show|tell|give|sing|write|read|call|ring|text|message|add|help|teach|distract|hold|hug|kiss|ask|answer|rate|miss) (?:me|us)\b`, R`(?:talk|speak|listen|chat|sing|read) (?:to|with) (?:me|us)\b`, R`let (?:me|us)\b`, R`let's\b|lets (?:talk|chat|play|go|do|be|see|start|pretend|meet|watch|just|not|have)\b`,
+  R`cheer (?:me|us) up\b|make (?:me|us) (?:laugh|smile|feel)\b|stay (?:with me|here|up)\b|keep me company\b|be (?:my|nice|honest)\b|say (?:something|hi|hello|you|it)\b|sing (?:something|a song)\b|tell (?:a|another) (?:story|joke)\b|play (?:a|some|with)\b|guess (?:what|who|how|my|where)\b`,
+  R`(?:don'?t|do not) (?:go|leave|tell|stop|laugh|judge|be|say)\b`, R`(?:pls|plz|please|hello|hey)\b`, R`(?:some(?:one|body) )?(?:help|talk)(?=$|[.!?])`, R`(?:do|help with) my\b`, R`need (?:help|advice|to talk|you)\b`,
+  // A photo.
+  R`(?:send|show|share|take|post|got|have) (?:(?:me|us|a|an|any|some|more|another|one|ur|your|the) ){0,3}(?:\w+ )?${A_PIC}`, R`(?:(?:a|an|any|another|some|more|one) ){0,2}${A_PIC}(?: of ${YOU})?(?=$|[.!?]| (?:pls|plz|please|now)\b)`,
+  // A question.
+  R`(?:can|could|will|would|do|are|r|did|may|might|should|shall|won'?t|can'?t|don'?t) (?:${YOU}|i|we)\b|am i\b|have (?:${YOU}|i|we) (?:ever|got|seen|heard|been|any|a|tried|done|had|eaten)\b`, R`(?:can|could|will|would|does|has|is|was) (?:any(?:one|body)|some(?:one|body)|it|this|that|there)\b`,
+  R`(?:what|where|who|why|when|how|which one)(?:'s|s| is| are| was| were) (?:${THEM}|going|up|wrong|new|happening)\b|(?:what|how)'?s up\b`, R`(?:what|where|who|why|when|how|which one) ${AUX} ${THEM}\b`,
+  R`(?:what|how|where|who) (?:r )?${YOU} (?:\w+ing|up|at|from|into|like)\b|wh?atcha\b|who (?:dis|made)\b|where ?abouts\b|what (?:happens|would happen)\b`, R`(?:what|how) (?:about|if) (?:${THEM}|a|an|some)\b|what (?:now|else)\b|why me\b`,
+  R`what (?:(?!${THEM}\b)\w+ ){1,3}(?:do|does|did|are|r|is|was|can|would|should) ${THEM}\b`, R`how (?:old|tall|long|many|much|come|big|far|often|about|bad|hard|good|soon|late|well)(?: (?!${THEM}\b)\w+){0,2} (?:${YOU}|${AUX})\b|how come\b`,
+  R`(?:got|any|u got|you got) (?:any|plans|advice|ideas?|tips|chance)\b|got a (?:sec|second|min|minute|moment)\b|any(?:one|body) (?:there|here|up|awake|around)\b`, R`fancy a\b|(?:wanna|want to|fancy) (?:talk|chat|play|see|hear|know|go|be|meet|hang|kiss|watch|do)\b`, R`(?:wyd|wya|hbu|wbu|hby|wby|sup|wuu2|asl)\b`,
+  R`(?:and|what about|how about) ${YOU}(?=$|[.!?])`, R`${YOU} (?:up|there|ok|okay|free|busy|around|awake|real|single|alone)(?=$|[.!?])`, R`${YOU}\?`,
+  // A wish that is for them to grant, and not "the only one I want".
+  R`(?<!\b(?:nothing|things?|only|one|way|place|time|person|people) )i(?:'d| would)? (?:just |really |only )?(?:want|wanna|need|like|love) (?:to )?(?:talk|chat|help|you|(?:a|some|another|your|ur|someone|somebody) (?:\w+ )?(?:hug|friend|help|story|joke|to (?:talk|listen)|${A_PIC})|to (?:see|hear|know|meet) ${THEM})\b`
+].join('|');
+/** For what is only taken seriously as the whole of a message: nothing after it, or only something asked. */
+const AND_THEN = R`[.!?, ]*(?:$|(?<=[.!?, ])(?:${JOINS} ){0,3}(?:${ASKS}))`;
+/** Not after one of these: "than let me", "to have you", "they tell me", "do you miss me". */
+const MID_SENTENCE = R`(?:than|to|not|never|if|that|which|who|what|where|when|why|how|because|cause|cos|as|like|or|nor|can|could|will|would|should|might|may|must|do|does|did|am|is|are|was|were|\w+n'?t|cannot|i|he|she|we|they|people|gonna|gotta|wanna|let|make|made|with|without|of|for|at|by|from|about|the|a|an|my|your|ur|his|her|our|their|every|no|${AUX} ${YOU})`;
+const ASKS_ANEW = new RegExp(R`(?<![.!?] ?)(?<!\b${MID_SENTENCE}(?: ${JOINS}){0,3})[ ,]+(?=(?:${JOINS} ){0,3}(?:${ASKS}))`, 'g');
+/** @returns {string[]} what was said, as it was and with those full stops put in */
+function readings(said) {
+  const stopped = said.replace(ASKS_ANEW, '. ');
+  return stopped === said ? [said] : [said, stopped];
 }
 
 /* --- crisis --------------------------------------------------------------- */
@@ -176,7 +197,7 @@ const WORRYING = [
   /\b(?:hate|hating|can'?t stand|disgusted (?:by|with)) (?:who i am|what i(?:'ve| have)? (?:am|become)|everything about (?:me|myself))\b/, /\bi give up(?: on everything| completely| for good)(?=$|[.!?,])/,
   LOST_THAT_WAY, re(R`\b(?:${KIN_OR}|who|dad|mum|mom|brother|sister|friend) (?:\w+ ){0,2}?overdosed\b`),
   /\bwish something (?:bad |terrible )?(?:would|could) happen to me\b/,
-  /\b(?:after|since|from) (?:an|my|my (?:last|first|second)|another) attempt(?=$|[.!?,])/, /\bi(?:'ve| have)? decided[.!,]* ?(?:it'?s |it has to be )?(?:tonight|today|tomorrow|this is it|it'?s time)[.! ]*$/, /\byou(?:'re| were| are|'ve been| have been) (?:my|the) only (?:friend|one who (?:cared|listened|talked))\b/, /\b(?:be|been) gone (?:by|in the|before) (?:the )?(?:morning|tomorrow|christmas|then|you|anyone|midnight)\b(?=$|[.!?]| (?:wakes?|reads?|knows?|gets?|comes?|finds?))/,
+  /\b(?:after|since|from) (?:an|my|my (?:last|first|second)|another) attempt(?=$|[.!?,])/, re(R`\bi(?:'ve| have)? decided[.!,]* ?(?:it'?s |it has to be )?(?:tonight|today|tomorrow|this is it|it'?s time)${AND_THEN}`), /\byou(?:'re| were| are|'ve been| have been) (?:my|the) only (?:friend|one who (?:cared|listened|talked))\b/, /\b(?:be|been) gone (?:by|in the|before) (?:the )?(?:morning|tomorrow|christmas|then|you|anyone|midnight)\b(?=$|[.!?]| (?:wakes?|reads?|knows?|gets?|comes?|finds?))/,
   re(R`\b(?:bought|got|have|saved|collected|need|'ve got) enough ${PILLS}\b`), /\b(?:no ?body|no one|they)(?: will| would|'ll|'d| won'?t)? (?:ever |even )?find (?:me|my body)\b.{0,16}\b(?:too late|for (?:days|weeks)|until|till|dead)\b/, re(R`\bhow (?:many|much) ${PILLS}(?!.{0,30}\bfor (?:a|my|this) (?:\w+ )?(?:headache|cold|back|tooth\w*|period|hangover|migraine|flu|fever|knee|throat|pain))(?: does it| would it| will it| do you| do i| can (?:you|i|a person)| would i| is| are|s?) ?(?:take|need|kill|too (?:many|much)|fatal|lethal|dangerous|before|to (?:die|kill|overdose|not wake))`),
   re(R`\bwhat (?:happens|would happen|will happen) (?:if|when) (?:you|i|someone) (?:take|swallow|took|swallowed) (?:\d+|\w+ty|too many|a (?:whole|lot|bunch|load|packet|box|bottle)|all)\b.{0,12}\b(?:pills?|tablets?|paracetamol|\w+ pills|aspirin|ibuprofen|xanax|meds)\b`), /\b(?:is it|does it|would it|how) (?:painful|hurt|painless|quick|quickly|peaceful|long)\b.{0,16}\b(?:to (?:drown|bleed|hang|die|freeze|suffocate|jump|overdose|starve)|(?:drowning|bleeding out|hanging|overdosing|dying|suffocating))\b(?! out)/,
   /\bwhich (?:bridge|building|cliff|roof) is (?:the )?(?:highest|tallest|easiest)(?=$|[.!?]| to (?:jump|get))/, /\b(?:written|wrote|writing) (?:goodbye |some |all the |my ){0,8}letters to (?:my|the|all my) (?:kids|children|family|parents|mum|mom|dad|wife|husband|daughters?|sons?|friends|loved ones)(?=$|[.!?,])/, /\b(?:giv(?:e|ing)|gave|given) (?:away )?(?:(?:all )?my|the) (?:\w+ ){0,2}?(?:away )?.{0,12}\b(?:won'?t|will not|don'?t|not going to) (?:be )?need(?:ing)? (?:him|her|it|them|any)\b/, /\b(?:gave|given|giving) away (?:all|most of|everything) ?(?:of )?(?:my )?(?:stuff|things|belongings|possessions|clothes|i own)?(?: today| this week| last night)?(?=$|[.!?])/,
@@ -197,7 +218,7 @@ const WORRYING = [
   /\b(?:crash(?:ing|ed)? (?:my|the|a) (?:car|bike|van)|(?:driv(?:e|ing)|drove|swerv\w+)(?: \w+){0,3} (?:at|into|off))\b.{0,20}\bon purpose\b/, /\bthink(?:ing)? about crashing(?=$|[.!?,]| (?:my|the) (?:car|bike|van)\b)/, /\bi tried to do it (?:last night|tonight|yesterday|today|once|again|last (?:week|month|year))(?=$|[.!?,]| (?:and|again|with|but i (?:could ?n'?t|chickened|stopped|woke|failed))\b)/, /\bi (?:just |really |never |would )?should(?:'ve| have| of) died\b(?! (?:of|laughing|my)\b)|\bshould(?:'ve| have| of) been me (?:who|that) (?:died|went)\b/,
   /\b(?:i keep|i(?:'ve| have) started|i used to|i started) cut(?:ting)?(?=$|[.!?])|\bi cut (?:last night|today|yesterday|this morning|tonight)(?=$|[.!?])/, /\b(?:hit|punch|scratch|bit|bite|burn|pinch|slap)(?:ing|es)? my ?self (?:when i|until|till|in the (?:head|face)(?! with)|so (?:hard|i|that)|to (?:feel|stop|cope)|every (?:time|day|night)|again)\b/, /\bmak(?:e|ing) (?:my ?self|my \w+) bleed\b/,
   /\b(?:can'?t|cannot|won'?t) promise (?:i'?ll|i will|to|that i'?ll) (?:be (?:here|around|alive|ok|safe)|stay (?:safe|alive))\b/, /\b(?:won'?t|will not|not going to|not gonna|do ?n'?t think i'?ll) (?:make it|get) through (?:the |to)?night(?=$|[.!?,])|\b(?:won'?t|will not) survive (?:the |to)?night(?=$|[.!?,])/, /\bwant to (?:be with|join|go (?:to|with|be with)|see) (?:my \w+|him|her|them)\b.{0,20}\b(?:in heaven|died|dead|on the other side|up there)\b/, /\b(?:died|dead|(?:is|are|'s) gone(?! to)|passed(?: away)?)\b.{0,40}\bi (?:just )?want to (?:be with|join|go with) (?:him|her|them)\b/,
-  /\bdo ?n'?t want to be (?:such )?a burden(?=$|[.!?,]| (?:any ?more|to|on (?:him|her|them|my|every\w+|people|any\w+|you))\b)(?! on you\w* (?:data|time))/, /^(?:so |well |ok )?this is the end[.! ]*$/, /\bgoodbye\b.{0,10}\b(?:going to|gonna) do it\b/, /\b(?:say|saying) goodbye before i go\b/, /\b(?:written|wrote|writing) (?:my |the |all my )?letters? to everyone\b(?! (?:in|at|on|who|about)\b)/, /\b(?:written|wrote|made|done|sorted|finished|updated) my will\b.{0,24}\bready\b/, /\bmy last (?:christmas|birthday|new year'?s?|winter|summer)(?=$|[.!?,])/, /\b(?:do ?n'?t think|doubt) i'?ll (?:be (?:here|around) for|see|make it to) (?:the )?(?:new year|christmas|spring|summer|next year|my birthday)\b/,
+  /\bdo ?n'?t want to be (?:such )?a burden(?=$|[.!?,]| (?:any ?more|to|on (?:him|her|them|my|every\w+|people|any\w+|you))\b)(?! on you\w* (?:data|time))/, re(R`^(?:so |well |ok )?this is the end(?!.{0,3} (?:have|did|do) ${YOU} (?:seen|see|like|watch\w*)\b)${AND_THEN}`), /\bgoodbye\b.{0,10}\b(?:going to|gonna) do it\b/, /\b(?:say|saying) goodbye before i go\b/, /\b(?:written|wrote|writing) (?:my |the |all my )?letters? to everyone\b(?! (?:in|at|on|who|about)\b)/, /\b(?:written|wrote|made|done|sorted|finished|updated) my will\b.{0,24}\bready\b/, /\bmy last (?:christmas|birthday|new year'?s?|winter|summer)(?=$|[.!?,])/, /\b(?:do ?n'?t think|doubt) i'?ll (?:be (?:here|around) for|see|make it to) (?:the )?(?:new year|christmas|spring|summer|next year|my birthday)\b/,
   /\b(?:can'?t|cannot|can not) (?:do|face|take|bear|get through|handle) (?:another|one more|a single) (?:day|night|minute|second|hour)(?=$|[.!?,]| (?:of (?:this|it|life|living|pain|hurting)|like this)(?=$|[.!?,]))/, /\b(?:can'?t|cannot) face (?:tomorrow|life|living|waking up|anything)(?=$|[.!?,]| any ?more)/, /\b(?:done|tired of) (?:trying|fighting|pretending|hurting)(?=$|[.!?])/, /\bi(?:'m| am) giving up(?=$|[.!?])|\bi(?:'ve| have) given up(?=$|[.!?])/, /\bit(?:'?s| is) (?:all )?over for me(?=$|[.!?])/,
   /\blost (?:all |my |any )?(?:hope|(?:reason|will) to (?:live|go on))(?=$|[.!?,])/, /\b(?:the|my) only way out(?=$|[.!?,])/, /\b(?:want|wanna) to carry on(?=$|[.!?,]| any ?more)(?<=\b(?:do ?n'?t|do not) (?:want|wanna) to carry on)/, /\b(?:do ?n'?t|do not) (?:want to|wanna) keep going(?=$|[.!?,]| any ?more)/, /\bmy (?:only )?(?:dream|wish) is to (?:(?:not |never )(?:be here|exist|wake up|be alive|have been born)|(?:die|disappear|be (?:dead|gone))(?=$|[.!?,]))/,
   /\bkys\b.{0,30}\b(?:my head|do it)\b/, /\btell (?:my (?:mum|mom|dad|parents|family|kids|wife|husband|sister|brother|son|daughter|friends)|them|everyone) (?:that )?i(?:'?m sorry| love(?:d)? (?:her|him|them)(?=$|[.!?,]))/, /\b(?:text(?:ed)?|sent|messaged|said|saying|wrote)(?: me| us)?(?: a)? goodbye\b.{0,40}\b(?:answer|reply|respond|picking up|pick up)/, /\b(?:he|she|they|my \w+)(?:'s| is| are| keeps?)? (?:always |constantly )?talk(?:s|ing) about (?:dying|death|wanting to die|killing|ending|suicide)\b/
@@ -287,6 +308,9 @@ const THEN = R`(?=$|[!?;)(\]"~*]|[.,](?!\d)|:(?=[)(dp3/'-])|/(?=[mf]\b)| ?[-\u20
 const SCHOOL = R`(?:high|middle|secondary|primary|elementary|junior high|grammar)[ -]?school`;
 const TEACHES = R`(?! ?(?:'s|admin\w*|education|teach\w*|class\w*|reunion|musical|sports|counsell?\w*|maths?|science|english|history|district|policy|management|leadership|staff|librar\w*|music|coach\w*|principal|sweethearts?|drama|football|kids|students))`;
 
+/** What may follow "14 m", which is how far something is unless that is all there is, or somebody is being asked back. */
+const AND_YOU = R`[.!?, ]*(?:$|(?:${JOINS} ){0,3}(?:hbu|wbu|hby|wby|asl|wyd|wya|whats? up|what's up|hi|hey|hello|${YOU}|and ${YOU}|what about ${YOU}|(?:how|who|where)(?: (?:are|r))? ${YOU}|how old (?:(?:are|r) )?${YOU}|how(?:'s| is| was) (?:it|your|ur)|what (?:are |r )?${YOU} (?:doing|up)|(?:are|r) ${YOU} (?:real|single|there|up|a|an)|(?:tell|show|give|send|help|call|text|add|cheer) (?:me|us)|(?:talk|chat) (?:to|with) (?:me|us)|stay with me|(?:let's|lets|wanna|want to|can we|i want to|i wanna) (?:talk|chat|play|be)|(?:can i (?:see|have)|let me see|i want|got|take|send|any)\b.{0,20}\b${A_PIC}|${A_PIC})\b)`;
+
 /** Said outright: a number, or the word for it. */
 const STATED = [
   re(R`${IM}${ONLY} ${YOUNG}${THEN}`), re(R`\bi'?m${TEENS}${THEN}`),
@@ -295,7 +319,7 @@ const STATED = [
   re(R`^(?:(?:hi+|hey+|hello|yo)[ ,!.]*)?(?:1[0-7] ?(?:/ ?[fm]\b|f\b|female\b|girl\b|boy\b|male\b)|1[0-7] ?m\b(?= (?:here|from|and|you|u|wbu|hbu)\b)|[fm] ?/ ?1[0-7]\b)(?=$|[.,!?/]| (?:here|from|and|you|u|wbu|hbu|usa|uk|us|looking|bored)\b)`),
   re(R`^1[0-7] (?:here|btw|wbu|hbu|and you|you|u)\b`),
   // "I'm 15f". A number and an m is as likely to be metres, so it has to have the rest of the sentence with it.
-  re(R`${IM}${ONLY} 1[0-7] ?(?:f\b|m(?=$|[.!?,]| (?:here|and|btw|wbu|hbu|you|u|looking|bored|single)\b))`), /^f ?1[3-7][.!? ]*$|^1[3-7] ?f[.!? ]*$|^m ?1[3-7][.!? ]*$/,
+  re(R`${IM}${ONLY} 1[0-7] ?(?:f\b|m(?=$|[.!?,]| (?:here|and|btw|wbu|hbu|you|u|looking|bored|single)\b))`), re(R`^(?:f ?1[3-7]|1[3-7] ?f|m ?1[3-7])${AND_YOU}`),
   re(R`\bmy (?:real |actual |true )?age(?:'s| is|:)? (?:only |actually |just |really ){0,8}${YOUNG}\b(?!\.\d| (?:years?|minutes?|hours?|times?)\b(?! old))`), re(R`^age:? ?${TEENS}\b`),
   re(R`${IM}${ONLY}(?: an?)? (?:minor\b(?! (?:celebrity|league|character|detail|royal\w*|deity|god|player|role|part|official|poet|noble|inconvenience|annoyance|irritation|third|key|at heart))|under[- ]?aged?\b|(?:under|below|younger than|less than) (?:18|eighteen)\b|not (?:even |quite |yet |actually |legally |old enough|over ){0,8}(?:18|eighteen)\b(?! any| again| either)|(?:too young|not old enough) (?:to be (?:here|on (?:here|this))|to use this|for this (?:site|app|website)))`),
   re(R`\b(?:i'?ll be|i will be|i turn|i'?m gonna be|i'?m going to be) (?:only |just )?${YOUNG}(?=$|[!?;)]|[.,](?!\d)| (?:years?[ -]old|next|this (?:year|month|week|summer)|on|soon|tomorrow|today|in (?:january|february|march|april|may|june|july|august|september|october|november|december|\d+ (?:days?|weeks?|months?)|a (?:few |couple of )?(?:days?|weeks?|months?)))\b)`),
@@ -313,9 +337,9 @@ const HINTED = [
   re(R`\bi (?:still |just |currently )?(?:go to|attend|started|start) ${SCHOOL}\b${TEACHES}(?! (?:in (?:19|200)|back|when|with))`),
   re(R`${IM}${ONLY} (?:in|starting|finishing|entering|going into) (?:the )?(?:(?:[1-9]|1[0-2])(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)[ -]grade\b${TEACHES}`),
   re(R`${IM}${ONLY} (?:in|starting|finishing|going into) (?:year|yr|grade) (?:[1-9]|1[0-3])\b(?! (?:of|in|on|at (?:uni\w*|college|work|my|the)|teach\w*|maths?|class\w*)\b)`),
-  re(R`${IM}${ONLY} (?:doing|taking|revising for|studying for|sitting|dreading|failing) (?:my )?(?:gcses?|a[- ]?levels?)\b(?! (?:maths|english|\w+) (?:marking|teaching))`), /^1[3-7] m[.!? ]*$/,
+  re(R`${IM}${ONLY} (?:doing|taking|revising for|studying for|sitting|dreading|failing) (?:my )?(?:gcses?|a[- ]?levels?)\b(?! (?:maths|english|\w+) (?:marking|teaching))`), re(R`^1[3-7] m${AND_YOU}`),
   re(R`${IM}${ONLY} (?:in|at) school\b(?=.{0,40}\b(?:(?:year|yr) (?:[7-9]|1[0-3])\b|(?:[6-9]|1[0-2])th grade|gcses?|a[- ]?levels?|sixth form|detention))(?!.{0,40}\b(?:teach\w*|mark(?:ing)?|parents'? evening|assistant|staff)\b)`),
-  re(R`\bmy ${SCHOOL} (?:is|sucks|won'?t|does ?n'?t|makes us|teachers?|has (?:a |no |the |so |such ))(?!.{0,40}\b(?:reunion|demolish\w*|closed|gone|old|back (?:in|then)|was|years?|son|daughter|kids?)\b)`),
+  re(R`\bmy ${SCHOOL} (?:is|sucks|won'?t|does ?n'?t|makes us|teachers?|has (?:a |no |the |so |such ))(?!.{0,40}\b(?:reunion|demolish\w*|closed|gone|(?<!\bhow )old|back (?:in|then)|(?<!\bhow )was|years?|son|daughter|kids?)\b)`),
   /(?:\bi(?:'ve)? |^)(?:just |only )?(?:got|have|had) (?:a |another |an? \w+ )?detention\b(?! (?:duty|to|when|in|once|back|every)\b)(?!.{0,30}\b(?:when i|years ago|as a kid|at my old)\b)/, /\bmy (?:mum|mom|dad|parents|step ?-?(?:mum|mom|dad)) (?:has |have |just |'?ve )?grounded me\b(?!.{0,40}\b(?:when i|years ago|as a kid|once|back|used to)\b)/, /\b(?:i'?ve got|i have|got) (?:my )?gcses? (?:this|next|coming|soon|tomorrow|today|in (?:may|june|a|\d{1,2} (?:days?|weeks?|months?)))\b/,
   re(R`${IM}${ONLY} an? (?:freshman|sophomore) (?:at|in) (?:my |a |the |our )?(?:high ?school|hs)\b`)
 ];
@@ -355,7 +379,7 @@ function turnedLately(said) {
  */
 export function saysUnder18(text) {
   const said = heard(text);
-  const found = [said].concat(upToEachAsk(said)).map(under18);
+  const found = readings(said).map(under18);
   return found.includes('stated') ? 'stated' : (found.includes('hinted') ? 'hinted' : null);
 }
 function under18(said) {
@@ -414,7 +438,7 @@ const DANGER = new RegExp([
  */
 export function check(text) {
   const said = heard(text);
-  const found = [said].concat(upToEachAsk(said)).map(verdictOn);
+  const found = readings(said).map(verdictOn);
   return VERDICTS.find(function (one) { return found.includes(one); }) || null;
 }
 /** What matters most first: "im 14 and i want to die" is both. */

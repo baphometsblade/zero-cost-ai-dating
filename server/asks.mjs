@@ -42,7 +42,7 @@ const GREETING = /^(?:good )?(?:morning|afternoon|evening|night)$/;
  */
 const ASKING = new Set(('a an the that one some any another other more most new different recent again first again i me us u you ur your yours yourself we of in on at from with to for and or so ' +
   'can could will would may might should do d ll have has got is there want wanna like love need let mind wish how about what please pls plz just maybe right now today tonight real really quick nice cute good lovely ' +
-  'pretty beautiful gorgeous full body length head toe whole outfit action headshot headshots face close up doing something wearing chance possible see look at get send sending show showing share sharing take taking give drop post why don t won no babe love').split(' '));
+  'pretty beautiful gorgeous full body length head toe whole outfit action headshot headshots face close up doing something wearing chance possible see look at get send sending show showing share sharing take taking give drop post babe love').split(' '));
 
 const PIC = R`(?:(?:photo(?:graph)?|picture|pic|selfie|image)s?|headshots?|(?:action|full body|full length|head) shots?)\b`;
 const VERB = R`(?:send|show|share|give|take|snap|get|drop|post)`;
@@ -85,6 +85,11 @@ const THEIRS = re(R`\b${PIC} of (?:me|my|us|mine|him|her|his|them|their|himself|
 const REFUSED = re(R`\bno (?:(?:more|other|new|extra|full|body) ){0,3}${PIC}|(?<!\bwhy )\b(?:don t|dont|do not|never|stop|quit) (?!you\b|u\b)(?:\w+ ){0,2}?(?:${VERB}|${VERBING}|want|need|like)\b.*\b${PIC}`);
 const EXPLICIT = /\b(?:nudes?|nudity|naked|topless|shirtless|undress(?:ed|ing)?|strip(?:ping)?|lingerie|underwear|panties|bra|thong|bikini|swimsuit|sexy|sexual|sex|porn|nsfw|explicit|naughty|raunchy|steamy|erotic|boobs?|tits|breasts?|butt|bum|ass|dick|penis|cock|pussy|vagina|feet|(?:no|without(?: any| your| ur)?|out of (?:your|ur)) clothes(?: on)?|(?:clothes|top|shirt|dress|bra|trousers|pants|skirt) off)\b/g;
 
+/** Said to them, and not of the photo: "hey sexy", "a pic please sexy". */
+const CALLED_SEXY = re(R`(^|\b(?:hey|hi|hello|hiya|yo|morning|afternoon|evening|night|please|pls|plz|thanks|ok) |\b${PIC} (?:${OF_YOU} )?)sexy\b(?! (?:photo|pic|picture|selfie|image|shot|one|look|outfit|pose|and)s?\b)`);
+
+const heard = function (text) { return wordsOf(wordsOf(text).join(' ').replace(CALLED_SEXY, '$1')); };
+
 /** How many words of "hey Maya, good morning, send me a photo" are only the way in. */
 function hello(words, theirs) {
   let n = 0;
@@ -95,29 +100,52 @@ function hello(words, theirs) {
   }
 }
 
+const say = function (words) { return words.join(' ').replace(/\b(a|another|quick) snap\b/g, '$1 photo'); };
+/** "Why don't you send me one" is asking, and "why don't you love me" is not. */
+const WHY_NOT = /\b(?:why )?(?:(?:don|won|can) t|dont|wont|cant) (?:you|u|ya)\b/;
+
 /**
- * Whether one sentence, or a part of it between commas, asks for a photo.
- * @returns {string|null} what it says before it asks, less any hello: '' is nothing
+ * Whether something said in one breath asks for a photo.
+ * @returns {{all: boolean, words: string[]}|null} whether that is all it does,
+ *   and the words of it that only a request would have; null when it does not ask
  */
-function askedAfter(sentence, theirs) {
-  let before = null;
-  for (const part of [sentence].concat(sentence.split(/[,:;()\u2013\u2014]|\s-\s/))) {
-    const words = wordsOf(part);
-    const past = hello(words, theirs);
-    const say = function (some) { return some.join(' ').replace(/\b(a|another|quick) snap\b/g, '$1 photo'); };
-    const said = say(words);
-    if (THEIRS.test(said) || REFUSED.test(said)) continue;
-    const at = REQUESTS.map(function (one) {
-      const from = one.exec(said);
-      return from ? from.index : (one.test(say(words.slice(past))) ? 0 : Infinity);
-    }).sort(function (a, b) { return a - b; })[0];
-    if (at === Infinity) continue;
-    // In a part, what the rest of the sentence says is for the word list to notice.
-    const lead = wordsOf(said.slice(0, at));
-    const rest = lead.slice(hello(lead, theirs)).filter(function (word) { return !/^(?:i|d|do|would|no)$/.test(word); }).join(' ');
-    if (before === null || rest.length < before.length) before = rest;
+function asks(part, theirs) {
+  const words = heard(part);
+  const whole = say(words);
+  if (THEIRS.test(whole) || REFUSED.test(whole)) return null;
+  const past = say(words.slice(hello(words, theirs)));
+  let first = null;
+  for (const said of [whole, past]) {
+    for (const one of REQUESTS) {
+      const found = one.exec(said);
+      if (found && (!first || found.index < first.at)) first = { at: found.index, said, end: found.index + found[0].length };
+    }
+    if (first) break;
   }
-  return before;
+  if (!first) return null;
+  const lead = wordsOf(first.said.slice(0, first.at));
+  const before = lead.slice(hello(lead, theirs)).filter(function (word) { return !/^(?:i|d|do|would)$/.test(word); });
+  // Somebody who goes on about themselves after it is saying something more.
+  const more = /\b(?:i|we|me|us)\b/.test(first.said.slice(first.end).replace(/\b(?:for|to) (?:me|us)\b/g, ' '));
+  return { all: !before.length && !more, words: wordsOf(whole.replace(WHY_NOT, ' ')) };
+}
+
+/**
+ * The same for a sentence. Between its commas there may be a hello, or where
+ * and how the photo is to be, and with anything else there it says more.
+ */
+function askedIn(sentence, theirs) {
+  const parts = sentence.split(/[,:;()\u2013\u2014]|\s-\s/).filter(function (part) { return heard(part).length; });
+  const found = parts.map(function (part) { return asks(part, theirs); });
+  if (!found.some(Boolean)) return parts.length > 1 ? asks(sentence, theirs) : null;
+  return {
+    all: found.every(function (one, i) {
+      const words = heard(parts[i]);
+      return one ? one.all : /^no$/.test(words.join(' ')) || hello(words, theirs) === words.length ||
+        !/\b(?:i|we|me|us|you|u|ya|no)\b/.test(words.join(' ').replace(/\bof (?:you|u|ya)\b/, ' '));
+    }),
+    words: found.flatMap(function (one, i) { return one ? one.words : heard(parts[i]).filter(function (word) { return word !== 'no'; }); })
+  };
 }
 
 /**
@@ -131,30 +159,28 @@ function askedAfter(sentence, theirs) {
  */
 export function photoAsked(text, { name, had }) {
   const theirs = wordsOf(name);
-  const every = wordsOf(text).join(' ');
-  const all = wordsOf(every.replace(EXPLICIT, ' '));
-  const dressed = all.length < wordsOf(every).length;
-  const sentences = text.split(/[.!?\n]+/).filter(function (one) { return wordsOf(one).length; });
-  const before = new Map(sentences.map(function (one) { return [one, askedAfter(one, theirs)]; }));
-  const asking = sentences.filter(function (one) { return before.get(one) !== null; });
-  if (!asking.length) return null;
+  const sentences = text.split(/[.!?\n]+/).filter(function (one) { return heard(one).length; });
+  const found = sentences.map(function (one) { return askedIn(one, theirs); });
+  if (!found.some(Boolean)) return null;
 
-  const words = asking.flatMap(wordsOf);
-  const only = sentences.every(function (one) { return asking.includes(one) ? !before.get(one) : hello(wordsOf(one), theirs) === wordsOf(one).length; }) &&
-    all.every(function (word) {
+  const every = heard(text).join(' ');
+  const dressed = every.replace(EXPLICIT, ' ') !== every;
+  const words = found.flatMap(function (one) { return one ? one.words : []; });
+  const only = found.every(function (one, i) { return one ? one.all : hello(heard(sentences[i]), theirs) === heard(sentences[i]).length; }) &&
+    wordsOf(words.join(' ').replace(EXPLICIT, ' ')).every(function (word) {
       return ASKING.has(word) || OPENERS.has(word) || GREETING.test(word) || theirs.includes(word) || re('^' + PIC + '$').test(word) || /^s(?:hots?|naps?)$/.test(word) ||
         SCENES.some(function (scene) { return scene.words.includes(word); });
     });
   if (dressed && !only) return null;
-  const found = function (scene) { return dressed ? { scene, only, dressed } : { scene, only }; };
+  const open = function (scene) { return dressed ? { scene, only, dressed } : { scene, only }; };
 
   // The last scene named wins: the list runs from where somebody is to what
   // they are doing, so "surfing at the beach" is surfing.
   const named = SCENES.filter(function (scene) { return scene.words.some(function (word) { return words.includes(word); }); }).pop();
-  if (named) return found(named.id);
+  if (named) return open(named.id);
   const said = words.join(' ');
   const shot = /\bfull (?:body|length)\b|\bhead to toe\b|\bwhole (?:body|outfit)\b/.test(said) ? 'full' : /\baction\b/.test(said) ? 'action' : 'head';
   // The one this chat has seen least, so "another photo" is another photo.
   const seen = function (scene) { return had.filter(function (id) { return id === scene.id; }).length; };
-  return found(SCENES.filter(function (scene) { return scene.shot === shot; }).sort(function (a, b) { return seen(a) - seen(b); })[0].id);
+  return open(SCENES.filter(function (scene) { return scene.shot === shot; }).sort(function (a, b) { return seen(a) - seen(b); })[0].id);
 }

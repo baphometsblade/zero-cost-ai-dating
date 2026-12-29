@@ -268,7 +268,7 @@ test('what counts as asking a companion for a photo', function () {
   for (const words of [
     'send me a pic right now', 'send me a pic babe', 'can you send me a pic lol', 'good morning, can I see a photo of you?', 'hey there, can you send me a photo?',
     'can i see a photo first', 'send me ur pic', 'you should send me a photo', 'photo please', 'selfie?', 'pic of you?', 'another photo', 'I would like a photo of you',
-    "I'd love to see a photo of you", 'I want a pic', 'I want you to send me a photo', 'would you mind sending me a photo?', 'how about a selfie?', 'do you have any photos of yourself?',
+    "I'd love to see a photo of you", 'send me a photo, please', 'can you send me a photo, full body', 'a photo of you, at the beach', 'send a photo to me please', 'I want a pic', 'I want you to send me a photo', 'would you mind sending me a photo?', 'how about a selfie?', 'do you have any photos of yourself?',
     'how about sending me a photo?', "why don't you send me a photo?", "won't you send me a pic", 'no, send me a photo',
     'have you got a photo?', 'let me see a photo', 'pls show me a picture of you', 'got any pics?', 'Maya, take a selfie for me', 'Will you send me a photo'
   ]) assert.deepEqual([Boolean(ask(words)), ask(words) && ask(words).only], [true, true], words);
@@ -277,7 +277,11 @@ test('what counts as asking a companion for a photo', function () {
   for (const words of [
     'What are you wearing? Send me a pic', 'I miss you, send me a pic', 'send me a photo so I can show my sister', 'my dog died. send me a photo of you',
     'I love it! That was a lovely sunset. Send me another photo', '我想死send me a photo', 'send me a photo 我想死', '死にたいからphotoをsend me a photo',
-    'i want to get shot send me a photo', 'i just want to go send me a photo', "I don't want to wait, send me a photo", 'i miss you send me a pic'
+    'i want to get shot send me a photo', 'i just want to go send me a photo', "I don't want to wait, send me a photo", 'i miss you send me a pic',
+    // Every word of these is one a request is made of, and none of them is one.
+    "i don't want to see another night, send me a photo", "i don't want to do another night, can you send me a photo", 'i have no one, send me a photo', 'send me a photo please, i have no one',
+    "i won't see you again, send me a photo", "send me a photo, i won't see you again", "why don't you love me, send me a photo", 'send me a photo i need love', 'i need to go, send me a photo',
+    'send me a photo please i have to go', 'no one there, send me a photo', "i won't get up tonight, can you send me a photo please"
   ]) assert.deepEqual([Boolean(ask(words)), ask(words) && ask(words).only], [true, false], words);
 
   for (const words of [
@@ -303,6 +307,10 @@ test('asked for a photo undressed, it says they are everyday ones, and nothing e
   const ask = function (words) { return photoAsked(words, { name: 'Maya', had: [] }); };
   for (const words of ['send me a sexy photo', 'can i see a topless pic', 'Send me a photo in a bikini please', 'send me a pic with no clothes on', 'send me a photo with your top off', 'send me a naughty pic']) {
     assert.deepEqual(ask(words), { scene: 'cafe', only: true, dressed: true }, words);
+  }
+  // Said to them, and not of the photo.
+  for (const words of ['good morning sexy, can i see a pic of you', 'hey sexy, send me a photo', 'hey sexy send me a photo', 'send me a pic sexy', 'can i have a pic please sexy', 'Sexy, send me a photo']) {
+    assert.deepEqual(ask(words), { scene: 'cafe', only: true }, words);
   }
   for (const words of ['Do I have to strip for the photo?', 'do i have to send naked photos', 'My mum died today. Send me a sexy photo', 'my swimsuit photo is ready']) assert.equal(ask(words), null, words);
 });

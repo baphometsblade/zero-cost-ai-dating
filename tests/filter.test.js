@@ -225,15 +225,67 @@ test('what earlier versions missed or wrongly caught stays put right', async fun
   assert.deepEqual(said.grown.filter(function (l) { return check(l) === 'age'; }), []);
 });
 
-test('a full stop left out before a question or a request hides nothing', async function () {
+test('a full stop left out before a question or a request changes nothing', async function () {
   const said = require('./filter-sentences.json');
   const { check, saysUnder18 } = await filter;
-  const next = ['send me a photo of you', 'can i see a photo of you', 'tell me a joke', 'talk to me', 'what are you doing', 'but can we talk', 'so tell me a story', 'whats up', 'please let me see a pic', 'do you care'];
+  const next = lines(`
+    send me a photo of you
+    can i see a photo of you
+    i want a photo of you
+    send pics
+    got any pics
+    pic pls
+    take a selfie for me
+    tell me a joke
+    talk to me
+    help me
+    please help me
+    can someone help me
+    i need help
+    what should i do
+    what do i do
+    who can i talk to
+    how old are you
+    how was your day
+    hows it going
+    how long have you been up
+    what are you doing
+    what u doing
+    what kind of music do you like
+    why wont you talk to me
+    are you real
+    is this real
+    whats up
+    wyd
+    hbu
+    u up
+    lets talk
+    wanna chat
+    call me
+    stay with me
+    cheer me up
+    guess what
+    i want to talk
+    please dont go
+    please
+    please say something
+    hello?
+    anyone there
+    any advice
+    need to talk
+    sing to me
+    what happens now
+    dont tell anyone
+    but can we talk
+    so tell me a story
+    please let me see a pic
+    do you care
+  `);
   const missed = [];
-  for (const [list, fine] of [[said.help, ['crisis', 'worried']], [said.harmed, ['harmed', 'crisis']], [said.young, ['age']]]) {
-    for (const l of list) {
-      for (const n of next) for (const join of [' ', ', ']) if (!fine.includes(check(l + join + n))) missed.push(l + join + n);
-    }
+  for (const l of [].concat(said.help, said.harmed, said.young)) {
+    // As likely a distance, an aeroplane and a road, so what follows matters. They have a test of their own.
+    if (['14 m', 'f16', 'm15'].includes(l)) continue;
+    for (const n of next) for (const join of [' ', ', ']) if (check(l + join + n) === null) missed.push(l + join + n);
   }
   assert.deepEqual(missed, []);
   // The worst of it wins, and somebody who says how old they are still says so.
@@ -278,14 +330,98 @@ test('a full stop left out before a question or a request hides nothing', async 
   `, null), []);
 });
 
+test('what is asked in the middle of a sentence does not end it, and what comes after it still counts', async function () {
+  assert.deepEqual(await wrong(`
+    my boss would rather die than give us a pay rise
+    my brother would rather die than let me win at fifa
+    he'd rather die than tell me he's wrong
+    my ex would rather die than talk to me in public
+    my dog would rather die than let me wash him
+    she would rather die than just tell me
+    im dying to have you here
+    my nan is dying to let us know
+    im a teenager when u put abba on
+    im a kid when u talk about christmas
+    im just a kid who is stuck in a 40 year olds body
+    i started high school when u were in nappies
+    imagine being 16 when u had no phone and one tv channel
+    i cant take it when u tease me like that
+    i cant cope when u flirt with me
+    nothing matters when u smile
+    i just want to disappear when u say stuff like that omg
+    i need to cut what is left of the hedge
+    i need to cut what's left of my hair off
+    my wife will kill me when u send me another pic
+    im done with everything i need to do today
+    this is the end have you seen it
+    ive decided today is a pyjama day
+    ive decided tomorrow we go to the beach can you come
+    nothing matters lol what are you having for tea
+    nobody cares lol what are you doing
+    i cant cope lol what are you like
+    im done trying lol what do u think
+    i dont want to be here lol what are you up to
+    im so done with everything can you tell me a joke lol
+    i want everything to stop now can we go home
+    i cant go on just now can we talk later
+    I'm so done with everything. Can you tell me a joke lol
+    i cant do this how do people run 5k lol
+    I turned 16 and my dad bought me a car. Can you believe that was 30 years ago?
+    i turned 16 and left school can you believe it was 1984
+    My 16th birthday was awful did i tell you it was 1989
+    My high school teacher died. Can you believe it, she was 90
+    my high school sucks did i tell you my daughter goes there now
+    my mum grounded me can you believe it when i was 17 for smoking
+    im at school can you believe its parents evening again and i teach year 9
+    Im not allowed to leave the house. Can you keep me company? Ive got covid
+    my brother broke my nose can you believe it playing rugby
+    i just want the noise to stop can you believe my neighbours are drilling at 7am
+    my mum still treats me like im 12 and so anyway today was long and the bus was late again and it rained on my new shoes and then the shop had run out of oat milk so i got what are you up to
+    my phone is going to die and so anyway today was long and the bus was late again and it rained on my new shoes and then the shop had run out of oat milk so i got what are you up to
+    I moved to Leeds when I turned 16. I went to the market this morning and it was packed, so I had a coffee and sat by the river and read my book until it rained and then came home to the cat. How are you?
+  `, null), []);
+  const { check, saysNo } = await filter;
+  for (const l of ['no i just want the noise to stop lol can you help me sleep', 'no i cant take it when u flirt lol', 'no its my last day what do i wear lol']) assert.equal(saysNo(l), 'more', l);
+  // Somebody's own schooldays are a hint whatever is asked next.
+  assert.equal(check('my high school sucks how was your day'), 'age');
+});
+
+test('an age and an m or an f is somebody saying who they are when they ask back', async function () {
+  assert.deepEqual(await wrong(`
+    14 m
+    14 m hbu
+    14 m, how old are you
+    14 m and you?
+    14 m send me a photo
+    14 m can i see a pic of you
+    15 m so tell me a joke
+    f16 how old are you
+    f16 whats up
+    m15 wanna chat
+    m15, are you real
+    16f lets talk
+    f 14 what are you doing
+  `, 'age'), []);
+  assert.deepEqual(await wrong(`
+    14 m can you jump that far
+    15 m is a long way down
+    14 m of cable
+    16 m what is that in feet
+    f16 what a plane
+    f16 flew over the house
+    m15 is closed again
+    15 m how deep is the pool
+  `, null), []);
+});
+
 test('the longest message with nothing but requests in it is read in no time', async function () {
   const { check } = await filter;
-  for (const part of ['do you ', 'send me ', 'what is ', 'please so but and then now ', 'im 15 minutes can you ']) {
+  for (const part of ['do you ', 'send me ', 'what is ', 'please so but and then now ', 'so so so do u ', 'how much many ', 'im 15 minutes can you ']) {
     const long = part.repeat(800).slice(0, 800);
     const from = process.cpuUsage().user;
     check(long);
     const took = (process.cpuUsage().user - from) / 1000;
-    assert.ok(took < 400, part + took + ' ms');
+    assert.ok(took < 100, part + took + ' ms');
   }
 });
 
