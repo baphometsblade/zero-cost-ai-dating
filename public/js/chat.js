@@ -356,7 +356,10 @@
     if (said.error === 'age') { closeForAge(chat, said); return; }
     if (said.error === 'day') {
       drawLeft(chat, 0);
-      chat.log.appendChild(el('div', { class: 'chat-note' }, [
+      // Every try after the last message says the same, so the note takes the
+      // place of the one before rather than adding another under it.
+      if (chat.dayNote) chat.dayNote.remove();
+      chat.dayNote = chat.log.appendChild(el('div', { class: 'chat-note' }, [
         el('p', { text: 'That was today\'s ' + said.cap + ' messages. More at ' + ZC.util.fmtTime(said.resets) + '. ' + chat.person.name + ' will still be here.' }),
         said.plan === 'action' ? null : el('button', {
           class: 'btn btn-secondary btn-sm', text: 'See what a bigger plan has', attrs: { type: 'button' },
@@ -893,7 +896,7 @@
     document.title = person.name + ' · Zero Cost AI Dating';
     if (!ZC.api.known()) { meet(person, text); return; }
 
-    const chat = { person: person, me: {}, had: [], drawn: new Set(), scenes: [], busy: false, next: '', closed: false, lastDay: '', turns: 0, scene: null, asked: null, step: null };
+    const chat = { person: person, me: {}, had: [], drawn: new Set(), scenes: [], busy: false, next: '', closed: false, lastDay: '', turns: 0, scene: null, asked: null, step: null, dayNote: null };
     chat.log = el('div', { class: 'chat-log', attrs: { role: 'log', 'aria-label': 'Conversation with ' + person.name, tabindex: 0 } });
     chat.chips = el('div', { class: 'chat-chips hidden' });
     chat.status = el('p', { class: 'chat-status', attrs: { role: 'status' } });

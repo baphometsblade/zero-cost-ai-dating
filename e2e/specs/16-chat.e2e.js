@@ -294,10 +294,20 @@ module.exports = {
       spent.go();
       await page.waitForFunction(function () { return /That was today's 30 messages/.test(document.querySelector('.chat-log').innerText); });
       const limit = await page.inputValue(box);
+      // Each try after that is turned down the same way, and the page says so once.
+      for (let i = 0; i < 2; i += 1) {
+        const tries = sent.chat.length;
+        await page.press(box, 'Enter');
+        while (sent.chat.length === tries) await page.waitForTimeout(20);
+        await page.waitForFunction(function () { return !document.querySelector('[data-waiting]') && !document.querySelector('.msg-me.is-pending'); });
+      }
+      const notes = await page.locator('.chat-log .chat-note', { hasText: 'That was today\'s 30 messages' }).count();
+      const unsent = await page.inputValue(box);
       usage.forEach(function (u, i) { u.units = used[i]; });
       await openChat('maya-okonkwo');
       await page.fill(box, '');
       t.check('the same when the day\'s messages have run out', limit === 'One too many\nand one more', limit);
+      t.check('and trying again once they have says so once, not once more for every try', notes === 1 && unsent === limit, JSON.stringify({ notes: notes, box: unsent }));
 
       /* ---- a reply that lands after its chat was left ---- */
 
