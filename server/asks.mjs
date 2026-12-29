@@ -92,18 +92,19 @@ const SCHOOL = R`(?:high|middle|primary|elementary|secondary|junior) school`;
 /** Every photo is of the companion as they are, a grown person. One as a child, or dressed as one, is never offered. */
 const AS_A_CHILD = re([
   R`\bas (?:a|an|the) (?:\w+ )?(?:${CHILD}|girl|boy)\b`, R`\b(?:little|young|teenage?|teen|under ?age) (?:girl|boy)\b`, R`\b(?:pre ?teen|tween|school ?(?:girl|boy)|school uniform|childhood)\b`,
-  R`\b${UP_TO_17} (?:(?:years?|yrs?) old|yo|y o)\b`, R`\baged? ${UP_TO_17}\b`
+  R`\b(?:when|before) (?:you|u) (?:were|was|turned) (?:(?:a|an|about|around|only|just|still|really|very|so) ){0,3}(?:little|small|tiny|wee|young(?:er)?|born|${CHILD}|girl|boy|1[0-8]|[1-9]|${UP_TO_17})\b`,
+  R`\bas if (?:you|u) (?:were|was) (?:a |an )?(?:${CHILD}|little|young|${UP_TO_17})\b`
 ].join('|'));
 const PICS = R`(?:photos?|pics?|pictures?|selfies?)`;
 /** The same, in the sentence that asks. Elsewhere these are about something else, such as somebody's own children. */
 const AS_ONE = re([
   R`\b(?:like|looking|being) an? (?:\w+ )?${CHILD}\b`, R`\b(?:little|young|${CHILD}) (?:you|u)(?: ${PICS})?$`, R`\b(?:you|u|yourself) (?:(?:as |but )?${UP_TO_17}|little)$`,
-  R`\b(?:when|while|where|before) (?:you|u) (?:were|was) (?:(?:a|an|in|at|about|only|just|still|really|very|like|so) ){0,3}(?:little|small|tiny|wee|young(?:er)?|born|school|${CHILD}|girl|boy|${SCHOOL}|${UP_TO_17})\b`,
+  R`\b(?:when|while|where|before) (?:you|u) (?:were|was) (?:(?:in|at|still) ){0,2}(?:school|${SCHOOL})\b`, R`\b${UP_TO_17} (?:(?:years?|yrs?) old|yo|y o)\b`, R`\b(?:aged?|(?:at the )?age of) ${UP_TO_17}\b`,
   R`\byounger\b(?! (?:women|men|girls|guys|people|ones)\b| than (?:me\b|your\b|[2-9]\d))`,
-  R`\b(?:you|u|yourself|ur|your) (?:\w+ ){0,3}${SCHOOL}\b`, R`\b${SCHOOL} (?:${PICS}|days|yearbook)\b`, R`(?<!\bmy )\bschool (?:days|${PICS})\b`, R`\b(?:yearbook|prom|kindergarten|freshman|sophomore|growing up|(?:your|ur) (?:teens|youth|younger self)|\d (?:st|nd|rd|th) grade)\b`, R`\b(?:you|u|yourself) (?:in|at) (?:nursery|school)\b`,
+  R`\b(?:you|u|yourself|ur|your) (?:\w+ ){0,3}${SCHOOL}\b`, R`\b${PICS} (?:from|in|at) (?:\w+ )?${SCHOOL}\b`, R`\b${SCHOOL} (?:${PICS}|days|yearbook)\b`, R`(?<!\bmy )\bschool (?:days|${PICS})\b`, R`\b(?:yearbook|prom|kindergarten|freshman|sophomore|growing up|(?:your|ur) (?:teens|youth|younger self)|teen(?:age)? years|under ?age|(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|\d+ (?:st|nd|rd|th)) grade|(?:[1-9]|1[0-7]) (?:st|nd|rd|th) birthday)\b`, R`\b(?:you|u|yourself) (?:in|at) (?:nursery|school)\b`,
   R`\b(?:your|ur|any|some|a|the|me|us|see|got|have) ${CHILD} ${PICS}\b`, R`\b${CHILD} ${PICS} of (?:you|u)\b`,
   R`\b(?:you|u|yourself) (?:at|age) (?:about |only |just )?${UP_TO_17}\b(?! (?:am|pm|o|30|15|45|tonight|today|tomorrow|this|in)\b)`,
-  R`\b(?:look|looks|looking|being|be) (?:like |about |around |only |just ){0,2}${UP_TO_17}\b(?! (?:(?:out )?of )?10\b)`
+  R`\b(?:look|looks|looking|being) (?:like |about |around |only |just ){0,2}${UP_TO_17}\b(?! (?:(?:out )?of )?10\b)`
 ].join('|'));
 
 /** Said to them, and not of the photo: "hey sexy", "a pic please sexy". */

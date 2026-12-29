@@ -354,6 +354,18 @@
     ZC.util.$$('.chat-help', chat.log).forEach(function (card) { card.dataset.read = ''; });
   }
 
+  /**
+   * And when what they went on to did not go. If numbers to call are still the
+   * last thing said, they are still what has to be on the screen.
+   * @returns {boolean} whether they are
+   */
+  function stillHelp(chat) {
+    const last = ZC.util.$$('.msg, .chat-help', chat.log).pop();
+    if (!last || !last.matches('.chat-help')) return false;
+    delete last.dataset.read;
+    return true;
+  }
+
   /* ------------------------------------------------------------------------
      The strip under the messages: what to press next, and what is left
      ------------------------------------------------------------------------ */
@@ -403,10 +415,7 @@
   /** The day's messages are gone, or a plan does not have something. */
   function refused(chat, said) {
     if (said.error === 'age') { closeForAge(chat, said); return; }
-    // What they went on to (`goOn`) did not go, so if numbers to call are still
-    // the last thing said, they are still what has to be on the screen.
-    const last = ZC.util.$$('.msg, .chat-help', chat.log).pop();
-    if (last && last.matches('.chat-help')) delete last.dataset.read;
+    stillHelp(chat);
     if (said.error === 'day') {
       drawLeft(chat, 0);
       // Every try after the last message says the same, so the note takes the
@@ -738,6 +747,8 @@
     const view = viewOf(chat.person.uid);
     if (!view || view.closed || here) return;
     unsay(view);
+    // The note about it is under the numbers, and may be out of sight.
+    if (stillHelp(view)) say(view, got.problem);
     if (got.lost) { lostNote(view, scene, sent, got.problem); return; }
     view.log.appendChild(el('div', { class: 'chat-note' }, [
       el('p', { text: got.problem }),
@@ -1102,7 +1113,7 @@
     const blank = el('div', {}, [ZC.ui.skeleton(3, 'skeleton-text')]);
     chat.log.appendChild(blank);
     open = chat;
-    chat.input.value = was ? was.input.value : (unsent(uid) || { text: '' }).text;
+    chat.input.value = (was && was.input.value) || (unsent(uid) || { text: '' }).text;
     if (chat.input.value) grow(chat);
     if (typing) {
       chat.input.focus();
@@ -1275,6 +1286,11 @@
 
   window.addEventListener('popstate', function () { route(true); });
   window.addEventListener('pagehide', function () { if (speech) speech.cancel(); });
+  // Gone back to, with the browser having kept it whole: the chat may have gone
+  // on in the pages after it, and what did not go there waits in its box here.
+  window.addEventListener('pageshow', function (event) {
+    if (event.persisted && !(open && open.busy)) route();
+  });
   // A list that could not be read comes back with the connection, without
   // anybody having to find the button.
   window.addEventListener('online', againList);

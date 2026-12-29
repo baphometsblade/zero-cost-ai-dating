@@ -184,7 +184,17 @@
   function keepTab() {
     try { window.sessionStorage.setItem(TAB_KEY, JSON.stringify(held)); } catch (err) { /* `held` has it for this page */ }
   }
-  // A page the browser had set aside whole, and gone back to: the pages after
+  // A page the browser had set aside whole, and gone back to, may have been
+  // somebody else's: they gave their chats up on a page after it, or a private
+  // code was used there. Nothing on it is for whoever is here now.
+  let leaving = null;
+  window.addEventListener('pagehide', function () { leaving = token(); });
+  window.addEventListener('pageshow', function (event) {
+    if (!event.persisted || token() === leaving) return;
+    document.body.replaceChildren();
+    window.location.reload();
+  });
+  // The same person's: the pages after
   // it may have kept more, or sent what this one still holds. It goes into the
   // same objects, because a chat tells by them that it is still with the same
   // person (`show` in chat.js) and may keep what is half typed in it. For

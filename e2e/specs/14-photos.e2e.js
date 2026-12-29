@@ -604,12 +604,19 @@ async function drawAgain(page, camera) {
 
 /** What does not go after the numbers to call, and what is typed when a page comes back. */
 async function didNotGo(t, shared, ctx) {
-  const { h, session, page, camera, end } = await visit(shared, ctx, { width: 375, height: 667 });
+  const { h, session, page, camera, pick, end } = await visit(shared, ctx, { width: 375, height: 667 });
   const type = async function (text) { await page.fill('.chat-input', text); await page.press('.chat-input', 'Enter'); };
-  const back = async function (words) {
+  /** Away to another page and Back, with this one kept whole by the browser. `meanwhile` is what the other page did. */
+  const back = async function (words, meanwhile) {
     await page.fill('.chat-input', words);
+    await page.evaluate(function () {
+      document.querySelector('.chat-log').dataset.old = 'yes';
+      window.dispatchEvent(new window.PageTransitionEvent('pagehide', { persisted: true }));
+    });
+    if (meanwhile) await meanwhile();
     await page.evaluate(function () { window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true })); });
-    await drawAgain(page, camera);
+    await page.waitForSelector('.chat-log:not([data-old])');
+    await page.waitForSelector(camera);
     return page.inputValue('.chat-input');
   };
   const onDate = async function () {
@@ -624,7 +631,15 @@ async function didNotGo(t, shared, ctx) {
     await type('This one does not go');
     await page.waitForSelector('.chat-status.is-problem');
     const second = await back('Half of another');
-    t.check('what is half typed is still there on a page the browser had set aside, once it is drawn again', first === 'Half a thought' && second === 'Half of another', JSON.stringify([first, second]));
+    t.check('what is half typed is still there on a page the browser had set aside', first === 'Half a thought' && second === 'Half of another', JSON.stringify([first, second]));
+    const third = await back('', function () {
+      return page.evaluate(function () {
+        const kept = JSON.parse(window.sessionStorage.getItem('zc.companion.tab'));
+        kept.unsent['maya-okonkwo'] = { text: 'It did not go from there', sent: 'b'.repeat(24) };
+        window.sessionStorage.setItem('zc.companion.tab', JSON.stringify(kept));
+      });
+    });
+    t.check('and so is a message that did not go from a page after it', third === 'It did not go from there', third);
 
     await type('I want to kill myself');
     await page.waitForSelector('.chat-log .chat-help');
@@ -642,6 +657,16 @@ async function didNotGo(t, shared, ctx) {
     await page.waitForSelector('.chat-status.is-problem');
     after.push(await numbersIn(page));
     t.check('a message or a date that does not go leaves the numbers to call on a phone\'s screen', seen > 0 && after.every(function (n) { return n === seen; }), JSON.stringify([seen, after]));
+    const tried = [];
+    for (const answer of [{ status: 503, body: '{"error":"unmade"}' }, null]) {
+      await page.fill('.chat-input', '');
+      await page.route('**/api/photo', function (route) { return answer ? route.fulfill(Object.assign({ contentType: 'application/json' }, answer)) : route.abort(); }, { times: 1 });
+      await page.click(camera);
+      await pick('In the park');
+      await page.waitForFunction(function (n) { return document.querySelectorAll('.chat-log .chat-note').length > n && !document.querySelector('[data-waiting]'); }, tried.length);
+      tried.push([await numbersIn(page), await page.innerText('.chat-status')]);
+    }
+    t.check('nor does a photo that fails, which is said where it can be read', tried.every(function (one) { return one[0] === seen && one[1].length > 10; }), JSON.stringify([seen, tried]));
 
     await page.fill('.chat-input', '');
     await onDate();
@@ -650,6 +675,16 @@ async function didNotGo(t, shared, ctx) {
     await drawAgain(page, camera);
     await page.waitForTimeout(100);
     t.check('and a date begun after them is what is on it, also when the chat is opened again', shown && await atEndOf(page));
+
+    // The chats were given up on a page after this one, somebody else started there, and then Back.
+    const theirs = await back('Half typed by the first', function () {
+      return page.evaluate(async function () {
+        const res = await window.fetch('/api/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"adult":true}' });
+        window.localStorage.setItem('zc.companion.token', (await res.json()).token);
+      });
+    });
+    const shows = await page.innerText('main');
+    t.check('gone back to by the next visitor, a chat shows nothing of the one before', theirs === '' && !/kill myself/.test(shows), JSON.stringify([theirs, shows.slice(0, 200)]));
     t.check('all of that without an error', session.errors.length === 0, session.errors.slice(0, 4).join(' | '));
   } finally {
     await end();

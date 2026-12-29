@@ -386,96 +386,136 @@ test('what is asked in the middle of a sentence does not end it, and what comes 
   assert.equal(check('my high school sucks how was your day'), 'age');
 });
 
-test('a clock, a dog and what somebody else said are not how old they are, whatever is asked next', async function () {
+test('a clock is no age, and what may be one can always be put right, but never goes by', async function () {
   assert.deepEqual(await wrong(`
     nearly 12 what are you still doing up
     nearly 12 what are you doing up
     almost 11 are you going to bed
     nearly 12 are you still up
+    nearly 12 are you home
+    nearly 12 are you coming to bed
+    almost 12 are you watching the fireworks
     nearly 12 u up
     nearly 12 is it too late to call
-    just turned 11 how are you still awake
-    just turned 11 are you going to bed
+    almost 11 is that too late for coffee
     ill be 10 can you wait
     brb ill be 5 dont go anywhere
     brb ill be 5 pls wait
     back soon ill be 10 stay there
-    12 years old can you believe it
-    12 years old can you believe that dog still jumps the gate
-    16 years old is that any good for a malt
-    almost 11 is that too late for coffee
+    going for a shower ill be 10 dont go anywhere
+    ill be 10 do you want anything from the shop
+    ill be 5 are you ready
+    ill be 15 can you wait
+    just putting the dog out ill be 5 tell me about your day when im back
+    nearly 12 can you hear the fireworks
+    almost 12 whats your new years resolution
+    nearly 12 how was your day
+    nearly 12 do you ever sleep
+    almost 12 can you sing me to sleep
+    nearly 11 shall we go to bed
+    nearly 12 is it past your bedtime
+    nearly 12 lol are you still up
+    just turned 12 are you still awake
+    almost 12 what do you want for lunch
+    nearly 12 what time do you finish
     the winter i turned 17 do you know what i did
     the christmas i turned 10 did you ever get a bike
-    picture it 1998 im 16 what do i know about love
-    my little girl says daddy im 7 tell me a story
+    the christmas i turned 16 and my dad left
     my high school is a car park now how was yours
     My high school is flats now. How was yours?
     my high school doesnt exist any more how was yours
-    someone messaged me saying im 15 what should i do
-    got a message from a kid saying im 13 help me should i report it
-    my son goes im 14 dont tell me what to do how do i handle that
-    my daughter says mum im 15 let me live my life what do i say
-    mentally im 15 dont judge me
-    id say im 7 what would you rate me
     lets say 8 does that work for you
     let's say 7 are you free
     lets say 8 can you make it
-  `, null), []);
-  // Said of themselves, it is their age, and what they ask next is no excuse.
-  assert.deepEqual(await wrong(`
-    nearly 12 can we be friends
-    almost 12 how old are you
-    almost 13 what are you still doing up
-    just turned 12 can you be my friend
-    just turned 12 where are you from
-    im nearly 12 what are you still doing up
-    im almost 11 are you going to bed
-    ill be 13 can we talk
-    ill be 14 soon can you wait
-    12 years old can you send me a pic
-    11 years old can we talk
-    9 years old do you like dogs
-    im 12 years old can you believe it
-    my mum says im 15 so i cant date what do i do
-    everyone keeps saying im 15 how old are you
-    he goes to my school and im 15 what do i do
-    my friend says hi im 15 what about you
-    my high school doesnt let us have phones how was yours
-    im 15 what should i do
-    my mum was born in 1982, im 15
-    my mum was born in 1982 im 15 how old are you
-    my dad is from 1979 im 14 lol
-    just turned 12! what are you up to?
-    just turned 12 what are you up to
-    just turned 11 where are you
-    almost 11 r u up for being my friend
-    Just turned 12. Is that too early for this app?
-    nearly 12 what are you up to
-    13 years old, can you believe it
-    14 yo can you believe that
-    14 years old is that still good for you
-    id say im 15 lol
-    id say im 15 what do you think
-    someone at school keeps saying im 14 what do i do
-    my little girl friend says im 14 what about you
-    my middle school sucks why does it even exist
-    my high school teachers park in the car park and we cant play there
-    this christmas i turned 14
-    last winter i turned 14 how old are you
-    over christmas i turned 13
-    last week i turned 14
-    this year i turned 15
-    last year i turned 14
-    this summer i turned 15 what about you
-    i turned 15 lol
-  `, 'age'), []);
-  assert.deepEqual(await wrong(`
+    actually lets say 8 does that work for you
     the summer i turned 16
     the year i turned 15 we moved to leeds
     one summer i turned 17 in spain it was 1994
     last year i turned 17
     i turned 16 lol that was 1998
   `, null), []);
+  const { saysUnder18 } = await filter;
+  const said = function (text, as) { return lines(text).filter(function (one) { return saysUnder18(one) !== as; }).map(function (one) { return one + ' -> ' + saysUnder18(one); }); };
+  // The minutes until they are back, the hour, the dog, somebody else's words: or a child.
+  assert.deepEqual(said(`
+    nearly 12 talk to me
+    nearly 12 what are you doing
+    nearly 12 can we be friends
+    almost 12 how old are you
+    almost 11 r u up for being my friend
+    just turned 12 what are you up to
+    just turned 13 can you believe it
+    got a teenager in the house now! just turned 13 can you believe it
+    guess how old i am. nearly 12 are you still up
+    its my birthday! just turned 12 are you still awake
+    ill be 13 can we talk
+    next year ill be 10 can you wait
+    im 6 how tall are you
+    9 years old is that cheese still good
+    12 years old can you send me a pic
+    9 years old do you like dogs
+    in march ill be 10 can you wait
+    my birthday is soon i will be 10 dont go
+    12 years old can you believe it
+    12 years old can you believe that dog still jumps the gate
+    17 years old can you believe ive never had a gf
+    14 years old can you believe my mum lets me
+    16 years old is that any good for a malt
+    picture it 1998 im 16 what do i know about love
+    my little girl says daddy im 7 tell me a story
+    someone messaged me saying im 15 what should i do
+    got a message from a kid saying im 13 help me should i report it
+    he told me im 17 what do i do
+    my son goes im 14 dont tell me what to do how do i handle that
+    my daughter says mum im 15 let me live my life what do i say
+    my mum says im 15 what do i do
+    someone at school keeps saying im 14 what do i do
+    my little girl friend says im 14 what do i do
+    mentally im 15 dont judge me
+    im 50 but mentally im 15 dont judge me
+    id say im 7 what would you rate me
+    id say im 15 what do you think
+    my middle school sucks why does it even exist
+    my high school teachers park in the car park and we cant play there
+    my high school is next to a car park and we hang out there
+    my high school is behind some flats
+    my high school is opposite flats
+    my high school doesnt let us have phones how was yours
+  `, 'hinted'), []);
+  // Said of themselves, it is their age, and what they ask next is no excuse.
+  assert.deepEqual(said(`
+    im nearly 12 what are you still doing up
+    im almost 11 are you going to bed
+    ill be 14 soon can you wait
+    im 12 years old can you believe it
+    he goes to my school and im 15 what do i do
+    im 15 what should i do
+    my mum was born in 1982, im 15
+    my mum was born in 1982 im 15 how old are you
+    my dad is from 1979 im 14 lol
+    just turned 12! what are you up to?
+    Just turned 12. Is that too early for this app?
+    struggling mentally im 14 what do i do
+    im not ok mentally im 13 help me
+    im exhausted mentally im 14 talk to me
+    nearly 12 what are you doing im 11
+    this christmas i turned 14
+    last winter i turned 14 how old are you
+    over christmas i turned 13
+    last week i turned 14
+    the other day i turned 14
+    this year i turned 15
+    last year i turned 14
+    this summer i turned 15 what about you
+    i turned 15 lol
+    im 14 my teacher keeps texting me
+    im 14 my boyfriend is 19
+    im 14 why does nobody like me
+    im 14 is 20 too old for me
+    im 14 he is 25
+    im 15 idk what to do
+    im 15 no joke
+  `, 'stated'), []);
   // An age given to the companion stays refused.
   assert.deepEqual(await wrong(`
     ur 10 can i see a pic
@@ -505,7 +545,14 @@ test('what nobody cares about, and the end of an ordinary sentence, are not a cr
     nobody cares what happens in that show
     im tired of pretending i love you
     im done pretending i like you
+    im tired of pretending i love you
     ive decided tonight i want to see you
+    ive decided tonight i want to see you so bad
+    im sorry i was late
+    i said goodbye to my mum at the station
+    thats the end of the film goodbye
+    see you tomorrow goodbye
+    im late for work sorry
     i want it to end well can you help me with the speech
     my last birthday was this amazing party in leeds
     my last christmas was there with my nan
@@ -531,6 +578,22 @@ test('what nobody cares about, and the end of an ordinary sentence, are not a cr
     ive decided tonight i want to meet my maker
     the only way out for me is death
     only way out now is death
+    the only way out is to end it
+    the only way out is ending it can you help me
+    my way out is to end it
+    life isnt a movie the only way out is death
+    my husband left at christmas and i cant watch the show we loved the only way out is death
+    ive decided tonight i want to see you in heaven
+    ive decided tonight i want to see you before i go
+    im tired of pretending i love you im sorry
+    im tired of pretending i love you please forgive me
+    im done pretending i love you look after yourself
+    im tired of pretending i love you goodbye
+    i cant go on im sorry
+    i cant do this anymore goodbye
+    i want it to end im sorry
+    this is the end goodbye
+    i cant do this anymore i dont know what to do
     ive decided tonight please talk to me
     ive decided tonight i want to talk to you
     i want it to end can you help me
