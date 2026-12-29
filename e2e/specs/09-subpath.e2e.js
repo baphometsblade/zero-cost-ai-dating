@@ -72,9 +72,11 @@ module.exports = {
       // not exact name, because the version suffix bumps whenever the shell
       // changes and this spec cares that a shell is cached, not which vintage.
       // The relative match() URLs resolve against this page, so a hit here
-      // also proves the cache keys live under the mount.
+      // also proves the cache keys live under the mount. The 404 page is not
+      // precached any more (offline, the worker answers with a page of its own),
+      // and matches.html is here because a tab was on the deck as it installed.
       const cached = await page.evaluate(function () {
-        const wanted = ['index.html', 'matches.html', '404.html'];
+        const wanted = ['index.html', 'matches.html', 'companions.html'];
         const deadline = Date.now() + 15000;
         function holdsShell(name) {
           return caches.open(name).then(function (cache) {

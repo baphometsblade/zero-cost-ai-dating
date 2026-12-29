@@ -206,6 +206,7 @@ function createContext() {
   db.useEmulator(address.host, address.port);
 
   require(path.join(PUBLIC_JS, 'utils.js'));
+  require(path.join(PUBLIC_JS, 'text-direction.js'));
   require(path.join(PUBLIC_JS, 'seed-data.js'));
 
   const ZC = globalThis.window.ZC;

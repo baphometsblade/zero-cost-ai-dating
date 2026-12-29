@@ -128,7 +128,7 @@ plans page; `FEATURE_SCRIPTS` in `tests/static.test.js` lists them by page), the
 page script:
 
 ```html
-<script src="js/loader.js" data-scripts="js/utils.js js/seed-data.js js/data-store.js js/matching-engine.js js/auth.js js/app.js js/<page>.js"></script>
+<script src="js/loader.js" data-scripts="js/utils.js js/text-direction.js js/seed-data.js js/data-store.js js/matching-engine.js js/auth.js js/app.js js/<page>.js"></script>
 ```
 
 `loader.js` adds a tag for each, and `firebase-config.js` adds the SDK's, all with
@@ -137,7 +137,7 @@ added, so the order is the one every page used to spell out in tags:
 
 ```text
 firebase-app-compat.js, firebase-auth-compat.js, firebase-firestore-compat.js   (real config only)
-utils.js, seed-data.js, data-store.js, matching-engine.js, auth.js, app.js, <page>.js
+utils.js, text-direction.js, seed-data.js, data-store.js, matching-engine.js, auth.js, app.js, <page>.js
 ```
 
 - Why not tags in the HTML: a tag there is fetched whatever the mode, about 150 KB compressed
