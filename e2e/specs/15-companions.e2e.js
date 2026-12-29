@@ -569,6 +569,44 @@ module.exports = {
       t.check('and every number on it is one that was checked',
         parts.numbers.length >= HELPLINES.length && parts.numbers.every(function (n) { return HELPLINES.indexOf(n) !== -1; }), parts.numbers.join());
 
+      /* ---- what lines up ---- */
+
+      const lined = {};
+      if (phone) {
+        // Each line of the not-found page's buttons sits in the middle of its card, like the rest of it.
+        session.expectConsoleError(/status of 404/);
+        await go('/no-such-page');
+        session.expectConsoleError(null);
+        lined.lost = await page.evaluate(function () {
+          const card = document.querySelector('.empty').getBoundingClientRect();
+          const lines = {};
+          document.querySelectorAll('.empty .row .btn').forEach(function (b) { const box = b.getBoundingClientRect(); (lines[Math.round(box.top)] = lines[Math.round(box.top)] || []).push(box); });
+          return Object.keys(lines).map(function (top) {
+            const left = Math.min.apply(null, lines[top].map(function (b) { return b.left; })) - card.left;
+            const right = card.right - Math.max.apply(null, lines[top].map(function (b) { return b.right; }));
+            return Math.round(left - right);
+          });
+        });
+      } else {
+        // The three who were told about a bad day have bubbles of one height, and their names on one line.
+        await go('/');
+        lined.three = await page.evaluate(function () {
+          const tall = Array.from(document.querySelectorAll('.three-said')).map(function (b) { return Math.round(b.getBoundingClientRect().height); });
+          const names = Array.from(document.querySelectorAll('.three-who')).map(function (b) { return Math.round(b.getBoundingClientRect().top); });
+          return { tall: tall, names: names };
+        });
+        // "If you like" always has four, so it has no column left empty.
+        await go('/companions/maya-okonkwo.html');
+        lined.like = await page.evaluate(function () {
+          const list = document.querySelector('.meet-body .people');
+          return { columns: getComputedStyle(list).gridTemplateColumns.split(' ').length, items: list.children.length };
+        });
+      }
+      t.check('what sits side by side lines up: the three bubbles, the four who are alike, the not-found page\'s buttons',
+        phone ? lined.lost.length > 0 && lined.lost.every(function (off) { return Math.abs(off) <= 1; })
+          : new Set(lined.three.tall).size === 1 && new Set(lined.three.names).size === 1 && lined.like.items % lined.like.columns === 0,
+        JSON.stringify(lined));
+
       for (const name of ['', 'plans', 'terms', 'privacy', 'refunds', 'safety']) { await go('/' + name); await fits(name || 'landing'); }
       t.check('none of these pages runs off the side of the screen', wide.length === 0, wide.join('; ') || (phone ? 'at phone width' : 'at desktop width'));
       t.check('no errors on any of them', session.errors.length === 0, session.errors.slice(0, 4).join(' | '));

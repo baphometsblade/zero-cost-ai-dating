@@ -895,6 +895,19 @@
   margin-top: var(--space-4);
 }
 
+/* There are always four who are alike, so two rows of two or one of four:
+   filled to the width, the list left a fifth column empty at 1280 and one
+   of the four alone on a row at 768. */
+.meet-body .people {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (min-width: 720px) {
+  .meet-body .people {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 @media (min-width: 720px) {
   .meet-inner {
     grid-template-columns: minmax(240px, 5fr) 7fr;
@@ -1075,9 +1088,11 @@
   list-style: none;
 }
 
+/* Side by side, each bubble takes the height of the tallest, so the names
+   under them are on one line. */
 .three li {
   display: grid;
-  align-content: start;
+  grid-template-rows: 1fr auto;
   gap: var(--space-3);
 }
 
