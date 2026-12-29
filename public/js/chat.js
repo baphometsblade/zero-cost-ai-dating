@@ -252,6 +252,11 @@
       el('span', { class: 'sr-only', text: (mine ? 'You' : name) + ' said:' }),
       m.kind === 'daily' ? el('span', { class: 'msg-kind', text: 'Daily message, written by AI' }) : null,
       el('div', { class: 'msg-text', text: m.body, attrs: { dir: 'auto' } }),
+      // They asked for a photo in words. Shown while there are any (companions.css).
+      !mine && m.meta && m.meta.photo ? el('button', {
+        class: 'btn btn-secondary btn-sm msg-offer', text: 'Choose a photo', attrs: { type: 'button' },
+        on: { click: function () { askPhoto(chat, m.meta.photo); } }
+      }) : null,
       mine ? el('span', { class: 'msg-time', text: ZC.util.fmtTime(m.at) }) : tools(chat, m)
     ]);
   }
@@ -271,7 +276,10 @@
         chat.lastDay = day;
       }
       chat.log.appendChild(bubble(chat, m));
-      if (m.kind === 'photo' && m.meta) chat.had.push(m.meta.scene + '/' + m.meta.n);
+      if (m.kind === 'photo' && m.meta) {
+        chat.had.push(m.meta.scene + '/' + m.meta.n);
+        settled(chat, m.meta.scene, m.meta.sent);
+      }
     });
     touchRow(messages);
     toEnd(chat);
@@ -565,65 +573,81 @@
      Photos (js/photos.js, server/photos.mjs)
      ------------------------------------------------------------------------ */
 
-  /** @param {string} [words] what was typed to ask for it, to be given back if nothing is asked for */
-  async function askPhoto(chat, start, words) {
+  /**
+   * The name each photo was asked for by, until it comes or the server says it
+   * will not. One whose answer was lost may have been made and counted, and is
+   * the same photo only when it is asked for by the same name. Kept for the
+   * page and not for a view: they may have left the chat and come back.
+   */
+  const awaited = new Map();
+  const askedFor = function (chat, scene) { return chat.person.uid + '/' + scene; };
+
+  /** Nothing more is owed under this name: forget it, and the note that offers to ask again. */
+  function settled(chat, scene, sent) {
+    if (awaited.get(askedFor(chat, scene)) === sent) awaited.delete(askedFor(chat, scene));
+    dropNote(chat, sent);
+  }
+
+  function dropNote(chat, sent) {
+    const note = $('[data-sent="' + sent + '"]', chat.log);
+    if (!note) return;
+    // The button pressed goes with it, and the focus must not.
+    if (note.contains(document.activeElement)) chat.log.focus({ preventScroll: true });
+    note.remove();
+  }
+
+  /** Pick one from the list, opened on `start`, and ask for it. */
+  async function askPhoto(chat, start) {
     if (chat.busy || chat.choosing) return;
     let scene = null;
     chat.choosing = true;
     try { scene = await ZC.photos.choose(chat.person, start); } finally { chat.choosing = false; }
-    if (!scene) {
-      if (!words) return;
-      // It may have been meant for them to hear, and sent again it is.
-      chat.meant = words.trim();
-      giveBack(chat, words, newId());
-      say(chat, 'No photo was asked for. Send this again to say it to ' + chat.person.name + '.');
-      return;
-    }
-    if (open !== chat) return;
+    if (scene && open === chat) getPhoto(chat, scene);
+  }
+
+  async function getPhoto(chat, scene) {
     if (chat.busy) { say(chat, 'Wait for the reply, and then ask for the photo.'); return; }
+    const sent = awaited.get(askedFor(chat, scene)) || newId();
+    awaited.set(askedFor(chat, scene), sent);
+    dropNote(chat, sent);
     chat.busy = true;
     const dots = waiting(chat);
     chat.log.appendChild(dots);
     toEnd(chat);
     say(chat, 'Making the photo. This can take half a minute.');
-    // One that was asked for and never heard of may have been made and counted.
-    const sent = chat.lost && chat.lost.scene === scene ? chat.lost.sent : newId();
     const got = await ZC.photos.ask(chat.person.uid, scene, chat.had, sent);
-    if (got.lost) chat.lost = { scene: scene, sent: sent };
-    else if (chat.lost && chat.lost.sent === sent) chat.lost = null;
+    // The chat may have been opened again meanwhile, with the photo in it.
+    const here = awaited.get(askedFor(chat, scene)) !== sent;
     chat.busy = false;
-    if (open !== chat) {
-      const view = viewOf(chat.person.uid);
-      if (got.photo) landed(chat, { ok: true });
-      else if (view) say(view, got.problem);
+    dots.remove();
+    if (open === chat) say(chat, '');
+    if (!got.lost) settled(chat, scene, sent);
+    if (got.photo) {
+      if (open === chat) add(chat, [{ id: got.id, who: 'them', kind: 'photo', body: got.photo.caption, meta: got.photo, at: got.at || new Date().toISOString() }]);
+      else landed(chat, { ok: true });
       return;
     }
-    dots.remove();
-    say(chat, '');
-    if (got.photo) {
-      add(chat, [{ id: got.id, who: 'them', kind: 'photo', body: got.photo.caption, meta: got.photo, at: got.at || new Date().toISOString() }]);
-    } else {
-      chat.log.appendChild(el('div', { class: 'chat-note' }, [
-        el('p', { text: got.problem }),
-        got.plans ? el('a', { class: 'btn btn-secondary btn-sm', text: 'See the plans', attrs: { href: got.plans } }) : null
-      ]));
-      toEnd(chat);
-    }
+    const view = viewOf(chat.person.uid);
+    if (!view || here) return;
+    view.log.appendChild(el('div', { class: 'chat-note', dataset: got.lost ? { sent: sent } : {} }, [
+      el('p', { text: got.problem }),
+      got.plans ? el('a', { class: 'btn btn-secondary btn-sm', text: 'See the plans', attrs: { href: got.plans } }) : null,
+      // Straight to the server and not by the list, which has nothing to offer
+      // somebody whose last photo of the day this was.
+      got.lost ? el('button', {
+        class: 'btn btn-secondary btn-sm', text: 'Ask again', attrs: { type: 'button' },
+        on: { click: function () { getPhoto(view, scene); } }
+      }) : null
+    ]));
+    toEnd(view);
   }
 
-  /** What was typed: a photo asked for in words, or something said. */
   function submit(chat) {
     const text = chat.input.value;
     if (!text.trim() || chat.busy) return;
-    const wants = chat.photos && text.trim() !== chat.meant ? ZC.photos.wants(text, chat.had, chat.person.name) : null;
-    if (wants && chat.choosing) return;
-    chat.meant = '';
     chat.input.value = '';
     grow(chat);
-    if (!wants) { send(chat, text); return; }
-    keep(chat.person.uid, null);
-    if (wants.refuse) say(chat, wants.refuse);
-    else askPhoto(chat, wants.scene, text);
+    send(chat, text);
   }
 
   /* ------------------------------------------------------------------------
@@ -971,6 +995,7 @@
       chat.scenes = catalogue.scenes;
       chat.photos = Boolean(catalogue.ready && (catalogue.companions || []).indexOf(uid) !== -1);
       chat.photo.classList.toggle('hidden', !chat.photos);
+      chat.log.classList.toggle('has-photos', chat.photos);
     };
     photos.then(album);
     await Promise.race([photos, ZC.util.sleep(3000)]);

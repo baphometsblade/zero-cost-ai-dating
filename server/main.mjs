@@ -118,6 +118,7 @@ export function main({ env, build, voices, faces, later }) {
 
   return createApp({
     base, db, build, log, later, brain: createBrain(cloud), voiceFile: voicesFrom(voices), shop,
+    photosOf: async function (uid) { return maker.ready && bucket.ready && PORTRAITS.includes(uid); },
     more: {
       'GET /photos': photo('catalogue'), 'POST /photo': photo('ask'), 'GET /photo': photo('picture'), 'GET /try': tries,
       'POST /checkout': shop.checkout, 'POST /billing': shop.billing, 'POST /stripe': shop.webhook

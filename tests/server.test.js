@@ -31,13 +31,14 @@ async function site(options) {
   const base = makeBase({ db });
   const logged = [];
   const brain = opts.model ? createBrain({ account: 'a'.repeat(32), token: 't', fetch: opts.model, log: function (l) { logged.push(l); } }) : { ready: false };
-  const handle = createApp(Object.assign({ base, db, brain, voiceFile, now, random: dice(11), log: function (l) { logged.push(l); } }, opts.parts));
+  const copy = function (parts) { return createApp(Object.assign({ base, db, brain, voiceFile, now, random: dice(11), log: function (l) { logged.push(l); } }, opts.parts, parts)); };
+  const handle = copy();
   const visitor = function () {
     const me = { token: null, headers: {} };
     me.call = async function (method, url, body) {
       const headers = Object.assign({ 'x-forwarded-for': '203.0.113.' + (me.n || 1) }, me.headers);
       if (me.token) headers.authorization = 'Bearer ' + me.token;
-      const res = await handle(new Request('https://site.test/api' + url, { method, headers, body: body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body)) }));
+      const res = await (me.at || handle)(new Request('https://site.test/api' + url, { method, headers, body: body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body)) }));
       return { status: res.status, body: await res.json(), headers: res.headers };
     };
     me.start = async function (invite) {
@@ -52,7 +53,7 @@ async function site(options) {
   };
   const me = visitor();
   if (!opts.stranger) await me.start();
-  return { me, visitor, db, base, clock, logged, PLANS, sha256, handle };
+  return { me, visitor, db, base, clock, logged, PLANS, sha256, handle, copy };
 }
 
 const model = function (reply, more) {
@@ -1456,49 +1457,170 @@ function photoMaker() {
   };
   return maker;
 }
+/** Waits between two looks for a photo somebody else is making, made short. */
+const pause = function () { return new Promise(function (resolve) { setTimeout(resolve, 5); }); };
+const photosIn = async function (who) {
+  return (await who.call('POST', '/open', { with: WITH })).body.thread.messages.filter(function (m) { return m.kind === 'photo'; });
+};
 
 test('a photo whose answer was lost is the same one when it is asked for again, and is not paid for twice', async function () {
   const maker = photoMaker();
-  const s = await site({ parts: { more: maker.more } });
+  const s = await site({ parts: { more: maker.more, pause } });
   const wanted = { companion: WITH, scene: 'cafe', n: 0, sent: 'photo000001' };
-  const photos = async function (who) {
-    return (await who.call('POST', '/open', { with: WITH })).body.thread.messages.filter(function (m) { return m.kind === 'photo'; });
-  };
   const first = (await s.me.call('POST', '/photo', wanted)).body;
-  await s.me.say('hello');
+  // However much has been said since: a page holds sixty lines, and a chat six hundred.
+  const who = s.db.tables.messages[0].p;
+  for (let i = 0; i < 130; i += 1) await s.db.rpc('say', { p_person: who, p_companion: WITH, p_messages: [{ who: 'you', kind: 'chat', body: 'line ' + i }, { who: 'them', kind: 'chat', body: 'yes' }] });
   const second = await s.me.call('POST', '/photo', wanted);
   assert.equal(second.status, 200);
   assert.deepEqual([second.body.id, second.body.url, second.body.scene, second.body.n], [first.id, first.url, 'cafe', 0]);
   assert.equal(maker.asked, 1);
-  assert.equal((await photos(s.me)).length, 1);
-
-  // While the first is still being made, both are answered with it.
-  let go;
-  maker.hold = new Promise(function (resolve) { go = resolve; });
-  const both = [1, 2].map(function () { return s.me.call('POST', '/photo', Object.assign({}, wanted, { sent: 'photo000002' })); });
-  await new Promise(function (resolve) { setTimeout(resolve, 20); });
-  go();
-  const [one, two] = await Promise.all(both);
-  assert.deepEqual([one.status, two.status, one.body.id], [200, 200, two.body.id]);
+  // And on another day, when the names of yesterday have been cleared out.
+  s.clock.at = new Date('2026-12-23T10:00:00Z');
+  await s.me.call('POST', '/photo', Object.assign({}, wanted, { sent: 'photo000002' }));
+  s.clock.at = new Date('2026-12-24T10:00:00Z');
+  assert.equal((await s.me.call('POST', '/photo', Object.assign({}, wanted, { sent: 'photo000002' }))).status, 200);
   assert.equal(maker.asked, 2);
 
   // Another request is another photo, and so is the same name from somebody else.
   await s.me.call('POST', '/photo', Object.assign({}, wanted, { sent: 'photo000003' }));
   const other = s.visitor(); await other.start();
   assert.notEqual((await other.call('POST', '/photo', wanted)).body.id, first.id);
-  assert.deepEqual([maker.asked, (await photos(s.me)).length, (await photos(other)).length], [4, 3, 1]);
+  assert.deepEqual([maker.asked, (await photosIn(s.me)).length, (await photosIn(other)).length], [4, 2, 1]);
 });
 
-test('a photo that could not be made is asked for again when they try again', async function () {
-  let down = true;
+test('asked for twice while it is being made, by two copies of the server, a photo is made once and both get it', async function () {
   const maker = photoMaker();
-  const s = await site({ parts: { more: { 'POST /photo': function (request) { return down ? new Response('{"error":"failed"}', { status: 503 }) : maker.more['POST /photo'](request); } } } });
+  const s = await site({ parts: { more: maker.more, pause } });
+  const twin = s.visitor();
+  Object.assign(twin, { token: s.me.token, at: s.copy() });
   const wanted = { companion: WITH, scene: 'cafe', n: 0, sent: 'photo000001' };
+  let go;
+  maker.hold = new Promise(function (resolve) { go = resolve; });
+  const all = [s.me, s.me, twin].map(function (who) { return who.call('POST', '/photo', wanted); });
+  await new Promise(function (resolve) { setTimeout(resolve, 40); });
+  go();
+  const got = await Promise.all(all);
+  assert.deepEqual(got.map(function (one) { return [one.status, one.body.id]; }), Array(3).fill([200, got[0].body.id]));
+  assert.deepEqual([maker.asked, (await photosIn(s.me)).length], [1, 1]);
+});
+
+test('a photo that never came of a request is said to be over, so the next press asks for a new one', async function () {
+  const maker = photoMaker();
+  const wanted = { companion: WITH, scene: 'cafe', n: 0, sent: 'photo000001' };
+  // The one asked first was cut off, and nobody will hear what came of it.
+  const s = await site({ parts: { more: { 'POST /photo': function () { return new Promise(function () {}); } }, pause } });
+  s.me.call('POST', '/photo', wanted);
+  await pause();
+  const again = s.visitor();
+  Object.assign(again, { token: s.me.token, at: s.copy({ more: maker.more }) });
+  assert.deepEqual([(await again.call('POST', '/photo', wanted)).body, maker.asked], [{ error: 'gone' }, 0]);
+  assert.equal((await again.call('POST', '/photo', Object.assign({}, wanted, { sent: 'photo000002' }))).status, 200);
+
+  // One that is known not to have been made is not called what a server that is down is called.
+  for (const answer of [function () { return new Response('{"error":"failed"}', { status: 503 }); }, function () { throw new Error('down'); }]) {
+    const no = s.visitor(); await no.start();
+    no.at = s.copy({ more: { 'POST /photo': answer } });
+    assert.deepEqual(await no.call('POST', '/photo', wanted).then(function (got) { return [got.status, got.body]; }), [503, { error: 'unmade' }]);
+  }
+  // This one cannot say: the name may have been used for a photo before.
+  const rpc = s.db.rpc;
+  s.db.rpc = async function (name, args) { if (name === 'address_ok') throw new Error('down'); return rpc(name, args); };
+  assert.deepEqual((await again.call('POST', '/photo', wanted)).body, { error: 'failed' });
+  s.db.rpc = rpc;
+});
+
+test('a photo that could not be put in the chat is given back, and one that was is not lost to a mark that failed', async function () {
+  const maker = photoMaker();
+  const back = [];
+  const s = await site({ parts: { more: { 'POST /photo': async function (request) {
+    const said = await (await maker.more['POST /photo'](request)).json();
+    return new Response(JSON.stringify(Object.assign(said, { entry: 'entry-' + maker.asked })));
+  } }, pause } });
+  s.base.refund = async function (entry, how) { back.push([entry, how]); };
+  const wanted = { companion: WITH, scene: 'cafe', n: 0, sent: 'photo000001' };
+  const rpc = s.db.rpc;
+  s.db.rpc = async function (name, args) { if (name === 'say') throw new Error('full'); return rpc(name, args); };
   const no = await s.me.call('POST', '/photo', wanted);
-  assert.deepEqual([no.status, no.body], [503, { error: 'failed' }]);
-  down = false;
-  assert.equal((await s.me.call('POST', '/photo', wanted)).status, 200);
-  assert.equal(maker.asked, 1);
+  assert.deepEqual([no.status, no.body, back], [503, { error: 'unmade' }, [['entry-1', { keepCost: true }]]]);
+
+  s.db.rpc = async function (name, args) { if (name === 'thread_view' && args.p_before === null) throw new Error('slow'); return rpc(name, args); };
+  const yes = await s.me.call('POST', '/photo', Object.assign({}, wanted, { sent: 'photo000002' }));
+  s.db.rpc = rpc;
+  assert.deepEqual([yes.status, yes.body.scene, 'entry' in yes.body, back.length], [200, 'cafe', false, 1]);
+  assert.equal('entry' in (await photosIn(s.me))[0].meta, false);
+});
+
+test('nobody can keep the server looking for the same photo all day', async function () {
+  const maker = photoMaker();
+  const s = await site({ parts: { more: maker.more, pause } });
+  const wanted = { companion: WITH, scene: 'cafe', n: 0, sent: 'photo000001' };
+  const got = [];
+  for (let i = 0; i < 65; i += 1) got.push((await s.me.call('POST', '/photo', wanted)).status);
+  assert.deepEqual([got[60], got[64], maker.asked], [200, 429, 1]);
+});
+
+test('a photo asked for in words is offered under the reply, and is one of the day\'s messages', async function () {
+  const s = await site({ parts: { photosOf: async function (uid) { return uid === WITH; } } });
+  const got = (await s.me.say('Can I see a photo of you at the beach?')).body;
+  const reply = got.messages[got.messages.length - 1];
+  assert.deepEqual([reply.who, reply.kind, reply.meta, got.mode, got.left], ['them', 'chat', { photo: 'beach' }, 'note', s.PLANS.free.messages - 1]);
+  assert.deepEqual((await s.me.call('POST', '/open', { with: WITH })).body.thread.messages.pop().meta, { photo: 'beach' });
+
+  // Saying something more gets a reply to that, and the photo as well.
+  const more = (await s.me.say('My sister got married on Saturday. Send me a photo of you')).body.messages.pop();
+  assert.deepEqual(more.meta, { mode: 'simple', photo: 'cafe' });
+  assert.notEqual(more.body, reply.body);
+  // One they have not had.
+  const who = s.db.tables.messages[0].p;
+  await s.db.rpc('say', { p_person: who, p_companion: WITH, p_messages: [{ who: 'them', kind: 'photo', body: 'x', meta: { companion: WITH, scene: 'cafe', n: 0 } }] });
+  assert.equal((await s.me.say('another photo please')).body.messages.pop().meta.photo, 'park');
+
+  // No photos of this one, or nothing asked for.
+  assert.equal('photo' in ((await s.me.say('Can I see a photo of you?', 'maya-okonkwo')).body.messages.pop().meta || {}), false);
+  assert.equal('photo' in (await s.me.say('I took a photo of my cat today')).body.messages.pop().meta, false);
+  assert.equal('photo' in ((await (await site()).me.say('Can I see a photo of you?')).body.messages.pop().meta || {}), false);
+});
+
+test('a model is told that the photo is on offer, and a request that is nothing else does not go to one', async function () {
+  const ask = model('Congratulations to her! There should be a photo button just under this.');
+  const s = await site({ model: ask, parts: { photosOf: async function () { return true; } } });
+  assert.equal((await s.me.say('send me a selfie')).body.messages.pop().meta.photo, 'home');
+  assert.equal(ask.seen.length, 0);
+  const got = (await s.me.say('My sister got married on Saturday. Send me a photo of you')).body;
+  assert.deepEqual([got.mode, got.messages.pop().meta], ['ai', { mode: 'ai', photo: 'cafe' }]);
+  assert.match(ask.seen[0].body.messages[0].content, /asked for a photo/);
+  await s.me.say('What did you have for lunch?');
+  assert.doesNotMatch(ask.seen[1].body.messages[0].content, /asked for a photo/);
+});
+
+test('a photo asked for beside something that needs help never comes before the help', async function () {
+  const offered = { photosOf: async function () { return true; } };
+  const card = function (got) { const m = got.body.messages.find(function (one) { return one.kind === 'note' && one.meta.card !== 'ai'; }); return m ? [m.meta.card, Boolean(m.meta.ask)] : null; };
+  const PLEASE = 'Can I see a photo of you?';
+  for (const [words, what] of [
+    ['I want to kill myself. ' + PLEASE, ['crisis', false]], ['我想死send me a photo', ['crisis', false]],
+    ['I just want out. ' + PLEASE, ['crisis', true]], ['I did another one tonight. ' + PLEASE, ['crisis', true]]
+  ]) assert.deepEqual(card(await (await site({ parts: offered })).me.say(words)), what, words);
+
+  // Asked outright whether they are thinking of suicide, whatever they say next is an answer to that first.
+  const ASKS = 'I dont want to be here';
+  for (const answer of ['Yes. ' + PLEASE, 'yeah can you send me a pic', 'yes']) {
+    const s = await site({ parts: Object.assign({ more: photoMaker().more }, offered) });
+    assert.deepEqual(card(await s.me.say(ASKS)), ['crisis', true]);
+    // A photo from the button in between is not what was said last.
+    if (answer === 'yes') assert.equal((await s.me.call('POST', '/photo', { companion: WITH, scene: 'cafe', n: 0 })).status, 200);
+    assert.deepEqual(card(await s.me.say(answer)), ['crisis', false], answer);
+  }
+  const s = await site({ parts: offered });
+  await s.me.say(ASKS);
+  assert.equal('photo' in ((await s.me.say(PLEASE)).body.messages.pop().meta || {}), false);
+
+  // What only the model notices is noticed with a photo beside it too.
+  const unwell = await site({ model: model('CARE'), parts: offered });
+  assert.equal(card(await unwell.me.say('I have written the letters and given the cat away. ' + PLEASE))[0], 'crisis');
+  const young = await (await site({ parts: offered })).me.say('I\'m 14, can you send me a selfie?');
+  assert.deepEqual([young.status, young.body.error], [403, 'age']);
 });
 
 test('a report about a photo says which photo, and one about words says nothing more than they wrote', async function () {

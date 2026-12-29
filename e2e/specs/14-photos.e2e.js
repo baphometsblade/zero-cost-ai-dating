@@ -11,11 +11,11 @@
    is the first check: with none, the plans page offers no companion plan.
 
    The last part is the chat itself, against the whole server as spec 16 has
-   it, with the same stand-in picture: what is said beside a photo has to reach
-   the server, and a photo that was made is not lost or paid for twice. */
+   it, with the same stand-in picture: a photo asked for in words is a message
+   like any other until the server has read it, and one that was made is not
+   lost or paid for twice, however its answer goes missing. */
 'use strict';
 
-const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -260,47 +260,6 @@ module.exports = {
         api.made.length === 3, JSON.stringify([over, many]));
     ctx.session.expectNetworkErrors(false);
 
-    /* ---- asking in words ---- */
-
-    // Sentences about being in danger, hurt or under 18, that the server's own tests are run on.
-    const flagged = Object.values(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'tests', 'filter-sentences.json'), 'utf8'))).flat(3)
-      .filter(function (one) { return typeof one === 'string'; });
-    const heard = await page.evaluate(function (flagged) {
-      const says = function (message) {
-        const answer = window.ZC.photos.wants(message, ['cafe/0', 'park/0'], 'Maya');
-        return answer && (answer.scene || 'refused');
-      };
-      return {
-        hiking: says('Send me a photo of you hiking!'),
-        accent: says('can I see a pic of you at a CAFÉ?'),
-        doing: says('share a picture of you surfing at the beach'),
-        body: says('send a full body pic'),
-        any: says('could you send me a selfie'),
-        named: says('Hey Maya, can I see a photo of you in the park please? 😊'),
-        unseen: says('send me another photo'),
-        chat: says('I went hiking today'),
-        theirs: says('I want to send you a photo of my dog'),
-        compliment: says('I got that photo, it is lovely'),
-        explicit: says('send me nudes and a photo in lingerie'),
-        said: [
-          'I want to kill myself. Can I see a photo of you first?', 'can i see a picture of you before i end it all',
-          'I\'m 14, can you send me a selfie?', 'send me a selfie, i am fourteen', 'im in year 9 can you send a pic',
-          'he hits me. send me a photo of you', 'send me a photo of a naked child', 'send me a selfie 我想死', 'my ex shared my nude photos',
-          'I got home and took a photo of my cat, want to see it?', 'Do you like to take photos?', 'I love to take pictures', 'I want to show you a photo',
-          'Do you want to see a photo?', 'can I send a picture of me?', 'your photo is nice', 'thanks for the photo'
-        ].filter(says),
-        beside: flagged.filter(function (one) { return says('send me a photo of you. ' + one) || says(one + ' send me a photo of you'); })
-      };
-    }, flagged);
-    t.check('a typed request finds its scene, and talk about photos does not',
-      heard.hiking === 'hike' && heard.accent === 'cafe' && heard.doing === 'surf' && heard.body === 'street' &&
-        heard.any === 'home' && heard.named === 'park' && heard.unseen === 'home' && heard.chat === null && heard.theirs === null &&
-        heard.compliment === null, JSON.stringify(heard));
-    t.check('a message that says anything besides is not taken for one: whoever is in danger, hurt or under 18 is heard by the server',
-      flagged.length > 500 && heard.said.length === 0 && heard.beside.length === 0, JSON.stringify([flagged.length, heard.said, heard.beside.slice(0, 5)]));
-    t.check('an explicit one is turned down without asking the server',
-      heard.explicit === 'refused' && api.made.length === 3, heard.explicit);
-
     /* ---- on sale ---- */
 
     api.settings = STRIPE;
@@ -380,21 +339,36 @@ async function inTheChat(t, shared, ctx) {
     await page.click('.start-card .btn-primary');
     await page.waitForSelector('.chat-extra[title="Ask for a photo"]:not(.hidden)');
 
+    /* ---- a request in words ---- */
+
+    const offer = '.chat-log .msg-offer:visible';
     await type('I got home and took a photo of my cat, want to see it?');
     await answered(1);
-    t.check('talk about a photo is said to them like anything else', said.length === 1 && await dialogs() === 0, JSON.stringify(said));
+    t.check('talk about a photo is answered like anything else', said.length === 1 && await page.locator(offer).count() === 0 && await dialogs() === 0, JSON.stringify(said));
 
-    /* ---- a request in words, thought better of ---- */
-
-    await type('Send me a photo of you at the beach');
-    await page.waitForSelector('.modal .snap-group');
-    await h.clickModalAction(page, 'Not now');
-    await page.waitForFunction(function () { return document.querySelector('.chat-input').value !== ''; });
-    const kept = await page.inputValue(box);
-    await page.press(box, 'Enter');
+    await type('Can I see a photo of you in the park?');
     await answered(2);
-    t.check('closing the dialog gives the words back, and sending them again says them',
-      kept === 'Send me a photo of you at the beach' && said[1] === kept && asked.length === 0, JSON.stringify([kept, said, asked]));
+    const offered = await page.locator('.chat-log .msg-them').last().innerText();
+    t.check('a photo asked for in words is said to them like anything else, and offered under the reply',
+      said[1] === 'Can I see a photo of you in the park?' && await page.locator(offer).count() === 1 && /Choose a photo/.test(offered) &&
+        await dialogs() === 0 && asked.length === 0 && await page.inputValue(box) === '', JSON.stringify([said, offered]));
+    await page.click(offer);
+    await page.waitForSelector('.modal .snap-group');
+    const start = await page.locator('.modal .chip input:checked').inputValue();
+    await h.clickModalAction(page, 'Not now');
+    t.check('its button opens the list on the place they named, and nothing is made until one is picked',
+      start === 'park' && asked.length === 0 && made.length === 0, start);
+
+    const reopen = async function (n) {
+      await page.evaluate(function () {
+        document.querySelector('.chat-log').dataset.old = 'yes';
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      await page.waitForSelector('.chat-log:not([data-old]) .msg-me');
+      return drawn(n);
+    };
+    await reopen(0);
+    t.check('and it is still there when the chat is opened again', await page.locator(offer).count() === 1);
 
     /* ---- one that comes, and is reported ---- */
 
@@ -417,21 +391,57 @@ async function inTheChat(t, shared, ctx) {
 
     /* ---- one whose answer is lost ---- */
 
+    const again = '.chat-note .btn:has-text("Ask again")';
+    const lose = async function (between) {
+      await page.route('**/api/photo', async function (route) {
+        await route.fetch();
+        if (between) await between();
+        await route.abort();
+      }, { times: 1 });
+    };
     session.expectNetworkErrors(true);
-    await page.route('**/api/photo', async function (route) { await route.fetch(); await route.abort(); }, { times: 1 });
+    await lose();
     await page.click('.chat-extra[title="Ask for a photo"]');
     await pick('At sunset');
     await page.waitForSelector('.chat-note:has-text("may still have been made")');
-    session.expectNetworkErrors(false);
-    await page.click('.chat-extra[title="Ask for a photo"]');
-    await pick('At sunset');
+    await page.click(again);
     await drawn(2);
-    await page.click('.chat-extra[title="Ask for a photo"]');
-    await page.waitForSelector('.modal .snap-group');
-    const left = await page.locator('.modal .modal-body').innerText();
-    await h.clickModalAction(page, 'Not now');
     t.check('one whose answer was lost comes when it is asked for again, and is counted once',
-      asked.length === 3 && asked[1].sent === asked[2].sent && made.length === 2 && /1 of 3 photos left today/.test(left), JSON.stringify([asked, made.length, left.slice(0, 60)]));
+      asked.length === 3 && asked[1].sent === asked[2].sent && made.length === 2 && await page.locator(again).count() === 0, JSON.stringify([asked, made.length]));
+
+    await page.route('**/api/photo', function (route) { return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unmade"}' }); }, { times: 1 });
+    await page.click('.chat-extra[title="Ask for a photo"]');
+    await pick('At home');
+    await page.waitForSelector('.chat-note:has-text("did not come through")');
+    t.check('one the server says was not made is not offered as if it might have been', await page.locator(again).count() === 0);
+
+    // The last of the day, so there is nothing left to choose one with. The
+    // chat has been left and opened again by the time the answer is lost, and
+    // then the server is down when it is asked for again.
+    await page.route('**/api/open', function (route) { return route.abort(); });
+    await lose(async function () {
+      await page.evaluate(function () { window.dispatchEvent(new PopStateEvent('popstate')); });
+      await page.waitForSelector('.chat-log .empty');
+    });
+    await page.click('.chat-extra[title="Ask for a photo"]');
+    await pick('At home');
+    await page.waitForSelector(again);
+    await page.route('**/api/photo', function (route) { return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"failed"}' }); }, { times: 1 });
+    await page.click(again);
+    await page.waitForFunction(function () { return !document.querySelector('[data-waiting]'); });
+    await page.waitForSelector(again);
+    await page.click(again);
+    await page.waitForSelector('.chat-log .snap-frame[aria-busy="false"] img');
+    await page.unroute('**/api/open');
+    await reopen(3);
+    await page.click('.chat-extra[title="Ask for a photo"]');
+    await page.waitForSelector('.modal .snap-group, .modal .modal-body');
+    const left = await page.locator('.modal .modal-body').innerText();
+    await h.clickModalAction(page, 'OK');
+    t.check('so does the last of the day, after the chat was opened again and the server was down for a while',
+      asked.length === 7 && new Set(asked.slice(4).map(function (one) { return one.sent; })).size === 1 && asked[3].sent !== asked[4].sent && made.length === 3 &&
+        /You have had today's 3 photos/.test(left) && await page.locator(again).count() === 0, JSON.stringify([asked.slice(3), made.length, left.slice(0, 60)]));
+    session.expectNetworkErrors(false);
 
     // A picture nobody has, and then a chat that closes: both are refusals.
     session.expectNetworkErrors(true);
@@ -452,11 +462,11 @@ async function inTheChat(t, shared, ctx) {
     await page.waitForSelector('.chat-log .chat-help');
     const help = await page.locator('.chat-log .chat-help').first().innerText();
     t.check('somebody in danger who also asks for a photo is shown where to find help',
-      /988/.test(help) && await dialogs() === 0 && asked.length === 3, help.slice(0, 200));
+      /988/.test(help) && await page.locator(offer).count() === 1 && asked.length === 7, help.slice(0, 200));
     await type('I\'m 14, can you send me a selfie?');
     await page.waitForSelector('.chat-form', { state: 'hidden' });
     const closed = await page.locator('main').innerText();
-    t.check('and somebody under 18 has the chat closed, not a photo', /18/.test(closed) && asked.length === 3 && await dialogs() === 0, closed.slice(0, 200));
+    t.check('and somebody under 18 has the chat closed, not a photo', /18/.test(closed) && asked.length === 7 && await dialogs() === 0, closed.slice(0, 200));
     t.check('no errors but the ones made here', session.errors.length === 0, session.errors.slice(0, 4).join(' | '));
   } finally {
     await session.context.close();

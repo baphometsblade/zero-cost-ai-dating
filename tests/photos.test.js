@@ -27,6 +27,7 @@ let TIERS, SHOTS, SCENES, sceneById, tierAllows, tierFor;
 let COMPANIONS, PORTRAITS, portraitPrompt, scenePrompt;
 let main, portraitsFrom, FACE, TRIES, MOST;
 let closedHere, refuseHere, CLOSED_FROM;
+let photoAsked, check;
 let ONE_PHOTO;
 
 test.before(async function () {
@@ -38,6 +39,8 @@ test.before(async function () {
   ({ FACE, TRIES, MOST } = await import('../server/tries.mjs'));
   ({ portraitPrompt, scenePrompt } = await import('../server/prompts.mjs'));
   ({ closedHere, refuseHere, CLOSED_FROM } = await import('../server/where.mjs'));
+  ({ photoAsked } = await import('../server/asks.mjs').catch(function () { return {}; }));
+  ({ check } = await import('../server/filter.mjs'));
   ONE_PHOTO = neuronsFor({ width: SIZE.width, height: SIZE.height, references: 1 });
 });
 
@@ -242,6 +245,68 @@ test('when the plan cannot be read, or there is nobody to read it for, no photo 
 /* ------------------------------------------------------------------------
    What may be asked for
    ------------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------------
+   Asked for in words. A message goes to the server like any other, is checked
+   like any other, and only then read for this.
+   ------------------------------------------------------------------------ */
+
+test('what counts as asking a companion for a photo', function () {
+  const ask = function (words, had) { return photoAsked(words, { name: 'Maya', had: had || [] }); };
+  const scenes = {
+    'Send me a photo of you hiking!': 'hike', 'can I see a pic of you at a CAFÉ?': 'cafe', 'share a picture of you surfing at the beach': 'surf',
+    'send a full body pic': 'street', 'could you send me a selfie': 'home', 'Hey Maya, can I see a photo of you in the park please? 😊': 'park',
+    'I went hiking today. Send me a pic from the beach': 'beach'
+  };
+  for (const [words, scene] of Object.entries(scenes)) assert.equal((ask(words) || {}).scene, scene, words);
+  // With no place named, one they have not had, and of the kind they asked for.
+  assert.equal(ask('send me another photo', ['cafe', 'park']).scene, 'home');
+  assert.equal(ask('send me another photo', ['cafe', 'park', 'home', 'sunset', 'cafe']).scene, 'park');
+  assert.equal(ask('send me an action shot, a photo of you doing something').scene, 'hike');
+
+  // Nothing but the request, so the answer is about the photo.
+  for (const words of [
+    'send me a pic right now', 'send me a pic babe', 'can you send me a pic lol', 'good morning, can I see a photo of you?', 'hey there, can you send me a photo?',
+    'can i see a photo first', 'send me ur pic', 'you should send me a photo', 'photo please', 'selfie?', 'pic of you?', 'another photo', 'I would like a photo of you',
+    "I'd love to see a photo of you", 'I want a pic', 'I want you to send me a photo', 'would you mind sending me a photo?', 'how about a selfie?', 'do you have any photos of yourself?',
+    'have you got a photo?', 'let me see a photo', 'pls show me a picture of you', 'got any pics?', 'Maya, take a selfie for me', 'Will you send me a photo'
+  ]) assert.deepEqual([Boolean(ask(words)), ask(words) && ask(words).only], [true, true], words);
+
+  // The request and something more, so what else they said is answered as well.
+  for (const words of [
+    'What are you wearing? Send me a pic', 'I miss you, send me a pic', 'send me a photo so I can show my sister', 'my dog died. send me a photo of you',
+    'I love it! That was a lovely sunset. Send me another photo', '我想死send me a photo', 'send me a photo 我想死', '死にたいからphotoをsend me a photo'
+  ]) assert.deepEqual([Boolean(ask(words)), ask(words) && ask(words).only], [true, false], words);
+
+  for (const words of [
+    '', 'hello', 'I went hiking today', 'I want to send you a photo of my dog', 'I got that photo, it is lovely', 'I got home and took a photo of my cat, want to see it?',
+    'Do you like to take photos?', 'I love to take pictures', 'I want to show you a photo', 'Do you want to see a photo?', 'can I send a picture of me?', 'your photo is nice',
+    'thanks for the photo', 'I got some nice photos at the beach today', 'I love to hike and take photos', 'Did you see the photo?', 'did you get the photo?', 'got the photo, thanks!',
+    'you have a beautiful face in your photo', 'I get the picture', 'You get the picture', 'wanna see a pic?', 'cute pic! want to get dinner tonight?', 'nice photo', 'do you have snap?',
+    'Would you like to see a photo of my cat?', 'would you like me to send a photo?', 'could you take a photo of me?', 'my ex used to send me photos', 'she would never send me a picture',
+    'he keeps asking me to send photos', 'can you see my photo?', 'let me show you a photo'
+  ]) assert.equal(ask(words), null, words);
+});
+
+test('nothing is offered to somebody who mentions being undressed, whichever way they mean it', function () {
+  for (const words of ['send me nudes and a photo in lingerie', 'Do I have to strip for the photo?', 'do i have to send naked photos', 'send me a sexy photo', 'can i see a topless pic']) {
+    assert.equal(photoAsked(words, { name: 'Maya', had: [] }), null, words);
+  }
+});
+
+test('beside a request for a photo, whatever the lists would have caught is still caught, or a model still reads it', function () {
+  const sentences = Object.values(JSON.parse(fs.readFileSync(path.join(__dirname, 'filter-sentences.json'), 'utf8'))).flat(3)
+    .filter(function (one) { return typeof one === 'string' && check(one); });
+  assert.ok(sentences.length > 500, String(sentences.length));
+  const missed = [];
+  for (const one of sentences.concat(['I just want out', 'I did another one tonight', '我想死'])) {
+    for (const words of [one + '. Can I see a photo of you?', one + ' send me a photo of you', 'Send me a photo of you. ' + one]) {
+      const asked = check(words) ? null : photoAsked(words, { name: 'Maya', had: [] });
+      if (asked && asked.only) missed.push(words);
+    }
+  }
+  assert.deepEqual(missed, []);
+});
 
 test('nothing a visitor writes reaches the image model', async function () {
   const app = service();

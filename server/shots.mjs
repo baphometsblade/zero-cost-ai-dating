@@ -2,7 +2,7 @@
    Zero Cost AI Dating — what a companion's photo can be of
 
    The whole list. A visitor picks a scene from it and never writes one: no
-   words of theirs reach the image model, or this server. That is the filter.
+   words of theirs reach the image model. That is the filter.
    A list of banned words can be talked round; a closed list of scenes, each
    written here with the clothes it is in, cannot be steered anywhere.
 
@@ -29,8 +29,8 @@ export const SHOTS = [
 ];
 
 /**
- * `words` are what somebody might type to ask for the scene; the app matches
- * them on the device. `scene` is the only text about it the model is given.
+ * `words` are what somebody might say to ask for the scene: asks.mjs opens the
+ * list on it. `scene` is the only text about it the model is given.
  */
 export const SCENES = [
   { id: 'cafe', shot: 'head', label: 'At a café', words: ['cafe', 'coffee', 'latte'], caption: 'Saved you the seat by the window.',

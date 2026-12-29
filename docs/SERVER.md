@@ -33,6 +33,7 @@ free plan: Supabase Free, Vercel Hobby, and Cloudflare's 10,000 free neurons a d
 | `server/made.mjs` | Companions people make: what may be chosen, and the voice that comes of it. |
 | `server/scenes.mjs` | The guided dates, and which plan opens each. |
 | `server/photos.mjs`, `server/shots.mjs`, `server/prompts.mjs`, `server/companions.mjs`, `server/cloudflare.mjs` | Photos. |
+| `server/asks.mjs` | Whether a message asks for a photo, once `filter.mjs` has had nothing to say about it. |
 | `server/tries.mjs` | Trying out a companion's first portrait before anybody is sent a photo. Shut unless the database says it is open. |
 | `server/payments.mjs` | Selling plans through Stripe. Off until the owner turns it on. |
 | `server/where.mjs` | The states companions are not offered in from 1 January 2027. |
@@ -254,6 +255,17 @@ between is made from the old face and kept.
 
 A report about a photo starts with where it is kept, such as `[photo maya-okonkwo/cafe/0]`. That is
 its path in the bucket.
+
+**A photo asked for in words is a message first.** It is saved, counted and checked like any other,
+so somebody in danger or under 18 who also asks for a photo gets the help or the closed chat. Only
+then does `server/asks.mjs` look for a request in it, and the reply comes with a button that opens
+the list of places. Nothing they wrote goes to the image model.
+
+**A photo is made once, however its answer gets lost.** The page gives each request a name and asks
+again by the same one. Whichever copy of the server counts the name first makes the photo, and any
+other waits for it to appear in the chat, for 70 seconds at most. `failed` means nobody could look,
+so the page keeps the name. Any other error means there is no photo, and the next press is a new
+request. One that was made and could not be saved in the chat is given back to the person.
 
 ### Taking payments
 

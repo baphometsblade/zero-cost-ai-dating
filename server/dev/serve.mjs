@@ -45,6 +45,7 @@ export async function devApi(options = {}) {
   const photos = createPhotos(Object.assign({ whoIs: base.whoIs, ledger: base, shop, store: { ready: false }, maker: { ready: false }, portraits: {}, secret: '' }, options.photos));
   const handle = createApp(Object.assign({
     base, db, shop, brain: { ready: false }, voiceFile, now: options.now, random: options.random,
+    photosOf: async function (uid) { return Boolean(options.photos) && (await options.photos.portraits.list()).includes(uid); },
     more: { 'GET /photos': photos.catalogue, 'POST /photo': photos.ask, 'GET /photo': photos.picture, 'POST /checkout': shop.checkout, 'POST /billing': shop.billing }
   }, options.parts));
   return { handle, db, base };
