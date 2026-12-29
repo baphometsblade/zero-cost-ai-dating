@@ -372,11 +372,12 @@ const LISTED = new Set(CORE.concat(DEMO).map(function (path) { return new URL(pa
  * never came, and the install never finished.
  * @param {Array<{url: string, key: string}>} wanted what to fetch, and the key to store each under
  * @param {boolean} strict fail as a whole when any one is not a success, or else leave that one out
+ * @param {string} [mode] the fetch's cache mode, `no-cache` unless given
  * @returns {Promise<Array<{key: string, response: Response}>>}
  */
-function gather(wanted, strict) {
+function gather(wanted, strict, mode) {
   return Promise.all(wanted.map(function (one) {
-    return fetch(one.url, { cache: 'no-cache' }).then(function (response) {
+    return fetch(one.url, { cache: mode || 'no-cache' }).then(function (response) {
       if (!response.ok) throw new Error('precache: ' + one.url + ' answered ' + response.status);
       return rebuilt(response).then(function (clean) { return { key: one.key, response: clean }; });
     }).catch(function (err) {
@@ -423,7 +424,10 @@ function arrivals() {
         pages.push({ url: url.href, key: pageKey(url) });
       }
     });
-    return gather(pages, false);
+    // `default`, unlike the lists: what the tab was handed is what is wanted,
+    // and the HTTP cache has it. The page is `no-cache`, so it is asked about
+    // again; a versioned picture is the same bytes for good.
+    return gather(pages, false, 'default');
   }).then(function (stored) {
     // Each page read for the pictures it names, which are stored with it.
     return Promise.all(stored.map(function (entry) {
@@ -440,7 +444,7 @@ function arrivals() {
         return found;
       });
     })).then(function (lists) {
-      return gather([].concat.apply([], lists), false);
+      return gather([].concat.apply([], lists), false, 'default');
     }).then(function (pictures) { return stored.concat(pictures); });
   }).catch(function () { return []; });
 }
