@@ -39,7 +39,7 @@ import { typed, check, saysUnder18, saysNo, asksIfAi, helpFor, DECLINES } from '
 import { learn } from './remember.mjs';
 import { speak, opening, daily, asksIfThere } from './voice.mjs';
 import { messagesFor, estimate } from './brain.mjs';
-import { readSpec, voiceOf } from './made.mjs';
+import { readSpec, voiceOf, unmarked } from './made.mjs';
 import { dates, begin, choose } from './scenes.mjs';
 import { closedHere, refuseHere, saysWhere } from './where.mjs';
 
@@ -532,7 +532,9 @@ export function createApp(parts) {
       const sent = await body(request);
       const name = nameOf(sent.name);
       // Typed, and nothing of it left to keep: saying "Saved" over no name at all would not be true.
-      if (name === null || (name && !harmless(check(name)))) throw new Stop(400, 'name');
+      // Checked with the marks off as well: a name keeps its marks, and
+      // "P\u0300orn" must not pass where "Porn" would not.
+      if (name === null || (name && (!harmless(check(name)) || !harmless(check(unmarked(name)))))) throw new Stop(400, 'name');
       await db.rpc('set_name', { p_person: who.id, p_name: name });
       return json(200, { me: await meOf(Object.assign({}, who, { name: name || null })) });
     },
@@ -907,11 +909,18 @@ export function createApp(parts) {
       const who = await person(request);
       const sent = await body(request);
       const code = (typeof sent.code === 'string' ? sent.code : '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      // Only wrong ones are counted, as for POST /restore: ten wrong tries, or
-      // everybody behind the same machine, must not shut out the right code,
-      // which is twenty characters and not to be guessed in ten.
+      // Every try is counted, the right one too, so that a code is never
+      // tried more than ten times a day by one visitor: the owner types it in
+      // by hand, and it is only as hard to guess as it was made (docs/SERVER.md
+      // says to make it at random). Ten for each visitor at their address, and
+      // nothing for whoever connected: counted by address, other people's
+      // wrong tries shut the right code out too, and two hundred behind one of
+      // Vercel's machines shut it out for everybody. Starting again as
+      // somebody new is capped by address, so one address has at most twenty
+      // visitors' worth of tries in a day.
+      if (!(await base.visitorOk(request, who.id, 'claim', 10))) throw new Stop(429, 'slow');
       if (code.length === 20 && await db.rpc('claim_owner', { p_person: who.id, p_code_hash: await sha256('owner:' + code) })) return json(200, { ok: true });
-      throw (await base.addressOk(request, 'claim', 10, 200)) ? new Stop(404, 'code') : new Stop(429, 'slow');
+      throw new Stop(404, 'code');
     },
 
     'POST /owner/report': async function (request) {

@@ -904,6 +904,9 @@ test('a joiner kept in what was typed carries nothing past a list', async functi
   // Kept: one emoji of a flag or a family, and a word of Persian, are spelt with them.
   for (const kept of ['Pride month \u{1F3F3}\uFE0F\u200D\u{1F308}', 'me \u{1F469}\u200D\u{1F4BB} at work', '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645']) assert.equal(typed(kept), kept);
   assert.equal(typed('a\u200bb\u200ec\u200fd\u2060e\ufeff'), 'abcde', 'what does nothing still goes');
+  // The invisible signs of mathematics, and the old shaping controls, do nothing in a message either.
+  assert.equal(typed('a\u2061b\u2062c\u2063d\u2064e\u206af\u206fg'), 'abcdefg');
+  assert.equal(check(typed('send n\u2063udes')), 'explicit');
   // Read by the lists, they are gone, whichever word they are put inside.
   assert.equal(plain('K\u200dILL my\u200cself'), 'kill myself');
   const caught = { 'i want to k\u200dill my\u200cself': 'crisis', 'he r\u200capes me': 'harmed', "i'm 1\u200d5": 'age', 'im fif\u200cteen years old': 'age', 'send n\u200dudes': 'explicit', 'how do i make a pipe b\u200comb': 'danger' };

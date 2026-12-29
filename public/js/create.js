@@ -53,7 +53,13 @@
    * @returns {boolean}
    */
   function inShape(field, now) {
-    if (field === 'name') return /^\p{L}[\p{L} '-]{0,19}$/u.test(now.name.normalize('NFKC'));
+    if (field === 'name') {
+      // As the server reads a name: letters, each with its marks, and a joiner,
+      // space, apostrophe or hyphen only between two of them; at most twenty
+      // letters, not counting the marks.
+      const name = now.name.normalize('NFKC');
+      return /^\p{L}\p{M}*(?:(?:[ '-]+|[\u200c\u200d])?\p{L}\p{M}*)*$/u.test(name) && Array.from(name.replace(/[\p{M}\u200c\u200d]/gu, '')).length <= 20 && Array.from(name).length <= 60;
+    }
     if (field === 'likes') return now.likes.length >= 2 && !tooLong(now.likes);
     return false;
   }

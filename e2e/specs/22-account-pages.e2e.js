@@ -232,7 +232,7 @@ module.exports = {
         await maker.unroute('**/api/companions');
       }
       reasons['Shota'] = await refused('Shota', 'Chess, storms', 'name');
-      reasons['प्रिया'] = await refused('प्रिया', 'Chess, storms', 'name');
+      reasons['Ava2'] = await refused('Ava2', 'Chess, storms', 'name');
       reasons['Teen Wolf'] = await refused('Ava', 'Chess, Teen Wolf', 'likes');
       const posts = [];
       maker.on('request', function (req) { if (/\/api\/companions$/.test(req.url()) && req.method() === 'POST') posts.push(req.url()); });
@@ -241,7 +241,7 @@ module.exports = {
       const unfit = function (said) { return /can't be used here/.test(said) && !/letters|comma/.test(said); };
       t.check('a field the server finds unfit is told it cannot be used, and one in the wrong shape what shape it needs, likes up to 30 characters each, said by the server or not',
         unfit(reasons['name content']) && /first name: letters/.test(reasons['name format']) && unfit(reasons['likes content']) && /30 characters/.test(reasons['likes format']) &&
-          unfit(reasons['Shota']) && /first name: letters/.test(reasons['प्रिया']) && unfit(reasons['Teen Wolf']) &&
+          unfit(reasons['Shota']) && /first name: letters/.test(reasons['Ava2']) && unfit(reasons['Teen Wolf']) &&
           /30 characters/.test(reasons['31 characters']) && posts.length === 0 && /30 characters/.test(label),
         JSON.stringify({ reasons: reasons, posts: posts.length, label: label }));
 

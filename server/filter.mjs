@@ -40,7 +40,9 @@ export function typed(value) {
   return (typeof value === 'string' ? value : '').toWellFormed()
     // An acute accent typed for an apostrophe comes apart under NFKC, so it goes first.
     .replace(/[\u00b4\u2032]/g, "'").normalize('NFKC')
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u200b\u200e\u200f\u2060\ufeff]/g, '').trim();
+    // U+2061 to U+2064 are the invisible signs of mathematics, and U+206A to
+    // U+206F old controls for shaping: inside a word they hide it from the lists.
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u200b\u200e\u200f\u2060-\u2064\u206a-\u206f\ufeff]/g, '').trim();
 }
 
 /**

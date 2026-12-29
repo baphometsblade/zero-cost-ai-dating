@@ -352,6 +352,17 @@ insert into public.settings (key, value)
 values ('owner_code', jsonb_build_object('hash', encode(sha256(convert_to('owner:' || 'THE20CHARACTERCODE00', 'utf8')), 'hex')));
 ```
 
+Make the code at random, never from words or a pattern: it is only as hard to guess as it was made.
+This prints one:
+
+```sh
+node -e "const a='ABCDEFGHJKMNPQRSTVWXYZ0123456789';console.log(Array.from(require('crypto').randomBytes(20),b=>a[b&31]).join(''))"
+```
+
+Each visitor has ten tries at it a day, the right one included, so it cannot be found by trying.
+Somebody else's tries use up none of the owner's. If the owner's own ten are gone, the page opens
+from the next day, or at once from another browser.
+
 ---
 
 ## When something runs out
@@ -385,8 +396,10 @@ machine.
 | Reports | 20 | 500 |
 | Joining the waiting list | 10 | 1,000 |
 | Wrong private codes | 20 | 2,000 |
-| Wrong tries at the owner's code | 10 | 200 |
 | Steps counted for the owner's page | 300 | 20,000 |
+
+Tries at the owner's code are counted for each visitor alone, ten a day, the right one too, and
+not for the machine: see the owner's page above.
 
 Messages, model replies and photos are not counted this way on a paid plan, which has its own
 numbers. Past the model replies the written ones carry on. 16,000 is what 500,000 function calls a

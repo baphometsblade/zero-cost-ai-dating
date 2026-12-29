@@ -119,6 +119,9 @@ const isName = function (s) {
  */
 const tooLong = function (s, n) { return Array.from(s.replace(/[\p{M}\u200c\u200d]/gu, '')).length > n || Array.from(s).length > 3 * n; };
 
+/** The same words with the marks taken off every letter, for the lists, which are written without them. */
+export function unmarked(text) { return String(text).normalize('NFD').replace(/\p{M}/gu, '').normalize('NFC'); }
+
 /**
  * @param {Object} sent whatever arrived
  * @param {Date} [now]
@@ -139,18 +142,23 @@ export function readSpec(sent, now = new Date()) {
   if (!vibe.length) return format('vibe');
   const job = clean(from.job, 50);
   // "My boss" is somebody real, which is what it says and not how it is written.
-  if (/^(?:my|our|your)\b/i.test(job)) return { wrong: 'job', why: 'content' };
+  // Read without joiners, as every other check here is, or "y\u200dour boss" passes.
+  if (/^(?:my|our|your)\b/i.test(bare(job))) return { wrong: 'job', why: 'content' };
   const likes = (Array.isArray(from.likes) ? from.likes : []).map(function (l) { return clean(l, 91); }).filter(Boolean).slice(0, 5);
   if (likes.length < 2 || likes.some(function (l) { return tooLong(l, 30); })) return format('likes');
   const about = clean(from.about, 300);
   const colour = COLOURS.includes(from.colour) ? from.colour : COLOURS[0];
   const fields = { name, job, about, likes: likes.join('. ') };
   for (const field of Object.keys(fields)) {
-    const said = plain(fields[field]);
-    const any = function (list) { return list.some(function (one) { return one.test(said); }); };
-    const found = check(said);
-    // 'worried' is a question to ask in a chat. In a description it is nothing.
-    if ((found && found !== 'worried') || any(YOUNG) || bornTooLate(said, now) || any(REAL) || NAMED.test(bare(fields[field])) || (field !== 'likes' && namesKnown(field, said)) || SEXUAL.test(said)) return { wrong: field, why: 'content' };
+    // Read as written, and again with the marks taken off its letters: a name
+    // may carry marks (प्रिया needs them), and "S\u0300exy" must not pass a
+    // list that "Sexy" would not.
+    for (const said of new Set([plain(fields[field]), plain(unmarked(fields[field]))])) {
+      const any = function (list) { return list.some(function (one) { return one.test(said); }); };
+      const found = check(said);
+      // 'worried' is a question to ask in a chat. In a description it is nothing.
+      if ((found && found !== 'worried') || any(YOUNG) || bornTooLate(said, now) || any(REAL) || NAMED.test(bare(unmarked(fields[field]))) || NAMED.test(bare(fields[field])) || (field !== 'likes' && namesKnown(field, said)) || SEXUAL.test(said)) return { wrong: field, why: 'content' };
+    }
   }
   return { spec: { name, age, pronouns: from.pronouns, vibe, job, likes, about, colour } };
 }

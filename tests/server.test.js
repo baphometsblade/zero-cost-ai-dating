@@ -1223,6 +1223,19 @@ test('a name written with marks is kept whole, on the account page and on a comp
   assert.ok(/^(?:\u092a\u094d\u0930\u093f\u092f\u093e ?)+(?:\u092a\u094d|\u092a\u094d\u0930\u093f)?$/.test(cut), cut);
 });
 
+test('marks on the letters of a name, or a joiner in a job, carry it past no list', async function () {
+  const { readSpec } = await import('../server/made.mjs');
+  const ok = { name: 'Ana', age: 30, pronouns: 'she/her', vibe: ['calm'], likes: ['Tea', 'Maps'] };
+  // A name keeps its marks now, so each list reads it with them taken off as well.
+  assert.deepEqual(readSpec(Object.assign({}, ok, { name: 'S\u0300exy' })), { wrong: 'name', why: 'content' });
+  for (const job of ['y\u200dour teacher', 'y\u200cour boss', 'o\u00adur neighbour']) assert.deepEqual(readSpec(Object.assign({}, ok, { job })), { wrong: 'job', why: 'content' }, JSON.stringify(job));
+  // And a name written with marks that the lists have nothing against is still made.
+  for (const name of ['Zo\u00eb', 'Nguy\u1ec5n', 'Jos\u0065\u0301']) assert.ok(readSpec(Object.assign({}, ok, { name })).spec, name);
+  const s = await site();
+  assert.deepEqual((await s.me.call('POST', '/me', { name: 'P\u0300orn' })).body, { error: 'name' });
+  assert.equal((await s.me.call('POST', '/me', { name: 'Jos\u00e9' })).status, 200);
+});
+
 test('a companion that cannot be made says which field and why: how it is written, or what it says', async function () {
   const { readSpec } = await import('../server/made.mjs');
   const ok = { name: 'Ana', age: 30, pronouns: 'she/her', vibe: ['calm'], likes: ['Tea', 'Maps'] };
@@ -1434,15 +1447,19 @@ test('a message can be reported, and the owner sees it and nothing else anybody 
   assert.equal((await s.me.call('POST', '/owner/plan', { plan: 'action' })).status, 404);
   const code = 'ABCDEFGHJKMNPQRSTVWX';
   s.db.tables.settings.set('owner_code', { hash: await s.sha256('owner:' + code) });
-  // Ten wrong codes are all one address may try in a day, and the right one still works after them.
-  for (let i = 0; i < 10; i += 1) assert.equal((await s.me.call('POST', '/owner/claim', { code: 'AAAAAAAAAAAAAAAAAAA' + i })).status, 404);
-  assert.equal((await s.me.call('POST', '/owner/claim', { code: 'AAAAAAAAAAAAAAAAAAAA' })).status, 429);
-  assert.equal((await s.me.call('POST', '/owner/claim', { code: 'abcde-fghjk-mnpqr-stvwx' })).status, 200);
+  // Ten tries are all one visitor has in a day, the right code included, so a
+  // code cannot be guessed by trying; somebody else's wrong tries at the same
+  // address use up none of the owner's.
+  const guesser = s.visitor();
+  await guesser.start();
+  for (let i = 0; i < 10; i += 1) assert.equal((await guesser.call('POST', '/owner/claim', { code: 'AAAAAAAAAAAAAAAAAAA' + i })).status, 404);
+  assert.equal((await guesser.call('POST', '/owner/claim', { code: 'abcde-fghjk-mnpqr-stvwx' })).status, 429, 'the eleventh try is refused unread, right or not');
+  assert.equal((await s.me.call('POST', '/owner/claim', { code: 'abcde-fghjk-mnpqr-stvwx' })).status, 200, 'another visitor at the same address is not shut out');
   for (const days of ['1e10', '3000000000', '-4', '0.5', 'Infinity', 'soon']) assert.equal((await s.me.call('GET', '/owner?days=' + days)).status, 200, days);
   const seen = (await s.me.call('GET', '/owner?days=7')).body;
   assert.deepEqual([seen.database, seen.databaseMax], [12 * 1048576, 500 * 1048576]);
   assert.equal(seen.reports[0].body, theirs.body);
-  assert.equal(seen.steps.start, 1);
+  assert.equal(seen.steps.start, 2, 'the owner and the guesser each started once');
   assert.equal(seen.stepPeople.first_message, 1);
   assert.equal(JSON.stringify(seen).includes('this is private'), false);
   await s.me.call('POST', '/waitlist', { email: 'sam@example.com', plan: 'plus' });
