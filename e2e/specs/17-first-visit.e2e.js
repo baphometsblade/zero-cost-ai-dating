@@ -87,6 +87,46 @@ module.exports = {
       t.check('the box to answer in has room for "Write back to" and the longest name, at every width',
         room.every(function (r) { return r.need <= r.have; }), JSON.stringify(room));
 
+      // On a phone the faces wrap into rows under the window: one pressed
+      // further down has to bring the window back into view, at once for
+      // anybody who asked for less motion. Beside it, nothing should move.
+      const picker = await h.openSession(shared.context().browser(), ctx.viewport, { touch: phone, serviceWorkers: 'block' });
+      const picked = [];
+      for (const motion of ['no-preference', 'reduce']) {
+        await picker.page.emulateMedia({ reducedMotion: motion });
+        await go('/', picker.page);
+        const last = picker.page.locator('[data-pick="tess-kowalczyk"]');
+        await last.scrollIntoViewIfNeeded();
+        const from = await picker.page.evaluate(function () { return Math.round(scrollY); });
+        if (phone) await last.tap();
+        else await last.click();
+        await picker.page.waitForFunction(function () { return document.getElementById('talk-name').textContent === 'Tess'; });
+        const where = function () {
+          return picker.page.evaluate(function () {
+            const form = document.getElementById('talk-form').getBoundingClientRect();
+            const bar = document.querySelector('.tabbar');
+            const top = document.querySelector('.nav').getBoundingClientRect().bottom;
+            const bottom = bar.getClientRects().length ? bar.getBoundingClientRect().top : innerHeight;
+            return { seen: form.top >= top && form.bottom <= bottom, y: Math.round(scrollY) };
+          });
+        };
+        let at = await where();
+        if (motion === 'no-preference') {
+          for (let still = 0; still < 3;) {
+            await picker.page.waitForTimeout(100);
+            const next = await where();
+            still = next.y === at.y ? still + 1 : 0;
+            at = next;
+          }
+        }
+        picked.push({ motion: motion, seen: at.seen, moved: at.y !== from });
+      }
+      const pickErrors = picker.errors.slice();
+      await picker.context.close();
+      t.check(phone ? 'pressing a face in the last row brings the window it changed into view, at once with less motion'
+        : 'pressing a face beside the window changes it where it is, without moving the page',
+      picked.every(function (p) { return p.seen && p.moved === phone; }) && pickErrors.length === 0, JSON.stringify(picked) + ' ' + pickErrors.join(' | '));
+
       /* ---- the list of all 31, a third of a second from the server ---- */
 
       // The search needs data/companions.json, so it is ready after the list

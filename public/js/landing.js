@@ -15,6 +15,16 @@
   const talk = $('#talk');
   const text = $('#talk-text');
 
+  /** Whether all of this is on screen, between the header and the tab bar when there is one. */
+  function inView(node) {
+    const box = node.getBoundingClientRect();
+    const nav = $('.nav');
+    const bar = $('.tabbar');
+    const top = nav ? nav.getBoundingClientRect().bottom : 0;
+    const bottom = bar && bar.getClientRects().length ? bar.getBoundingClientRect().top : window.innerHeight;
+    return box.top >= top && box.bottom <= bottom;
+  }
+
   let shown = null;
   async function show(uid, link) {
     shown = uid;
@@ -35,6 +45,13 @@
       if (one === link) one.setAttribute('aria-current', 'true');
       else one.removeAttribute('aria-current');
     });
+    // On a phone the faces wrap into rows under the window, so a face further
+    // down changed a window that was off the screen, and nothing seemed to
+    // happen but a ring. The window is brought back until the box to answer
+    // in shows. The page scrolls smoothly, or at once for anybody who asked
+    // for less motion (style.css), and its scroll padding keeps the window
+    // clear of the header and the tab bar.
+    if (!inView($('#talk-form'))) talk.scrollIntoView({ block: 'nearest' });
   }
 
   $('.faces').addEventListener('click', function (event) {
